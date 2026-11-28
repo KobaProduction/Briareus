@@ -1,11 +1,10 @@
-# Gateway Rust — V1 replacement candidate
+# Briareus V1 Gateway — Rust
 
-**Transport-only cutover candidate.** The active production Gateway is
-still Python. This branch preserves the existing provider registrations,
+The sole deployable public Gateway for V1 is native Rust.
+Both production nodes use the existing external OIDC registrations,
 browser PKCE, API-owned browser configuration and node provisioning,
-credential names, OIDC scope list, node roles and private API contract.
-No new provider registration or secret is needed. The separate confidential
-browser-session implementation is intentionally not part of this release.
+credential names, scopes and private API contract. The separate
+browser-session authority redesign is not part of this transport release.
 
 ## Implemented and locally tested
 
@@ -44,20 +43,19 @@ browser-session implementation is intentionally not part of this release.
   close.
 
 The tests call isolated local Python FastMCP providers and an RSA/JWKS/OIDC
-fixture; the Python Gateway's live `ServiceMcpRoutes` is used as the reference
+fixture; the retired Python Gateway under `tests/fixtures/gateway_reference` is used as the reference
 for schema and result parity. No real account tokens or production services
 are accessed. Rust tests and Clippy run without Docker.
 
-## Cutover acceptance
+## Deployment acceptance
 
-Run the focused native smoke checks and required publication gate. Before
-changing the live edge, validate the actual Coolify parser and image,
-existing OIDC configuration and discovery, the existing panel identity
-endpoint and MCP admission. Keep the current API/UI images and all
-credentials unchanged. Preserve the Python Gateway image, effective Compose
-configuration and route/alias ownership for rollback. Validate one node
-before migrating another. The remaining extended protocol, telemetry and
-load coverage is deferred, not passed.
+Deploy only the catalog-owned Gateway. Confirm the saved Coolify source,
+parser, Watch Paths, existing credentials and single private alias/public
+route. Verify readiness, source revision, real authenticated MCP calls and
+the existing panel/browser identity paths on one node before updating the
+other. Retain the previous verified Rust image and effective configuration
+until the replacement is accepted. Extended protocol, telemetry, load and
+browser OAuth renewal coverage remain distinct from deployment acceptance.
 
 ## Local test commands (from repository root)
 
@@ -75,61 +73,40 @@ cargo build --locked --manifest-path services/gateway-rust/Cargo.toml
 .venv/bin/python services/gateway-rust/tests/check_python_mcp_parity.py -q
 .venv/bin/python services/gateway-rust/tests/check_websocket_parity.py -q
 .venv/bin/python services/gateway-rust/tests/check_catalog_parity.py -q
-.venv/bin/python services/gateway-rust/tests/check_private_preview.py -q
+.venv/bin/python services/gateway-rust/tests/check_runtime_packaging.py -q
 .venv/bin/python services/gateway-rust/tests/check_concurrent_mcp_sessions.py -q
 ```
 
-`deploy/services.json` continues to describe only the existing Python public
-Gateway. Its real saved Watch Paths were checked: they contain the Python
-Gateway and explicitly consumed Python shared packages, **not**
-`services/gateway-rust/**` or native shared crate paths. An isolated Rust source push
-must never be mistaken for a production Gateway deployment receipt.
+`deploy/services.json` declares one Gateway with these Watch Paths:
 
-## Launch modes and packaging (not a production cutover)
+- `services/gateway-rust/**`
+- `shared/oidc-verifier/**`
+- `shared/service-discovery/**`
 
-One `Dockerfile` and generic `docker-compose.yaml` own the native image and
-runtime configuration. `scripts/briareus_coolify.py` generates both
-`docker-compose.coolify.yaml` and the isolated `docker-compose.preview.yaml`.
-All three Compose entrypoints are included in source validation. The active
-catalog and Python Watch Paths remain unchanged until verified promotion.
+The retired Python code is an isolated protocol-test reference; it has no
+deployment, image recipe, lock, Compose entrypoint or production watch.
 
-The native process requires exactly one of three modes:
+## Launch modes and packaging
 
-- `RUST_GATEWAY_SHADOW_ONLY=true` with a loopback listener for synthetic tests.
-- `GATEWAY_PRIVATE_PREVIEW=true` with the private container listener, existing
-  OIDC, service authentication and Valkey configuration. No public ingress,
-  host port or live Gateway alias is generated.
-- `--public` is a fixed Compose command. The process requires HTTPS issuer
-  and public origin, an explicit deployment/discovery namespace (including
-  named nodes such as `morshansk`), port 8000, canonical private
-  API/UI/Valkey endpoints and existing service authentication. JWT mode
-  requires no client secret. Introspection mode uses the existing
+The generic Compose starts the local container mode (`--local`) with an
+explicit loopback public origin and a host port bound only to 127.0.0.1.
+The local launcher adds the existing local identity fixture host mapping.
+The generated Coolify Compose uses `--public`, removes the host port and
+lets Coolify manage the single `SERVICE_URL_GATEWAY_8000: /` route.
+No Preview deployment or additional public alias is required.
+
+- `RUST_GATEWAY_SHADOW_ONLY=true`: loopback-only synthetic test listener.
+- `--local`: local container mode with OIDC, service authentication,
+  Valkey, and a loopback public origin.
+- `--public`: requires HTTPS issuer and public origin, an explicit named
+  deployment/discovery namespace, port 8000, canonical private API/UI/Valkey
+  endpoints and existing service authentication. Introspection consumes
   `OIDC_INTROSPECTION_CLIENT_ID` and `OIDC_INTROSPECTION_CLIENT_SECRET`.
-  Preserve the existing `OIDC_SCOPES` and role policy exactly. No browser
-  client or provisioning token is consumed by this Gateway.
-  Coolify owns one `SERVICE_URL_GATEWAY_8000: /` route.
+  Preserve the existing OIDC scopes and roles; no browser OAuth or
+  provisioning credential is consumed by this Gateway.
 
-Both deployed modes run as a fixed non-root user with a read-only filesystem,
-dropped capabilities and separate native image tags. SIGTERM/SIGINT stops
-admission and drains for at most 20 seconds inside the 25-second Compose stop
-grace. Completion of in-flight effects is not guaranteed after this deadline.
-
-## Preview and controlled promotion
-
-The generated preview uses the same native Dockerfile as the public
-candidate. Select the verified compatibility source revision in the
-existing stopped Preview, reuse the existing private Destination and
-protected configuration, and never advertise a second public route.
-The preview can use the deployed API/UI and Valkey for nonmutating smoke
-checks because their identity protocol is unchanged. Do not invoke
-mutating Hands or change role registrations during preview acceptance.
-
-Promote the public candidate only after confirming the old image and
-configuration can be restored. Keep exactly one public edge and one
-private `gateway` alias per node. Preserve issuer, audience, role policy,
-scope list, introspection credentials and existing API/UI. Test the actual
-client's authenticated MCP and panel flows after promotion; roll back on
-failed readiness, authorization or critical routing. Do not rotate or
-delete old provider credentials during this transport cutover.
-
-The public deployment catalog remains on Python until verified promotion.
+The deployed modes use a fixed non-root user, read-only filesystem and
+dropped capabilities. SIGTERM/SIGINT stops admission and drains for at most
+20 seconds inside the 25-second Compose stop grace. Completion of in-flight
+effects after that deadline is not guaranteed. `/health` reports the
+Coolify `SOURCE_COMMIT` when supplied (with `BUILD_SHA` for local tests).

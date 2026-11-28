@@ -1,10 +1,11 @@
-name: Rust Gateway Shadow Contracts
+name: Rust Gateway Contracts
 
 on:
   pull_request:
     branches: [v1]
     paths:
       - 'services/gateway-rust/**'
+      - 'tests/fixtures/gateway_reference/**'
       - 'shared/service-discovery/**'
       - 'shared/oidc-verifier/**'
       - 'shared/services/catalog/**'
@@ -13,6 +14,7 @@ on:
     branches: [v1]
     paths:
       - 'services/gateway-rust/**'
+      - 'tests/fixtures/gateway_reference/**'
       - 'shared/service-discovery/**'
       - 'shared/oidc-verifier/**'
       - 'shared/services/catalog/**'
@@ -23,11 +25,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: rust-gateway-shadow-${{ github.event.pull_request.number || github.ref }}
+  group: rust-gateway-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  shadow-contracts:
+  gateway-contracts:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -69,5 +71,5 @@ jobs:
           .venv/bin/python services/gateway-rust/tests/check_python_mcp_parity.py -q
           .venv/bin/python services/gateway-rust/tests/check_websocket_parity.py -q
           .venv/bin/python services/gateway-rust/tests/check_catalog_parity.py -q
-          .venv/bin/python services/gateway-rust/tests/check_private_preview.py -q
+          .venv/bin/python services/gateway-rust/tests/check_runtime_packaging.py -q
           .venv/bin/python services/gateway-rust/tests/check_concurrent_mcp_sessions.py -q

@@ -45,31 +45,19 @@
     },
     {
       "name": "gateway",
-      "compose": "services/gateway/docker-compose.yaml",
-      "dockerfile": "services/gateway/Dockerfile",
-      "source_owners": [
-        "services/gateway/src/gateway"
-      ],
-      "directory": "services/gateway",
+      "compose": "services/gateway-rust/docker-compose.yaml",
+      "dockerfile": "services/gateway-rust/Dockerfile",
+      "source_owners": [],
+      "directory": "services/gateway-rust",
       "watch_paths": [
-        "services/gateway/**",
-        "shared/cache/**",
-        "shared/contracts/accounts/**",
-        "shared/contracts/http-surface/**",
-        "shared/contracts/invocation-events/**",
-        "shared/contracts/json-values/**",
-        "shared/control-panel/mcp-policy-client/**",
-        "shared/control_panel_client/**",
-        "shared/http_transport/**",
-        "shared/identity/token-verification/**",
-        "shared/policies/mcp/**",
-        "shared/python/environment-models/**",
-        "shared/python/environment-parsing/**",
-        "shared/service_runtime/**",
-        "shared/services/catalog/**",
-        "shared/services/discovery/**",
-        "shared/telemetry/**",
-        "shared/websocket_transport/**"
+        "services/gateway-rust/**",
+        "shared/oidc-verifier/**",
+        "shared/service-discovery/**"
+      ],
+      "runtime": "native",
+      "native_shared_owners": [
+        "shared/oidc-verifier",
+        "shared/service-discovery"
       ]
     },
     {

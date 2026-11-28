@@ -165,15 +165,20 @@ impl ShadowOidc {
     pub fn challenge(
         &self,
         service: &briareus_service_discovery_rs::ServiceIdentity,
+        invalid_token: bool,
     ) -> Option<String> {
         let base = self.public_base_url.as_ref()?;
-        // Match FastMCP RemoteAuthProvider's RFC 9728 challenge exactly.
         let metadata = format!(
             "{base}/.well-known/oauth-protected-resource{}",
             service.mcp_path()
         );
+        let error = if invalid_token {
+            ", error=\"invalid_token\""
+        } else {
+            ""
+        };
         Some(format!(
-            "Bearer scope=\"{}\", resource_metadata=\"{metadata}\"",
+            "Bearer scope=\"{}\", resource_metadata=\"{metadata}\"{error}",
             self.scopes.join(" ")
         ))
     }

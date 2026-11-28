@@ -1,11 +1,11 @@
-# Candidate only: not selected by deploy/services.json until verified cutover.
+# Canonical native Gateway. Coolify generates the explicit public command.
 services:
   gateway:
     image: briareus-v1-gateway-rust:local
     build:
       context: ../..
       dockerfile: services/gateway-rust/Dockerfile
-    command: ["--public"]
+    command: ["--local"]
     init: true
     stop_grace_period: 25s
     restart: unless-stopped

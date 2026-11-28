@@ -6,7 +6,7 @@ This directory owns the **control plane and shared infrastructure** of V1. Read 
 | --- | --- | --- |
 | Control Panel UI | SPA, OIDC client state, pages and operator workflows | [Control Panel](control-panel.md), [UI source](../../services/control-panel/ui/README.md) |
 | Control Panel API | Accounts, encrypted credentials, Alembic, bootstrap and realtime | [Control Panel](control-panel.md), [API source](../../services/control-panel/api/README.md) |
-| Gateway | Public routing, token verification, MCP metadata, proxy lifecycle | [Gateway](gateway.md), [Gateway source](../../services/gateway/README.md) |
+| Gateway | Public routing, token verification, MCP metadata, proxy lifecycle | [Gateway](gateway.md), [Gateway source](../../services/gateway-rust/README.md) |
 | Dependencies | PostgreSQL, Valkey, Chromium and persistent backing services | [Dependencies](dependencies.md), [Dependencies source](../../services/dependencies/README.md) |
 
 These are **four separate Coolify resources** on the same node environment network. Do not introduce a legacy `management` container, `auth` container, shared root bridge or separate Curl runtime. The Control Panel **API** contains the account-management capability; the term "management" in a retained protocol field is not a standalone service.

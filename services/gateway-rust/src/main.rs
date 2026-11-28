@@ -1,4 +1,4 @@
-//! Native Gateway with explicit local, private-preview and public launch boundaries.
+//! Native Gateway with explicit test, local-container and public launch boundaries.
 //! Public rollout still requires independent operational acceptance.
 mod auth;
 mod browser_sockets;
@@ -91,9 +91,10 @@ async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) -> R
         }
         // Every MCP HTTP request is authenticated *before* any session lookup.
         let token = auth::bearer_token(request.headers());
+        let bearer_present = request.headers().contains_key(header::AUTHORIZATION);
         let challenge = state
             .auth
-            .challenge(&service.identity)
+            .challenge(&service.identity, bearer_present)
             .and_then(|raw| header::HeaderValue::from_str(&raw).ok())
             .unwrap_or_else(|| header::HeaderValue::from_static("Bearer"));
         let mut response = if let (Some(verifier), Some(token)) =
@@ -129,6 +130,13 @@ fn app(state: AppState) -> Router {
         )
         .fallback(any(handle))
         .with_state(Arc::new(state))
+}
+
+fn source_commit(read: impl Fn(&str) -> Option<String>) -> String {
+    read("SOURCE_COMMIT")
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| read("BUILD_SHA").filter(|value| !value.trim().is_empty()))
+        .unwrap_or_else(|| "unknown".into())
 }
 
 #[tokio::main]
@@ -169,7 +177,7 @@ async fn main() -> anyhow::Result<()> {
         mcp,
         node,
         auth,
-        commit: env::var("BUILD_SHA").unwrap_or_else(|_| "unknown".into()),
+        commit: source_commit(|key| env::var(key).ok()),
         api,
         ui,
     };
@@ -210,5 +218,27 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod revision_tests {
+    use super::source_commit;
+
+    #[test]
+    fn deployed_commit_comes_from_coolify_source_revision() {
+        assert_eq!(
+            source_commit(|key| match key {
+                "SOURCE_COMMIT" => Some("deployed-sha".into()),
+                "BUILD_SHA" => Some("fixture-sha".into()),
+                _ => None,
+            }),
+            "deployed-sha"
+        );
+        assert_eq!(
+            source_commit(|key| (key == "BUILD_SHA").then(|| "fixture-sha".into())),
+            "fixture-sha"
+        );
+        assert_eq!(source_commit(|_| None), "unknown");
     }
 }

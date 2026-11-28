@@ -262,6 +262,12 @@ class OidcContract(unittest.IsolatedAsyncioTestCase):
                         'resource_metadata="https://briareus.example/.well-known/'
                         'oauth-protected-resource/observability/signoz/mcp"',
                     )
+                    rejected = await client.get(
+                        endpoint, headers={"Authorization": "Bearer synthetic-invalid-token"}
+                    )
+                    self.assertEqual(rejected.status_code, 401)
+                    self.assertIn('error="invalid_token"', rejected.headers["www-authenticate"])
+
                     base = {
                         "iss": issuer,
                         "aud": "fixture-project",

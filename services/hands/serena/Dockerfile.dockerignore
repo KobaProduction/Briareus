@@ -6,6 +6,7 @@
 !services/hands/serena/pyproject.toml
 !services/hands/serena/uv.lock
 !services/hands/serena/system-packages.txt
+!services/hands/serena/upstream-build-wheels.txt
 !services/hands/serena/src/
 !services/hands/serena/src/briareus_serena
 !services/hands/serena/src/briareus_serena/**

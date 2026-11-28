@@ -172,15 +172,18 @@ class CoolifyPackagingContracts(unittest.TestCase):
         self.assertNotIn("CONTROL_PANEL_SESSION_SECRET", environment)
         self.assertEqual(environment["CONTROL_PANEL_PUBLIC_BASE_URL"], "${MCP_PUBLIC_BASE_URL:?}")
         gateway = mapping(
-            mapping(load_model(ROOT / "services/gateway/docker-compose.coolify.yaml")["services"])[
-                "gateway"
-            ]
+            mapping(
+                load_model(ROOT / "services/gateway-rust/docker-compose.coolify.yaml")["services"]
+            )["gateway"]
         )
         gateway_env = mapping(gateway["environment"])
         self.assertEqual(gateway_env["SERVICE_URL_GATEWAY"], "${SERVICE_URL_GATEWAY}")
         for duplicate in (
-            "MCP_PUBLIC_BASE_URL", "MCP_ALLOWED_HOSTS", "MCP_ALLOWED_ORIGINS",
-            "OAUTH_ENABLED", "OIDC_ALLOW_LOCAL_HTTP",
+            "MCP_PUBLIC_BASE_URL",
+            "MCP_ALLOWED_HOSTS",
+            "MCP_ALLOWED_ORIGINS",
+            "OAUTH_ENABLED",
+            "OIDC_ALLOW_LOCAL_HTTP",
         ):
             self.assertNotIn(duplicate, gateway_env)
         self.assertEqual(gateway_env["OIDC_ISSUER_URL"], "${OIDC_ISSUER_URL:?}")

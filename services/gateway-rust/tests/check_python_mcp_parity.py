@@ -17,7 +17,7 @@ from starlette.routing import Mount
 ROOT = Path(__file__).resolve().parents[3]
 for module in ROOT.glob("shared/**/src/*/__init__.py"):
     sys.path.insert(0, str(module.parent.parent))
-sys.path.insert(0, str(ROOT / "services/gateway/src"))
+sys.path.insert(0, str(ROOT / "tests/fixtures/gateway_reference/src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from briareus_service_catalog import ServiceDefinition  # noqa: E402

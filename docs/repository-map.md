@@ -6,7 +6,7 @@
 | --- | --- |
 | `services/control-panel/ui` | Static Vue SPA; its own Compose, build context, UI tests |
 | `services/control-panel/api` | API, encrypted provider accounts, PostgreSQL/SQLite adapters and Alembic |
-| `services/gateway` | Public routing, token verification, MCP/resource metadata |
+| `services/gateway-rust` | Public routing, token verification, MCP/resource metadata |
 | `services/dependencies` | Third-party PostgreSQL, Valkey, Chromium and their lifecycle |
 | `services/hands/<owner>` | Independently built/deployed MCP Hands (see source catalog) |
 | `shared/<capability>` | Narrow reused contracts/policies/transports with explicit consumers |

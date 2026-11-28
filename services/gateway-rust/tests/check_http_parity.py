@@ -20,7 +20,9 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "services/gateway/src"))
+for module in ROOT.glob("shared/**/src/*/__init__.py"):
+    sys.path.insert(0, str(module.parent.parent))
+sys.path.insert(0, str(ROOT / "tests/fixtures/gateway_reference/src"))
 from gateway.reverse_proxy import ReverseProxy  # noqa: E402
 
 BINARY = ROOT / "services/gateway-rust/target/debug/briareus-gateway-rust"

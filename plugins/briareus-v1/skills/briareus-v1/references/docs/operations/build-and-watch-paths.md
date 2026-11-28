@@ -14,7 +14,7 @@ uv run --frozen --no-env-file --group quality python scripts/briareus_coolify.py
 
 When changing actual imports or dependencies, regenerate the relevant catalog/Dockerfile/Coolify inputs with their corresponding scripts, review generated changes, then rerun `--check`. Validation of generated files does not update Coolify's saved Application variables or Watch Paths.
 
-Each source owner owns its manifest, frozen `uv.lock`, Dockerfile and Compose entrypoints. Production installs the **service-owned lock**, not an arbitrary resolution from root development dependencies. Dependency images must not copy shared Briareus application source.
+Each source owner owns its manifest, frozen dependency lock, Dockerfile and Compose entrypoints. Python images use their service-owned `uv.lock`; native Rust images use `Cargo.lock`. Production installs the **service-owned lock**, not an arbitrary resolution from root development dependencies. Dependency images must not copy shared Briareus application source.
 
 ## Watch Paths and isolation
 

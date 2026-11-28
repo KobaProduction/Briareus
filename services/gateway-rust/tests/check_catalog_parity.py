@@ -1,4 +1,4 @@
-"""Source ownership: Rust catalog and Watch Paths versus canonical Python V1."""
+"""Source ownership: native Gateway catalog and exact Watch Paths."""
 
 from __future__ import annotations
 
@@ -19,22 +19,25 @@ class GatewayCatalogContract(unittest.TestCase):
         self.assertEqual(actual, expected)
         self.assertEqual(len(actual), len({service["id"] for service in actual}))
 
-    def test_preview_is_excluded_from_live_python_gateway_watches(self) -> None:
+    def test_only_the_native_gateway_is_deployable(self) -> None:
         catalog = json.loads((ROOT / "deploy/services.json").read_text())
-        gateway = next(service for service in catalog["services"] if service["name"] == "gateway")
-        self.assertEqual(gateway["directory"], "services/gateway")
-        self.assertTrue(
-            any(pattern.startswith("services/gateway/") for pattern in gateway["watch_paths"])
+        gateways = [service for service in catalog["services"] if "gateway" in service["name"]]
+        self.assertEqual(len(gateways), 1)
+        gateway = gateways[0]
+        self.assertEqual(gateway["name"], "gateway")
+        self.assertEqual(gateway["runtime"], "native")
+        self.assertEqual(gateway["directory"], "services/gateway-rust")
+        self.assertEqual(gateway["source_owners"], [])
+        self.assertEqual(
+            gateway["watch_paths"],
+            [
+                "services/gateway-rust/**",
+                "shared/oidc-verifier/**",
+                "shared/service-discovery/**",
+            ],
         )
-        self.assertFalse(
-            any(
-                "gateway-rust" in pattern
-                or "shared/oidc-verifier" in pattern
-                or "shared/service-discovery" in pattern
-                for pattern in gateway["watch_paths"]
-            )
-        )
-        self.assertFalse(any(service["name"] == "gateway-rust" for service in catalog["services"]))
+        self.assertFalse((ROOT / "services/gateway/docker-compose.yaml").exists())
+        self.assertFalse((ROOT / "services/gateway-rust/docker-compose.preview.yaml").exists())
 
 
 if __name__ == "__main__":

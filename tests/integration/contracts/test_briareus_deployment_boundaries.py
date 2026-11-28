@@ -650,7 +650,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
     def test_shared_identity_transport_only_selects_actual_identity_consumers(self) -> None:
         self.assertEqual(
             consumers("shared/identity/token-verification/src/briareus_oidc/verifier.py"),
-            {"control-panel-api", "gateway"},
+            {"control-panel-api"},
         )
         self.assertEqual(
             consumers("services/hands/web/playwright/src/briareus_playwright/runtime.py"),
@@ -683,7 +683,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
 
     def test_targeted_ci_keeps_renamed_owners_separate(self) -> None:
         for owner, path in (
-            ("gateway", "services/gateway/src/gateway/server.py"),
+            ("gateway", "services/gateway-rust/src/main.rs"),
             (
                 "control-panel-api",
                 "services/control-panel/api/src/control_panel_api/application/identity.py",

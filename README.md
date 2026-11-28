@@ -34,7 +34,7 @@ There is **no independent Management container, local OAuth issuer, legacy root 
 ```text
 services/
   control-panel/{ui,api}/       # separately deployed Control Panel applications
-  gateway/                      # public routing and bearer resource boundary
+  gateway-rust/                 # native public routing and bearer resource boundary
   dependencies/                 # PostgreSQL / Valkey / Chromium
   hands/                        # 11 independently built optional MCP services
 shared/                         # focused consumer-imported capabilities

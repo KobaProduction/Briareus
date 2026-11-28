@@ -5,23 +5,23 @@ use std::{env, net::IpAddr};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayMode {
     LocalShadow,
-    PrivatePreview,
+    LocalContainer,
     Public,
 }
 
 pub fn configured_mode(
     shadow: bool,
-    preview: bool,
+    local: bool,
     public: bool,
     ip: IpAddr,
     discovery: bool,
     oidc: bool,
 ) -> anyhow::Result<GatewayMode> {
     let container_bind = ip == IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
-    match (shadow, preview, public) {
+    match (shadow, local, public) {
         (true, false, false) if ip.is_loopback() => Ok(GatewayMode::LocalShadow),
         (false, true, false) if container_bind && discovery && oidc => {
-            Ok(GatewayMode::PrivatePreview)
+            Ok(GatewayMode::LocalContainer)
         }
         (false, false, true) if container_bind && discovery && oidc => Ok(GatewayMode::Public),
         _ => anyhow::bail!(
@@ -92,7 +92,7 @@ impl RuntimeConfig {
     pub fn from_env() -> anyhow::Result<Self> {
         let arguments: Vec<_> = env::args().skip(1).collect();
         anyhow::ensure!(
-            arguments.is_empty() || arguments == ["--public"],
+            arguments.is_empty() || arguments == ["--public"] || arguments == ["--local"],
             "Unknown Gateway launch argument"
         );
         let ip: IpAddr = env::var("BIND_HOST")
@@ -101,7 +101,7 @@ impl RuntimeConfig {
             .map_err(|_| anyhow::anyhow!("Invalid BIND_HOST"))?;
         let mode = configured_mode(
             flag("RUST_GATEWAY_SHADOW_ONLY")?,
-            flag("GATEWAY_PRIVATE_PREVIEW")?,
+            arguments == ["--local"],
             arguments == ["--public"],
             ip,
             env::var("VALKEY_PASSWORD").is_ok_and(|v| !v.trim().is_empty()),
@@ -150,6 +150,16 @@ impl RuntimeConfig {
             .or_else(|| read("MCP_PUBLIC_BASE_URL"))
             .ok_or_else(|| anyhow::anyhow!("Public origin required"))?;
         crate::auth::canonical_public_origin(&origin)?;
+        if self.mode == GatewayMode::LocalContainer {
+            let url = url::Url::parse(&origin)?;
+            anyhow::ensure!(
+                url.host_str().is_some_and(|host| {
+                    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+                        || host.ends_with(".localhost")
+                }),
+                "Local Gateway requires a loopback public origin"
+            );
+        }
         if self.mode == GatewayMode::Public {
             anyhow::ensure!(
                 self.port == 8000,
@@ -193,7 +203,7 @@ mod tests {
                     for oidc in [false, true] {
                         let expected = match (bits, address, discovery, oidc) {
                             (1, a, _, _) if a == local => Some(GatewayMode::LocalShadow),
-                            (2, a, true, true) if a == any => Some(GatewayMode::PrivatePreview),
+                            (2, a, true, true) if a == any => Some(GatewayMode::LocalContainer),
                             (4, a, true, true) if a == any => Some(GatewayMode::Public),
                             _ => None,
                         };

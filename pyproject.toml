@@ -67,7 +67,6 @@ packages = [
   "shared/python/secret-files/src/briareus_secret_files",
   "shared/identity/token-verification/src/briareus_oidc",
   "services/control-panel/api/src/control_panel_api",
-  "services/gateway/src/gateway",
   "services/hands/analysis-g/src/briareus_analysis_g",
   "services/hands/analysis/src/briareus_analyzer",
   "services/hands/radare2/src/briareus_radare2",
@@ -138,7 +137,7 @@ max-statements = 50
 platform = "linux"
 mypy_path = [
   "services/control-panel/api/src",
-  "services/gateway/src",
+  "tests/fixtures/gateway_reference/src",
   "services/hands/analysis-g/src",
   "services/hands/analysis/src",
   "services/hands/radare2/src",

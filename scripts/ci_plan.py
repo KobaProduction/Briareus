@@ -44,6 +44,11 @@ def catalog_areas() -> dict[str, Area]:
             )
         )
         areas[service["name"]] = Area((directory + "/",), roots)
+    # Retired Gateway is a test reference only, never a deployment consumer.
+    areas["gateway-reference"] = Area(
+        ("tests/fixtures/gateway_reference/",),
+        ("tests/fixtures/gateway_reference/src",),
+    )
     return areas
 
 
@@ -57,6 +62,7 @@ CONTRACTS: dict[str, tuple[str, ...]] = {
         "test_briareus_gateway_tokens",
     ),
     "gateway": ("test_briareus_gateway_tokens", "test_briareus_proxy_sessions"),
+    "gateway-reference": ("test_briareus_proxy_sessions",),
     "control-panel-api": (
         "test_briareus_postgres",
         "test_briareus_panel_tokens",
@@ -118,6 +124,7 @@ def all_contracts() -> tuple[str, ...]:
 def source_roots() -> tuple[str, ...]:
     patterns = (
         "services/*/src/*/__init__.py",
+        "tests/fixtures/gateway_reference/src/*/__init__.py",
         "services/control-panel/*/src/*/__init__.py",
         "services/hands/*/src/*/__init__.py",
         "services/hands/*/*/src/*/__init__.py",
