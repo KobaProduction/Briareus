@@ -100,7 +100,8 @@ The native process requires exactly one of three modes:
   OIDC, service authentication and Valkey configuration. No public ingress,
   host port or live Gateway alias is generated.
 - `--public` is a fixed Compose command. The process requires HTTPS issuer
-  and public origin, staging or production, port 8000, canonical private
+  and public origin, an explicit deployment/discovery namespace (including
+  named nodes such as `morshansk`), port 8000, canonical private
   API/UI/Valkey endpoints and existing service authentication. JWT mode
   requires no client secret. Introspection mode uses the existing
   `OIDC_INTROSPECTION_CLIENT_ID` and `OIDC_INTROSPECTION_CLIENT_SECRET`.

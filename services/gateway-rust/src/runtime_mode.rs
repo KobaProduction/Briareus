@@ -39,13 +39,17 @@ fn flag(name: &str) -> anyhow::Result<bool> {
     }
 }
 
-fn required(name: &str) -> anyhow::Result<String> {
-    let value = env::var(name).map_err(|_| anyhow::anyhow!("{name} is required"))?;
+fn required_with(name: &str, read: &impl Fn(&str) -> Option<String>) -> anyhow::Result<String> {
+    let value = read(name).ok_or_else(|| anyhow::anyhow!("{name} is required"))?;
     anyhow::ensure!(
         !value.trim().is_empty() && value.trim() == value,
         "{name} must be configured"
     );
     Ok(value)
+}
+
+fn required(name: &str) -> anyhow::Result<String> {
+    required_with(name, &|key| env::var(key).ok())
 }
 
 fn external_https(value: &str) -> bool {
@@ -122,11 +126,11 @@ impl RuntimeConfig {
             api: required("CONTROL_PANEL_URL")?,
             ui: required("CONTROL_PANEL_UI_URL")?,
         };
-        config.validate_deployed()?;
+        config.validate_deployed(|key| env::var(key).ok())?;
         Ok(config)
     }
 
-    fn validate_deployed(&self) -> anyhow::Result<()> {
+    fn validate_deployed(&self, read: impl Fn(&str) -> Option<String>) -> anyhow::Result<()> {
         if self.mode == GatewayMode::LocalShadow {
             return Ok(());
         }
@@ -140,26 +144,23 @@ impl RuntimeConfig {
             "VALKEY_PASSWORD",
             "DEPLOYMENT_ENVIRONMENT",
         ] {
-            required(key)?;
+            required_with(key, &read)?;
         }
-        let origin = env::var("SERVICE_URL_GATEWAY")
-            .or_else(|_| env::var("MCP_PUBLIC_BASE_URL"))
-            .map_err(|_| anyhow::anyhow!("Public origin required"))?;
+        let origin = read("SERVICE_URL_GATEWAY")
+            .or_else(|| read("MCP_PUBLIC_BASE_URL"))
+            .ok_or_else(|| anyhow::anyhow!("Public origin required"))?;
         crate::auth::canonical_public_origin(&origin)?;
         if self.mode == GatewayMode::Public {
             anyhow::ensure!(
                 self.port == 8000,
                 "Public Gateway must use the private service port 8000"
             );
+            // DEPLOYMENT_ENVIRONMENT is a deployment/discovery namespace,
+            // not a security classification. Preserve named node environments.
+            // DiscoveryReader owns validation of the namespace segment.
             anyhow::ensure!(
-                matches!(
-                    required("DEPLOYMENT_ENVIRONMENT")?.as_str(),
-                    "production" | "staging"
-                ),
-                "Public Gateway requires production or staging deployment"
-            );
-            anyhow::ensure!(
-                external_https(&origin) && external_https(&required("OIDC_ISSUER_URL")?),
+                external_https(&origin)
+                    && external_https(&required_with("OIDC_ISSUER_URL", &read)?),
                 "Public Gateway requires HTTPS public origin and issuer"
             );
             anyhow::ensure!(
@@ -168,7 +169,7 @@ impl RuntimeConfig {
                 "Public Gateway requires canonical private Control Panel endpoints"
             );
             anyhow::ensure!(
-                required("VALKEY_URL")? == "redis://valkey:6379/0",
+                required_with("VALKEY_URL", &read)? == "redis://valkey:6379/0",
                 "Public Gateway requires canonical private Valkey endpoint"
             );
         }
@@ -204,6 +205,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn public_mode_preserves_existing_named_deployment_environments() {
+        let config = RuntimeConfig {
+            mode: GatewayMode::Public,
+            ip: Ipv4Addr::UNSPECIFIED.into(),
+            port: 8000,
+            node: "fixture-node".into(),
+            api: "http://control-panel-api:8000".into(),
+            ui: "http://control-panel-ui:8080".into(),
+        };
+        let read = |key: &str, environment: &str| match key {
+            "DEPLOYMENT_ENVIRONMENT" => Some(environment.to_owned()),
+            "OIDC_ISSUER_URL" => Some("https://auth.example".into()),
+            "SERVICE_URL_GATEWAY" => Some("https://gateway.example".into()),
+            "VALKEY_URL" => Some("redis://valkey:6379/0".into()),
+            "OIDC_AUDIENCE" | "BRIAREUS_SERVICE_TOKEN" | "VALKEY_PASSWORD" => {
+                Some("synthetic-value".into())
+            }
+            _ => None,
+        };
+        for label in ["production", "staging", "morshansk"] {
+            assert!(config.validate_deployed(|key| read(key, label)).is_ok());
+            // The namespace owner, rather than a mode-specific allowlist,
+            // accepts the same label and scopes the discovery reader to it.
+            assert!(
+                briareus_service_discovery_rs::DiscoveryReader::new(
+                    &briareus_service_discovery_rs::DiscoveryConfig {
+                        enabled: true,
+                        valkey_url: "redis://valkey:6379/0".into(),
+                        username: "default".into(),
+                        password: "synthetic-value".into(),
+                        namespace: "briareus:v1".into(),
+                        environment: label.into(),
+                    }
+                )
+                .is_ok()
+            );
+        }
+        for label in ["", " morshansk"] {
+            assert!(config.validate_deployed(|key| read(key, label)).is_err());
+        }
+        assert!(
+            config
+                .validate_deployed(|key| {
+                    if key == "SERVICE_URL_GATEWAY" {
+                        Some("http://gateway.example".into())
+                    } else {
+                        read(key, "morshansk")
+                    }
+                })
+                .is_err()
+        );
     }
 
     #[test]
