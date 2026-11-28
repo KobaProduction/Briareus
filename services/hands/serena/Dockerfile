@@ -17,7 +17,22 @@ CMD ["/app/.venv/bin/python", "-m", "briareus_service_runtime.asgi"]
 RUN groupadd --gid 1000 briareus && useradd --uid 1000 --gid 1000 --home-dir /home/briareus --no-create-home briareus
 # Upstream Serena runs in its own frozen environment, separately from the MCP facade.
 ARG SERENA_COMMIT=ede329aaf0c824bea75455a2926f01420d7aa620
-RUN git init /opt/serena && git -C /opt/serena remote add origin https://github.com/oraios/serena.git && git -C /opt/serena fetch --depth 1 origin "$SERENA_COMMIT" && git -C /opt/serena checkout FETCH_HEAD && uv sync --frozen --no-dev --project /opt/serena && rm -rf /opt/serena/.git
+# The upstream lock pins runtime artifacts but not PEP 517 build requirements.
+# Supply verified wheels locally so build isolation never resolves a public index.
+COPY services/hands/serena/upstream-build-wheels.txt /tmp/serena-build-wheels.txt
+RUN set -eu; \
+    mkdir -p /tmp/serena-build-wheels; \
+    while read -r sha url; do \
+        filename="${url##*/}"; \
+        curl -fsSL --retry 4 --retry-all-errors --retry-delay 1 --connect-timeout 8 --max-time 60 "$url" -o "/tmp/serena-build-wheels/$filename"; \
+        printf '%s  %s\n' "$sha" "/tmp/serena-build-wheels/$filename" | sha256sum -c -; \
+    done < /tmp/serena-build-wheels.txt; \
+    git init /opt/serena; \
+    git -C /opt/serena remote add origin https://github.com/oraios/serena.git; \
+    git -C /opt/serena fetch --depth 1 origin "$SERENA_COMMIT"; \
+    git -C /opt/serena checkout FETCH_HEAD; \
+    uv sync --frozen --no-dev --no-index --find-links /tmp/serena-build-wheels --project /opt/serena; \
+    rm -rf /opt/serena/.git /tmp/serena-build-wheels
 RUN mkdir -p /var/lib/briareus/serena && chown -R 1000:1000 /var/lib/briareus/serena /opt/serena
 # BEGIN BRIAREUS SOURCE PACKAGES
 COPY services/hands/serena/src/briareus_serena /app/src/briareus_serena

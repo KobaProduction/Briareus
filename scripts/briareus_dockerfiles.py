@@ -73,8 +73,11 @@ def image_paths() -> tuple[Path, ...]:
 
 def context_inputs(source: str, owner: str) -> list[str]:
     inputs = [f"{owner}/pyproject.toml", f"{owner}/uv.lock"]
-    if (ROOT / owner / "system-packages.txt").is_file():
-        inputs.append(f"{owner}/system-packages.txt")
+    inputs.extend(
+        f"{owner}/{manifest}"
+        for manifest in ("system-packages.txt", "upstream-build-wheels.txt")
+        if (ROOT / owner / manifest).is_file()
+    )
     inside = False
     for line in source.splitlines():
         if line == SOURCE_BEGIN:

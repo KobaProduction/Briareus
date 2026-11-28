@@ -24,6 +24,16 @@ toolchains through Server; they are not bundled again in the Serena image.
 Python for Serena itself remains in its frozen environment. The image provides
 a named Unix account for UID 1000 and the system libraries needed by shared Node.
 
+The pinned upstream commit supplies its own frozen runtime lock. PEP 517
+build requirements for Serena's editable installation and `proxy-tools` are
+separately pinned by wheel URL and SHA-256 in `upstream-build-wheels.txt`.
+The Dockerfile downloads and checks those official PyPI artifacts, then uses
+`uv sync --frozen --no-dev --no-index --find-links` to keep build isolation
+without an unpinned index lookup. Locked runtime artifacts still use their
+original URLs and hashes. When changing `SERENA_COMMIT`, verify the build
+wheel set against upstream requirements and run a clean Python 3.13 sync.
+Do not substitute a mutable mirror or disable checksum/TLS checks.
+
 A monorepo must select its languages and workspace folders in
 `.serena/project.yml`; automatic initial setup may select only Python. Exclude
 dependency directories and nested worktrees from indexing. Restart only that
