@@ -193,8 +193,8 @@ async def rust_gateway(
         "OIDC_ROLES_ORGANIZATION_ID": organization,
         "OIDC_JWT_ALGORITHMS": algorithms,
         "OIDC_TOKEN_VERIFICATION": verification_mode,
-        "OIDC_CLIENT_ID": "fixture client",
-        "OIDC_CLIENT_SECRET": "s3cret+with space",
+        "OIDC_INTROSPECTION_CLIENT_ID": "fixture client",
+        "OIDC_INTROSPECTION_CLIENT_SECRET": "s3cret+with space",
         "GATEWAY_SHADOW_TARGETS_JSON": json.dumps(targets or {}),
     }
     if identity_contract:

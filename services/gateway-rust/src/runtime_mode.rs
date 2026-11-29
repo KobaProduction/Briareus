@@ -154,8 +154,8 @@ impl RuntimeConfig {
             "Public client and audience must be distinct"
         );
         if read("OIDC_TOKEN_VERIFICATION").as_deref() == Some("introspection") {
-            let resource_id = required_with("OIDC_CLIENT_ID", &read)?;
-            required_with("OIDC_CLIENT_SECRET", &read)?;
+            let resource_id = required_with("OIDC_INTROSPECTION_CLIENT_ID", &read)?;
+            required_with("OIDC_INTROSPECTION_CLIENT_SECRET", &read)?;
             anyhow::ensure!(
                 resource_id != panel_id && resource_id != audience,
                 "Resource client and public client/audience must be distinct"

@@ -389,7 +389,12 @@ class GatewayRuntimeContracts(unittest.TestCase):
         env = dict(self.gateway_env)
         env["OIDC_TOKEN_VERIFICATION"] = mode
         if mode == "introspection":
-            env.update({"OIDC_CLIENT_ID": RESOURCE_CLIENT, "OIDC_CLIENT_SECRET": RESOURCE_SECRET})
+            env.update(
+                {
+                    "OIDC_INTROSPECTION_CLIENT_ID": RESOURCE_CLIENT,
+                    "OIDC_INTROSPECTION_CLIENT_SECRET": RESOURCE_SECRET,
+                }
+            )
         binary = os.environ.get("BRIAREUS_TEST_GATEWAY_BINARY") or str(
             ROOT / "services/gateway-rust/target/debug/briareus-gateway-rust"
         )

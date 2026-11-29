@@ -105,14 +105,14 @@ class GatewayRuntimeContracts(unittest.TestCase):
             "OIDC_PROVISIONING_TOKEN",
         ):
             self.assertEqual(env[name], "${" + name + ":?}")
-        for name in ("OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET"):
+        for name in ("OIDC_INTROSPECTION_CLIENT_ID", "OIDC_INTROSPECTION_CLIENT_SECRET"):
             self.assertEqual(env[name], "${" + name + ":-}")
         self.assertEqual(env["CONTROL_PANEL_URL"], "http://control-panel-api:8000")
         self.assertEqual(env["CONTROL_PANEL_UI_URL"], "http://control-panel-ui:8080")
         self.assertEqual(env["VALKEY_URL"], "redis://valkey:6379/0")
         for name in (
-            "OIDC_INTROSPECTION_CLIENT_ID",
-            "OIDC_INTROSPECTION_CLIENT_SECRET",
+            "OIDC_CLIENT_ID",
+            "OIDC_CLIENT_SECRET",
             "OIDC_BROWSER_CLIENT_ID",
             "MACHINE_OAUTH_CLIENT_ID",
             "MACHINE_OAUTH_CLIENT_SECRET",

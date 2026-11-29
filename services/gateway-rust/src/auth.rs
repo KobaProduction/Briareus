@@ -58,7 +58,7 @@ impl ShadowOidc {
             scopes.push("urn:zitadel:iam:org:projects:roles".into());
             scopes.push(format!("urn:zitadel:iam:org:project:id:{audience}:aud"));
         }
-        let resource_client_id = env::var("OIDC_CLIENT_ID").unwrap_or_default();
+        let resource_client_id = env::var("OIDC_INTROSPECTION_CLIENT_ID").unwrap_or_default();
         let settings = OidcSettings {
             issuer: issuer.clone(),
             audience: audience.clone(),
@@ -73,8 +73,8 @@ impl ShadowOidc {
             "introspection" => ExternalTokenVerifier::Introspection(IntrospectionVerifier::new(
                 settings,
                 resource_client_id.clone(),
-                env::var("OIDC_CLIENT_SECRET")
-                    .map_err(|_| anyhow::anyhow!("OIDC_CLIENT_SECRET is required"))?,
+                env::var("OIDC_INTROSPECTION_CLIENT_SECRET")
+                    .map_err(|_| anyhow::anyhow!("OIDC_INTROSPECTION_CLIENT_SECRET is required"))?,
             )?),
             _ => anyhow::bail!("Unsupported OIDC_TOKEN_VERIFICATION"),
         };

@@ -9,7 +9,7 @@ Gateway is the sole server-side OIDC authority in V1. It validates external acce
 | `OIDC_ISSUER_URL` | Exact trusted issuer, including realm/path; HTTPS in production; Team Shared reference if common |
 | `OIDC_AUDIENCE` | Independent protected-resource audience (ZITADEL project ID) |
 | `OIDC_PANEL_CLIENT_ID` | Existing public PKCE registration; no client secret |
-| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | Existing independent confidential resource client, required only for introspection |
+| `OIDC_INTROSPECTION_CLIENT_ID`, `OIDC_INTROSPECTION_CLIENT_SECRET` | Existing independent confidential resource client, required only for introspection |
 | `OIDC_PROVISIONING_TOKEN` | Existing protected service-account token for idempotent node-role provisioning |
 | `OIDC_ROLES_ORGANIZATION_ID` | External organization ID for organization-bound role grants |
 | `OIDC_TOKEN_VERIFICATION` | Existing supported verification strategy: JWT (default) or RFC 7662 introspection |
@@ -28,7 +28,7 @@ Separately registered external MCP clients retain their standard OAuth code/refr
 
 ## Coordinated production migration
 
-The prior Rust transport release retains browser-owned PKCE and API-owned verification/provisioning. Do not mix it with the new UI or API. Before publishing/deploying, preserve the existing public PKCE client ID and its registered callback, independent introspection pair, and provisioning token. Move the API-owned public ID and protected provisioning reference to Gateway. Rename only the existing introspection pair to the canonical resource-client keys without reading or exposing the secret. No provider registration or privilege changes are part of this migration. Prepare protected runtime-only references without reading locked secrets. Do not deploy when required inputs are absent.
+The prior Rust transport release retains browser-owned PKCE and API-owned verification/provisioning. Do not mix it with the new UI or API. Before publishing/deploying, preserve the existing public PKCE client ID and its registered callback, independent introspection pair, and provisioning token. Move the API-owned public ID and protected provisioning reference to Gateway. Retain the existing introspection pair under its deployed keys; do not rename, copy, unlock, read or rotate the protected secret. The operation-specific names are a deliberate migration exception to the general naming standard, not duplicate aliases. A future canonical rename requires an approved supported secret migration; it is not a prerequisite for centralization. No provider registration or privilege changes are part of this migration. Prepare protected runtime-only references without reading locked secrets. Do not deploy when required inputs are absent.
 
 Bring up the existing Dependencies, then Gateway, API and matching UI on one node at a time; preserve data/encryption keys and existing MCP registrations. Verify public login, reload, refresh, logout, node-role denial, WebSockets and authenticated MCP calls. After acceptance remove old API provider inputs, duplicate node/public-origin inputs, stale Gateway aliases, unused scope and role-format inputs and obsolete Preview entries. Source tests and saved variable metadata do not establish production acceptance. See [deployment](operations/deployment.md) and [Gateway](../services/gateway-rust/README.md).
 

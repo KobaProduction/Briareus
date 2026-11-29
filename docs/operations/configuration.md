@@ -6,7 +6,7 @@ This is an **ownership map**, not a copy of real Coolify variable values.
 | --- | --- | --- |
 | Gateway only | `BRIAREUS_NODE_ID`, public origin, `OIDC_ISSUER_URL`, `OIDC_AUDIENCE`, `OIDC_ROLES_ORGANIZATION_ID` | Sole identity authority; derived roles/scopes |
 | Gateway only | `OIDC_PANEL_CLIENT_ID` | Existing public PKCE client, no secret |
-| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | Existing independent confidential resource client for introspection |
+| Gateway only | `OIDC_INTROSPECTION_CLIENT_ID`, `OIDC_INTROSPECTION_CLIENT_SECRET` | Existing protected resource client; retain deployed names, no duplicate aliases |
 | Gateway only | `OIDC_PROVISIONING_TOKEN` | Existing protected service-account token for role provisioning |
 | Internal services | `BRIAREUS_SERVICE_TOKEN` | Separate shared private credential; recreate consumers after rotation |
 | Dependencies + API | PostgreSQL connection settings and protected password | Production database; do not silently switch or reset |
