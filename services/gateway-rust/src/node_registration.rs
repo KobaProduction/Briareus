@@ -11,15 +11,6 @@ use crate::auth::canonical_public_origin;
 const MAX_RESPONSE: usize = 65536;
 const SERVICE: &str = "/zitadel.project.v2.ProjectService/";
 
-/// The OAuth transport is provider-neutral; this audience scope is owned
-/// by the ZITADEL management API adapter.
-pub fn machine_scopes() -> Vec<String> {
-    vec![
-        "openid".into(),
-        "urn:zitadel:iam:org:project:id:zitadel:aud".into(),
-    ]
-}
-
 #[derive(Deserialize)]
 struct Role {
     #[serde(rename = "projectId")]

@@ -12,11 +12,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use base64::{
-    Engine,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-};
-use briareus_gateway_rust::oidc_client::{GatewayOidcClient, PendingLogin, ServiceAccountClient};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use briareus_gateway_rust::oidc_client::{GatewayOidcClient, PendingLogin};
 use briareus_oidc_verifier_rs::{
     ExternalTokenVerifier, JwtTokenVerifier, OidcSettings, RolesFormat,
 };
@@ -31,10 +28,6 @@ use std::{
 };
 
 const CLIENT: &str = "gateway-test-client";
-const SECRET: &str = "synthetic-gateway-client-secret";
-const MACHINE_ID: &str = "synthetic-machine";
-const MACHINE_SECRET: &str = "synthetic-machine-secret";
-const MACHINE_SCOPE: &str = "urn:zitadel:iam:org:project:id:zitadel:aud";
 const AUDIENCE: &str = "test-project";
 const SUBJECT: &str = "user-1";
 const ROLE: &str = "node-test";
@@ -59,9 +52,6 @@ struct Grant {
     nonce: String,
     challenge: String,
     calls: usize,
-    machine_calls: usize,
-    machine_lifetime: Option<u64>,
-    machine_scope_denied: bool,
     code_used: bool,
     refresh: String,
     fault: Fault,
@@ -152,7 +142,7 @@ async fn discovery(State(p): State<Arc<Provider>>) -> Json<Value> {
         "response_types_supported": ["code"],
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": [p.signing.algorithm()],
-        "token_endpoint_auth_methods_supported": ["client_secret_basic"],
+        "token_endpoint_auth_methods_supported": ["none"],
         "code_challenge_methods_supported": ["S256"]
     }))
 }
@@ -162,33 +152,12 @@ async fn jwks_handler(State(p): State<Arc<Provider>>) -> Json<Value> {
 }
 
 async fn token(State(p): State<Arc<Provider>>, headers: HeaderMap, bytes: Bytes) -> Response {
-    let auth = format!("Basic {}", STANDARD.encode(format!("{CLIENT}:{SECRET}")));
-    let machine_auth = format!(
-        "Basic {}",
-        STANDARD.encode(format!("{MACHINE_ID}:{MACHINE_SECRET}"))
-    );
     let params: HashMap<String, String> =
         url::form_urlencoded::parse(&bytes).into_owned().collect();
-    let header = headers.get("authorization").and_then(|v| v.to_str().ok());
-    if params.get("grant_type").map(String::as_str) == Some("client_credentials") {
-        if header != Some(&machine_auth)
-            || params.get("scope").map(String::as_str) != Some(&format!("openid {MACHINE_SCOPE}"))
-        {
-            return StatusCode::UNAUTHORIZED.into_response();
-        }
-        let mut grant = p.grant.lock().unwrap();
-        grant.machine_calls += 1;
-        if matches!(grant.fault, Fault::ProviderUnavailable) {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-        let lifetime = grant.machine_lifetime.unwrap_or(300);
-        return Json(json!({
-            "access_token":format!("machine-access-{}",grant.machine_calls),
-            "token_type":"Bearer","expires_in":lifetime,
-            "scope": if grant.machine_scope_denied {"openid".into()} else {format!("openid {MACHINE_SCOPE}")}
-        })).into_response();
-    }
-    if header != Some(&auth) {
+    if headers.contains_key("authorization")
+        || params.get("client_id").map(String::as_str) != Some(CLIENT)
+        || params.contains_key("client_secret")
+    {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let mut grant = p.grant.lock().unwrap();
@@ -309,7 +278,6 @@ impl Fixture {
         let client = GatewayOidcClient::discover(
             &issuer,
             CLIENT,
-            SECRET,
             &format!("{issuer}/callback"),
             vec!["openid".into(), "offline_access".into()],
             verifier,
@@ -330,7 +298,7 @@ impl Fixture {
         assert_eq!(params["client_id"], CLIENT);
         assert_eq!(params["code_challenge_method"], "S256");
         assert_eq!(params["state"], pending.state());
-        assert!(!url.as_str().contains(SECRET));
+        assert!(!params.contains_key("client_secret"));
         assert!(!params.contains_key("code_verifier"));
         let mut grant = self.provider.grant.lock().unwrap();
         grant.nonce = params["nonce"].clone();
@@ -416,52 +384,6 @@ async fn mismatched_id_token_access_token_and_node_grant_fail_closed() {
         .unwrap();
     fixture.fault(Fault::Subject);
     assert!(fixture.client.refresh(&tokens).await.is_err());
-}
-
-#[tokio::test]
-async fn independent_machine_identity_uses_standard_client_credentials_and_bounded_cache() {
-    let fixture = Fixture::start().await;
-    let scopes = vec!["openid".to_owned(), MACHINE_SCOPE.to_owned()];
-    let client = ServiceAccountClient::discover(
-        &fixture.provider.issuer,
-        MACHINE_ID,
-        MACHINE_SECRET,
-        scopes.clone(),
-    )
-    .await
-    .unwrap();
-    let (a, b) = tokio::join!(client.access_token(), client.access_token());
-    assert!(Arc::ptr_eq(&a.unwrap(), &b.unwrap()));
-    assert_eq!(fixture.provider.grant.lock().unwrap().machine_calls, 1);
-    let unauthorized =
-        ServiceAccountClient::discover(&fixture.provider.issuer, CLIENT, SECRET, scopes.clone())
-            .await
-            .unwrap();
-    assert!(unauthorized.access_token().await.is_err());
-    let fresh = ServiceAccountClient::discover(
-        &fixture.provider.issuer,
-        MACHINE_ID,
-        MACHINE_SECRET,
-        scopes,
-    )
-    .await
-    .unwrap();
-    fixture.fault(Fault::ProviderUnavailable);
-    assert!(fresh.access_token().await.is_err());
-    fixture.fault(Fault::None);
-    fixture.provider.grant.lock().unwrap().machine_scope_denied = true;
-    assert!(fresh.access_token().await.is_err());
-    {
-        let mut grant = fixture.provider.grant.lock().unwrap();
-        grant.machine_scope_denied = false;
-        grant.machine_lifetime = Some(0);
-    }
-    assert!(fresh.access_token().await.is_err());
-    fixture.provider.grant.lock().unwrap().machine_lifetime = Some(1);
-    let old = fresh.access_token().await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-    let next = fresh.access_token().await.unwrap();
-    assert!(old.secret() != next.secret());
 }
 
 #[tokio::test]

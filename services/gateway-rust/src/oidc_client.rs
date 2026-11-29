@@ -1,4 +1,4 @@
-//! Confidential OIDC relying party for Gateway-owned browser sessions.
+//! Public PKCE OIDC relying party for Gateway-owned browser sessions.
 //!
 //! This module owns the protocol, not cookies, persistence or HTTP routes.
 //! Callers must bind each pending login to its initiating browser, consume
@@ -8,9 +8,9 @@ use anyhow::{Context, Result, anyhow, ensure};
 use axum::http::Response;
 use briareus_oidc_verifier_rs::{ExternalTokenVerifier, VerifiedPrincipal};
 use openidconnect::{
-    AccessTokenHash, AsyncHttpClient, AuthType, AuthorizationCode, Client, ClientId, ClientSecret,
-    CsrfToken, EmptyAdditionalClaims, EmptyAdditionalProviderMetadata, EndpointMaybeSet,
-    EndpointNotSet, EndpointSet, HttpRequest, HttpResponse, IssuerUrl, Nonce, OAuth2TokenResponse,
+    AccessTokenHash, AsyncHttpClient, AuthType, AuthorizationCode, Client, ClientId, CsrfToken,
+    EmptyAdditionalClaims, EmptyAdditionalProviderMetadata, EndpointMaybeSet, EndpointNotSet,
+    EndpointSet, HttpRequest, HttpResponse, IssuerUrl, Nonce, OAuth2TokenResponse,
     PkceCodeChallenge, PkceCodeVerifier, ProviderMetadata, RedirectUrl, RefreshToken, Scope,
     StandardErrorResponse, TokenResponse,
     core::{
@@ -25,7 +25,6 @@ use openidconnect::{
 use std::{
     future::Future,
     pin::Pin,
-    sync::Arc,
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -89,7 +88,9 @@ impl std::fmt::Display for ProviderTransportError {
 impl std::error::Error for ProviderTransportError {}
 
 fn loopback(url: &Url) -> bool {
-    matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+    url.host_str().is_some_and(|host| {
+        matches!(host, "localhost" | "127.0.0.1" | "[::1]") || host.ends_with(".localhost")
+    })
 }
 
 fn safe_endpoint(url: &Url, issuer: &Url) -> bool {
@@ -206,14 +207,13 @@ impl UserTokens {
     }
 }
 
-async fn discover_confidential_client(
+async fn discover_public_client(
     issuer: &str,
     client_id: &str,
-    client_secret: &str,
 ) -> Result<(DiscoveredClient, ProviderHttp)> {
     ensure!(
-        !client_id.trim().is_empty() && !client_secret.is_empty(),
-        "Confidential OIDC client credentials are required"
+        !client_id.trim().is_empty(),
+        "Registered public OIDC client ID is required"
     );
     let issuer_url = Url::parse(issuer).map_err(|_| anyhow!("Invalid OIDC issuer"))?;
     ensure!(
@@ -243,12 +243,9 @@ async fn discover_confidential_client(
                 .is_some_and(|uri| safe_endpoint(uri.url(), &issuer_url)),
         "Untrusted OIDC endpoint"
     );
-    let client = Client::from_provider_metadata(
-        metadata,
-        ClientId::new(client_id.to_owned()),
-        Some(ClientSecret::new(client_secret.to_owned())),
-    )
-    .set_auth_type(AuthType::BasicAuth);
+    let client =
+        Client::from_provider_metadata(metadata, ClientId::new(client_id.to_owned()), None)
+            .set_auth_type(AuthType::RequestBody);
     Ok((client, http))
 }
 
@@ -259,13 +256,12 @@ pub enum RefreshFailure {
     Unavailable,
 }
 
-/// One confidential OIDC client registration, owned by Gateway.
+/// Existing public PKCE registration, with server-owned transaction and token storage.
 #[derive(Clone)]
 pub struct GatewayOidcClient {
     client: DiscoveredClient,
     http: ProviderHttp,
     client_id: String,
-    client_secret: ClientSecret,
     issuer: String,
     scopes: Vec<String>,
     verifier: ExternalTokenVerifier,
@@ -277,7 +273,6 @@ impl GatewayOidcClient {
     pub async fn discover(
         issuer: &str,
         client_id: &str,
-        client_secret: &str,
         callback: &str,
         scopes: Vec<String>,
         verifier: ExternalTokenVerifier,
@@ -287,7 +282,7 @@ impl GatewayOidcClient {
             safe_endpoint(&redirect, &redirect) && redirect.query().is_none(),
             "OIDC callback must use trusted HTTPS"
         );
-        let (client, http) = discover_confidential_client(issuer, client_id, client_secret).await?;
+        let (client, http) = discover_public_client(issuer, client_id).await?;
         let client = client.set_redirect_uri(
             RedirectUrl::new(callback.to_owned()).map_err(|_| anyhow!("Invalid OIDC callback"))?,
         );
@@ -295,7 +290,6 @@ impl GatewayOidcClient {
             client,
             http,
             client_id: client_id.to_owned(),
-            client_secret: ClientSecret::new(client_secret.to_owned()),
             issuer: issuer.to_owned(),
             scopes,
             verifier,
@@ -383,12 +377,7 @@ impl GatewayOidcClient {
             .context("OIDC provider omitted ID token")?;
         // A callback can arrive after provider signing-key rotation. Refresh
         // trusted metadata/JWKS without replaying the authorization code.
-        let (fresh_client, _) = discover_confidential_client(
-            &self.issuer,
-            &self.client_id,
-            self.client_secret.secret(),
-        )
-        .await?;
+        let (fresh_client, _) = discover_public_client(&self.issuer, &self.client_id).await?;
         let id_verifier = fresh_client.id_token_verifier();
         let signing_algorithm = id_token
             .signing_alg()
@@ -495,110 +484,5 @@ impl GatewayOidcClient {
             });
         }
         Ok(principal)
-    }
-}
-
-/// An upstream machine access token. It is never a human session or a
-/// Briareus internal service credential; it is only sent to the intended API.
-pub struct MachineToken {
-    secret: String,
-    renew_at: Instant,
-}
-
-impl MachineToken {
-    pub fn secret(&self) -> &str {
-        &self.secret
-    }
-}
-
-/// Standard OAuth 2.0 client credentials on a separate registered identity.
-/// Provider-specific scopes belong to the caller's adapter, not this client.
-/// Deployment naming and provisioning policy are intentionally not defined here.
-#[derive(Clone)]
-pub struct ServiceAccountClient {
-    client: DiscoveredClient,
-    http: ProviderHttp,
-    scopes: Vec<String>,
-    cached: Arc<tokio::sync::Mutex<Option<Arc<MachineToken>>>>,
-}
-
-impl ServiceAccountClient {
-    pub async fn discover(
-        issuer: &str,
-        account_id: &str,
-        account_secret: &str,
-        scopes: Vec<String>,
-    ) -> Result<Self> {
-        ensure!(
-            !scopes.is_empty()
-                && scopes.iter().all(|scope| {
-                    !scope.is_empty()
-                        && scope
-                            .bytes()
-                            .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
-                }),
-            "Invalid machine authorization scopes"
-        );
-        let (client, http) =
-            discover_confidential_client(issuer, account_id, account_secret).await?;
-        Ok(Self {
-            client,
-            http,
-            scopes,
-            cached: Arc::new(tokio::sync::Mutex::new(None)),
-        })
-    }
-
-    /// Serialize acquisition; keep only one bounded-lifetime token in memory.
-    pub async fn access_token(&self) -> Result<Arc<MachineToken>> {
-        let mut cached = self.cached.lock().await;
-        if let Some(token) = cached.as_ref().filter(|t| Instant::now() < t.renew_at) {
-            return Ok(token.clone());
-        }
-        let mut request = self
-            .client
-            .exchange_client_credentials()
-            .map_err(|_| anyhow!("OAuth token endpoint unavailable"))?;
-        for scope in &self.scopes {
-            request = request.add_scope(Scope::new(scope.clone()));
-        }
-        let requested_at = Instant::now();
-        let response = request
-            .request_async(&self.http)
-            .await
-            .map_err(|_| anyhow!("OAuth service account authentication failed"))?;
-        ensure!(
-            response.token_type() == &CoreTokenType::Bearer,
-            "Unsupported OAuth token type"
-        );
-        ensure!(
-            response.scopes().is_none_or(|granted| self
-                .scopes
-                .iter()
-                .all(|required| { granted.iter().any(|scope| scope.as_str() == required) })),
-            "Machine token missing required scope"
-        );
-        let lifetime = response
-            .expires_in()
-            .context("Machine token lifetime missing")?;
-        ensure!(!lifetime.is_zero(), "Machine token already expired");
-        let secret = response.access_token().secret();
-        ensure!(
-            !secret.is_empty() && secret.len() <= 16384 && !secret.chars().any(char::is_whitespace),
-            "Invalid machine access token"
-        );
-        // Cap cache residence; long provider lifetimes do not become indefinite.
-        let lifetime = lifetime.min(Duration::from_secs(3600));
-        ensure!(
-            requested_at.elapsed() < lifetime,
-            "Machine token expired during acquisition"
-        );
-        let margin = Duration::from_secs(30).min(lifetime / 2);
-        let token = Arc::new(MachineToken {
-            secret: secret.to_owned(),
-            renew_at: requested_at + lifetime - margin,
-        });
-        *cached = Some(token.clone());
-        Ok(token)
     }
 }

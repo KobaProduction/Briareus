@@ -79,7 +79,7 @@ async fn handle(State(state): State<Arc<AppState>>, mut request: Request<Body>) 
     if path == "/api/identity/config" {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if browser_sessions::BrowserSessions::is_route(path) {
+    if browser_sessions::BrowserSessions::is_route(request.uri()) {
         let Some(sessions) = state.sessions.as_ref() else {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         };
@@ -212,10 +212,8 @@ async fn main() -> anyhow::Result<()> {
         let host = auth
             .public_host()
             .ok_or_else(|| anyhow::anyhow!("Public host required"))?;
-        let client_id = env::var("OIDC_CLIENT_ID")
-            .map_err(|_| anyhow::anyhow!("OIDC_CLIENT_ID is required"))?;
-        let client_secret = env::var("OIDC_CLIENT_SECRET")
-            .map_err(|_| anyhow::anyhow!("OIDC_CLIENT_SECRET is required"))?;
+        let client_id = env::var("OIDC_PANEL_CLIENT_ID")
+            .map_err(|_| anyhow::anyhow!("OIDC_PANEL_CLIENT_ID is required"))?;
         let verifier = auth
             .verifier
             .as_ref()
@@ -227,7 +225,6 @@ async fn main() -> anyhow::Result<()> {
         let client = briareus_gateway_rust::oidc_client::GatewayOidcClient::discover(
             issuer,
             &client_id,
-            &client_secret,
             &format!("{origin}{}", browser_sessions::CALLBACK),
             auth.scopes(),
             verifier.clone(),
@@ -255,35 +252,18 @@ async fn main() -> anyhow::Result<()> {
             "Deployed Gateway requires private identity and browser sessions"
         );
     }
-    if mode != GatewayMode::LocalShadow
-        || env::var_os("MACHINE_OAUTH_CLIENT_ID").is_some()
-        || env::var_os("MACHINE_OAUTH_CLIENT_SECRET").is_some()
-    {
-        let machine_id = env::var("MACHINE_OAUTH_CLIENT_ID")
-            .map_err(|_| anyhow::anyhow!("MACHINE_OAUTH_CLIENT_ID is required"))?;
-        let machine_secret = env::var("MACHINE_OAUTH_CLIENT_SECRET")
-            .map_err(|_| anyhow::anyhow!("MACHINE_OAUTH_CLIENT_SECRET is required"))?;
-        anyhow::ensure!(
-            machine_id != env::var("OIDC_CLIENT_ID").unwrap_or_default(),
-            "Machine and human/resource registrations must be distinct"
-        );
+    if mode != GatewayMode::LocalShadow || env::var_os("OIDC_PROVISIONING_TOKEN").is_some() {
+        let token = env::var("OIDC_PROVISIONING_TOKEN")
+            .map_err(|_| anyhow::anyhow!("OIDC_PROVISIONING_TOKEN is required"))?;
         let issuer = auth
             .issuer()
             .ok_or_else(|| anyhow::anyhow!("OIDC issuer required"))?;
-        let machine = briareus_gateway_rust::oidc_client::ServiceAccountClient::discover(
-            issuer,
-            &machine_id,
-            &machine_secret,
-            node_registration::machine_scopes(),
-        )
-        .await?;
-        let token = machine.access_token().await?;
         node_registration::ensure_node_role(
             issuer,
             auth.audience()
                 .ok_or_else(|| anyhow::anyhow!("OIDC audience required"))?,
             &node,
-            token.secret(),
+            &token,
         )
         .await?;
     }

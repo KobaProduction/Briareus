@@ -29,9 +29,7 @@ from zitadel_test_support import ZitadelTokenFixture
 ROOT = Path(__file__).resolve().parents[3]
 SERVICE_TOKEN = "synthetic-runtime-service-token"
 PROVISIONER = "synthetic-runtime-provisioner"
-MACHINE_ID = "synthetic-runtime-machine"
-MACHINE_SECRET = "synthetic-runtime-machine-secret"
-MACHINE_SCOPE = "openid urn:zitadel:iam:org:project:id:zitadel:aud"
+PANEL_CLIENT = "registered-public-client"
 RESOURCE_CLIENT = "runtime-resource"
 RESOURCE_SECRET = "synthetic-runtime-resource-secret"
 # Override only the transport origin at the API composition root, using the
@@ -96,7 +94,7 @@ class RuntimeAuthority(ZitadelTokenFixture):
                 if (
                     not fixture.browser_callback
                     or query.get("redirect_uri") != [fixture.browser_callback]
-                    or query.get("client_id") != [RESOURCE_CLIENT]
+                    or query.get("client_id") != [PANEL_CLIENT]
                     or query.get("response_type") != ["code"]
                     or query.get("code_challenge_method") != ["S256"]
                     or not query.get("state")
@@ -129,12 +127,19 @@ class RuntimeAuthority(ZitadelTokenFixture):
                         self.reply(401, {})
                         return
                     token = parse_qs(raw.decode()).get("token", [])
-                    self.reply(
-                        fixture.introspection_status,
-                        fixture.introspection_payload
-                        if token == [fixture.opaque_token]
-                        else {"active": False},
-                    )
+                    payload = {"active": False}
+                    if token == [fixture.opaque_token]:
+                        payload = fixture.introspection_payload
+                    elif fixture.last_access_token and token == [fixture.last_access_token]:
+                        payload = jwt.decode(
+                            token[0],
+                            fixture.key.public_key(),
+                            algorithms=["RS256"],
+                            audience=fixture.settings.audience,
+                            issuer=fixture.settings.issuer_url,
+                        )
+                        payload["active"] = True
+                    self.reply(fixture.introspection_status, payload)
                     return
                 if self.path == "/token":
                     self.reply(*fixture.exchange(raw, self.headers.get("Authorization")))
@@ -178,16 +183,11 @@ class RuntimeAuthority(ZitadelTokenFixture):
 
     def exchange(self, raw: bytes, authorization: str | None) -> tuple[int, dict[str, object]]:
         form = parse_qs(raw.decode())
-        if form.get("grant_type") == ["client_credentials"]:
-            expected = base64.b64encode(f"{MACHINE_ID}:{MACHINE_SECRET}".encode()).decode()
-            if authorization != "Basic " + expected or form != {
-                "grant_type": ["client_credentials"],
-                "scope": [MACHINE_SCOPE],
-            }:
-                return (401, {})
-            return (200, {"access_token": PROVISIONER, "token_type": "Bearer", "expires_in": 300})
-        expected = base64.b64encode(f"{RESOURCE_CLIENT}:{RESOURCE_SECRET}".encode()).decode()
-        if authorization != "Basic " + expected:
+        if (
+            authorization is not None
+            or form.get("client_id") != [PANEL_CLIENT]
+            or "client_secret" in form
+        ):
             return (401, {"error": "invalid_client"})
         grant = form.get("grant_type")
         if grant == ["authorization_code"]:
@@ -215,7 +215,7 @@ class RuntimeAuthority(ZitadelTokenFixture):
         else:
             return (400, {"error": "unsupported_grant_type"})
         now = int(time.time())
-        access = self.token({"client_id": RESOURCE_CLIENT, "iat": now, "exp": now + lifetime})
+        access = self.token({"client_id": PANEL_CLIENT, "iat": now, "exp": now + lifetime})
         self.last_access_token = access
         result: dict[str, object] = {
             "access_token": access,
@@ -227,7 +227,7 @@ class RuntimeAuthority(ZitadelTokenFixture):
             result["id_token"] = jwt.encode(
                 {
                     "iss": self.settings.issuer_url,
-                    "aud": RESOURCE_CLIENT,
+                    "aud": PANEL_CLIENT,
                     "sub": "user-1",
                     "iat": now,
                     "exp": now + 300,
@@ -379,10 +379,8 @@ class GatewayRuntimeContracts(unittest.TestCase):
             "OIDC_ISSUER_URL": source.issuer_url,
             "OIDC_AUDIENCE": source.audience,
             "OIDC_ROLES_ORGANIZATION_ID": source.roles_organization_id,
-            "OIDC_CLIENT_ID": RESOURCE_CLIENT,
-            "OIDC_CLIENT_SECRET": RESOURCE_SECRET,
-            "MACHINE_OAUTH_CLIENT_ID": MACHINE_ID,
-            "MACHINE_OAUTH_CLIENT_SECRET": MACHINE_SECRET,
+            "OIDC_PANEL_CLIENT_ID": PANEL_CLIENT,
+            "OIDC_PROVISIONING_TOKEN": PROVISIONER,
         }
 
     def gateway(
@@ -520,7 +518,7 @@ class GatewayRuntimeContracts(unittest.TestCase):
     def test_browser_session_code_refresh_private_ticket_csrf_and_logout(self) -> None:
         origin = base_url(self.gateway_port)
         with (
-            self.gateway(),
+            self.gateway("introspection"),
             self.api(),
             httpx.Client(base_url=origin, timeout=12, trust_env=False) as browser,
             httpx.Client(base_url=origin, timeout=12, trust_env=False) as other,
@@ -528,17 +526,17 @@ class GatewayRuntimeContracts(unittest.TestCase):
             login = browser.get("/api/identity/login", params={"return_to": "/admin/#overview"})
             self.assertEqual(login.status_code, 303)
             authorization = parse_qs(urlsplit(login.headers["location"]).query)
-            self.assertEqual(authorization["client_id"], [RESOURCE_CLIENT])
+            self.assertEqual(authorization["client_id"], [PANEL_CLIENT])
             self.assertEqual(authorization["code_challenge_method"], ["S256"])
-            self.assertEqual(authorization["redirect_uri"], [origin + "/api/identity/callback"])
+            self.assertEqual(authorization["redirect_uri"], [origin + "/admin/"])
             self.provider.authorization = authorization
             callback = {"code": "synthetic-browser-code", "state": authorization["state"][0]}
             self.assertIn(
                 "identity_error",
-                other.get("/api/identity/callback", params=callback).headers["location"],
+                other.get("/admin/", params=callback).headers["location"],
             )
             self.assertEqual(self.provider.code_exchanges, 0)
-            result = browser.get("/api/identity/callback", params=callback)
+            result = browser.get("/admin/", params=callback)
             self.assertEqual(result.status_code, 303)
             self.assertEqual(result.headers["location"], "/admin/#overview")
             self.assertIn("HttpOnly", result.headers["set-cookie"])
@@ -638,7 +636,7 @@ class GatewayRuntimeContracts(unittest.TestCase):
             self.assertEqual(self.provider.refresh_exchanges, 1)
             self.assertIn(
                 "identity_error",
-                browser.get("/api/identity/callback", params=callback).headers["location"],
+                browser.get("/admin/", params=callback).headers["location"],
             )
             self.assertEqual(self.provider.code_exchanges, 1)
 
@@ -651,7 +649,7 @@ class GatewayRuntimeContracts(unittest.TestCase):
         from playwright.sync_api import expect, sync_playwright
 
         origin = base_url(self.gateway_port)
-        self.provider.browser_callback = origin + "/api/identity/callback"
+        self.provider.browser_callback = origin + "/admin/"
         errors: list[str] = []
         paths: list[tuple[str, str]] = []
         with (

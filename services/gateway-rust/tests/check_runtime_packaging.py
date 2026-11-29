@@ -73,10 +73,8 @@ class GatewayRuntimeContracts(unittest.TestCase):
         }
         env.update(
             {
-                "OIDC_CLIENT_ID": "synthetic-web",
-                "OIDC_CLIENT_SECRET": "synthetic-web-secret",
-                "MACHINE_OAUTH_CLIENT_ID": "synthetic-machine",
-                "MACHINE_OAUTH_CLIENT_SECRET": "synthetic-machine-secret",
+                "OIDC_PANEL_CLIENT_ID": "synthetic-public",
+                "OIDC_PROVISIONING_TOKEN": "synthetic-existing-provisioner",
             }
         )
         result = subprocess.run(
@@ -103,12 +101,12 @@ class GatewayRuntimeContracts(unittest.TestCase):
         ):
             self.assertEqual(env[key], "${" + key + ":?}")
         for name in (
-            "OIDC_CLIENT_ID",
-            "OIDC_CLIENT_SECRET",
-            "MACHINE_OAUTH_CLIENT_ID",
-            "MACHINE_OAUTH_CLIENT_SECRET",
+            "OIDC_PANEL_CLIENT_ID",
+            "OIDC_PROVISIONING_TOKEN",
         ):
             self.assertEqual(env[name], "${" + name + ":?}")
+        for name in ("OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET"):
+            self.assertEqual(env[name], "${" + name + ":-}")
         self.assertEqual(env["CONTROL_PANEL_URL"], "http://control-panel-api:8000")
         self.assertEqual(env["CONTROL_PANEL_UI_URL"], "http://control-panel-ui:8080")
         self.assertEqual(env["VALKEY_URL"], "redis://valkey:6379/0")
@@ -116,8 +114,8 @@ class GatewayRuntimeContracts(unittest.TestCase):
             "OIDC_INTROSPECTION_CLIENT_ID",
             "OIDC_INTROSPECTION_CLIENT_SECRET",
             "OIDC_BROWSER_CLIENT_ID",
-            "OIDC_PANEL_CLIENT_ID",
-            "OIDC_PROVISIONING_TOKEN",
+            "MACHINE_OAUTH_CLIENT_ID",
+            "MACHINE_OAUTH_CLIENT_SECRET",
             "OIDC_SCOPES",
         ):
             self.assertNotIn(name, env)

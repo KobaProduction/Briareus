@@ -134,27 +134,33 @@ impl RuntimeConfig {
         if self.mode == GatewayMode::LocalShadow {
             return Ok(());
         }
-        // Preserve the deployed resource-server contract. JWT mode needs
-        // no client secret. Introspection mode validates the existing pair
-        // in ShadowOidc::from_env without reading or renaming it externally.
+        // Reuse the registered public PKCE client and existing provisioning token.
+        // Only introspection requires the independent confidential resource client.
         for key in [
             "OIDC_ISSUER_URL",
             "OIDC_AUDIENCE",
-            "OIDC_CLIENT_ID",
-            "OIDC_CLIENT_SECRET",
-            "MACHINE_OAUTH_CLIENT_ID",
-            "MACHINE_OAUTH_CLIENT_SECRET",
+            "OIDC_PANEL_CLIENT_ID",
+            "OIDC_PROVISIONING_TOKEN",
             "BRIAREUS_SERVICE_TOKEN",
             "VALKEY_PASSWORD",
             "DEPLOYMENT_ENVIRONMENT",
         ] {
             required_with(key, &read)?;
         }
+        let panel_id = required_with("OIDC_PANEL_CLIENT_ID", &read)?;
+        let audience = required_with("OIDC_AUDIENCE", &read)?;
         anyhow::ensure!(
-            required_with("OIDC_CLIENT_ID", &read)?
-                != required_with("MACHINE_OAUTH_CLIENT_ID", &read)?,
-            "Machine and human/resource registrations must be distinct"
+            panel_id != audience,
+            "Public client and audience must be distinct"
         );
+        if read("OIDC_TOKEN_VERIFICATION").as_deref() == Some("introspection") {
+            let resource_id = required_with("OIDC_CLIENT_ID", &read)?;
+            required_with("OIDC_CLIENT_SECRET", &read)?;
+            anyhow::ensure!(
+                resource_id != panel_id && resource_id != audience,
+                "Resource client and public client/audience must be distinct"
+            );
+        }
         let origin = read("SERVICE_URL_GATEWAY")
             .or_else(|| read("MCP_PUBLIC_BASE_URL"))
             .ok_or_else(|| anyhow::anyhow!("Public origin required"))?;
@@ -241,10 +247,8 @@ mod tests {
             "OIDC_ISSUER_URL" => Some("https://auth.example".into()),
             "SERVICE_URL_GATEWAY" => Some("https://gateway.example".into()),
             "VALKEY_URL" => Some("redis://valkey:6379/0".into()),
-            "OIDC_CLIENT_ID" => Some("synthetic-web".into()),
-            "MACHINE_OAUTH_CLIENT_ID" => Some("synthetic-machine".into()),
-            "OIDC_CLIENT_SECRET"
-            | "MACHINE_OAUTH_CLIENT_SECRET"
+            "OIDC_PANEL_CLIENT_ID" => Some("synthetic-public".into()),
+            "OIDC_PROVISIONING_TOKEN"
             | "OIDC_AUDIENCE"
             | "BRIAREUS_SERVICE_TOKEN"
             | "VALKEY_PASSWORD" => Some("synthetic-value".into()),

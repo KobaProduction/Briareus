@@ -95,7 +95,7 @@ No Preview deployment or additional public alias is required.
   Valkey, and a loopback public origin.
 - `--public`: requires HTTPS issuer and public origin, an explicit named
   deployment/discovery namespace, port 8000, canonical private API/UI/Valkey
-  endpoints and existing service authentication. Both local and public modes require the confidential Web client and independent machine client; Gateway provisions the node role before readiness. Introspection uses the same Web client credentials. See [configuration](../../docs/oidc.md).
+  endpoints and existing service authentication. Both local and public modes require the existing public PKCE client ID and provisioning service-account token; Gateway provisions the node role before readiness. Introspection uses the separate existing confidential resource client. No provider registration changes are required. See [configuration](../../docs/oidc.md).
 
 Gateway owns the browser callback, refresh and logout, with a bounded process-local session store. API delegates verification through the authenticated internal metadata and verification routes; the matching UI has no OIDC SDK. No new Preview deployment or additional public alias is required. The old Python verifier is a test reference only, outside the API image and Watch Paths.
 

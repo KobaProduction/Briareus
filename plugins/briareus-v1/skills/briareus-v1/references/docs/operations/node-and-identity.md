@@ -4,13 +4,13 @@
 
 Each V1 installation is a **single-server node**, with its own Gateway, Control Panel UI/API, selected Hands, PostgreSQL data, private network and persistent workspaces. `BRIAREUS_NODE_ID` is the required node name and **external identity-provider role**; it is independent of the node's public DNS origin. Only Gateway is configured with this value; API retrieves it through the authenticated private contract, for example `tambov` or `morshansk`.
 
-Different nodes share a configured external OIDC issuer but **not** their node role, physical database, persistent volumes, environment Destination or browser profile. Register the exact `/api/identity/callback` URI per node on its confidential Web client. The provider role is assigned by an administrator; a successful browser sign-in alone does not grant access to every node.
+Different nodes share a configured external OIDC issuer but **not** their node role, physical database, persistent volumes, environment Destination or browser profile. Preserve the exact registered `/admin/` callback URI per node on its public PKCE client. The provider role is assigned by an administrator; a successful browser sign-in alone does not grant access to every node.
 
 This is the V1 node identity contract; it **does not implement V2 autonomous Node/Project/session administration or cross-node transport**.
 
 ## Provisioning and resource verification
 
-Gateway prepares an existing or missing node role using a distinct machine Client Credentials registration before readiness. Existing provider assignments are preserved. Failed provisioning blocks Gateway readiness; API requires authenticated Gateway metadata before startup.
+Gateway prepares an existing or missing node role using the existing protected service-account provisioning token before readiness. Existing provider assignments are preserved. Failed provisioning blocks Gateway readiness; API requires authenticated Gateway metadata before startup.
 
 Gateway owns browser Authorization Code + PKCE, server-side token renewal and session revocation. API delegates external token or private ticket verification to Gateway, and rejects missing grants, invalid node context or expired identity. MCP clients are separately preregistered and own their own OAuth refresh lifecycle. See [OIDC](../oidc.md).
 

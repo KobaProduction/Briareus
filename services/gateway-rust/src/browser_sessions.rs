@@ -5,7 +5,7 @@
 use axum::{
     Json,
     body::Body,
-    http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
 use briareus_gateway_rust::oidc_client::{
@@ -25,7 +25,7 @@ use std::{
 use subtle::ConstantTimeEq;
 
 pub const LOGIN: &str = "/api/identity/login";
-pub const CALLBACK: &str = "/api/identity/callback";
+pub const CALLBACK: &str = "/admin/";
 pub const SESSION: &str = "/api/identity/session";
 pub const LOGOUT: &str = "/api/identity/logout";
 pub const TICKET_PREFIX: &str = "briareus-session.";
@@ -302,8 +302,13 @@ impl BrowserSessions {
         Ok(())
     }
 
-    pub fn is_route(path: &str) -> bool {
-        matches!(path, LOGIN | CALLBACK | SESSION | LOGOUT)
+    pub fn is_route(uri: &Uri) -> bool {
+        matches!(uri.path(), LOGIN | SESSION | LOGOUT)
+            || (uri.path() == CALLBACK
+                && uri.query().is_some_and(|query| {
+                    url::form_urlencoded::parse(query.as_bytes())
+                        .any(|(key, _)| matches!(key.as_ref(), "code" | "state" | "error"))
+                }))
     }
 
     pub async fn route(&self, request: Request<Body>) -> Response {
@@ -681,6 +686,25 @@ mod tests {
         }
         assert_eq!(return_path(Some(&"/admin/#files".into())), "/admin/#files");
     }
+    #[test]
+    fn registered_admin_callback_does_not_consume_ordinary_panel_navigation() {
+        for path in [
+            "/admin/",
+            "/admin/?identity_error=callback",
+            "/admin/?locale=ru",
+        ] {
+            assert!(!BrowserSessions::is_route(&path.parse().unwrap()));
+        }
+        for path in [
+            "/admin/?code=fixture&state=state",
+            "/admin/?error=access_denied&state=state",
+            "/admin/?%63ode=fixture",
+            "/admin/?state=x&state=y",
+        ] {
+            assert!(BrowserSessions::is_route(&path.parse().unwrap()));
+        }
+    }
+
     #[test]
     fn duplicate_callback_and_session_credentials_are_rejected() {
         assert!(params(Some("state=first&state=second")).is_err());

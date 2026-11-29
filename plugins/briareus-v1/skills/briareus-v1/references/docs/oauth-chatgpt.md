@@ -49,7 +49,7 @@ MCP services. Gateway/API use the shared discovery library and existing Valkey
 leases plus private-network health to determine which services are connected;
 this is availability information, not an alternative authorization mechanism.
 
-The Control Panel uses a distinct Gateway-owned confidential Web session; the browser no longer owns provider tokens. MCP client token persistence belongs to the MCP client rather than Briareus. See [browser and private API contract](oidc.md#browser-and-private-api-contract).
+The Control Panel uses a Gateway-owned session using the existing public PKCE registration; the browser no longer owns provider tokens. MCP client token persistence belongs to the MCP client rather than Briareus. See [browser and private API contract](oidc.md#browser-and-private-api-contract).
 
 ## Diagnosing MCP authorization failures
 

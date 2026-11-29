@@ -109,7 +109,7 @@ async def issuer_fixture(
                 "response_types_supported": ["code"],
                 "subject_types_supported": ["public"],
                 "id_token_signing_alg_values_supported": [algorithm],
-                "token_endpoint_auth_methods_supported": ["client_secret_basic"],
+                "token_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
                 "code_challenge_methods_supported": ["S256"],
             }
         )
@@ -199,6 +199,7 @@ async def rust_gateway(
     }
     if identity_contract:
         env["BRIAREUS_SERVICE_TOKEN"] = "synthetic-private-service"
+        env["OIDC_PANEL_CLIENT_ID"] = "fixture-panel-client"
     else:
         env.pop("BRIAREUS_SERVICE_TOKEN", None)
     proc = await asyncio.create_subprocess_exec(
@@ -290,10 +291,10 @@ class OidcContract(unittest.IsolatedAsyncioTestCase):
                     from urllib.parse import parse_qs, urlsplit
 
                     query = parse_qs(urlsplit(login.headers["location"]).query)
-                    self.assertEqual(query["client_id"], ["fixture client"])
+                    self.assertEqual(query["client_id"], ["fixture-panel-client"])
                     self.assertEqual(
                         query["redirect_uri"],
-                        ["https://briareus.example/api/identity/callback"],
+                        ["https://briareus.example/admin/"],
                     )
                     self.assertEqual(query["code_challenge_method"], ["S256"])
                     self.assertNotIn("s3cret", login.headers["location"])
