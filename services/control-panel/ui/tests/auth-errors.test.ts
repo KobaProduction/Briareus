@@ -10,7 +10,7 @@ describe("localized sign-in failures", () => {
   test("all user-facing failure reasons exist in both languages and react to locale changes", () => {
     const i18n = createI18n({ legacy: false, locale: "ru", fallbackLocale: "en", messages: { ru, en } })
     const failures = [
-      ...(["accessDenied", "loginRequired", "interactionRequired", "providerUnavailable", "configuration", "callback"] as const).map(code => new IdentityError(code)),
+      ...(["accessDenied", "loginRequired", "interactionRequired", "providerUnavailable", "configuration", "callback", "verificationFailed"] as const).map(code => new IdentityError(code)),
       new ControlPanelApiError("private error", "http", 401),
       new ControlPanelApiError("private error", "http", 403),
       new ControlPanelApiError("private error", "http", 403, "access_denied"),

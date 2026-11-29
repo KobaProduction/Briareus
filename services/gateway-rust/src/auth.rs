@@ -12,6 +12,7 @@ pub struct ShadowOidc {
     public_host: Option<String>,
     issuer: Option<String>,
     audience: Option<String>,
+    project_audiences: bool,
     scopes: Vec<String>,
 }
 
@@ -35,6 +36,7 @@ impl ShadowOidc {
                 public_host: None,
                 issuer: None,
                 audience: None,
+                project_audiences: false,
                 scopes: Vec::new(),
             }); // Only shadow. Fail closed on calls.
         };
@@ -54,7 +56,8 @@ impl ShadowOidc {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        if matches!(roles_format, RolesFormat::OrganizationGrants) {
+        let project_audiences = matches!(roles_format, RolesFormat::OrganizationGrants);
+        if project_audiences {
             scopes.push("urn:zitadel:iam:org:projects:roles".into());
             scopes.push(format!("urn:zitadel:iam:org:project:id:{audience}:aud"));
         }
@@ -84,6 +87,7 @@ impl ShadowOidc {
             public_host: Some(public_host),
             issuer: Some(issuer),
             audience: Some(audience),
+            project_audiences,
             scopes,
         })
     }
@@ -165,6 +169,10 @@ impl ShadowOidc {
 
     pub fn audience(&self) -> Option<&str> {
         self.audience.as_deref()
+    }
+
+    pub fn browser_project_audience(&self) -> Option<&str> {
+        self.audience.as_deref().filter(|_| self.project_audiences)
     }
 
     pub fn scopes(&self) -> Vec<String> {

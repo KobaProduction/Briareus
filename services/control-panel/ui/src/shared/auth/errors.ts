@@ -1,6 +1,6 @@
 import { ControlPanelApiError } from "../api/error"
 
-export type IdentityErrorCode = "accessDenied" | "loginRequired" | "interactionRequired" | "providerUnavailable" | "configuration" | "callback"
+export type IdentityErrorCode = "accessDenied" | "loginRequired" | "interactionRequired" | "providerUnavailable" | "configuration" | "callback" | "verificationFailed"
 
 export class IdentityError extends Error {
   constructor(readonly code: IdentityErrorCode, cause?: unknown) {

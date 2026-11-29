@@ -46,7 +46,7 @@ function callbackError(): void {
   if (!params.has("identity_error") && !params.has("code") && !params.has("state")) return
   const code = params.get("identity_error")
   const safe: IdentityErrorCode = code === "accessDenied" || code === "loginRequired"
-    || code === "interactionRequired" || code === "providerUnavailable" ? code : "callback"
+    || code === "interactionRequired" || code === "providerUnavailable" || code === "verificationFailed" ? code : "callback"
   window.history.replaceState(null, "", panelReturnPath(window.location.pathname, window.location.hash))
   throw new IdentityError(safe)
 }

@@ -355,7 +355,7 @@ impl BrowserSessions {
             store.pending.remove(&previous);
         }
         if store.pending.len() >= MAX_PENDING {
-            return self.callback_error("providerUnavailable");
+            return self.callback_error("providerUnavailable", "capacity");
         }
         store.pending.insert(
             id.clone(),
@@ -375,7 +375,10 @@ impl BrowserSessions {
         response
     }
 
-    fn callback_error(&self, code: &'static str) -> Response {
+    fn callback_error(&self, code: &'static str, reason: &'static str) -> Response {
+        // Only fixed categories: never log a query, cookie, code, claim,
+        // credential, subject or raw provider response.
+        eprintln!("browser_login_rejected reason={reason}");
         let mut response = redirect(&format!("/admin/?identity_error={code}"));
         self.set_cookie(&mut response, self.pending_cookie(), "", 0);
         response
@@ -384,17 +387,17 @@ impl BrowserSessions {
     async fn callback(&self, headers: &HeaderMap, query: Option<&str>) -> Response {
         let (Ok(Some(id)), Ok(params)) = (cookie(headers, self.pending_cookie()), params(query))
         else {
-            return self.callback_error("callback");
+            return self.callback_error("callback", "missing_or_invalid_transaction_cookie");
         };
         let state = params.get("state").map(String::as_str).unwrap_or("");
         let transaction = {
             let mut store = self.store.lock().expect("session store lock");
             store.prune();
             let Some(pending) = store.pending.get_mut(&id) else {
-                return self.callback_error("callback");
+                return self.callback_error("callback", "transaction_not_found");
             };
             let Some(transaction) = pending.transaction.take() else {
-                return self.callback_error("callback");
+                return self.callback_error("callback", "transaction_already_consumed");
             };
             transaction
         };
@@ -408,7 +411,7 @@ impl BrowserSessions {
                 .expect("session store lock")
                 .pending
                 .remove(&id);
-            return self.callback_error("callback");
+            return self.callback_error("callback", "transaction_state_or_issuer");
         }
         if let Some(error) = params.get("error") {
             self.store
@@ -425,33 +428,54 @@ impl BrowserSessions {
                 "server_error" | "temporarily_unavailable" => "providerUnavailable",
                 _ => "callback",
             };
-            return self.callback_error(code);
+            return self.callback_error(code, "provider_authorization_denied");
         }
         let code = params.get("code").map(String::as_str).unwrap_or("");
         let result = self.client.complete(transaction, state, code).await;
         let mut store = self.store.lock().expect("session store lock");
         store.prune();
         let Some(pending) = store.pending.remove(&id) else {
-            return self.callback_error("callback");
+            return self.callback_error("callback", "transaction_expired_during_exchange");
         };
         let tokens = match result {
             Ok(tokens) => tokens,
             Err(error) => {
-                let code = match error.to_string().as_str() {
-                    "missing_grant" => "accessDenied",
+                let (code, reason) = match error.to_string().as_str() {
+                    "missing_grant" => ("accessDenied", "missing_grant"),
                     "provider_unavailable" | "introspection_failed" | "OIDC discovery failed" => {
-                        "providerUnavailable"
+                        ("providerUnavailable", "provider_unavailable")
                     }
-                    _ => "callback",
+                    "id_token_audience" => ("verificationFailed", "id_token_audience"),
+                    "id_token_authorized_party" => {
+                        ("verificationFailed", "id_token_authorized_party")
+                    }
+                    "id_token_project_binding" => {
+                        ("verificationFailed", "id_token_project_binding")
+                    }
+                    "id_token_issuer" => ("verificationFailed", "id_token_issuer"),
+                    "id_token_nonce" => ("verificationFailed", "id_token_nonce"),
+                    "id_token_expired" => ("verificationFailed", "id_token_expired"),
+                    "id_token_signature" => ("verificationFailed", "id_token_signature"),
+                    "id_token_claims" => ("verificationFailed", "id_token_claims"),
+                    "id_token_access_hash_missing" | "OIDC access token hash mismatch" => {
+                        ("verificationFailed", "id_token_access_hash")
+                    }
+                    "OIDC code exchange failed" => ("verificationFailed", "code_exchange"),
+                    "invalid_claims" => ("verificationFailed", "access_token_claims"),
+                    "invalid_audience" => ("verificationFailed", "access_token_audience"),
+                    "OIDC access token does not match the authenticated user/client" => {
+                        ("verificationFailed", "access_token_identity")
+                    }
+                    _ => ("verificationFailed", "token_verification"),
                 };
-                return self.callback_error(code);
+                return self.callback_error(code, reason);
             }
         };
         if let Ok(Some(old)) = cookie(headers, self.session_cookie()) {
             store.remove(&old);
         }
         if store.browser.len() >= MAX_SESSIONS {
-            return self.callback_error("providerUnavailable");
+            return self.callback_error("providerUnavailable", "capacity");
         }
         let id = random_id();
         let ticket = format!("{TICKET_PREFIX}{}", random_id());

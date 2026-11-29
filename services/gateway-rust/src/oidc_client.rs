@@ -264,6 +264,7 @@ pub struct GatewayOidcClient {
     client_id: String,
     issuer: String,
     scopes: Vec<String>,
+    project_audience: Option<String>,
     verifier: ExternalTokenVerifier,
 }
 
@@ -275,6 +276,7 @@ impl GatewayOidcClient {
         client_id: &str,
         callback: &str,
         scopes: Vec<String>,
+        project_audience: Option<&str>,
         verifier: ExternalTokenVerifier,
     ) -> Result<Self> {
         let redirect = Url::parse(callback).map_err(|_| anyhow!("Invalid OIDC callback"))?;
@@ -292,6 +294,7 @@ impl GatewayOidcClient {
             client_id: client_id.to_owned(),
             issuer: issuer.to_owned(),
             scopes,
+            project_audience: project_audience.map(str::to_owned),
             verifier,
         })
     }
@@ -379,6 +382,17 @@ impl GatewayOidcClient {
         // trusted metadata/JWKS without replaying the authorization code.
         let (fresh_client, _) = discover_public_client(&self.issuer, &self.client_id).await?;
         let id_verifier = fresh_client.id_token_verifier();
+        // ZITADEL includes every client in its project plus the project ID
+        // in ID-token audiences. Trust that issuer-specific expansion only
+        // for tokens obtained from this server's code exchange; the signed
+        // client (azp), project, nonce and independent access-token proof
+        // below are still mandatory. Generic OIDC keeps the SDK's strict
+        // single-client audience policy.
+        let id_verifier = if self.project_audience.is_some() {
+            id_verifier.set_other_audience_verifier_fn(|aud| !aud.is_empty() && aud.len() <= 4096)
+        } else {
+            id_verifier
+        };
         let signing_algorithm = id_token
             .signing_alg()
             .map_err(|_| anyhow!("OIDC ID token algorithm rejected"))?;
@@ -397,7 +411,35 @@ impl GatewayOidcClient {
         );
         let claims = id_token
             .claims(&id_verifier, &pending.nonce)
-            .map_err(|_| anyhow!("OIDC ID token rejected"))?;
+            .map_err(|error| {
+                use openidconnect::ClaimsVerificationError as Error;
+                anyhow!(match error {
+                    Error::InvalidAudience(_) => "id_token_audience",
+                    Error::InvalidIssuer(_) => "id_token_issuer",
+                    Error::InvalidNonce(_) => "id_token_nonce",
+                    Error::Expired(_) => "id_token_expired",
+                    Error::SignatureVerification(_) => "id_token_signature",
+                    _ => "id_token_claims",
+                })
+            })?;
+        let azp = claims.authorized_party().map(|value| value.as_str());
+        // The SDK currently does not validate azp itself. A token issued
+        // to another application in the same project cannot start a session.
+        ensure!(
+            azp.is_none_or(|value| value == self.client_id),
+            "id_token_authorized_party"
+        );
+        if let Some(project) = self.project_audience.as_deref() {
+            ensure!(
+                azp == Some(self.client_id.as_str())
+                    && claims.audiences().iter().any(|aud| aud.as_str() == project),
+                "id_token_project_binding"
+            );
+            ensure!(
+                claims.access_token_hash().is_some(),
+                "id_token_access_hash_missing"
+            );
+        }
         if let Some(expected) = claims.access_token_hash() {
             let actual = AccessTokenHash::from_token(
                 response.access_token(),

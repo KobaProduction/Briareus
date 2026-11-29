@@ -38,6 +38,11 @@ enum Fault {
     None,
     Nonce,
     Audience,
+    ProjectAudience,
+    MissingProjectAudience,
+    WrongAuthorizedParty,
+    MissingAuthorizedParty,
+    MissingAccessHash,
     Subject,
     Client,
     Grant,
@@ -205,12 +210,39 @@ async fn token(State(p): State<Arc<Provider>>, headers: HeaderMap, bytes: Bytes)
         "scope":"openid offline_access"
     }));
     let access_hash = p.signing.access_hash(&access);
-    let mut identity = p.sign(json!({
+    let mut id_claims = json!({
         "iss": p.issuer, "aud": if matches!(grant.fault, Fault::Audience) {"other-client"} else {CLIENT},
         "sub": SUBJECT, "iat": current-1, "exp": current+300,
         "nonce": if matches!(grant.fault, Fault::Nonce) {"wrong-nonce"} else {&grant.nonce},
         "at_hash": if matches!(grant.fault, Fault::Hash) {"wrong-hash"} else {&access_hash},
-    }));
+    });
+    if matches!(
+        grant.fault,
+        Fault::ProjectAudience
+            | Fault::WrongAuthorizedParty
+            | Fault::MissingAuthorizedParty
+            | Fault::MissingProjectAudience
+            | Fault::MissingAccessHash
+    ) {
+        // Mirrors the installed ZITADEL issuer: all project app client IDs
+        // and the project ID are included in aud; azp is the requesting client.
+        id_claims["aud"] = if matches!(grant.fault, Fault::MissingProjectAudience) {
+            json!([CLIENT, "sibling-project-client"])
+        } else {
+            json!([CLIENT, "sibling-project-client", AUDIENCE])
+        };
+        if !matches!(grant.fault, Fault::MissingAuthorizedParty) {
+            id_claims["azp"] = json!(if matches!(grant.fault, Fault::WrongAuthorizedParty) {
+                "sibling-project-client"
+            } else {
+                CLIENT
+            });
+        }
+        if matches!(grant.fault, Fault::MissingAccessHash) {
+            id_claims.as_object_mut().unwrap().remove("at_hash");
+        }
+    }
+    let mut identity = p.sign(id_claims);
     if matches!(grant.fault, Fault::BadSignature) {
         let (input, sig) = identity.rsplit_once('.').unwrap();
         let mut bytes = URL_SAFE_NO_PAD.decode(sig).unwrap();
@@ -241,10 +273,14 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn start() -> Self {
-        Self::start_with_es512(false).await
+        Self::start_with_policy(false, false).await
     }
 
     async fn start_with_es512(es512: bool) -> Self {
+        Self::start_with_policy(es512, false).await
+    }
+
+    async fn start_with_policy(es512: bool, project: bool) -> Self {
         let (signing, jwks) = TestSigning::generate(es512);
         let algorithm = signing.algorithm();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -280,6 +316,7 @@ impl Fixture {
             CLIENT,
             &format!("{issuer}/callback"),
             vec!["openid".into(), "offline_access".into()],
+            project.then_some(AUDIENCE),
             verifier,
         )
         .await
@@ -417,4 +454,49 @@ async fn es512_browser_login_refresh_and_identity_proofs() {
     assert_eq!(tokens.principal().subject, SUBJECT);
     let renewed = fixture.client.refresh(&tokens).await.unwrap();
     assert_eq!(renewed.principal().client_id, CLIENT);
+}
+
+#[tokio::test]
+async fn zitadel_project_audiences_require_signed_client_project_and_access_binding() {
+    let generic = Fixture::start().await;
+    let (state, pending) = generic.begin(Fault::ProjectAudience);
+    assert_eq!(
+        generic
+            .client
+            .complete(pending, &state, "fixture-code")
+            .await
+            .err()
+            .unwrap()
+            .to_string(),
+        "id_token_audience"
+    );
+    let project = Fixture::start_with_policy(false, true).await;
+    for (fault, reason) in [
+        (Fault::Audience, "id_token_audience"),
+        (Fault::WrongAuthorizedParty, "id_token_authorized_party"),
+        (Fault::MissingAuthorizedParty, "id_token_project_binding"),
+        (Fault::MissingProjectAudience, "id_token_project_binding"),
+        (Fault::MissingAccessHash, "id_token_access_hash_missing"),
+    ] {
+        let (state, pending) = project.begin(fault);
+        assert_eq!(
+            project
+                .client
+                .complete(pending, &state, "fixture-code")
+                .await
+                .err()
+                .unwrap()
+                .to_string(),
+            reason
+        );
+    }
+    let (state, pending) = project.begin(Fault::ProjectAudience);
+    let tokens = project
+        .client
+        .complete(pending, &state, "fixture-code")
+        .await
+        .unwrap();
+    assert_eq!(tokens.principal().subject, SUBJECT);
+    assert!(tokens.can_refresh());
+    assert!(project.client.refresh(&tokens).await.is_ok());
 }

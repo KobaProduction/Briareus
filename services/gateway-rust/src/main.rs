@@ -227,6 +227,7 @@ async fn main() -> anyhow::Result<()> {
             &client_id,
             &format!("{origin}{}", browser_sessions::CALLBACK),
             auth.scopes(),
+            auth.browser_project_audience(),
             verifier.clone(),
         )
         .await?;

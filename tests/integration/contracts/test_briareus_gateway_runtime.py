@@ -227,7 +227,11 @@ class RuntimeAuthority(ZitadelTokenFixture):
             result["id_token"] = jwt.encode(
                 {
                     "iss": self.settings.issuer_url,
-                    "aud": PANEL_CLIENT,
+                    # ZITADEL issues the ID token for all application clients
+                    # in the project, plus the project ID. The requesting
+                    # client is separately signed in azp.
+                    "aud": [PANEL_CLIENT, RESOURCE_CLIENT, self.settings.audience],
+                    "azp": PANEL_CLIENT,
                     "sub": "user-1",
                     "iat": now,
                     "exp": now + 300,
@@ -692,7 +696,13 @@ class GatewayRuntimeContracts(unittest.TestCase):
                 localStorage.setItem("briareus:identity:v1", "synthetic-legacy-user");
                 localStorage.setItem("briareus:oidc-transactions:v1", "synthetic-legacy-proof");
             }""")
-            page.reload(wait_until="domcontentloaded")
+            page.goto(
+                origin + "/admin/?identity_error=verificationFailed#dashboard",
+                wait_until="domcontentloaded",
+            )
+            expect(page.get_by_role("alert")).to_contain_text(
+                "Gateway could not verify", timeout=15000
+            )
             button = page.get_by_role("button", name="Sign in with your account")
             expect(button).to_be_visible(timeout=15000)
             with page.expect_response(
