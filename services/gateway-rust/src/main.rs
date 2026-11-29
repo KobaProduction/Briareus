@@ -1,10 +1,13 @@
 //! Native Gateway with explicit test, local-container and public launch boundaries.
 //! Public rollout still requires independent operational acceptance.
 mod auth;
+mod browser_sessions;
 mod browser_sockets;
 mod discovery;
+mod identity_routes;
 mod mcp;
 mod mcp_policy;
+mod node_registration;
 mod proxy;
 mod runtime_mode;
 
@@ -34,6 +37,8 @@ struct AppState {
     api: Proxy,
     ui: Proxy,
     auth: ShadowOidc,
+    identity: Option<identity_routes::IdentityRoutes>,
+    sessions: Option<browser_sessions::BrowserSessions>,
     directory: GatewayDirectory,
     mcp: McpGateway,
 }
@@ -42,8 +47,24 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     axum::Json(json!({"status":"ok", "node":state.node, "commit":state.commit}))
 }
 
-async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
+async fn handle(State(state): State<Arc<AppState>>, mut request: Request<Body>) -> Response {
     let path = request.uri().path();
+    if let Some(identity) = state.identity.as_ref() {
+        match (request.method(), path) {
+            (&axum::http::Method::GET, identity_routes::METADATA_PATH) => {
+                return identity.metadata(request.headers());
+            }
+            (&axum::http::Method::POST, identity_routes::VERIFY_PATH) => {
+                return identity
+                    .verify(&state.auth, &state.node, state.sessions.as_ref(), request)
+                    .await;
+            }
+            (_, identity_routes::METADATA_PATH | identity_routes::VERIFY_PATH) => {
+                return StatusCode::METHOD_NOT_ALLOWED.into_response();
+            }
+            _ => {}
+        }
+    }
     if path.starts_with("/internal/") {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -55,10 +76,27 @@ async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) -> R
     if path == "/admin/api" || path.starts_with("/admin/api/") {
         return StatusCode::NOT_FOUND.into_response();
     }
+    if path == "/api/identity/config" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if browser_sessions::BrowserSessions::is_route(path) {
+        let Some(sessions) = state.sessions.as_ref() else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        return sessions.route(request).await;
+    }
     if path == "/api" || path.starts_with("/api/") {
+        if let Some(sessions) = state.sessions.as_ref()
+            && let Err(status) = sessions.prepare_api(&mut request).await
+        {
+            return browser_sessions::session_failure(status);
+        }
         return state.api.forward(request, ProxyKind::Api).await;
     }
     if path == "/admin" || path.starts_with("/admin/") {
+        if let Some(sessions) = state.sessions.as_ref() {
+            sessions.strip_gateway_cookies(request.headers_mut());
+        }
         return state.ui.forward(request, ProxyKind::Ui).await;
     }
     if let Some(path) = path.strip_prefix("/.well-known/oauth-protected-resource") {
@@ -99,6 +137,7 @@ async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) -> R
             .unwrap_or_else(|| header::HeaderValue::from_static("Bearer"));
         let mut response = if let (Some(verifier), Some(token)) =
             (state.auth.verifier.as_ref(), token)
+            && !token.starts_with(browser_sessions::TICKET_PREFIX)
             && let Ok(principal) = verifier.verify(token).await
         {
             let backend_url = state.directory.backend_mcp_url(&service.identity);
@@ -163,9 +202,91 @@ async fn main() -> anyhow::Result<()> {
         "Invalid static Gateway catalog"
     );
     let directory = GatewayDirectory::from_env(catalog)?;
-    // Existing Control Panel API owns browser configuration and node
-    // provisioning for this compatibility release. Do not initialize a new
-    // browser client or machine registration during a transport-only cutover.
+    let (identity, sessions) = if let Ok(service_token) = env::var("BRIAREUS_SERVICE_TOKEN") {
+        let issuer = auth
+            .issuer()
+            .ok_or_else(|| anyhow::anyhow!("OIDC issuer required"))?;
+        let origin = auth
+            .public_origin()
+            .ok_or_else(|| anyhow::anyhow!("Public origin required"))?;
+        let host = auth
+            .public_host()
+            .ok_or_else(|| anyhow::anyhow!("Public host required"))?;
+        let client_id = env::var("OIDC_CLIENT_ID")
+            .map_err(|_| anyhow::anyhow!("OIDC_CLIENT_ID is required"))?;
+        let client_secret = env::var("OIDC_CLIENT_SECRET")
+            .map_err(|_| anyhow::anyhow!("OIDC_CLIENT_SECRET is required"))?;
+        let verifier = auth
+            .verifier
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("OIDC verifier required"))?;
+        anyhow::ensure!(
+            Some(client_id.as_str()) != auth.audience(),
+            "OIDC client and API audience must be independent"
+        );
+        let client = briareus_gateway_rust::oidc_client::GatewayOidcClient::discover(
+            issuer,
+            &client_id,
+            &client_secret,
+            &format!("{origin}{}", browser_sessions::CALLBACK),
+            auth.scopes(),
+            verifier.clone(),
+        )
+        .await?;
+        (
+            Some(identity_routes::IdentityRoutes::new(
+                &auth,
+                &node,
+                service_token,
+            )?),
+            Some(browser_sessions::BrowserSessions::new(
+                client,
+                origin.to_owned(),
+                host.to_owned(),
+                issuer.to_owned(),
+            )),
+        )
+    } else {
+        (None, None)
+    };
+    if mode != GatewayMode::LocalShadow {
+        anyhow::ensure!(
+            identity.is_some() && sessions.is_some(),
+            "Deployed Gateway requires private identity and browser sessions"
+        );
+    }
+    if mode != GatewayMode::LocalShadow
+        || env::var_os("MACHINE_OAUTH_CLIENT_ID").is_some()
+        || env::var_os("MACHINE_OAUTH_CLIENT_SECRET").is_some()
+    {
+        let machine_id = env::var("MACHINE_OAUTH_CLIENT_ID")
+            .map_err(|_| anyhow::anyhow!("MACHINE_OAUTH_CLIENT_ID is required"))?;
+        let machine_secret = env::var("MACHINE_OAUTH_CLIENT_SECRET")
+            .map_err(|_| anyhow::anyhow!("MACHINE_OAUTH_CLIENT_SECRET is required"))?;
+        anyhow::ensure!(
+            machine_id != env::var("OIDC_CLIENT_ID").unwrap_or_default(),
+            "Machine and human/resource registrations must be distinct"
+        );
+        let issuer = auth
+            .issuer()
+            .ok_or_else(|| anyhow::anyhow!("OIDC issuer required"))?;
+        let machine = briareus_gateway_rust::oidc_client::ServiceAccountClient::discover(
+            issuer,
+            &machine_id,
+            &machine_secret,
+            node_registration::machine_scopes(),
+        )
+        .await?;
+        let token = machine.access_token().await?;
+        node_registration::ensure_node_role(
+            issuer,
+            auth.audience()
+                .ok_or_else(|| anyhow::anyhow!("OIDC audience required"))?,
+            &node,
+            token.secret(),
+        )
+        .await?;
+    }
     let policy = match env::var("BRIAREUS_SERVICE_TOKEN") {
         Ok(token) => mcp_policy::McpPolicy::new(&config.api, &token)?,
         Err(_) => mcp_policy::McpPolicy::default(),
@@ -177,6 +298,8 @@ async fn main() -> anyhow::Result<()> {
         mcp,
         node,
         auth,
+        identity,
+        sessions,
         commit: source_commit(|key| env::var(key).ok()),
         api,
         ui,

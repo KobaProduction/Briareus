@@ -16,6 +16,8 @@ import {
 import {
   identityAccount,
   initializeIdentity,
+  refreshIdentity,
+  signOut,
   signIn,
   type IdentityAccount,
 } from "@/shared/auth/identity"
@@ -179,6 +181,23 @@ function readHash(): void {
 async function refreshServices(): Promise<void> {
   if (session.value?.authenticated && !document.hidden) await catalog.refresh()
 }
+async function reconcileAccount(): Promise<void> {
+  if (runtimeConfig.preview || document.hidden) return
+  const wasAuthenticated = Boolean(session.value?.authenticated)
+  try {
+    const authenticated = await refreshIdentity()
+    if (!wasAuthenticated && authenticated && !loading.value) await load()
+  } catch { /* Preserve current display during transient provider downtime. */ }
+}
+async function logout(): Promise<void> {
+  try {
+    await signOut()
+    expireAuth()
+  } catch (caught) {
+    failure.value = panelFailure(caught)
+    notifications.error(String(t("app.signOut")), String(t(failure.value.messageKey)))
+  }
+}
 async function load(): Promise<void> {
   loading.value = true
   gatewayUnavailable.value = false
@@ -240,6 +259,8 @@ onMounted(() => {
   window.addEventListener("hashchange", readHash)
   window.addEventListener("briareus:auth-expired", expireAuth)
   window.addEventListener("briareus:account-changed", changeAccount)
+  window.addEventListener("focus", reconcileAccount)
+  document.addEventListener("visibilitychange", reconcileAccount)
   unsubscribeNotifications = eventBus.subscribe(
     "system.notifications",
     systemNotification,
@@ -257,6 +278,8 @@ onBeforeUnmount(() => {
   window.removeEventListener("hashchange", readHash)
   window.removeEventListener("briareus:auth-expired", expireAuth)
   window.removeEventListener("briareus:account-changed", changeAccount)
+  window.removeEventListener("focus", reconcileAccount)
+  document.removeEventListener("visibilitychange", reconcileAccount)
   unsubscribeNotifications?.()
 })
 </script>
@@ -375,6 +398,8 @@ onBeforeUnmount(() => {
               class="size-4" /></Button
           ><Button variant="outline" size="sm" @click="login(true)">{{
             t("app.switchAccount")
+          }}</Button><Button v-if="!runtimeConfig.preview" variant="ghost" size="sm" @click="logout">{{
+            t("app.signOut")
           }}</Button>
         </div>
       </header>

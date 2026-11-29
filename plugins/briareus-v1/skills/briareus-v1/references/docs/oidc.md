@@ -1,80 +1,34 @@
 # External OpenID Connect providers
 
-Briareus is an OIDC public client and an OAuth resource server. It does not host an
-identity provider. The panel uses `oidc-client-ts`, Authorization Code + PKCE S256,
-discovery and account selection without ending the shared identity session. API and MCP Gateway validate signed JWT access
-tokens locally by default. Optional `OIDC_TOKEN_VERIFICATION=introspection`
-uses the issuer's RFC 7662 endpoint and configured resource-server credentials;
-opaque tokens are supported **only** in that explicitly configured mode.
+Gateway is the sole server-side OIDC authority in V1. It validates external access tokens, owns browser authorization and node-role provisioning, and publishes MCP protected-resource metadata. The provider remains the token issuer. Control Panel API obtains verified identity from Gateway over the private network; UI uses same-origin sessions, not an OIDC SDK. Hands have no provider identity inputs.
 
-## Application configuration
+## Gateway configuration
 
-Keep the canonical, non-secret `OIDC_ISSUER_URL` in Team Shared Variables
-when Briareus and other applications share the same issuer; each authorized
-Gateway/API resource must explicitly reference it through its own
-`OIDC_ISSUER_URL` environment input. Keep audience, client ID, node-specific
-roles and their claim mappings at application/resource scope. API and Gateway
-must use the same verification and role policy. Never reuse provider
-administration or token introspection credentials merely because the issuer
-is shared.
-
-| Variable | Meaning |
+| Variable | Purpose |
 | --- | --- |
-| `OIDC_ISSUER_URL` | Exact issuer, including realm path when applicable; HTTPS in production |
-| `OIDC_AUDIENCE` | API audience present in access tokens; separate from the public panel client ID |
-| `OIDC_PANEL_CLIENT_ID` | Registered public browser client; API resource only; no client secret |
-| `OIDC_SCOPES` | CSV scopes; defaults to `openid,profile,email,offline_access` |
-| `OIDC_JWT_ALGORITHMS` | Explicit CSV asymmetric allowlist, default `RS256` |
-| `OIDC_ROLES_CLAIM_PATH` | JSON array of literal claim path segments, default `["roles"]` |
-| `OIDC_ROLES_FORMAT` | `list` (default) or `organization_grants` |
-| `OIDC_ROLES_ORGANIZATION_ID` | Required only for organization-bound grants |
-| `BRIAREUS_NODE_ID` | Required node identity and role; same value on API and Gateway, no default |
+| `OIDC_ISSUER_URL` | Exact trusted issuer, including realm/path; HTTPS in production; Team Shared reference if common |
+| `OIDC_AUDIENCE` | Independent protected-resource audience (ZITADEL project ID) |
+| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | One confidential Web registration, also used for configured introspection |
+| `MACHINE_OAUTH_CLIENT_ID`, `MACHINE_OAUTH_CLIENT_SECRET` | Independent machine registration for scoped role provisioning via Client Credentials |
+| `OIDC_ROLES_ORGANIZATION_ID` | External organization ID for organization-bound role grants |
+| `OIDC_TOKEN_VERIFICATION` | Existing supported verification strategy: JWT (default) or RFC 7662 introspection |
+| `OIDC_JWT_ALGORITHMS` | Explicit asymmetric verification allowlist; default RS256; preserve the deployed policy when migrating |
+| `BRIAREUS_NODE_ID` | Required node identity and provider role, e.g. tambov or morshansk |
 
-API also requires public `OIDC_PROVISIONING_PROVIDER=zitadel` and the protected
-`OIDC_PROVISIONING_TOKEN` for automatic role preparation at startup. The token belongs
-only to API; keep its value in Shared Variables and reference it from the resource.
-The role is created only if missing. Existing roles and assignments are reused.
+Only Gateway receives these inputs. Scope requests are application-owned. For organization-bound ZITADEL grants the role claim is derived from the audience and the organization identifier; otherwise the generic list claim is `roles`. No operator scope list, role format, claim path, static access/refresh/ID token or provisioning PAT is required. The machine adapter obtains its own scoped access token dynamically. Preserve independent registration permissions. The private service credential `BRIAREUS_SERVICE_TOKEN` is not an OIDC credential.
 
-The browser callback and post-logout redirect are `<node-origin>/admin/`. Register
-that exact URL and allow the node origin for provider CORS. Enable Code + PKCE
-and refresh tokens for public clients if requesting `offline_access`. MCP clients
-are registered separately with their own callback URL, API audience and scopes.
-An ID token addressed only to the browser client cannot authorize the API.
+## Browser and private API contract
 
-Discovery uses `<issuer>/.well-known/openid-configuration`, verifies the returned
-issuer exactly and obtains `jwks_uri`. Metadata and JWKS cache for five minutes;
-unknown signing key IDs trigger a JWKS refresh. HTTPS verification remains on.
-HTTP endpoints are accepted only for localhost test providers. Missing/invalid
-roles, audience, issuer, expiry or signature fail closed. Tokens require `sub`,
-`exp`, `iat`, and `client_id` or `azp`; optional `nbf` is enforced when present.
-Role changes/revocation affect existing JWTs at expiry; configure short lifetimes.
+Register the exact node HTTPS origin plus `/api/identity/callback` on the confidential Web registration, with Authorization Code + PKCE S256 and refresh support. Gateway validates state, nonce, issuer, signature, audience, role and expiry; it keeps provider tokens server-side. The browser receives an opaque HttpOnly SameSite=Lax session cookie (Secure on HTTPS), a bounded session view and a request nonce. Unsafe requests require exact Origin. Browser session state is bounded and process-local; a Gateway restart requires a new browser session. Logout revokes the local session; it does not promise provider-wide SSO logout.
 
-## ZITADEL
+Control Panel API obtains node ID and public origin through `GET /internal/identity/v1/metadata` at `http://gateway:8000` and verifies external bearer credentials or private browser tickets through `POST /internal/identity/v1/verify`. The private Host and `BRIAREUS_SERVICE_TOKEN` are required. No raw claims, provider tokens or caller-supplied principal headers grant API access. API checks the returned node, required role and expiry, and fails closed on authority failure. Internal routes must not be exposed through public ingress. The private network is a trusted boundary, not mTLS.
 
-Configure these values explicitly, substituting the actual IDs:
+Separately registered external MCP clients retain their standard OAuth code/refresh flows directly with the issuer, and present access tokens to Gateway. Gateway is not a general token-exchange proxy or local issuer. See [MCP authorization](oauth-chatgpt.md).
 
-```dotenv
-OIDC_ISSUER_URL=https://identity.example
-OIDC_AUDIENCE=<project-id>
-OIDC_PANEL_CLIENT_ID=<public-client-id>
-OIDC_SCOPES=openid,profile,email,offline_access,urn:zitadel:iam:org:projects:roles,urn:zitadel:iam:org:project:id:<project-id>:aud
-OIDC_ROLES_CLAIM_PATH=["urn:zitadel:iam:org:project:<project-id>:roles"]
-OIDC_ROLES_FORMAT=organization_grants
-OIDC_ROLES_ORGANIZATION_ID=<organization-id>
-BRIAREUS_NODE_ID=tambov
-```
+## Coordinated production migration
 
-Enable JWT access tokens and project-role assertions. The role mapper accepts only
-the configured project-qualified claim and organization; a generic role elsewhere
-in the token does not grant access. The management bootstrap script is a separate
-ZITADEL adapter and emits the generic OIDC configuration for the local fixture.
-Its provisioning PAT is never needed by the panel or Gateway at runtime.
+The prior Rust transport release retains browser-owned PKCE and API-owned verification/provisioning. Do not mix it with the new UI or API. Before publishing/deploying this source, verify the confidential Web registration supports the exact callback, configured introspection and refresh, and the independent machine registration has only the required project permissions. Do not assume a pre-existing introspection-only API client supports a browser code grant. Prepare protected runtime-only references without reading locked secrets; preserve existing registrations until authenticated acceptance. Do not deploy when references are absent.
 
-For existing installations, replace `ZITADEL_ISSUER_URL` with `OIDC_ISSUER_URL`,
-`ZITADEL_PANEL_CLIENT_ID` with `OIDC_PANEL_CLIENT_ID`, and `ZITADEL_PROJECT_ID` with
-`OIDC_AUDIENCE`; translate project/organization into the role settings above.
-Runtime does not infer a provider or fall back to old variables. Recreate API and
-Gateway together after configuring both; existing deployed containers are unchanged
-until redeployment. Local `identity-bootstrap` regenerates its public identity.env.
+Bring up the existing Dependencies, then Gateway, API and matching UI on one node at a time; preserve data/encryption keys and existing MCP registrations. Verify public login, reload, refresh, logout, node-role denial, WebSockets and authenticated MCP calls. After acceptance remove old API provider inputs, duplicate node/public-origin inputs, stale Gateway aliases, unused scope and role-format inputs and obsolete Preview entries. Source tests and saved variable metadata do not establish production acceptance. See [deployment](operations/deployment.md) and [Gateway](../services/gateway-rust/README.md).
 
 Reference: [OIDC discovery](https://openid.net/specs/openid-connect-discovery-1_0.html).

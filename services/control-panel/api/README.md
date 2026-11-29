@@ -2,8 +2,8 @@
 
 Panel API, account configuration and encrypted integration credentials. PostgreSQL schema is managed by packaged Alembic revisions.
 
-Human authentication belongs to external ZITADEL. The panel uses its public SPA client for Authorization Code with PKCE; this API validates project/organization-bound access JWTs using cached external JWKS. There is no local OAuth issuer, user session database, callback or cookie authentication.
+Gateway is the sole OIDC authority. API has no OIDC configuration, verifier, provider token exchange or provisioning credential. It uses the authenticated private Gateway identity contract and checks node, role and expiry before protected operations. Its source image includes only the provider-neutral identity contract. GitHub App authentication for selected integrations remains a separate provider-specific responsibility.
 
-`GET /admin/api/identity/config` publishes only public OIDC settings. Protected panel requests send an access token in `Authorization: Bearer`. Browser WebSockets offer `briareus.v1` and `bearer.<access_token>`; the server echoes only `briareus.v1`. Active sockets close at token expiry. Machine-only internal routes use `BRIAREUS_SERVICE_TOKEN`.
+External clients can supply an access bearer; Gateway converts browser session context into a private ticket. API WebSockets receive a verified bearer/ticket from Gateway and preserve the `briareus.v1` protocol. Machine-only internal routes use `BRIAREUS_SERVICE_TOKEN`. Start Gateway before API. See [OIDC](../../../docs/oidc.md).
 
-Deploy this owner with `docker-compose.yaml` or the generated `docker-compose.coolify.yaml` on the common deployment environment network. The Dockerfile installs its frozen dependency lock and copies owned source plus explicitly consumed shared packages.
+Deploy this owner with its service-owned generic or generated Coolify Compose on the common node network. Preserve the existing PostgreSQL data and encryption key.

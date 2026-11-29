@@ -18,7 +18,7 @@ class PublicGatewayBearerIsolationContracts(unittest.IsolatedAsyncioTestCase):
         self.authority = TokenAuthorityHarness()
         backend = FastAPI()
         backend.add_middleware(PanelBearerMiddleware, identity=self.authority.identity)
-        backend.include_router(build_identity_router(self.authority.identity, ORIGIN))
+        backend.include_router(build_identity_router(self.authority.identity))
         self.proxy = ReverseProxy(
             "http://control-panel-api:8000",
             backend_name="control-panel-api",
@@ -64,10 +64,8 @@ class PublicGatewayBearerIsolationContracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(human.status_code, 200)
             self.assertEqual(machine.status_code, 401)
 
-    async def test_public_oidc_config_has_no_secret_and_old_auth_routes_are_absent(self) -> None:
+    async def test_api_does_not_expose_provider_configuration_or_legacy_auth_routes(self) -> None:
         response = await self.anonymous.get("/api/identity/config")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["client_id"], "public-spa")
-        self.assertNotIn("secret", str(response.json()))
+        self.assertEqual(response.status_code, 404)
         for path in ("/api/auth/login", "/api/auth/callback", "/api/logout", "/api/session"):
             self.assertEqual((await self.anonymous.get(path)).status_code, 404)

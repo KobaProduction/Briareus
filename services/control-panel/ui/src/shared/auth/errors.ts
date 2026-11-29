@@ -37,7 +37,7 @@ export interface PanelFailure {
 }
 
 export function panelFailure(error: unknown): PanelFailure {
-  if (error instanceof IdentityError) return { messageKey: `authErrors.${error.code}`, retry: false, requestId: "" }
+  if (error instanceof IdentityError) return { messageKey: `authErrors.${error.code}`, retry: error.code === "providerUnavailable" && !(error instanceof IdentityCallbackError), requestId: "" }
   if (error instanceof ControlPanelApiError) {
     const requestId = /^[A-Za-z0-9_.:-]{1,128}$/.test(error.requestId) ? error.requestId : ""
     if (error.status === 401) return { messageKey: "authErrors.loginRequired", retry: false, requestId }

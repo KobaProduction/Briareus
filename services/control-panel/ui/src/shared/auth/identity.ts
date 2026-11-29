@@ -1,19 +1,10 @@
-import { UserManager, type User } from "oidc-client-ts"
-import { identityConfig, identitySettings, bearerProtocols, returnPath } from "./config"
-import { IdentityCallbackError, IdentityError } from "./errors"
-import { supportedLocale } from "../lib/locale"
-import { identityStorage, IDENTITY_STORAGE_KEY } from "./storage"
-import { withBrowserLock } from "../state/persistence"
+import { IdentityError, type IdentityErrorCode } from "./errors"
+import { panelApiUrl, panelReturnPath, panelSocketUrl, parseSession, sessionRequestInit, type SessionView } from "./session"
 
-export { IdentityCallbackError } from "./errors"
-
-let managerPromise: Promise<UserManager> | null = null
-let currentUser: User | null = null
-let renewal: Promise<User | null> | null = null
-
-function rememberUser(user: User | null): void {
-  currentUser = user
-}
+let current: SessionView | null = null
+let loading: Promise<boolean> | null = null
+let generation = 0
+let sessionAbort = new AbortController()
 
 export interface IdentityAccount {
   displayName: string
@@ -21,167 +12,126 @@ export interface IdentityAccount {
 }
 
 export function identityAccount(): IdentityAccount | null {
-  if (!currentUser || currentUser.expired) return null
-  return {
-    displayName: currentUser.profile.name ?? currentUser.profile.preferred_username ?? "",
-    locale: supportedLocale(currentUser.profile.locale),
-  }
+  return current ? { displayName: current.displayName, locale: current.locale } : null
 }
 
-function expired(): void {
-  rememberUser(null)
-  window.dispatchEvent(new CustomEvent("briareus:auth-expired"))
+// This is a presentation hint, not an authorization decision. Gateway checks
+// the cookie on every protected request and owns refresh and expiry.
+export function sessionAvailable(): boolean {
+  return current !== null
 }
 
-async function createManager(): Promise<UserManager> {
+function rememberSession(next: SessionView | null): void {
+  const previous = current
+  current = next
+  if (previous?.subject === next?.subject && previous?.csrf === next?.csrf) return
+  generation += 1
+  sessionAbort.abort()
+  sessionAbort = new AbortController()
+  if (!next) window.dispatchEvent(new CustomEvent("briareus:auth-expired"))
+  else if (previous) window.dispatchEvent(new CustomEvent("briareus:account-changed"))
+}
+
+function purgeLegacyIdentity(): void {
+  // Do not read, decode, or transfer old access/refresh tokens. The rollback
+  // UI can authenticate again against its retained provider registration.
+  try {
+    window.localStorage.removeItem("briareus:identity:v1")
+    window.localStorage.removeItem("briareus:oidc-transactions:v1")
+  } catch { /* Browser storage is not required for server-owned identity. */ }
+}
+
+function callbackError(): void {
+  const params = new URLSearchParams(window.location.search)
+  if (!params.has("identity_error") && !params.has("code") && !params.has("state")) return
+  const code = params.get("identity_error")
+  const safe: IdentityErrorCode = code === "accessDenied" || code === "loginRequired"
+    || code === "interactionRequired" || code === "providerUnavailable" ? code : "callback"
+  window.history.replaceState(null, "", panelReturnPath(window.location.pathname, window.location.hash))
+  throw new IdentityError(safe)
+}
+
+async function readSession(): Promise<boolean> {
+  const started = generation
   let response: Response
   try {
-    response = await fetch("/api/identity/config", { credentials: "omit" })
-  } catch (cause) {
-    throw new IdentityError("providerUnavailable", cause)
+    response = await fetch("/api/identity/session", sessionRequestInit())
+  } catch {
+    throw new IdentityError("providerUnavailable")
+  }
+  if (started !== generation) return sessionAvailable()
+  if (response.status === 401) {
+    rememberSession(null)
+    return false
+  }
+  if (response.status === 403) {
+    rememberSession(null)
+    throw new IdentityError("accessDenied")
   }
   if (!response.ok) throw new IdentityError(response.status >= 500 ? "providerUnavailable" : "configuration")
-  let config
-  try {
-    config = identityConfig(await response.json() as unknown, window.location.origin)
-  } catch (cause) {
-    throw new IdentityError("configuration", cause)
-  }
-  const storage = identityStorage()
-  const manager = new UserManager(identitySettings(config, storage.transactions, storage.users))
-  manager.events.addUserLoaded((user) => {
-    const changed = currentUser !== null && currentUser.access_token !== user.access_token
-    rememberUser(user)
-    if (changed) window.dispatchEvent(new CustomEvent("briareus:token-renewed"))
-  })
-  manager.events.addUserUnloaded(expired)
-  manager.events.addAccessTokenExpiring(() => { if (currentUser?.refresh_token) void renew(manager) })
-  manager.events.addAccessTokenExpired(() => {
-    if (currentUser?.refresh_token) void renew(manager)
-    else expired()
-  })
-  window.addEventListener("storage", event => {
-    if (event.key !== IDENTITY_STORAGE_KEY && event.key !== null) return
-    void synchronizeUser(manager).catch(() => { /* Keep stored credentials on transient storage failures. */ })
-  })
-  return manager
+  let session: SessionView
+  try { session = parseSession(await response.json()) }
+  catch { throw new IdentityError("configuration") }
+  if (started !== generation) return sessionAvailable()
+  rememberSession(session)
+  return true
 }
 
-async function synchronizeUser(manager: UserManager): Promise<User | null> {
-  const previous = currentUser
-  const user = await manager.getUser()
-  rememberUser(user)
-  if (previous && !user) expired()
-  else if (previous && user && previous.profile.sub !== user.profile.sub) {
-    window.dispatchEvent(new CustomEvent("briareus:account-changed"))
-  } else if (previous && user && previous.access_token !== user.access_token) {
-    window.dispatchEvent(new CustomEvent("briareus:token-renewed"))
-  }
-  return user
-}
-
-function refreshDenied(error: unknown): boolean {
-  if (!error || typeof error !== "object" || !("error" in error)) return false
-  return ["invalid_grant", "invalid_client", "unauthorized_client", "access_denied"].includes(String(error.error))
-}
-
-function getManager(): Promise<UserManager> {
-  if (!managerPromise) {
-    managerPromise = createManager().catch((error: unknown) => {
-      managerPromise = null
-      throw error
-    })
-  }
-  return managerPromise
-}
-
-async function renew(manager: UserManager): Promise<User | null> {
-  if (renewal) return renewal
-  renewal = withBrowserLock(`oidc-refresh:${manager.settings.authority}:${manager.settings.client_id}`, async () => {
-    const user = await synchronizeUser(manager)
-    if (user && !user.expired && (user.expires_in ?? 0) > 45) return user
-    if (!user?.refresh_token) return null
-    return manager.signinSilent()
-  }).catch(async (error: unknown) => {
-    if (refreshDenied(error)) await manager.removeUser()
-    // Transient IdP/network errors must not delete a usable refresh token.
-    return null
-  }).finally(() => { renewal = null })
-  return renewal
+export async function refreshIdentity(): Promise<boolean> {
+  if (!loading) loading = readSession().finally(() => { loading = null })
+  return loading
 }
 
 export async function initializeIdentity(): Promise<boolean> {
-  const manager = await getManager()
-  const parameters = new URLSearchParams(window.location.search)
-  if (parameters.has("state") && (parameters.has("code") || parameters.has("error"))) {
-    try {
-      const user = await manager.signinRedirectCallback()
-      rememberUser(user)
-      window.history.replaceState(null, "", returnPath(user.state))
-    } catch (error) {
-      window.history.replaceState(null, "", window.location.pathname)
-      await manager.removeUser()
-      throw new IdentityCallbackError(error)
-    }
-  } else if (parameters.has("state")) {
-    await manager.signoutRedirectCallback()
-    window.history.replaceState(null, "", window.location.pathname)
-  }
-  await manager.clearStaleState()
-  try { currentUser = await manager.getUser() }
-  catch { return false }
-  return Boolean(await accessToken())
+  purgeLegacyIdentity()
+  callbackError()
+  return refreshIdentity()
 }
 
 export async function signIn(locale: "ru" | "en" = "en", selectAccount = false): Promise<void> {
-  const manager = await getManager()
-  await manager.clearStaleState()
-  try {
-    await manager.signinRedirect({
-      ui_locales: locale,
-      ...(selectAccount ? { prompt: "select_account" } : {}),
-      state: { returnTo: window.location.pathname + window.location.hash },
-    })
-  } catch (cause) {
-    throw new IdentityError("providerUnavailable", cause)
+  const target = new URL("/api/identity/login", window.location.origin)
+  target.searchParams.set("locale", locale)
+  target.searchParams.set("return_to", panelReturnPath(window.location.pathname, window.location.hash))
+  if (selectAccount) target.searchParams.set("select_account", "1")
+  window.location.assign(target.href)
+}
+
+/** All authenticated browser transports use this same-origin request boundary. */
+export async function sessionRequest(path: string, init: RequestInit = {}): Promise<Response> {
+  const target = panelApiUrl(path, window.location.origin)
+  const session = current
+  if (!session) throw new IdentityError("loginRequired")
+  const started = generation
+  const signal = init.signal
+    ? AbortSignal.any([init.signal, sessionAbort.signal])
+    : sessionAbort.signal
+  const response = await fetch(target.pathname + target.search, sessionRequestInit({ ...init, signal }, session.csrf))
+  if (started !== generation) throw new DOMException("Account changed", "AbortError")
+  if (response.status === 409 && response.headers.get("X-Briareus-Session-Changed") === "1") {
+    await refreshIdentity()
+    // Never replay an operation against a different user/session.
+    throw new DOMException("Account changed", "AbortError")
   }
-}
-
-export async function accessToken(): Promise<string | null> {
-  if (managerPromise) await synchronizeUser(await managerPromise)
-  if (!currentUser) return null
-  if (currentUser.expired || (currentUser.refresh_token && (currentUser.expires_in ?? 0) <= 45)) {
-    if (!managerPromise) return null
-    const user = await renew(await managerPromise)
-    return user && !user.expired ? user.access_token : null
-  }
-  return currentUser.access_token
-}
-
-export async function authorizationHeaders(initial?: HeadersInit): Promise<Headers> {
-  const headers = new Headers(initial)
-  const token = await accessToken()
-  if (!token) throw new IdentityError("loginRequired")
-  headers.set("Authorization", `Bearer ${token}`)
-  return headers
-}
-
-export async function websocketProtocols(): Promise<string[]> {
-  return bearerProtocols(await accessToken() ?? "")
+  return response
 }
 
 export async function authenticatedSocket(url: string): Promise<WebSocket> {
-  const target = new URL(url, window.location.href)
-  if (target.host !== window.location.host || !["ws:", "wss:"].includes(target.protocol)) {
-    throw new Error("Authenticated WebSocket must use the panel host")
-  }
-  if (window.location.protocol === "https:" && target.protocol !== "wss:") {
-    throw new Error("Authenticated WebSocket requires TLS")
-  }
-  return new WebSocket(target, await websocketProtocols())
+  const target = panelSocketUrl(url, window.location.origin)
+  if (!(await refreshIdentity())) throw new IdentityError("loginRequired")
+  const session = current
+  if (!session) throw new IdentityError("loginRequired")
+  return new WebSocket(target, ["briareus.v1", "session." + session.csrf])
 }
 
 export async function invalidateIdentity(): Promise<void> {
-  if (managerPromise) await (await managerPromise).removeUser()
-  else expired()
+  // A stale request/closed socket must not revoke a newly selected account.
+  // Reconcile with the authoritative session instead of attempting logout.
+  try { await refreshIdentity() }
+  catch { /* An upstream outage is not proof of logout. */ }
+}
+
+export async function signOut(): Promise<void> {
+  const response = await sessionRequest("/api/identity/logout", { method: "POST" })
+  if (!response.ok && response.status !== 401) throw new IdentityError("providerUnavailable")
+  rememberSession(null)
 }

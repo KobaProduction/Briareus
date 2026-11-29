@@ -15,6 +15,9 @@ from bootstrap_zitadel import (
     ApiReply,
     BootstrapState,
     LocalIdentityApi,
+    provision_client,
+    provision_machine,
+    provision_machine_membership,
     provision_project,
     provision_roles,
 )
@@ -55,6 +58,65 @@ class Deployment:
 
 
 class LocalIdentityBootstrapContracts(unittest.TestCase):
+    def test_local_gateway_creates_independent_identities_without_reusing_public_client(
+        self,
+    ) -> None:
+        api = LocalIdentityApi("http://auth.briareus.localhost:18081", "fixture-only-token")
+        old = BootstrapState(project_id="project", app_id="old-app", client_id="old-public")
+        with (
+            patch.object(api, "find", return_value=""),
+            patch.object(
+                api, "request", return_value=ApiReply("web-app", "web-id", "test-secret")
+            ) as request,
+        ):
+            web = provision_client(api, old, "http://localhost:18080")
+            payload = request.call_args.args[1]
+            self.assertEqual(payload["appType"], "OIDC_APP_TYPE_WEB")
+            self.assertEqual(payload["authMethodType"], "OIDC_AUTH_METHOD_TYPE_BASIC")
+            self.assertEqual(
+                payload["redirectUris"], ["http://localhost:18080/api/identity/callback"]
+            )
+            self.assertEqual(web.client_id, old.client_id)
+        with (
+            patch.object(api, "find", return_value=""),
+            patch.object(
+                api,
+                "request",
+                side_effect=[
+                    ApiReply(identifier="machine-user"),
+                    ApiReply(client_id="machine-id", client_secret="machine-fixture-secret"),
+                ],
+            ) as request,
+        ):
+            state = provision_machine(api, web)
+            self.assertNotEqual(state.machine_client_id, state.web_client_id)
+            self.assertEqual(request.call_args.kwargs["method"], "PUT")
+        with patch.object(
+            api,
+            "request",
+            return_value=ApiReply(items=(ApiItem("machine-user", "", ("PROJECT_OWNER",)),)),
+        ) as request:
+            provision_machine_membership(api, state)
+            self.assertEqual(request.call_count, 1)
+        with patch.object(
+            api, "request", return_value=ApiReply(confidential_client=True)
+        ) as request:
+            self.assertEqual(provision_client(api, state, "http://localhost:18080"), state)
+            self.assertEqual(provision_machine(api, state), state)
+            self.assertEqual(
+                [call.kwargs["method"] for call in request.call_args_list], ["GET", "GET"]
+            )
+
+    def test_local_bootstrap_does_not_replace_an_existing_unowned_machine_identity(self) -> None:
+        api = LocalIdentityApi("http://auth.briareus.localhost:18081", "fixture-only-token")
+        with (
+            patch.object(api, "find", return_value="existing-user"),
+            patch.object(api, "request") as request,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "refusing replacement"):
+                provision_machine(api, BootstrapState(project_id="project"))
+            request.assert_not_called()
+
     def test_identity_provider_returns_unassigned_users_to_application_access_check(self) -> None:
         api = LocalIdentityApi("http://auth.briareus.localhost:18081", "fixture-only-token")
         with patch.object(api, "request", return_value=ApiReply()) as request:
@@ -650,6 +712,10 @@ class DeploymentIsolationContracts(unittest.TestCase):
     def test_shared_identity_transport_only_selects_actual_identity_consumers(self) -> None:
         self.assertEqual(
             consumers("shared/identity/token-verification/src/briareus_oidc/verifier.py"),
+            set(),
+        )
+        self.assertEqual(
+            consumers("shared/contracts/identity/src/briareus_identity_contracts/gateway.py"),
             {"control-panel-api"},
         )
         self.assertEqual(

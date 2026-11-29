@@ -160,17 +160,20 @@ class CoolifyPackagingContracts(unittest.TestCase):
             )["control-panel-api"]
         )
         environment = mapping(api["environment"])
-        for key in (
-            "BRIAREUS_SERVICE_TOKEN",
-            "OIDC_ISSUER_URL",
-            "OIDC_AUDIENCE",
-            "OIDC_PANEL_CLIENT_ID",
+        self.assertEqual(environment["BRIAREUS_SERVICE_TOKEN"], "${BRIAREUS_SERVICE_TOKEN:?}")
+        self.assertFalse(
+            any(
+                key.startswith(("OIDC_", "MCP_OAUTH_", "ZITADEL_", "MACHINE_OAUTH_"))
+                for key in environment
+            )
+        )
+        for name in (
+            "CONTROL_PANEL_PUBLIC_BASE_URL",
+            "MCP_PUBLIC_BASE_URL",
+            "BRIAREUS_NODE_ID",
+            "CONTROL_PANEL_SESSION_SECRET",
         ):
-            self.assertEqual(environment[key], "${" + key + ":?}")
-        self.assertFalse(any(key.startswith("MCP_OAUTH_") for key in environment))
-        self.assertNotIn("ZITADEL_CLIENT_SECRET", environment)
-        self.assertNotIn("CONTROL_PANEL_SESSION_SECRET", environment)
-        self.assertEqual(environment["CONTROL_PANEL_PUBLIC_BASE_URL"], "${MCP_PUBLIC_BASE_URL:?}")
+            self.assertNotIn(name, environment)
         gateway = mapping(
             mapping(
                 load_model(ROOT / "services/gateway-rust/docker-compose.coolify.yaml")["services"]

@@ -51,7 +51,7 @@ function scheduleReconcile(delay = 25): void {
   window.clearTimeout(reconcileTimer)
   reconcileTimer = window.setTimeout(() => {
     reconcileTimer = 0
-    void reconcile()
+    void reconcile().catch(() => undefined)
   }, delay)
 }
 
@@ -104,6 +104,7 @@ function setSessionActive(active: boolean): void {
     window.clearTimeout(reconcileTimer)
     reconcileTimer = 0
     state.accounts = []
+    state.loading = false
     state.hydrated = false
     state.synced = false
     state.error = ""

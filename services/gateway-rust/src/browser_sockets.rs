@@ -17,6 +17,7 @@ use tokio_tungstenite::{
 };
 
 use crate::AppState;
+use crate::browser_sessions::SessionLease;
 use std::sync::Arc;
 
 const RELAY_MESSAGE_BYTES_DEFAULT: usize = 8 * 1024 * 1024;
@@ -70,14 +71,18 @@ struct RelayConfig {
     forwarded_host: String,
     forwarded_proto: String,
     expires_at: u64,
+    lease: Option<SessionLease>,
     max_bytes: usize,
 }
 
-fn expiry_code(expires_at: u64) -> Option<u16> {
+fn expiry_code(lease: Option<&SessionLease>, expires_at: u64) -> Option<u16> {
+    if lease.is_some_and(|lease| !lease.session_active()) {
+        return Some(4401);
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(u64::MAX, |d| d.as_secs());
-    (expires_at <= now).then_some(4401)
+    (expires_at <= now).then_some(if lease.is_some() { 1012 } else { 4401 })
 }
 
 async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
@@ -88,6 +93,7 @@ async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
         forwarded_host,
         forwarded_proto,
         expires_at,
+        lease,
         max_bytes,
     } = configuration;
     let mut request = match backend_url.into_client_request() {
@@ -136,14 +142,14 @@ async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
     loop {
         tokio::select! {
             _ = expiry.tick() => {
-                if let Some(code) = expiry_code(expires_at) {
+                if let Some(code) = expiry_code(lease.as_ref(), expires_at) {
                     let _ = caller_tx.send(close(code)).await;
                     break;
                 }
             }
             client_message = caller_rx.next() => {
                 let Some(Ok(message)) = client_message else { break; };
-                if let Some(code) = expiry_code(expires_at) {
+                if let Some(code) = expiry_code(lease.as_ref(), expires_at) {
                     let _ = caller_tx.send(close(code)).await;
                     break;
                 }
@@ -158,7 +164,7 @@ async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
             }
             server_message = backend_rx.next() => {
                 let Some(Ok(message)) = server_message else { break; };
-                if let Some(code) = expiry_code(expires_at) {
+                if let Some(code) = expiry_code(lease.as_ref(), expires_at) {
                     let _ = caller_tx.send(close(code)).await;
                     break;
                 }
@@ -170,6 +176,7 @@ async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
                     tungstenite::Message::Close(frame) => {
                         if let Some(frame) = frame {
                             let code = u16::from(frame.code);
+                            let code = if code == 4401 && lease.as_ref().is_some_and(SessionLease::session_active) { 1012 } else { code };
                             let _ = caller_tx.send(close(code)).await;
                         }
                         break;
@@ -202,14 +209,46 @@ async fn route(
         return StatusCode::MISDIRECTED_REQUEST.into_response();
     }
     let origin = public_origin.to_owned();
-    let Some(token) = protocol_token(&headers) else {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let session = if let Some(sessions) = state.sessions.as_ref() {
+        match sessions.authorize(&headers, false).await {
+            Ok(session) => session,
+            Err(status) => return status.into_response(),
+        }
+    } else {
+        None
     };
-    let Some(verifier) = state.auth.verifier.as_ref() else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    let Ok(principal) = verifier.verify(&token).await else {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let (token, principal, lease) = if let Some(session) = session {
+        let protocols: Vec<_> = headers
+            .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+            .iter()
+            .collect();
+        let valid = protocols.len() == 1
+            && protocols[0].to_str().ok().is_some_and(|value| {
+                let parts: Vec<_> = value.split(',').map(str::trim).collect();
+                parts.len() == 2
+                    && parts[0] == "briareus.v1"
+                    && parts[1]
+                        .strip_prefix("session.")
+                        .is_some_and(|csrf| session.matches_csrf(csrf))
+            });
+        if !valid {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        (session.ticket, session.principal, Some(session.lease))
+    } else {
+        let Some(token) = protocol_token(&headers) else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        if token.starts_with(crate::browser_sessions::TICKET_PREFIX) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let Some(verifier) = state.auth.verifier.as_ref() else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        let Ok(principal) = verifier.verify(&token).await else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        (token, principal, None)
     };
     let Ok(url) = state.api.internal_ws_url(target) else {
         return StatusCode::BAD_GATEWAY.into_response();
@@ -241,6 +280,7 @@ async fn route(
                     forwarded_host: host,
                     forwarded_proto: proto,
                     expires_at: principal.expires_at,
+                    lease,
                     max_bytes,
                 },
             )

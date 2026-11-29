@@ -8,6 +8,10 @@ on:
       - 'tests/fixtures/gateway_reference/**'
       - 'shared/service-discovery/**'
       - 'shared/oidc-verifier/**'
+      - 'shared/contracts/identity/**'
+      - 'services/control-panel/api/**'
+      - 'services/control-panel/ui/**'
+      - 'tests/integration/contracts/test_briareus_gateway_runtime.py'
       - 'shared/services/catalog/**'
       - '.github/workflows/rust-gateway-shadow.yaml'
   push:
@@ -17,6 +21,10 @@ on:
       - 'tests/fixtures/gateway_reference/**'
       - 'shared/service-discovery/**'
       - 'shared/oidc-verifier/**'
+      - 'shared/contracts/identity/**'
+      - 'services/control-panel/api/**'
+      - 'services/control-panel/ui/**'
+      - 'tests/integration/contracts/test_briareus_gateway_runtime.py'
       - 'shared/services/catalog/**'
       - '.github/workflows/rust-gateway-shadow.yaml'
   workflow_dispatch:
@@ -73,3 +81,6 @@ jobs:
           .venv/bin/python services/gateway-rust/tests/check_catalog_parity.py -q
           .venv/bin/python services/gateway-rust/tests/check_runtime_packaging.py -q
           .venv/bin/python services/gateway-rust/tests/check_concurrent_mcp_sessions.py -q
+      - name: Verify native Gateway and Control Panel identity runtime
+        run: |
+          BRIAREUS_TEST_GATEWAY_BINARY="$PWD/services/gateway-rust/target/debug/briareus-gateway-rust" python tests/run_briareus_contracts.py test_briareus_gateway_runtime

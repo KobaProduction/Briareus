@@ -1,7 +1,6 @@
 # Direct OIDC authorization for MCP
 
-The Gateway is a resource server. It does not issue tokens, host OAuth endpoints,
-register clients, proxy token exchanges or store refresh tokens. Each MCP resource
+For external MCP clients Gateway is a resource server, not a token issuer, client registrar or token-exchange proxy. It separately owns Control Panel browser sessions. Each MCP resource
 publishes protected-resource metadata pointing directly at the configured external OIDC issuer.
 See [provider configuration](oidc.md); the settings below illustrate ZITADEL.
 
@@ -19,8 +18,7 @@ client supports refresh. Assign the user the role matching `BRIAREUS_NODE_ID`
 and MCP access on that node. There is no default global `access` role.
 ZITADEL console Project Owner permissions are not an application role assignment.
 
-Configure the generic `OIDC_*` settings on API/Gateway using the ZITADEL example
-in [OIDC configuration](oidc.md). Its API audience is the project ID.
+Configure the generic `OIDC_*` settings only on Gateway using [OIDC configuration](oidc.md). Its API audience is the project ID.
 The local verifier requires a project-qualified role claim and a valid JWT access
 token; an ID token or a token merely containing the project audience is insufficient.
 Public keys are cached; issuer, audience, signature and expiry are checked locally.
@@ -51,11 +49,7 @@ MCP services. Gateway/API use the shared discovery library and existing Valkey
 leases plus private-network health to determine which services are connected;
 this is availability information, not an alternative authorization mechanism.
 
-The Control Panel browser is a separate public OIDC client. It persists its
-provider-issued state through Pinia/localStorage; valid saved tokens survive
-reloads and tabs without another authorization code. A fresh authorization is
-needed when there is no usable stored user or its refresh is rejected. MCP
-client token persistence belongs to the MCP client rather than Briareus.
+The Control Panel uses a distinct Gateway-owned confidential Web session; the browser no longer owns provider tokens. MCP client token persistence belongs to the MCP client rather than Briareus. See [browser and private API contract](oidc.md#browser-and-private-api-contract).
 
 ## Diagnosing MCP authorization failures
 

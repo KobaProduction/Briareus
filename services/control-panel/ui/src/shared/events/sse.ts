@@ -1,12 +1,9 @@
-import { authorizationHeaders, invalidateIdentity } from "@/shared/auth/identity"
+import { sessionRequest, invalidateIdentity } from "@/shared/auth/identity"
 
 export async function streamEvents(
   path: string, signal: AbortSignal, onOpen: () => void, onMessage: (data: string) => void,
 ): Promise<void> {
-  const response = await fetch(path, {
-    headers: await authorizationHeaders({ Accept: "text/event-stream" }),
-    credentials: "omit", signal,
-  })
+  const response = await sessionRequest(path, { headers: { Accept: "text/event-stream" }, signal })
   if (response.status === 401) await invalidateIdentity()
   if (!response.ok || !response.body) throw new Error(`Event stream unavailable: ${response.status}`)
   onOpen()

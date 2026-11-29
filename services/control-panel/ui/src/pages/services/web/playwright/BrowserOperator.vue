@@ -210,7 +210,7 @@ async function connect(): Promise<void> {
       )
       if (event.code === 4401) {
         message.value = String(t("browser.authorizationExpired"))
-        void invalidateIdentity()
+        void invalidateIdentity().then(() => scheduleBrowserReconnect(1000))
         return
       }
       if (event.code === 4403) {
@@ -589,17 +589,9 @@ function mouseButton(event: MouseEvent): string {
   return event.button === 2 ? "right" : event.button === 1 ? "middle" : "left"
 }
 
-function reconnectWithToken(): void {
-  if (connecting) return
-  const current = ws
-  ws = null
-  wsGeneration += 1
-  current?.close()
-  void connect()
-}
+
 
 onMounted(() => {
-  window.addEventListener("briareus:token-renewed", reconnectWithToken)
   activityUnsubscribe = pageActivity.subscribe((active) => {
     if (!active || ws) return
     clearTimeout(reconnect)
@@ -613,7 +605,6 @@ onMounted(() => {
   }, 1500)
 })
 onBeforeUnmount(() => {
-  window.removeEventListener("briareus:token-renewed", reconnectWithToken)
   clearPendingCopies()
   activityUnsubscribe?.()
   clearInterval(refresh)

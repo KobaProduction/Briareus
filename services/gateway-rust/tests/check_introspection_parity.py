@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "shared/identity/token-verification/src"))
 sys.path.insert(0, str(ROOT / "shared/python/environment-models/src"))
 sys.path.insert(0, str(ROOT / "shared/python/environment-parsing/src"))
 sys.path.insert(0, str(ROOT / "shared/contracts/json-values/src"))
+sys.path.insert(0, str(ROOT / "shared/contracts/identity/src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from briareus_oidc import (  # noqa: E402
     OidcTokenSettings,

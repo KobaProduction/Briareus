@@ -137,7 +137,8 @@ async function connectWebSocket(): Promise<void> {
   try {
     current = await authenticatedSocket(url)
   } catch {
-    state.status = "error"
+    state.status = "reconnecting"
+    scheduleReconnect()
     return
   } finally {
     connecting = false
@@ -171,10 +172,9 @@ async function connectWebSocket(): Promise<void> {
     socket = null
     if (state.transport === "websocket") state.transport = "none"
     if (event.code === 4401) {
-      state.sessionActive = false
-      state.status = "disabled"
+      state.status = "reconnecting"
       frontendTelemetry.websocket("authorization_expired", undefined, "websocket")
-      void invalidateIdentity()
+      void invalidateIdentity().then(() => scheduleReconnect())
       return
     }
     if (event.code === 4403) {
@@ -272,12 +272,6 @@ pageActivity.subscribe((active) => {
     reconnectTimer = 0
     connectWebSocket()
   }
-})
-
-window.addEventListener("briareus:token-renewed", () => {
-  if (connecting) return
-  closeTransports()
-  connectTopics()
 })
 
 function publishMock(topic: EventTopic, type: string, data: unknown): void {

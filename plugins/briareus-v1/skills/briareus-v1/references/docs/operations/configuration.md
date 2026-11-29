@@ -4,9 +4,9 @@ This is an **ownership map**, not a copy of real Coolify variable values.
 
 | Owner | Key configuration | Rule |
 | --- | --- | --- |
-| Node API + Gateway | `BRIAREUS_NODE_ID`, `OIDC_ISSUER_URL`, `OIDC_AUDIENCE`, roles policy | Same node identity and verification policy |
-| Control Panel UI / API | `OIDC_PANEL_CLIENT_ID`, public origins, allowed callbacks | External Code + PKCE; no local credential issuer |
-| API only | `OIDC_PROVISIONING_PROVIDER`, `OIDC_PROVISIONING_TOKEN` | Only API may receive private ZITADEL provisioning token |
+| Gateway only | `BRIAREUS_NODE_ID`, public origin, `OIDC_ISSUER_URL`, `OIDC_AUDIENCE`, `OIDC_ROLES_ORGANIZATION_ID` | Sole identity authority; derived roles/scopes |
+| Gateway only | `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | Confidential Web registration and configured introspection |
+| Gateway only | `MACHINE_OAUTH_CLIENT_ID`, `MACHINE_OAUTH_CLIENT_SECRET` | Separate machine registration for role provisioning |
 | Internal services | `BRIAREUS_SERVICE_TOKEN` | Separate shared private credential; recreate consumers after rotation |
 | Dependencies + API | PostgreSQL connection settings and protected password | Production database; do not silently switch or reset |
 | Dependencies + consumers | Valkey ACL credentials and private URLs | Cache/discovery, not user authority |
@@ -17,16 +17,15 @@ This is an **ownership map**, not a copy of real Coolify variable values.
 
 For a shared external OIDC provider, put the **non-secret** `OIDC_ISSUER_URL` in
 Team Shared Variables and supply it to each explicitly authorized consuming
-resource through its own `${OIDC_ISSUER_URL:?}` application variable
-(reference `{{team.OIDC_ISSUER_URL}}`). Other project/organization/node-scoped
-OIDC settings, including audience and role mappings, stay resource-specific.
+Gateway through its own `${OIDC_ISSUER_URL:?}` application variable
+(reference `{{team.OIDC_ISSUER_URL}}`). Other project/organization/node-scoped OIDC identifiers stay Gateway-specific. Role mappings and scopes are derived; the supported verification strategy and algorithm allowlist preserve the deployed policy.
 Do not place ZITADEL admin credentials or resource-server introspection
 credentials at Team scope solely because the issuer URL is shared. Team Shared
 values are not inherited automatically; check each reference at cutover.
 
 Configured public addresses, node names and non-secret deployment labels belong to application runtime variables. Secret **values** must be protected; no raw tokens/keys in Git, docs, logs, pasted commands, or build artifacts. OIDC external HTTPS, audience and project-role semantics: [OIDC](../oidc.md), [MCP OAuth](../oauth-chatgpt.md).
 
-`DEPLOYMENT_ENVIRONMENT` determines deployment labels and network/volume namespaces. Valid V1 deployment values include `development`, `staging`, `production` and `test`. Multiple nodes must not share the same physical persistent volumes solely because their environment names match.
+`DEPLOYMENT_ENVIRONMENT` determines deployment labels and network/volume namespaces. V1 supports validated named deployment namespaces, including `development`, `staging`, `production`, `test` and `morshansk`. Multiple nodes must not share the same physical persistent volumes solely because their environment names match.
 
 ### Coolify provider account permissions
 

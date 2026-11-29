@@ -47,7 +47,8 @@ class FrontendTelemetryProxy:
         sanitized = [
             FrontendTelemetryEvent.model_validate(
                 redact_payload(event.model_dump(mode="json", exclude_unset=True))
-            ) for event in events
+            )
+            for event in events
         ]
         if self.queue.full():
             try:
@@ -66,9 +67,11 @@ class FrontendTelemetryProxy:
     def _send(self, events: list[FrontendTelemetryEvent]) -> None:
         if not self.upstream.url:
             return
-        body = FrontendTelemetryEnvelope(version=1, events=events).model_dump_json(
-            exclude_unset=True
-        ).encode()
+        body = (
+            FrontendTelemetryEnvelope(version=1, events=events)
+            .model_dump_json(exclude_unset=True)
+            .encode()
+        )
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self.upstream.bearer_token:
             headers["Authorization"] = f"Bearer {self.upstream.bearer_token}"

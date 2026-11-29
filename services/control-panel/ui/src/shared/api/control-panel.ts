@@ -3,8 +3,8 @@ export type { FileEntry, ContainerResources, TerminalState, TerminalJobState, Te
 import type { McpServiceDescriptor } from "@/shared/services/types"
 import { runtimeConfig } from "@/shared/config/runtime"
 import { ControlPanelApiError, unavailableServiceMessage } from "@/shared/api/error"
-import { panelFailure } from "@/shared/auth/errors"
-import { authorizationHeaders, invalidateIdentity } from "@/shared/auth/identity"
+import { IdentityError, panelFailure } from "@/shared/auth/errors"
+import { sessionRequest, invalidateIdentity } from "@/shared/auth/identity"
 import { frontendTelemetry } from "@/shared/telemetry/client"
 import { notifications } from "@/shared/notifications/bus"
 import { i18n } from "@/shared/i18n"
@@ -187,14 +187,15 @@ const previewBootstrap: ControlPanelBootstrap = {
 }
 
 async function request<T>(path: string, init: RequestInit = {}, options: RequestOptions = {}): Promise<T> {
-  const headers = await authorizationHeaders(init.headers)
+  const headers = new Headers(init.headers)
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json")
   const method = init.method ?? "GET"
   const started = performance.now()
   let response: Response
   try {
-    response = await fetch(path, { ...init, credentials: "omit", headers })
+    response = await sessionRequest(path, { ...init, headers })
   } catch (caught) {
+    if (caught instanceof IdentityError) throw caught
     if (caught instanceof DOMException && caught.name === "AbortError") {
       throw new ControlPanelApiError("Request cancelled", "aborted", null, "", "", { cause: caught })
     }
@@ -246,9 +247,7 @@ async function request<T>(path: string, init: RequestInit = {}, options: Request
 function jsonBody(value: unknown): BodyInit { return JSON.stringify(value) }
 
 async function downloadFile(path: string): Promise<void> {
-  const response = await fetch(`/api/files/download?path=${encodeURIComponent(path)}`, {
-    headers: await authorizationHeaders(), credentials: "omit",
-  })
+  const response = await sessionRequest(`/api/files/download?path=${encodeURIComponent(path)}`)
   if (response.status === 401) await invalidateIdentity()
   if (!response.ok) throw new Error(`File download failed: ${response.status}`)
   const url = URL.createObjectURL(await response.blob())

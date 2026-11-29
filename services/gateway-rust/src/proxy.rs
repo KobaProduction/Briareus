@@ -2,11 +2,13 @@
 //! MCP forwarding and WebSocket relay intentionally belong to separate authority paths.
 use std::time::Duration;
 
+use crate::browser_sessions::{SessionLease, is_gateway_cookie};
 use axum::{
     body::Body,
     http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use futures_util::{StreamExt, stream};
 use reqwest::{Client, redirect::Policy};
 use url::Url;
 
@@ -146,6 +148,10 @@ impl Proxy {
 
     pub async fn forward(&self, request: Request<Body>, kind: ProxyKind) -> Response {
         let (parts, body) = request.into_parts();
+        let lease = parts.extensions.get::<SessionLease>().cloned();
+        if lease.as_ref().is_some_and(|lease| !lease.is_active()) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
         let suffix = Self::upstream_path(kind, parts.uri.path());
         let target_path = match kind {
             ProxyKind::Api => format!("/admin/api{suffix}"),
@@ -196,10 +202,23 @@ impl Proxy {
                     .into_response();
             }
         };
+        if lease.as_ref().is_some_and(|lease| !lease.is_active()) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
         let status = result.status();
         let mut builder = Response::builder().status(status);
         for (name, value) in result.headers() {
-            if !allowed_header(name) || name == header::CONTENT_LENGTH {
+            if !allowed_header(name)
+                || name == header::CONTENT_LENGTH
+                || name.as_str() == "x-briareus-session-changed"
+                || (lease.is_some() && name == header::CACHE_CONTROL)
+                || (name == header::SET_COOKIE
+                    && value
+                        .to_str()
+                        .ok()
+                        .and_then(|value| value.split_once('='))
+                        .is_some_and(|(key, _)| is_gateway_cookie(key.trim())))
+            {
                 continue;
             }
             let header_value = if name == header::LOCATION {
@@ -209,8 +228,27 @@ impl Proxy {
             };
             builder = builder.header(name, header_value);
         }
+        let body = if let Some(lease) = lease {
+            builder = builder.header(header::CACHE_CONTROL, "no-store");
+            Body::from_stream(stream::unfold(
+                (Box::pin(result.bytes_stream()), lease),
+                |(mut upstream, lease)| async move {
+                    let chunk = tokio::select! {
+                        biased;
+                        _ = lease.wait_inactive() => return None,
+                        chunk = upstream.next() => chunk,
+                    };
+                    if !lease.is_active() {
+                        return None;
+                    }
+                    chunk.map(|chunk| (chunk, (upstream, lease)))
+                },
+            ))
+        } else {
+            Body::from_stream(result.bytes_stream())
+        };
         builder
-            .body(Body::from_stream(result.bytes_stream()))
+            .body(body)
             .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
     }
 }

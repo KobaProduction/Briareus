@@ -2,17 +2,17 @@
 
 ## Separate node deployments
 
-Each V1 installation is a **single-server node**, with its own Gateway, Control Panel UI/API, selected Hands, PostgreSQL data, private network and persistent workspaces. `BRIAREUS_NODE_ID` is the required node name and **external identity-provider role**; it is independent of the node's public DNS origin. API and Gateway must be configured with the same value, for example `tambov` or `morshansk`.
+Each V1 installation is a **single-server node**, with its own Gateway, Control Panel UI/API, selected Hands, PostgreSQL data, private network and persistent workspaces. `BRIAREUS_NODE_ID` is the required node name and **external identity-provider role**; it is independent of the node's public DNS origin. Only Gateway is configured with this value; API retrieves it through the authenticated private contract, for example `tambov` or `morshansk`.
 
-Different nodes share a configured external OIDC issuer but **not** their node role, physical database, persistent volumes, environment Destination or browser profile. Configure distinct panel redirect and logout URIs per node using its exact `/admin/` origin. The provider role is assigned by an administrator; a successful browser sign-in alone does not grant access to every node.
+Different nodes share a configured external OIDC issuer but **not** their node role, physical database, persistent volumes, environment Destination or browser profile. Register the exact `/api/identity/callback` URI per node on its confidential Web client. The provider role is assigned by an administrator; a successful browser sign-in alone does not grant access to every node.
 
 This is the V1 node identity contract; it **does not implement V2 autonomous Node/Project/session administration or cross-node transport**.
 
 ## Provisioning and resource verification
 
-Control Panel API prepares an existing or missing node role through its provider adapter before exposing readiness. API owns the protected `OIDC_PROVISIONING_TOKEN`; Gateway/Hands/UI must not receive it. Role preparation must preserve existing provider assignments rather than clearing or recreating users. Failed provisioning blocks API readiness.
+Gateway prepares an existing or missing node role using a distinct machine Client Credentials registration before readiness. Existing provider assignments are preserved. Failed provisioning blocks Gateway readiness; API requires authenticated Gateway metadata before startup.
 
-The UI uses Authorization Code + PKCE with provider-issued identity. Gateway/API verify token lifetime, issuer, audience and role; JWTs are verified using JWKS by default. Opaque tokens require explicitly configured RFC 7662 introspection credentials. A configured role or a valid API audience without the required node grant is insufficient. MCP clients are separately preregistered and own their own refresh lifecycle.
+Gateway owns browser Authorization Code + PKCE, server-side token renewal and session revocation. API delegates external token or private ticket verification to Gateway, and rejects missing grants, invalid node context or expired identity. MCP clients are separately preregistered and own their own OAuth refresh lifecycle. See [OIDC](../oidc.md).
 
 ## Operational checks
 

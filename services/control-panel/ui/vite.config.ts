@@ -6,7 +6,7 @@ import { defineConfig, loadEnv } from "vite"
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "")
-  const backend = env.VITE_CONTROL_PANEL_DEV_BACKEND || "http://localhost:8000"
+  const backend = env.VITE_CONTROL_PANEL_DEV_BACKEND || "http://localhost:18080"
 
   return {
     base: "/admin/",
@@ -18,8 +18,8 @@ export default defineConfig(({ mode }) => {
       proxy: {
         "/api": {
           target: backend,
-          changeOrigin: true,
-          rewrite: (path) => path.replace(/^\/api/, "/admin/api"),
+          changeOrigin: false,
+          ws: true,
         },
       },
     },

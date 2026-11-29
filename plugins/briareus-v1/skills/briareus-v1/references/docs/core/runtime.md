@@ -6,7 +6,7 @@ Briareus V1 is a collection of independently deployed applications on one node n
 
 Core services:
 
-- **Control Panel UI** — static browser SPA under `/admin/*`, with provider-issued OIDC state.
+- **Control Panel UI** — static browser SPA under `/admin/*`, with Gateway-owned browser sessions.
 - **Control Panel API** — `/api/*`, accounts, encrypted provider credentials, invocation audit, workspace administration, persistence and discovery.
 - **Gateway** — public HTTPS edge, MCP resource metadata, bearer authorization and routing.
 - **Dependencies** — private PostgreSQL, Valkey and persistent Chromium containers.
@@ -15,7 +15,7 @@ Hands implement MCP capabilities (source control, files/jobs, browser, analysis,
 
 ## Trust and routing
 
-Clients authenticate with the **external OIDC provider**. Gateway and API validate access-token issuer, audience, lifetime, node role and signatures locally by default; explicitly configured token introspection is an alternative. Gateway publishes the resource metadata and routes independently to available Hands. There is no local user/password authority, local OAuth issuer, standalone Management service, root aggregate `/mcp`, separate Files MCP, Terminal MCP, Curl MCP, or Chrome DevTools MCP.
+Clients authenticate with the **external OIDC provider**. Gateway alone validates access-token issuer, audience, lifetime, node role and signatures; explicitly configured token introspection is an alternative. API uses the authenticated private identity contract. Gateway also owns browser OAuth and node-role provisioning. Gateway publishes the resource metadata and routes independently to available Hands. There is no local user/password authority, local OAuth issuer, standalone Management service, root aggregate `/mcp`, separate Files MCP, Terminal MCP, Curl MCP, or Chrome DevTools MCP.
 
 The shared Valkey holds discovery leases and bounded caches, **not user authorization authority**. Each Hand resolves selected provider credentials through Control Panel API rather than opening its database. A Hand being registered, connected, enabled and callable are distinct states. Missing optional Hands must not prevent healthy providers from serving callers.
 

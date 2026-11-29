@@ -54,8 +54,6 @@ def service_environment(service: dict[str, object], service_name: str) -> None:
             **environment,
             "SERVICE_URL_GATEWAY": "${SERVICE_URL_GATEWAY}",
         }
-    if service_name == "control-panel-api":
-        environment["CONTROL_PANEL_PUBLIC_BASE_URL"] = "${MCP_PUBLIC_BASE_URL:?}"
 
 
 def environment_mapping(value: object) -> dict[str, object]:

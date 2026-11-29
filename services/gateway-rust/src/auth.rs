@@ -1,4 +1,4 @@
-//! Existing external OIDC resource-server contract; no new OAuth registration.
+//! Gateway-owned external OIDC verification and protected-resource metadata.
 use axum::http::{HeaderMap, StatusCode, header};
 use briareus_oidc_verifier_rs::{
     ExternalTokenVerifier, IntrospectionVerifier, JwtTokenVerifier, OidcSettings, RolesFormat,
@@ -11,7 +11,19 @@ pub struct ShadowOidc {
     public_base_url: Option<String>,
     public_host: Option<String>,
     issuer: Option<String>,
+    audience: Option<String>,
     scopes: Vec<String>,
+}
+
+fn role_policy(audience: &str, organization: &str) -> (RolesFormat, Vec<String>) {
+    if organization.is_empty() {
+        (RolesFormat::List, vec!["roles".into()])
+    } else {
+        (
+            RolesFormat::OrganizationGrants,
+            vec![format!("urn:zitadel:iam:org:project:{audience}:roles")],
+        )
+    }
 }
 
 impl ShadowOidc {
@@ -22,18 +34,14 @@ impl ShadowOidc {
                 public_base_url: None,
                 public_host: None,
                 issuer: None,
+                audience: None,
                 scopes: Vec::new(),
             }); // Only shadow. Fail closed on calls.
         };
         let mode = env::var("OIDC_TOKEN_VERIFICATION").unwrap_or_else(|_| "jwt".into());
-        let roles_format = match env::var("OIDC_ROLES_FORMAT").as_deref() {
-            Ok("organization_grants") => RolesFormat::OrganizationGrants,
-            Err(_) | Ok("list") => RolesFormat::List,
-            _ => anyhow::bail!("Invalid OIDC_ROLES_FORMAT"),
-        };
-        let roles_claim_path = serde_json::from_str::<Vec<String>>(
-            &env::var("OIDC_ROLES_CLAIM_PATH").unwrap_or_else(|_| "[\"roles\"]".into()),
-        )?;
+        let audience = env::var("OIDC_AUDIENCE")?;
+        let roles_organization_id = env::var("OIDC_ROLES_ORGANIZATION_ID").unwrap_or_default();
+        let (roles_format, roles_claim_path) = role_policy(&audience, &roles_organization_id);
         let algorithms = env::var("OIDC_JWT_ALGORITHMS")
             .unwrap_or_else(|_| "RS256".into())
             .split(',')
@@ -42,35 +50,31 @@ impl ShadowOidc {
         let public_base_url =
             env::var("SERVICE_URL_GATEWAY").or_else(|_| env::var("MCP_PUBLIC_BASE_URL"))?;
         let (public_base_url, public_host) = canonical_public_origin(&public_base_url)?;
-        let scopes: Vec<String> = env::var("OIDC_SCOPES")
-            .unwrap_or_else(|_| "openid,profile,email,offline_access".into())
-            .split(',')
-            .map(str::trim)
+        let mut scopes: Vec<String> = ["openid", "profile", "email", "offline_access"]
+            .into_iter()
             .map(str::to_owned)
-            .filter(|value| !value.is_empty())
             .collect();
-        anyhow::ensure!(
-            scopes.iter().any(|scope| scope == "openid")
-                && scopes.iter().all(|scope| scope.bytes().all(|b| b == 0x21
-                    || (0x23..=0x5b).contains(&b)
-                    || (0x5d..=0x7e).contains(&b))),
-            "OIDC_SCOPES must include openid"
-        );
+        if matches!(roles_format, RolesFormat::OrganizationGrants) {
+            scopes.push("urn:zitadel:iam:org:projects:roles".into());
+            scopes.push(format!("urn:zitadel:iam:org:project:id:{audience}:aud"));
+        }
+        let resource_client_id = env::var("OIDC_CLIENT_ID").unwrap_or_default();
         let settings = OidcSettings {
             issuer: issuer.clone(),
-            audience: env::var("OIDC_AUDIENCE")?,
+            audience: audience.clone(),
             required_role: required_role.to_owned(),
             roles_claim_path,
             roles_format,
-            roles_organization_id: env::var("OIDC_ROLES_ORGANIZATION_ID").unwrap_or_default(),
+            roles_organization_id,
             algorithms,
         };
         let verifier = match mode.as_str() {
             "jwt" => ExternalTokenVerifier::Jwt(JwtTokenVerifier::new(settings)?),
             "introspection" => ExternalTokenVerifier::Introspection(IntrospectionVerifier::new(
                 settings,
-                env::var("OIDC_INTROSPECTION_CLIENT_ID")?,
-                env::var("OIDC_INTROSPECTION_CLIENT_SECRET")?,
+                resource_client_id.clone(),
+                env::var("OIDC_CLIENT_SECRET")
+                    .map_err(|_| anyhow::anyhow!("OIDC_CLIENT_SECRET is required"))?,
             )?),
             _ => anyhow::bail!("Unsupported OIDC_TOKEN_VERIFICATION"),
         };
@@ -79,12 +83,13 @@ impl ShadowOidc {
             public_base_url: Some(public_base_url),
             public_host: Some(public_host),
             issuer: Some(issuer),
+            audience: Some(audience),
             scopes,
         })
     }
 }
 
-/// Accept exactly one unambiguous bearer credential.
+/// A public request must carry one unambiguous bearer credential.
 pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let value = values.next()?.to_str().ok()?;
@@ -152,6 +157,18 @@ impl ShadowOidc {
             return Err(StatusCode::FORBIDDEN);
         }
         Ok(())
+    }
+
+    pub fn issuer(&self) -> Option<&str> {
+        self.issuer.as_deref()
+    }
+
+    pub fn audience(&self) -> Option<&str> {
+        self.audience.as_deref()
+    }
+
+    pub fn scopes(&self) -> Vec<String> {
+        self.scopes.clone()
     }
 
     pub fn public_host(&self) -> Option<&str> {

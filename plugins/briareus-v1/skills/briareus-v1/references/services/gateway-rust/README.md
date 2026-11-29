@@ -1,10 +1,7 @@
 # Briareus V1 Gateway — Rust
 
 The sole deployable public Gateway for V1 is native Rust.
-Both production nodes use the existing external OIDC registrations,
-browser PKCE, API-owned browser configuration and node provisioning,
-credential names, scopes and private API contract. The separate
-browser-session authority redesign is not part of this transport release.
+The transport-only release is already deployed on both production nodes. The current source integrates the separate Gateway-owned identity architecture; it must not be mixed with the previous Control Panel UI/API. See [coordinated identity migration](../../docs/oidc.md#coordinated-production-migration).
 
 ## Implemented and locally tested
 
@@ -20,7 +17,7 @@ browser-session authority redesign is not part of this transport release.
   metadata cache and bounded SHA-256-keyed 30-second principal cache.
 - Dynamic node-scoped Valkey discovery, private readiness probe with strict
   service/environment match, 5-second snapshot, no stale availability on
-  discovery failure; no database or identity authority inside Gateway.
+  discovery failure; no database or local identity issuer inside Gateway.
 - Official `rmcp` per-provider Streamable HTTP facade with separate frontend
   sessions and **two reusable backend MCP connections per Hand**, including
   `initialize`, tools, typed JSON schemas, resources and prompts. All MCP
@@ -38,9 +35,7 @@ browser-session authority redesign is not part of this transport release.
   local cache; zero remains unlimited, and metadata calls retain at least
   thirty seconds. API lookup failure uses the existing zero fallback.
 - Browser realtime, operator and CDP WebSocket relays with exact Origin,
-  `briareus.v1` plus the existing bearer subprotocol, private Control Panel
-  forwarding, text/binary messages, bounded payload size and expiry-triggered
-  close.
+  `briareus.v1` plus a session-bound nonce or external bearer subprotocol, private Control Panel forwarding, text/binary messages, bounded payload size and expiry/revocation-triggered close.
 
 The tests call isolated local Python FastMCP providers and an RSA/JWKS/OIDC
 fixture; the retired Python Gateway under `tests/fixtures/gateway_reference` is used as the reference
@@ -100,10 +95,9 @@ No Preview deployment or additional public alias is required.
   Valkey, and a loopback public origin.
 - `--public`: requires HTTPS issuer and public origin, an explicit named
   deployment/discovery namespace, port 8000, canonical private API/UI/Valkey
-  endpoints and existing service authentication. Introspection consumes
-  `OIDC_INTROSPECTION_CLIENT_ID` and `OIDC_INTROSPECTION_CLIENT_SECRET`.
-  Preserve the existing OIDC scopes and roles; no browser OAuth or
-  provisioning credential is consumed by this Gateway.
+  endpoints and existing service authentication. Both local and public modes require the confidential Web client and independent machine client; Gateway provisions the node role before readiness. Introspection uses the same Web client credentials. See [configuration](../../docs/oidc.md).
+
+Gateway owns the browser callback, refresh and logout, with a bounded process-local session store. API delegates verification through the authenticated internal metadata and verification routes; the matching UI has no OIDC SDK. No new Preview deployment or additional public alias is required. The old Python verifier is a test reference only, outside the API image and Watch Paths.
 
 The deployed modes use a fixed non-root user, read-only filesystem and
 dropped capabilities. SIGTERM/SIGINT stops admission and drains for at most

@@ -86,7 +86,6 @@ def init() -> None:
             ("ZITADEL_MASTERKEY", secrets.token_hex(16)),
             ("ZITADEL_POSTGRES_PASSWORD", secrets.token_urlsafe(48)),
             ("ZITADEL_SESSION_COOKIE_SECRET", secrets.token_hex(16)),
-            ("CONTROL_PANEL_PUBLIC_BASE_URL", "http://localhost:18080"),
             ("MCP_PUBLIC_BASE_URL", "http://localhost:18080"),
             ("TZ", "Europe/Moscow"),
         )
@@ -250,13 +249,7 @@ def compose_command(service: LocalService) -> list[str]:
 
 
 def compose(service: LocalService, arguments: list[str]) -> None:
-    environment = None
-    if service.name == "control-panel-api":
-        token = STATE / "zitadel-bootstrap/admin.pat"
-        if not token.is_file():
-            raise ValueError("Start the isolated identity fixture before Control Panel API")
-        environment = {**os.environ, "OIDC_PROVISIONING_TOKEN": token.read_text().strip()}
-    run([*compose_command(service), *arguments], environment=environment)
+    run([*compose_command(service), *arguments])
 
 
 def networks() -> None:
@@ -411,7 +404,8 @@ def start_units(names: list[str]) -> None:
     units = selected(names)
     require_replaced_writers_stopped([service.name for service in units])
     networks()
-    for service in units:
+    priority = {"dependencies": 0, "gateway": 1, "control-panel-api": 2}
+    for service in sorted(units, key=lambda unit: priority.get(unit.name, 3)):
         if service.name == "server":
             prepare_local_server_home(service)
         timeout = "300" if service.name == "dependencies" or service.fixture else "180"

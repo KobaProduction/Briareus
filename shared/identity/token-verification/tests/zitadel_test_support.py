@@ -37,6 +37,13 @@ class ZitadelTokenFixture:
                             "jwks_uri": fixture.jwks_uri
                             or fixture.settings.issuer_url + fixture.jwks_path,
                             "introspection_endpoint": fixture.settings.issuer_url + "/introspect",
+                            "authorization_endpoint": fixture.settings.issuer_url + "/authorize",
+                            "token_endpoint": fixture.settings.issuer_url + "/token",
+                            "response_types_supported": ["code"],
+                            "subject_types_supported": ["public"],
+                            "id_token_signing_alg_values_supported": ["RS256"],
+                            "token_endpoint_auth_methods_supported": ["client_secret_basic"],
+                            "code_challenge_methods_supported": ["S256"],
                         }
                     ).encode()
                 elif self.path == fixture.jwks_path:

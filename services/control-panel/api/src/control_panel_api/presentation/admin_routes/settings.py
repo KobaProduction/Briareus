@@ -124,9 +124,11 @@ class SettingsRoutes:
             )
             terminal_limit = payload.terminal_max_concurrent_processes
             if terminal_limit is None:
-                terminal_limit = (await asyncio.to_thread(
-                    api.runtime_settings.terminal_policy,
-                )).max_concurrent_processes
+                terminal_limit = (
+                    await asyncio.to_thread(
+                        api.runtime_settings.terminal_policy,
+                    )
+                ).max_concurrent_processes
             terminal_policy = TerminalRuntimePolicy(
                 max_concurrent_processes=terminal_limit,
                 max_exec_timeout_seconds=payload.terminal_max_exec_timeout_seconds,
@@ -328,6 +330,7 @@ class SettingsRoutes:
             except Exception as exc:
                 if api.realtime is not None:
                     await api.realtime.publish(
-                        "browser.runtime", "external.policy_disconnect_failed",
-                        BrowserPolicyDisconnectFailure(error=str(exc))
+                        "browser.runtime",
+                        "external.policy_disconnect_failed",
+                        BrowserPolicyDisconnectFailure(error=str(exc)),
                     )

@@ -4,8 +4,8 @@ import asyncio
 from dataclasses import dataclass
 from typing import Literal
 
+from briareus_identity_contracts import VerifiedPrincipal
 from briareus_json_values import StrictModel
-from briareus_oidc import VerifiedPrincipal
 from fastapi import APIRouter
 from pydantic import ValidationError
 from starlette.websockets import WebSocket, WebSocketDisconnect

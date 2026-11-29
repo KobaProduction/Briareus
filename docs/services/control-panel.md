@@ -4,15 +4,15 @@
 
 ## UI
 
-The static Vue SPA is served at `/admin/*` through Gateway. It uses Authorization Code + PKCE with the external OIDC provider. Provider-issued identity and transaction state may persist in Pinia/localStorage, but browser storage never grants API permissions. UI preferences and telemetry have separate non-authoritative storage rules.
+The static Vue SPA is served at `/admin/*` through Gateway. It consumes the Gateway-owned browser session, keeps only the session view and request nonce in memory, and never holds provider tokens or OAuth transactions. UI preferences and telemetry have separate non-authoritative storage rules.
 
 ## API
 
-Gateway forwards `/api/*` to Control Panel API and routes realtime and Browser Operator WebSockets. API validates the external access token and required node role, manages selected GitHub/GitLab/SigNoz/Coolify accounts and encrypted credentials, records bounded invocation audit, and owns application data.
+Gateway forwards `/api/*` to Control Panel API and routes realtime and Browser Operator WebSockets. API obtains a verified identity from the private Gateway contract and checks the returned node role and expiry, manages selected GitHub/GitLab/SigNoz/Coolify accounts and encrypted credentials, records bounded invocation audit, and owns application data.
 
 The API **defaults to PostgreSQL**, with SQLAlchemy and versioned Alembic migration. SQLite can be **explicitly selected for local/test** with its own migration path; it is not a silent fallback in production. Failed migrations must not silently drop or reset application tables. See [database and tests](../../services/control-panel/api/tests/README.md).
 
-API/Gateway read the shared `BRIAREUS_SERVICE_TOKEN` for private service communication. The API alone may own the separate ZITADEL role-provisioning credential. A Hand obtains explicitly selected provider access through the private Control Panel client; it does not read the panel database.
+API/Gateway read the shared `BRIAREUS_SERVICE_TOKEN` for private service communication. Gateway alone owns OIDC and provisioning. API obtains node and public-origin metadata from Gateway and has no provider configuration. A Hand obtains explicitly selected provider access through the private Control Panel client; it does not read the panel database.
 
 ## Active contracts
 

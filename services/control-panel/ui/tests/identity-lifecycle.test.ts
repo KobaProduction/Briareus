@@ -1,78 +1,33 @@
 import { expect, mock, test } from "bun:test"
-import * as oidc from "oidc-client-ts"
-import type { User, UserManagerSettings } from "oidc-client-ts"
-import { createApp } from "vue"
-import { panelPinia } from "../src/shared/state/pinia"
 import { MemoryStorage } from "./browser-storage"
+import { IdentityError } from "../src/shared/auth/errors"
 
-function user(token: string, remaining = 3600): User {
-  const now = Math.floor(Date.now() / 1000)
-  return new oidc.User({
-    access_token: token, refresh_token: "memory-refresh", token_type: "Bearer", expires_at: now + remaining,
-    profile: { sub: "subject", iss: "https://identity.example.test", aud: "public-panel", exp: now + 3600, iat: now, locale: "ru-RU", name: "Fixture account" },
-    userState: { returnTo: "/admin/#browser" },
-  })
+function view(subject = "subject") {
+  return {
+    authenticated: true,
+    subject,
+    csrf_token: (subject === "subject" ? "a" : "b").repeat(43),
+    display_name: "Fixture account",
+    locale: "ru-RU",
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+  }
 }
 
-let instance: FakeManager
-class FakeManager {
-  stored: User | null = null
-  callbackUser = user("initial-access", 20)
-  callbackFailure = false
-  refreshFailure = false
-  terminalRefreshFailure = false
-  refreshCalls = 0
-  redirectCalls = 0
-  redirectLocale = ""
-  redirectPrompt: string | undefined
-  logoutCalls = 0
-  loaded: Array<(value: User) => void> = []
-  unloaded: Array<() => void> = []
-  events = {
-    addUserLoaded: (callback: (value: User) => void) => { this.loaded.push(callback) },
-    addUserUnloaded: (callback: () => void) => { this.unloaded.push(callback) },
-    addAccessTokenExpiring: (_callback: () => void) => {},
-    addAccessTokenExpired: (_callback: () => void) => {},
-  }
-  constructor(readonly settings: UserManagerSettings) { instance = this }
-  async clearStaleState(): Promise<void> {}
-  async getUser(): Promise<User | null> { return this.stored }
-  async removeUser(): Promise<void> { this.stored = null; this.unloaded.forEach(callback => callback()) }
-  async signinRedirectCallback(): Promise<User> {
-    if (this.callbackFailure) throw new oidc.ErrorResponse({ error: "access_denied", error_description: "private provider diagnostic" })
-    this.stored = this.callbackUser
-    this.loaded.forEach(callback => callback(this.callbackUser))
-    return this.callbackUser
-  }
-  async signinSilent(): Promise<User> {
-    this.refreshCalls += 1
-    if (this.terminalRefreshFailure) throw new oidc.ErrorResponse({ error: "invalid_grant" })
-    if (this.refreshFailure) throw new Error("Temporary network failure")
-    await Promise.resolve()
-    this.stored = user("renewed-access")
-    this.loaded.forEach(callback => callback(this.stored!))
-    return this.stored
-  }
-  async signinRedirect(args?: { ui_locales?: string; prompt?: string }): Promise<void> {
-    this.redirectCalls += 1
-    this.redirectLocale = args?.ui_locales ?? ""
-    this.redirectPrompt = args?.prompt
-  }
-  async signoutRedirect(): Promise<void> { this.logoutCalls += 1; await this.removeUser() }
-  stopSilentRenew(): void {}
-}
-
-mock.module("oidc-client-ts", () => ({ ...oidc, UserManager: FakeManager }))
-
-test("OIDC callback, single-flight renewal, rejected refresh and account switching never create a local session or redirect loop", async () => {
+test("Gateway sessions survive reload, reconcile account changes, and sign out without browser provider tokens", async () => {
   const originalFetch = globalThis.fetch
   const originalWindow = globalThis.window
-  const location = new URL("https://panel.example.test/admin/?code=authorization-code&state=transaction")
+  const originalSocket = globalThis.WebSocket
+  const location = new URL("https://panel.example.test/admin/#browser")
+  const redirects: string[] = []
   const events: string[] = []
+  const sockets: { url: string; protocols: string[] }[] = []
+  const storage = new MemoryStorage()
+  storage.setItem("briareus:identity:v1", "legacy-credentials")
+  storage.setItem("briareus:oidc-transactions:v1", "legacy-proof")
+  storage.setItem("briareus:ui:v1", "preferences")
   const fakeWindow = {
-    location,
-    localStorage: new MemoryStorage(),
-    addEventListener: () => {},
+    location: Object.assign(location, { assign: (href: string) => redirects.push(href) }),
+    localStorage: storage,
     history: { replaceState: (_state: unknown, _title: string, path: string) => {
       const target = new URL(path, location.origin)
       location.pathname = target.pathname; location.search = target.search; location.hash = target.hash
@@ -80,79 +35,107 @@ test("OIDC callback, single-flight renewal, rejected refresh and account switchi
     dispatchEvent: (event: Event) => { events.push(event.type); return true },
   }
   globalThis.window = fakeWindow as unknown as Window & typeof globalThis
-  createApp({}).use(panelPinia)
-  globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
-    expect(init?.credentials).toBe("omit")
-    return Response.json({
-      issuer: "https://identity.example.test", client_id: "public-panel", redirect_uri: "https://panel.example.test/admin/",
-      post_logout_redirect_uri: "https://panel.example.test/admin/", scope: "openid profile offline_access", audience: "project",
-    })
+  globalThis.WebSocket = class {
+    constructor(url: URL, protocols: string[]) { sockets.push({ url: url.href, protocols }) }
+  } as unknown as typeof WebSocket
+  let responseStatus = 200
+  let current = view()
+  let sessionReads = 0
+  let logoutCalls = 0
+  let conflict = false
+  let mutations = 0
+  let previousSignal: AbortSignal | null = null
+  globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+    expect(init?.credentials).toBe("same-origin")
+    expect(init?.redirect).toBe("error")
+    const headers = new Headers(init?.headers)
+    expect(headers.has("Authorization")).toBe(false)
+    expect(headers.has("Cookie")).toBe(false)
+    switch (String(input)) {
+      case "/api/identity/session":
+        sessionReads++
+        expect(headers.has("X-Briareus-CSRF")).toBe(false)
+        await Promise.resolve()
+        return Response.json(current, { status: responseStatus })
+      case "/api/identity/logout":
+        logoutCalls++
+        expect(init?.method).toBe("POST")
+        expect(headers.get("X-Briareus-CSRF")).toBe(current.csrf_token)
+        responseStatus = 401
+        return new Response(null, { status: 204 })
+      case "/api/settings":
+        if (conflict) return Response.json({ error: "session_changed" }, { status: 409, headers: { "X-Briareus-Session-Changed": "1" } })
+        expect(headers.get("X-Briareus-CSRF")).toBe(current.csrf_token)
+        previousSignal = init?.signal ?? null
+        mutations++
+        return Response.json({ ok: true })
+      default: throw new Error("Unexpected external request")
+    }
   }) as typeof fetch
   try {
     const identity = await import("../src/shared/auth/identity")
-    expect(await identity.initializeIdentity()).toBe(true)
+    expect(await Promise.all([identity.initializeIdentity(), identity.initializeIdentity()])).toEqual([true, true])
+    expect(sessionReads).toBe(1)
     expect(identity.identityAccount()).toEqual({ displayName: "Fixture account", locale: "ru" })
-    expect(location.search).toBe("")
-    expect(location.hash).toBe("#browser")
-    const tokens = await Promise.all([identity.accessToken(), identity.accessToken()])
-    expect(tokens).toEqual(["renewed-access", "renewed-access"])
-    expect(instance.refreshCalls).toBe(1)
-    expect(events).toContain("briareus:token-renewed")
-    expect((await identity.authorizationHeaders()).get("Authorization")).toBe("Bearer renewed-access")
-    expect(await identity.websocketProtocols()).toEqual(["briareus.v1", "bearer.renewed-access"])
+    expect(storage.getItem("briareus:identity:v1")).toBeNull()
+    expect(storage.getItem("briareus:oidc-transactions:v1")).toBeNull()
+    expect(storage.getItem("briareus:ui:v1")).toBe("preferences")
+    expect(redirects).toEqual([])
+    expect(await identity.sessionRequest("/api/settings", { method: "PATCH" }).then(r => r.json())).toEqual({ ok: true })
+    await identity.authenticatedSocket("wss://panel.example.test/api/realtime")
+    expect(sockets).toEqual([{ url: "wss://panel.example.test/api/realtime", protocols: ["briareus.v1", "session." + current.csrf_token] }])
+    await expect(identity.sessionRequest("https://other.example.test/api/identity")).rejects.toThrow()
+    await expect(identity.authenticatedSocket("wss://other.example.test/api/realtime")).rejects.toThrow()
 
-    instance.stored!.expires_in = 1
-    instance.refreshFailure = true
-    expect(await identity.accessToken()).toBeNull()
-    expect(identity.identityAccount()).not.toBeNull()
-    expect(instance.stored?.refresh_token).toBe("memory-refresh")
-    expect(instance.redirectCalls).toBe(0)
+    responseStatus = 503
+    await expect(identity.refreshIdentity()).rejects.toBeInstanceOf(IdentityError)
+    await identity.invalidateIdentity()
+    expect(identity.sessionAvailable()).toBe(true)
     expect(events).not.toContain("briareus:auth-expired")
-    // A later successful refresh must recover without another authorization code.
-    instance.refreshFailure = false
-    expect(await identity.accessToken()).toBe("renewed-access")
-    expect(instance.stored?.access_token).toBe("renewed-access")
-    instance.stored!.expires_in = 1
-    instance.terminalRefreshFailure = true
-    expect(await identity.accessToken()).toBeNull()
-    expect(instance.stored).toBeNull()
+    expect(logoutCalls).toBe(0)
+
+    responseStatus = 200
+    current = view("another-subject")
+    conflict = true
+    await expect(identity.sessionRequest("/api/settings", { method: "PATCH" })).rejects.toThrow("Account changed")
+    expect(mutations).toBe(1)
+    expect((previousSignal as AbortSignal | null)?.aborted).toBe(true)
+    conflict = false
+    await identity.invalidateIdentity()
+    expect(events).toContain("briareus:account-changed")
+    expect(identity.sessionAvailable()).toBe(true)
+    await identity.signOut()
+    expect(logoutCalls).toBe(1)
+    expect(identity.sessionAvailable()).toBe(false)
     expect(events).toContain("briareus:auth-expired")
     expect(await identity.initializeIdentity()).toBe(false)
-    instance.terminalRefreshFailure = false
+    const readsBeforeUnauthenticatedMutation = sessionReads
+    await expect(identity.sessionRequest("/api/settings", { method: "PATCH" })).rejects.toThrow("loginRequired")
+    expect(sessionReads).toBe(readsBeforeUnauthenticatedMutation)
 
-    location.search = "?error=access_denied&state=failed"
-    instance.callbackFailure = true
-    await expect(identity.initializeIdentity()).rejects.toBeInstanceOf(identity.IdentityCallbackError)
+    location.search = "?identity_error=accessDenied&error_description=private-provider-diagnostic"
+    await expect(identity.initializeIdentity()).rejects.toThrow("Identity failure: accessDenied")
     expect(location.search).toBe("")
-    expect(instance.redirectCalls).toBe(0)
-    await identity.signIn("ru")
-    expect(instance.redirectCalls).toBe(1)
-    expect(instance.redirectLocale).toBe("ru")
-    expect(instance.redirectPrompt).toBeUndefined()
-    await identity.signIn("en", true)
-    expect(instance.redirectLocale).toBe("en")
-    expect(instance.redirectPrompt).toBe("select_account")
-    location.search = "?code=new-authorization-code&state=new-transaction"
-    instance.callbackFailure = false
-    instance.refreshFailure = false
-    await identity.initializeIdentity()
-    expect(identity.identityAccount()).not.toBeNull()
+    expect(redirects).toEqual([])
     await identity.signIn("ru", true)
-    expect(instance.redirectPrompt).toBe("select_account")
-    expect(instance.logoutCalls).toBe(0)
-    expect(identity.identityAccount()).not.toBeNull()
+    const login = new URL(redirects[0])
+    expect(login.origin).toBe(location.origin)
+    expect(login.pathname).toBe("/api/identity/login")
+    expect(login.searchParams.get("locale")).toBe("ru")
+    expect(login.searchParams.get("select_account")).toBe("1")
+    expect(login.searchParams.get("return_to")).toBe("/admin/#browser")
+    expect(login.searchParams.has("client_id")).toBe(false)
 
-    // A restored provider user is reused without another authorization redirect.
-    const redirectsBeforeReload = instance.redirectCalls
+    responseStatus = 200
     expect(await identity.initializeIdentity()).toBe(true)
-    expect(instance.redirectCalls).toBe(redirectsBeforeReload)
-    location.search = "?error=access_denied&state=restore-transaction"
-    instance.callbackFailure = true
-    await expect(identity.initializeIdentity()).rejects.toBeInstanceOf(identity.IdentityCallbackError)
-    expect(await identity.initializeIdentity()).toBe(false)
-    expect(instance.redirectCalls).toBe(redirectsBeforeReload)
+    expect(redirects).toHaveLength(1)
+    responseStatus = 401
+    await identity.invalidateIdentity()
+    expect(identity.identityAccount()).toBeNull()
+    expect(logoutCalls).toBe(1)
   } finally {
     globalThis.fetch = originalFetch
     globalThis.window = originalWindow
+    globalThis.WebSocket = originalSocket
   }
 })

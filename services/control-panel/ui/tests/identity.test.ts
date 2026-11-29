@@ -1,27 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { createApp } from "vue"
-import { createPanelPinia } from "../src/shared/state/pinia"
-import { identityStorage, IDENTITY_STORAGE_KEY } from "../src/shared/auth/storage"
-import { MemoryStorage } from "./browser-storage"
-import { bearerProtocols, identityConfig, identitySettings, returnPath, type IdentityConfig } from "../src/shared/auth/config"
+import { panelApiUrl, panelReturnPath, panelSocketUrl, parseSession, sessionRequestInit } from "../src/shared/auth/session"
 import { supportedLocale } from "../src/shared/lib/locale"
 
-function stores() {
-  const pinia = createPanelPinia()
-  createApp({}).use(pinia)
-  return identityStorage(pinia)
+const origin = "https://panel.example.test"
+const session = {
+  authenticated: true, subject: "user-1", display_name: "Operator",
+  csrf_token: "a".repeat(43), locale: "ru-RU", expires_at: Math.floor(Date.now() / 1000) + 3600,
 }
 
-const config: IdentityConfig = {
-  issuer: "https://identity.example.test",
-  client_id: "public-panel",
-  redirect_uri: "https://panel.example.test/auth/callback",
-  post_logout_redirect_uri: "https://panel.example.test/",
-  scope: "openid profile email offline_access urn:zitadel:iam:org:project:id:project:aud",
-  audience: "project",
-}
-
-describe("OIDC browser authorization boundary", () => {
+describe("Gateway-owned browser authorization boundary", () => {
   test("profile locale accepts supported BCP47 tags and ignores absent or unsupported claims", () => {
     expect(supportedLocale("ru-RU")).toBe("ru")
     expect(supportedLocale("en_US")).toBe("en")
@@ -29,66 +16,50 @@ describe("OIDC browser authorization boundary", () => {
       expect(supportedLocale(value)).toBeNull()
     }
   })
-  test("PKCE uses Pinia persistence across reloads and isolates transactions from provider users", async () => {
-    const originalWindow = globalThis.window
-    const storage = new MemoryStorage()
-    globalThis.window = { localStorage: storage } as unknown as Window & typeof globalThis
-    try {
-      const first = stores()
-      const settings = identitySettings(config, first.transactions, first.users)
-      expect(settings.response_type).toBe("code")
-      expect(settings.disablePKCE).toBe(false)
-      expect(settings.client_secret).toBeUndefined()
-      expect(settings.fetchRequestCredentials).toBe("omit")
-      expect(settings.automaticSilentRenew).toBe(false)
-      expect(settings.loadUserInfo).toBe(true)
-      await settings.userStore!.set("current-user", JSON.stringify({ access_token: "test-access", refresh_token: "test-refresh" }))
-      expect(await settings.stateStore!.get("current-user")).toBeNull()
-      await settings.stateStore!.set("transaction", JSON.stringify({ code_verifier: "ephemeral-proof" }))
-      const second = stores()
-      const reloaded = identitySettings(config, second.transactions, second.users)
-      expect(await reloaded.userStore!.get("current-user")).toContain("test-access")
-      expect(await reloaded.stateStore!.remove("transaction")).toContain("ephemeral-proof")
-      expect(await first.transactions.get("transaction")).toBeNull()
-      await second.users.remove("current-user")
-      expect(await first.users.get("current-user")).toBeNull()
-      expect(await first.users.getAllKeys()).toEqual([])
-      await first.users.set("current-user", "test-user")
-      storage.removeItem(IDENTITY_STORAGE_KEY)
-      expect(await first.users.get("current-user")).toBeNull()
-      storage.setItem(IDENTITY_STORAGE_KEY, "invalid json")
-      expect(await stores().users.get("current-user")).toBeNull()
-    } finally { globalThis.window = originalWindow }
-  })
-
-  test("provider realm and scopes are forwarded without vendor assumptions", () => {
-    const provider = { ...config, issuer: "https://identity.example.test/realms/briareus", scope: "openid profile", audience: "briareus-api" }
-    const settings = identitySettings(identityConfig(provider, "https://panel.example.test"), stores().transactions, stores().users)
-    expect(settings.authority).toBe(provider.issuer)
-    expect(settings.scope).toBe("openid profile")
-    expect(settings.metadata).toBeUndefined()
-    expect(settings.disablePKCE).toBe(false)
-  })
-
-  test("public config rejects missing values and off-origin redirect targets", () => {
-    expect(identityConfig(config, "https://panel.example.test")).toEqual(config)
-    expect(() => identityConfig({ ...config, client_id: "" }, "https://panel.example.test")).toThrow()
-    expect(() => identityConfig({ ...config, redirect_uri: "https://other.example.test/callback" }, "https://panel.example.test")).toThrow()
-    expect(() => identityConfig({ ...config, post_logout_redirect_uri: "https://other.example.test/" }, "https://panel.example.test")).toThrow()
-  })
-
-  test("redirect restoration cannot leave the panel origin", () => {
-    expect(returnPath({ returnTo: "/#browser" })).toBe("/#browser")
-    for (const returnTo of ["//other.example.test", "https://other.example.test", "/\\other.example.test"]) {
-      expect(returnPath({ returnTo })).toBe("/admin/")
+  test("session view is a bounded projection, not a provider credential store", () => {
+    expect(parseSession({ ...session, access_token: "unused-access", refresh_token: "unused-refresh" })).toEqual({
+      subject: "user-1", displayName: "Operator", locale: "ru", expiresAt: session.expires_at, csrf: session.csrf_token,
+    })
+    for (const data of [null, {}, { ...session, authenticated: false }, { ...session, subject: "" },
+      { ...session, expires_at: 1 }, { ...session, csrf_token: "" }, { ...session, expires_at: "future" }, { ...session, display_name: null }]) {
+      expect(() => parseSession(data)).toThrow()
     }
-    expect(returnPath(null)).toBe("/admin/")
   })
-
-  test("WebSocket bearer is a separate protocol and cannot inject protocol delimiters", () => {
-    expect(bearerProtocols("header.payload.signature")).toEqual(["briareus.v1", "bearer.header.payload.signature"])
-    for (const token of ["", "token,other", "token\r\nHeader: value", "token with spaces"]) {
-      expect(() => bearerProtocols(token)).toThrow()
+  test("authenticated requests cannot leave the same-origin API", () => {
+    expect(panelApiUrl("/api/files?path=folder", origin).href).toBe(origin + "/api/files?path=folder")
+    for (const target of ["//other.example.test/api/identity", "https://other.example.test/api/identity",
+      "/admin/", "/api/../internal/identity", "/api/identity#fragment", "https://user@panel.example.test/api/identity"]) {
+      expect(() => panelApiUrl(target, origin)).toThrow()
+    }
+  })
+  test("cookie transport rejects caller credentials and requires a CSRF header on mutations", () => {
+    for (const method of ["GET", "HEAD", "OPTIONS", "POST", "PUT", "DELETE", "PATCH"]) {
+      const init = sessionRequestInit({ method, credentials: "include", redirect: "follow" }, session.csrf_token)
+      expect(init.credentials).toBe("same-origin")
+      expect(init.redirect).toBe("error")
+      expect(init.cache).toBe("no-store")
+      const headers = new Headers(init.headers)
+      expect(headers.has("Authorization")).toBe(false)
+      expect(headers.get("X-Briareus-CSRF")).toBe(session.csrf_token)
+    }
+    expect(() => sessionRequestInit({ method: "POST" })).toThrow()
+    for (const key of ["authorization", "cookie"]) {
+      expect(() => sessionRequestInit({ headers: { [key]: "synthetic-credential" } })).toThrow()
+    }
+  })
+  test("redirect restoration is constrained to the admin entrypoint", () => {
+    expect(panelReturnPath("/admin/", "#browser")).toBe("/admin/#browser")
+    expect(panelReturnPath("/admin", "#dashboard")).toBe("/admin/#dashboard")
+    for (const path of ["//other.example.test", "https://other.example.test", "/api/identity/logout", "/admin/../"]) {
+      expect(panelReturnPath(path, "#bad")).toBe("/admin/")
+    }
+    expect(panelReturnPath("/admin/", "#bad\\path")).toBe("/admin/")
+  })
+  test("WebSocket transport cannot downgrade TLS or send cookies to a foreign host", () => {
+    expect(panelSocketUrl("wss://panel.example.test/api/realtime", origin).href).toBe("wss://panel.example.test/api/realtime")
+    for (const target of ["wss://other.example.test/api/realtime", "ws://panel.example.test/api/realtime",
+      "wss://user@panel.example.test/api/realtime", "wss://panel.example.test/admin/"]) {
+      expect(() => panelSocketUrl(target, origin)).toThrow()
     }
   })
 })

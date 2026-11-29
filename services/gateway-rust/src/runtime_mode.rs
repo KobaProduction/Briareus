@@ -140,12 +140,21 @@ impl RuntimeConfig {
         for key in [
             "OIDC_ISSUER_URL",
             "OIDC_AUDIENCE",
+            "OIDC_CLIENT_ID",
+            "OIDC_CLIENT_SECRET",
+            "MACHINE_OAUTH_CLIENT_ID",
+            "MACHINE_OAUTH_CLIENT_SECRET",
             "BRIAREUS_SERVICE_TOKEN",
             "VALKEY_PASSWORD",
             "DEPLOYMENT_ENVIRONMENT",
         ] {
             required_with(key, &read)?;
         }
+        anyhow::ensure!(
+            required_with("OIDC_CLIENT_ID", &read)?
+                != required_with("MACHINE_OAUTH_CLIENT_ID", &read)?,
+            "Machine and human/resource registrations must be distinct"
+        );
         let origin = read("SERVICE_URL_GATEWAY")
             .or_else(|| read("MCP_PUBLIC_BASE_URL"))
             .ok_or_else(|| anyhow::anyhow!("Public origin required"))?;
@@ -232,9 +241,13 @@ mod tests {
             "OIDC_ISSUER_URL" => Some("https://auth.example".into()),
             "SERVICE_URL_GATEWAY" => Some("https://gateway.example".into()),
             "VALKEY_URL" => Some("redis://valkey:6379/0".into()),
-            "OIDC_AUDIENCE" | "BRIAREUS_SERVICE_TOKEN" | "VALKEY_PASSWORD" => {
-                Some("synthetic-value".into())
-            }
+            "OIDC_CLIENT_ID" => Some("synthetic-web".into()),
+            "MACHINE_OAUTH_CLIENT_ID" => Some("synthetic-machine".into()),
+            "OIDC_CLIENT_SECRET"
+            | "MACHINE_OAUTH_CLIENT_SECRET"
+            | "OIDC_AUDIENCE"
+            | "BRIAREUS_SERVICE_TOKEN"
+            | "VALKEY_PASSWORD" => Some("synthetic-value".into()),
             _ => None,
         };
         for label in ["production", "staging", "morshansk"] {

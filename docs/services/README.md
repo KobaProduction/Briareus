@@ -4,7 +4,7 @@ This directory owns the **control plane and shared infrastructure** of V1. Read 
 
 | Service | Responsibility | Owner contract and source |
 | --- | --- | --- |
-| Control Panel UI | SPA, OIDC client state, pages and operator workflows | [Control Panel](control-panel.md), [UI source](../../services/control-panel/ui/README.md) |
+| Control Panel UI | SPA, Gateway session view, pages and operator workflows | [Control Panel](control-panel.md), [UI source](../../services/control-panel/ui/README.md) |
 | Control Panel API | Accounts, encrypted credentials, Alembic, bootstrap and realtime | [Control Panel](control-panel.md), [API source](../../services/control-panel/api/README.md) |
 | Gateway | Public routing, token verification, MCP metadata, proxy lifecycle | [Gateway](gateway.md), [Gateway source](../../services/gateway-rust/README.md) |
 | Dependencies | PostgreSQL, Valkey, Chromium and persistent backing services | [Dependencies](dependencies.md), [Dependencies source](../../services/dependencies/README.md) |

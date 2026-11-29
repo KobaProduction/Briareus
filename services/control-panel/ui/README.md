@@ -45,7 +45,7 @@ The frontend container is a static SPA only. It does not know the Control Panel 
 - `shared/ui/` - repository-owned shadcn-style primitives;
 - `shared/lib/` - framework-independent helpers and browser-local UI preferences.
 
-Shared application state belongs to Pinia. Persistence is opt-in: UI preferences and provider-issued OIDC user/transaction records use the central localStorage persistence adapter. Operational caches, connection state, notifications and telemetry buffers are not persisted. Browser caches never authorize API operations; the backend verifies the provider token and node role on each request.
+Shared application state belongs to Pinia. Persistence is opt-in for UI preferences only. The session view and its request context are memory-only; no provider credentials or OAuth transaction records belong in browser storage. Operational caches, connection state, notifications and telemetry buffers are not persisted. Gateway authorizes requests against the current session and API verifies its private identity ticket and node role.
 
 ## Discovered MCP services
 
@@ -121,14 +121,24 @@ require browser acceptance. Keep those validation levels separate.
 
 ## Identity and preference migration
 
-The panel uses the configured provider through Authorization Code + PKCE. The
-OIDC library stores its serialized user and transaction records in Pinia stores
-with `pinia-plugin-persistedstate`. Persistence uses localStorage and is shared
-between tabs. A reload reuses a still-valid token without another authorization
-code exchange. Expired tokens are renewed with the provider refresh token;
-rejected renewal clears the stored user. Browser locks coordinate refresh-token
-rotation between tabs, and account changes reset visible per-user caches.
-No local authorization flag, panel-issued token or SSO logout is introduced.
+This UI revision requires the Rust Gateway session contract. Gateway owns
+Authorization Code + PKCE, provider token exchange, validation and renewal.
+The browser calls same-origin `/api/identity/login`, reads
+`/api/identity/session`, and signs out through `POST /api/identity/logout`.
+Gateway sets an HttpOnly session cookie (Secure on HTTPS); the SPA keeps only
+the returned session view and a session-bound request nonce in memory.
+All connected API/SSE requests include that context; browser WebSockets use
+the corresponding session subprotocol, never a provider bearer token.
+Account changes abort obsolete requests and clear per-account caches and
+telemetry. A stale operation is never replayed under the new account.
+A reload reuses the active Gateway session. Gateway restart requires a new
+login because the current native session store is process-local. Sign-out
+revokes the local Gateway session; it does not promise provider-wide SSO logout.
+
+Legacy OIDC browser storage keys are removed without reading or transferring
+their values. A rollback must restore the matching previous matching UI, API and Rust
+Gateway revisions, not run the new UI against the old browser configuration
+endpoint. See [coordinated production migration](../../../docs/oidc.md#coordinated-production-migration).
 
 UI preferences move to `briareus:ui:v1`. On the first read without that key, the UI
 copies valid values from `mcp-bridge:ui:v2`, or the older `mcp-management:ui`
@@ -138,12 +148,16 @@ are never migrated into authority. Existing API `management` settings fields and
 not component names. Their eventual removal requires a coordinated contract
 migration, separately from browser preference migration.
 
-Runtime inputs use `CONTROL_PANEL_UI_*`; the Vite-only local backend input is
-`VITE_CONTROL_PANEL_DEV_BACKEND`. Existing deployment operator values must be
-mapped deliberately when adopting the new source; no live ENV rename is implied.
+Runtime inputs use `CONTROL_PANEL_UI_*`; the Vite-only proxy target
+`VITE_CONTROL_PANEL_DEV_BACKEND` now points to Gateway (default
+`http://localhost:18080`), not directly to API. It preserves Host and forwards
+WebSocket upgrades. For connected local development the browser-visible origin
+must match Gateway's canonical origin and registered callback exactly.
+Existing deployment operator values must be mapped deliberately; no live ENV
+rename is implied.
 
 The identity transition requires existing local-password panel users to sign in
 again through ZITADEL. An old `management_admin` session is not an identity
 mapping, even when the display username matches. Backend account/config/audit
 rows and encryption/signing keys remain preserved; reauthentication does not
-authorize database reset or a live rollout. Telemetry uses the same provider bearer token as other API requests; a Beacon cannot supply its required Authorization header.
+authorize database reset or a live rollout. Telemetry uses the same session-bound request context as other API requests; a Beacon cannot supply that required header.

@@ -3,7 +3,7 @@ import { defineStore } from "pinia"
 import { panelPinia } from "@/shared/state/pinia"
 
 import { runtimeConfig } from "@/shared/config/runtime"
-import { accessToken, invalidateIdentity } from "@/shared/auth/identity"
+import { sessionAvailable, sessionRequest, invalidateIdentity } from "@/shared/auth/identity"
 import { uiPreferences } from "@/shared/lib/preferences"
 
 export type TelemetryLevel = "debug" | "info" | "warn" | "error"
@@ -33,14 +33,15 @@ const MAX_BATCH = 40
 const MAX_PENDING = MAX_BATCH * 5
 const FLUSH_INTERVAL_MS = 5000
 const MAX_BACKOFF_MS = 60000
-const SENSITIVE_KEY = /(password|passwd|credential|token|cookie|authorization|secret|payload|body|private[_-]?key)/i
-const SECRET_ASSIGNMENT = /(password|passwd|credential|token|cookie|authorization|secret|api[_-]?key)\s*[:=]\s*[^\s,;]+/gi
+const SENSITIVE_KEY = /(password|passwd|credential|token|cookie|csrf|authorization|secret|payload|body|private[_-]?key)/i
+const SECRET_ASSIGNMENT = /(password|passwd|credential|token|cookie|csrf|authorization|secret|api[_-]?key)\s*[:=]\s*[^\s,;]+/gi
 const BEARER = /\bBearer\s+[A-Za-z0-9._~+\-/]+=*/gi
 const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g
 const PROVIDER_TOKEN = /\b(?:ghp_|github_pat_|glpat-|sk-)[A-Za-z0-9_-]{12,}\b/g
 let failures = 0
 let nextAttemptAt = 0
 let flushing = false
+let deliveryGeneration = 0
 
 function redactText(value: string): string {
   if (/-----BEGIN [^-]*PRIVATE KEY-----/i.test(value)) return "[redacted private key]"
@@ -48,6 +49,7 @@ function redactText(value: string): string {
     .replace(BEARER, "Bearer [redacted]")
     .replace(JWT, "[redacted jwt]")
     .replace(PROVIDER_TOKEN, "[redacted token]")
+    .replace(/\b(?:briareus-session|session)\.[A-Za-z0-9_-]{43}\b/g, "[redacted session context]")
     .replace(SECRET_ASSIGNMENT, (_match, key: string) => `${key}=[redacted]`)
     .slice(0, 1200)
 }
@@ -123,24 +125,24 @@ function markFailure(message: string, response?: Response): void {
 
 async function flush(): Promise<void> {
   const endpoint = telemetryEndpoint()
-  const token = await accessToken()
   syncDeliveryState()
-  if (!runtimeConfig.telemetry.enabled || !endpoint || !token || !pending.length || flushing) return
+  if (!runtimeConfig.telemetry.enabled || !endpoint || !sessionAvailable() || !pending.length || flushing) return
   if (new URL(endpoint, location.origin).origin !== location.origin) return
   if (Date.now() < nextAttemptAt) return
 
   const events = pending.splice(0, MAX_BATCH)
+  const generation = deliveryGeneration
   flushing = true
   delivery.status = "sending"
   delivery.pending = pending.length
   try {
-    const response = await fetch(endpoint, {
+    const response = await sessionRequest(endpoint, {
       method: "POST",
-      credentials: "omit",
-      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ events }),
       keepalive: true,
     })
+    if (generation !== deliveryGeneration) return
     if (!response.ok) {
       pending.unshift(...events)
       if (response.status === 401 || response.status === 403) {
@@ -159,6 +161,7 @@ async function flush(): Promise<void> {
     delivery.lastError = ""
     delivery.retryAt = ""
   } catch (caught) {
+    if (generation !== deliveryGeneration) return
     pending.unshift(...events)
     markFailure(caught instanceof Error ? caught.message : String(caught))
   } finally {
@@ -167,6 +170,22 @@ async function flush(): Promise<void> {
     flushing = false
   }
 }
+
+function resetSessionTelemetry(): void {
+  deliveryGeneration++
+  pending.length = 0
+  buffer.length = 0
+  failures = 0
+  nextAttemptAt = 0
+  delivery.lastSuccessAt = ""
+  delivery.lastError = ""
+  delivery.retryAt = ""
+  delivery.pending = 0
+  delivery.status = runtimeConfig.telemetry.enabled ? "idle" : "disabled"
+}
+
+window.addEventListener("briareus:auth-expired", resetSessionTelemetry)
+window.addEventListener("briareus:account-changed", resetSessionTelemetry)
 
 function flushBeforeUnload(): void {
   void flush()

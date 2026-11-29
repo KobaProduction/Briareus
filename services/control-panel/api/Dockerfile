@@ -15,11 +15,11 @@ CMD ["/app/.venv/bin/python", "-m", "briareus_service_runtime.asgi"]
 COPY services/control-panel/api/src/control_panel_api /app/src/control_panel_api
 COPY shared/cache/src/briareus_cache /app/src/briareus_cache
 COPY shared/contracts/accounts/src/briareus_account_contracts /app/src/briareus_account_contracts
+COPY shared/contracts/identity/src/briareus_identity_contracts /app/src/briareus_identity_contracts
 COPY shared/contracts/invocation-events/src/briareus_invocation_events /app/src/briareus_invocation_events
 COPY shared/contracts/json-values/src/briareus_json_values /app/src/briareus_json_values
 COPY shared/control_panel_client/src/briareus_control_panel_client /app/src/briareus_control_panel_client
 COPY shared/http_transport/src/briareus_http_transport /app/src/briareus_http_transport
-COPY shared/identity/token-verification/src/briareus_oidc /app/src/briareus_oidc
 COPY shared/mcp_client/src/briareus_mcp_client /app/src/briareus_mcp_client
 COPY shared/policies/browser/src/briareus_browser_policy /app/src/briareus_browser_policy
 COPY shared/policies/github/src/briareus_github_policy /app/src/briareus_github_policy
@@ -27,7 +27,6 @@ COPY shared/policies/gitlab/src/briareus_gitlab_policy /app/src/briareus_gitlab_
 COPY shared/policies/mcp/src/briareus_mcp_policy /app/src/briareus_mcp_policy
 COPY shared/policies/terminal/src/briareus_terminal_policy /app/src/briareus_terminal_policy
 COPY shared/python/environment-models/src/briareus_environment_models /app/src/briareus_environment_models
-COPY shared/python/environment-parsing/src/briareus_environment_parsing /app/src/briareus_environment_parsing
 COPY shared/server/workspace-mount/src/briareus_server_mount /app/src/briareus_server_mount
 COPY shared/service_runtime/src/briareus_service_runtime /app/src/briareus_service_runtime
 COPY shared/services/catalog/src/briareus_service_catalog /app/src/briareus_service_catalog

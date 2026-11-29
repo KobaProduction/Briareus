@@ -18,6 +18,10 @@
 !shared/contracts/accounts/src/
 !shared/contracts/accounts/src/briareus_account_contracts
 !shared/contracts/accounts/src/briareus_account_contracts/**
+!shared/contracts/identity/
+!shared/contracts/identity/src/
+!shared/contracts/identity/src/briareus_identity_contracts
+!shared/contracts/identity/src/briareus_identity_contracts/**
 !shared/contracts/invocation-events/
 !shared/contracts/invocation-events/src/
 !shared/contracts/invocation-events/src/briareus_invocation_events
@@ -34,11 +38,6 @@
 !shared/http_transport/src/
 !shared/http_transport/src/briareus_http_transport
 !shared/http_transport/src/briareus_http_transport/**
-!shared/identity/
-!shared/identity/token-verification/
-!shared/identity/token-verification/src/
-!shared/identity/token-verification/src/briareus_oidc
-!shared/identity/token-verification/src/briareus_oidc/**
 !shared/mcp_client/
 !shared/mcp_client/src/
 !shared/mcp_client/src/briareus_mcp_client
@@ -69,10 +68,6 @@
 !shared/python/environment-models/src/
 !shared/python/environment-models/src/briareus_environment_models
 !shared/python/environment-models/src/briareus_environment_models/**
-!shared/python/environment-parsing/
-!shared/python/environment-parsing/src/
-!shared/python/environment-parsing/src/briareus_environment_parsing
-!shared/python/environment-parsing/src/briareus_environment_parsing/**
 !shared/server/
 !shared/server/workspace-mount/
 !shared/server/workspace-mount/src/
