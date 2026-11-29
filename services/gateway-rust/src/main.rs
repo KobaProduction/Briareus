@@ -212,8 +212,8 @@ async fn main() -> anyhow::Result<()> {
         let host = auth
             .public_host()
             .ok_or_else(|| anyhow::anyhow!("Public host required"))?;
-        let client_id = env::var("OIDC_PANEL_CLIENT_ID")
-            .map_err(|_| anyhow::anyhow!("OIDC_PANEL_CLIENT_ID is required"))?;
+        let client_id = env::var("OIDC_CLIENT_ID")
+            .map_err(|_| anyhow::anyhow!("OIDC_CLIENT_ID is required"))?;
         let verifier = auth
             .verifier
             .as_ref()

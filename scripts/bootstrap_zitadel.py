@@ -305,7 +305,7 @@ def bootstrap(directory: Path, issuer: str, public_url: str) -> None:
         "\n".join(
             (
                 "OIDC_ISSUER_URL=" + issuer,
-                "OIDC_PANEL_CLIENT_ID=" + state.client_id,
+                "OIDC_CLIENT_ID=" + state.client_id,
                 "OIDC_AUDIENCE=" + state.project_id,
                 "BRIAREUS_NODE_ID=localhost",
                 "OIDC_ROLES_ORGANIZATION_ID=" + organization_id,

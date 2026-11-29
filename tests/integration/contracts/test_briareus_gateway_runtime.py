@@ -383,7 +383,7 @@ class GatewayRuntimeContracts(unittest.TestCase):
             "OIDC_ISSUER_URL": source.issuer_url,
             "OIDC_AUDIENCE": source.audience,
             "OIDC_ROLES_ORGANIZATION_ID": source.roles_organization_id,
-            "OIDC_PANEL_CLIENT_ID": PANEL_CLIENT,
+            "OIDC_CLIENT_ID": PANEL_CLIENT,
             "OIDC_PROVISIONING_TOKEN": PROVISIONER,
         }
 
@@ -395,8 +395,8 @@ class GatewayRuntimeContracts(unittest.TestCase):
         if mode == "introspection":
             env.update(
                 {
-                    "OIDC_INTROSPECTION_CLIENT_ID": RESOURCE_CLIENT,
-                    "OIDC_INTROSPECTION_CLIENT_SECRET": RESOURCE_SECRET,
+                    "MACHINE_OAUTH_CLIENT_ID": RESOURCE_CLIENT,
+                    "MACHINE_OAUTH_CLIENT_SECRET": RESOURCE_SECRET,
                 }
             )
         binary = os.environ.get("BRIAREUS_TEST_GATEWAY_BINARY") or str(

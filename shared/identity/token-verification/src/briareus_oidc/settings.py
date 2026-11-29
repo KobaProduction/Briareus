@@ -29,9 +29,9 @@ class OidcTokenSettings(ProcessSettings):
     token_verification: Literal["jwt", "introspection"] = Field(
         "jwt", validation_alias="OIDC_TOKEN_VERIFICATION"
     )
-    introspection_client_id: str = Field("", validation_alias="OIDC_INTROSPECTION_CLIENT_ID")
+    introspection_client_id: str = Field("", validation_alias="MACHINE_OAUTH_CLIENT_ID")
     introspection_client_secret: SecretStr = Field(
-        SecretStr(""), validation_alias="OIDC_INTROSPECTION_CLIENT_SECRET"
+        SecretStr(""), validation_alias="MACHINE_OAUTH_CLIENT_SECRET"
     )
     issuer_url: str = Field("", validation_alias="OIDC_ISSUER_URL")
     audience: str = Field("", validation_alias="OIDC_AUDIENCE")

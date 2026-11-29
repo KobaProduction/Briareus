@@ -193,13 +193,13 @@ async def rust_gateway(
         "OIDC_ROLES_ORGANIZATION_ID": organization,
         "OIDC_JWT_ALGORITHMS": algorithms,
         "OIDC_TOKEN_VERIFICATION": verification_mode,
-        "OIDC_INTROSPECTION_CLIENT_ID": "fixture client",
-        "OIDC_INTROSPECTION_CLIENT_SECRET": "s3cret+with space",
+        "MACHINE_OAUTH_CLIENT_ID": "fixture client",
+        "MACHINE_OAUTH_CLIENT_SECRET": "s3cret+with space",
         "GATEWAY_SHADOW_TARGETS_JSON": json.dumps(targets or {}),
     }
     if identity_contract:
         env["BRIAREUS_SERVICE_TOKEN"] = "synthetic-private-service"
-        env["OIDC_PANEL_CLIENT_ID"] = "fixture-panel-client"
+        env["OIDC_CLIENT_ID"] = "fixture-panel-client"
     else:
         env.pop("BRIAREUS_SERVICE_TOKEN", None)
     proc = await asyncio.create_subprocess_exec(

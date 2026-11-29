@@ -139,7 +139,7 @@ impl RuntimeConfig {
         for key in [
             "OIDC_ISSUER_URL",
             "OIDC_AUDIENCE",
-            "OIDC_PANEL_CLIENT_ID",
+            "OIDC_CLIENT_ID",
             "OIDC_PROVISIONING_TOKEN",
             "BRIAREUS_SERVICE_TOKEN",
             "VALKEY_PASSWORD",
@@ -147,15 +147,15 @@ impl RuntimeConfig {
         ] {
             required_with(key, &read)?;
         }
-        let panel_id = required_with("OIDC_PANEL_CLIENT_ID", &read)?;
+        let panel_id = required_with("OIDC_CLIENT_ID", &read)?;
         let audience = required_with("OIDC_AUDIENCE", &read)?;
         anyhow::ensure!(
             panel_id != audience,
             "Public client and audience must be distinct"
         );
         if read("OIDC_TOKEN_VERIFICATION").as_deref() == Some("introspection") {
-            let resource_id = required_with("OIDC_INTROSPECTION_CLIENT_ID", &read)?;
-            required_with("OIDC_INTROSPECTION_CLIENT_SECRET", &read)?;
+            let resource_id = required_with("MACHINE_OAUTH_CLIENT_ID", &read)?;
+            required_with("MACHINE_OAUTH_CLIENT_SECRET", &read)?;
             anyhow::ensure!(
                 resource_id != panel_id && resource_id != audience,
                 "Resource client and public client/audience must be distinct"
@@ -247,7 +247,7 @@ mod tests {
             "OIDC_ISSUER_URL" => Some("https://auth.example".into()),
             "SERVICE_URL_GATEWAY" => Some("https://gateway.example".into()),
             "VALKEY_URL" => Some("redis://valkey:6379/0".into()),
-            "OIDC_PANEL_CLIENT_ID" => Some("synthetic-public".into()),
+            "OIDC_CLIENT_ID" => Some("synthetic-public".into()),
             "OIDC_PROVISIONING_TOKEN"
             | "OIDC_AUDIENCE"
             | "BRIAREUS_SERVICE_TOKEN"
@@ -285,6 +285,74 @@ mod tests {
                     }
                 })
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn deployed_machine_credentials_are_independent_and_have_no_legacy_alias() {
+        let config = RuntimeConfig {
+            mode: GatewayMode::Public,
+            ip: Ipv4Addr::UNSPECIFIED.into(),
+            port: 8000,
+            node: "fixture-node".into(),
+            api: "http://control-panel-api:8000".into(),
+            ui: "http://control-panel-ui:8080".into(),
+        };
+        let mut env = std::collections::HashMap::from([
+            ("DEPLOYMENT_ENVIRONMENT", "production"),
+            ("OIDC_ISSUER_URL", "https://auth.example"),
+            ("SERVICE_URL_GATEWAY", "https://gateway.example"),
+            ("VALKEY_URL", "redis://valkey:6379/0"),
+            ("VALKEY_PASSWORD", "synthetic-cache"),
+            ("BRIAREUS_SERVICE_TOKEN", "synthetic-service"),
+            ("OIDC_PROVISIONING_TOKEN", "synthetic-provisioner"),
+            ("OIDC_AUDIENCE", "synthetic-project"),
+            ("OIDC_CLIENT_ID", "synthetic-public"),
+            ("OIDC_TOKEN_VERIFICATION", "jwt"),
+        ]);
+        assert!(
+            config
+                .validate_deployed(|key| env.get(key).map(|s| s.to_string()))
+                .is_ok()
+        );
+
+        env.insert("OIDC_TOKEN_VERIFICATION", "introspection");
+        env.insert("OIDC_INTROSPECTION_CLIENT_ID", "legacy-resource");
+        env.insert(
+            "OIDC_INTROSPECTION_CLIENT_SECRET",
+            "synthetic-legacy-secret",
+        );
+        let validate = |env: &std::collections::HashMap<&str, &str>| {
+            config.validate_deployed(|key| env.get(key).map(|s| s.to_string()))
+        };
+        assert!(
+            validate(&env)
+                .unwrap_err()
+                .to_string()
+                .contains("MACHINE_OAUTH_CLIENT_ID")
+        );
+        env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-machine");
+        assert!(
+            validate(&env)
+                .unwrap_err()
+                .to_string()
+                .contains("MACHINE_OAUTH_CLIENT_SECRET")
+        );
+        env.insert("MACHINE_OAUTH_CLIENT_SECRET", "synthetic-machine-secret");
+        assert!(validate(&env).is_ok());
+
+        env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-public");
+        assert!(validate(&env).is_err());
+        env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-project");
+        assert!(validate(&env).is_err());
+        env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-machine");
+        env.remove("OIDC_CLIENT_ID");
+        env.insert("OIDC_PANEL_CLIENT_ID", "synthetic-public");
+        assert!(
+            validate(&env)
+                .unwrap_err()
+                .to_string()
+                .contains("OIDC_CLIENT_ID")
         );
     }
 

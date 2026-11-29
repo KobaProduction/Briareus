@@ -8,8 +8,8 @@ Gateway is the sole server-side OIDC authority in V1. It validates external acce
 | --- | --- |
 | `OIDC_ISSUER_URL` | Exact trusted issuer, including realm/path; HTTPS in production; Team Shared reference if common |
 | `OIDC_AUDIENCE` | Independent protected-resource audience (ZITADEL project ID) |
-| `OIDC_PANEL_CLIENT_ID` | Existing public PKCE registration; no client secret |
-| `OIDC_INTROSPECTION_CLIENT_ID`, `OIDC_INTROSPECTION_CLIENT_SECRET` | Existing independent confidential resource client, required only for introspection |
+| `OIDC_CLIENT_ID` | Existing public PKCE registration; no client secret |
+| `MACHINE_OAUTH_CLIENT_ID`, `MACHINE_OAUTH_CLIENT_SECRET` | Existing independent confidential machine/resource client, required for introspection; same naming contract as Remote Device Commander |
 | `OIDC_PROVISIONING_TOKEN` | Existing protected service-account token for idempotent node-role provisioning |
 | `OIDC_ROLES_ORGANIZATION_ID` | External organization ID for organization-bound role grants |
 | `OIDC_TOKEN_VERIFICATION` | Existing supported verification strategy: JWT (default) or RFC 7662 introspection |
@@ -28,7 +28,15 @@ Separately registered external MCP clients retain their standard OAuth code/refr
 
 ## Coordinated production migration
 
-The prior Rust transport release retains browser-owned PKCE and API-owned verification/provisioning. Do not mix it with the new UI or API. Before publishing/deploying, preserve the existing public PKCE client ID and its registered callback, independent introspection pair, and provisioning token. Move the API-owned public ID and protected provisioning reference to Gateway. Retain the existing introspection pair under its deployed keys; do not rename, copy, unlock, read or rotate the protected secret. The operation-specific names are a deliberate migration exception to the general naming standard, not duplicate aliases. A future canonical rename requires an approved supported secret migration; it is not a prerequisite for centralization. No provider registration or privilege changes are part of this migration. Prepare protected runtime-only references without reading locked secrets. Do not deploy when required inputs are absent.
+The current deployed identity release already centralizes browser sessions, access-token verification and node-role provisioning in Gateway. Its remaining configuration migration is naming-only, aligning the two independent registrations with [Remote Device Commander](https://github.com/KobaProduction/remote-device-commander/blob/main/README.md).
+
+| Deployed key (retired after cutover) | Canonical key |
+| --- | --- |
+| `OIDC_PANEL_CLIENT_ID` | `OIDC_CLIENT_ID` |
+| `OIDC_INTROSPECTION_CLIENT_ID` | `MACHINE_OAUTH_CLIENT_ID` |
+| `OIDC_INTROSPECTION_CLIENT_SECRET` | `MACHINE_OAUTH_CLIENT_SECRET` |
+
+The public PKCE registration and confidential machine/resource registration remain independent. Machine credentials authenticate the existing introspection request; this rename does not introduce a Client Credentials grant or replace the separate provisioning service-account token. No fallback aliases, new registrations, privilege changes or credential rotation. The existing unused Tambov `OIDC_CLIENT_ID` must not be assumed to contain the public registration; verify it against the deployed public client before promotion. The operator must stage the new protected machine reference through supported secret management without revealing, unlocking or extracting the old secret. Do not publish a revision that triggers automatic deployment until the canonical runtime inputs are ready for both nodes; coordinate one node at a time. Preserve old saved inputs until verified consumer acceptance, then remove them. Do not leave both names in the active runtime contract.
 
 Bring up the existing Dependencies, then Gateway, API and matching UI on one node at a time; preserve data/encryption keys and existing MCP registrations. Verify public login, reload, refresh, logout, node-role denial, WebSockets and authenticated MCP calls. After acceptance remove old API provider inputs, duplicate node/public-origin inputs, stale Gateway aliases, unused scope and role-format inputs and obsolete Preview entries. Source tests and saved variable metadata do not establish production acceptance. See [deployment](operations/deployment.md) and [Gateway](../services/gateway-rust/README.md).
 
