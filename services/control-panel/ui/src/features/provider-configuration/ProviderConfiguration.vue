@@ -25,8 +25,9 @@ function readHash(): void {
       : "accounts"
 }
 function select(value: string): void {
+  if (value !== "accounts" && (value !== "parameters" || !vcs.value)) return
   section.value = value
-  history.replaceState(null, "", `#services/${props.provider}/${value}`)
+  location.hash = `services/${props.provider}/${value}`
 }
 onMounted(() => {
   readHash()

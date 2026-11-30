@@ -57,10 +57,14 @@ entries. An unavailable deep link never mounts that provider's controls.
 Unknown connected providers get their own MCP connection URL without requiring a
 new hardcoded navigation entry.
 
-Provider pages follow the deployment groups under `pages/services/`: `svc`,
-`web/playwright`, `observability/signoz`, `infrastructure/coolify`, `server`, and
-`analysis`. Internal and external browsers are modes of the same Playwright MCP.
-Files and Terminal share Server. Ghidra owns its projects and worker controls;
+Provider pages follow the UI groups under `pages/services/`: Version control
+(`svc`), Web, Development, Infrastructure, Observability and Analysis. The
+presentation groups do not change discovery IDs, permissions or transport
+namespaces. Serena belongs to Development, and Server belongs to Infrastructure.
+The Server page has Files and Terminal sections under `services/server/files`
+and `services/server/terminal`; the previous `server/files`, `server/terminal`,
+`files` and `terminal` routes remain supported. Internal and external browsers
+are modes of the same Playwright MCP. Ghidra owns its projects and worker controls;
 the Analysis MCP has its own independent connection. Frontend telemetry belongs
 to Interface settings and is not an MCP provider.
 
@@ -89,6 +93,12 @@ it collapses it without blocking the main region; a click or keyboard trigger
 pins the overlay until dismissed. Escape and outside click dismiss the pinned
 overlay and restore focus. The main region is inert only during pinned mode.
 Navigation closes after selecting a route.
+The collapsed rail contains only core destinations and non-empty first-level
+service groups, with the current group highlighted. Provider icons, child
+links and the unavailable-service filter appear only in the expanded navigation.
+Clicking a collapsed group explicitly opens that group and pins the overlay;
+it never navigates to an arbitrary child. The Connections table uses the same
+presentation taxonomy.
 
 The overlay always starts closed. Its transient state is no longer persisted;
 existing sidebar group and unavailable-service preferences are retained.
@@ -144,7 +154,8 @@ require browser acceptance. Keep those validation levels separate.
 
 After `bun run build`, serve the built **preview** on an isolated loopback
 origin. This browser-only regression fixture checks actual Chromium geometry,
-scrolling, localized labels, focus, group state, hover, tooltips, all branded SVGs,
+scrolling, localized labels, focus, group state, first-level rail, Server and VCS
+section routing, hover, tooltips, all branded SVGs,
 and browser toolbar typography
 without a backend or production session. From the UI owner directory:
 

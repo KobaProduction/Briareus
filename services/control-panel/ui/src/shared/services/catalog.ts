@@ -13,11 +13,18 @@ export interface ServiceGroup {
 const GROUP_ORDER = [
   "svc",
   "web",
-  "server",
-  "observability",
+  "development",
   "infrastructure",
+  "observability",
   "analysis",
 ]
+// UI taxonomy is independent of the transport namespace advertised by Gateway.
+export function serviceDisplayGroup(service: Pick<McpServiceDescriptor, "id" | "group">): string {
+  if (service.id === "serena") return "development"
+  if (service.id === "server" || service.group === "server") return "infrastructure"
+  return service.group
+}
+
 export function groupedServices(
   services: McpServiceDescriptor[],
   showUnavailable: boolean,
@@ -25,9 +32,10 @@ export function groupedServices(
   const groups = new Map<string, McpServiceDescriptor[]>()
   for (const service of services) {
     if (!service.connected && !showUnavailable) continue
-    const group = groups.get(service.group) ?? []
-    group.push(service)
-    groups.set(service.group, group)
+    const id = serviceDisplayGroup(service)
+    const group = groups.get(id) ?? []
+    group.push(id === service.group ? service : { ...service, group: id })
+    groups.set(id, group)
   }
   return [...groups]
     .sort(([a], [b]) => {
@@ -41,8 +49,19 @@ export function groupedServices(
     .map(([id, services]) => ({ id, services }))
 }
 export function servicePath(id: string): string {
-  return id === "server" ? "server/files" : `services/${encodeURIComponent(id)}`
+  return id === "server" ? serverSectionPath("files") : `services/${encodeURIComponent(id)}`
 }
+export type ServerSection = "files" | "terminal"
+export function serverSectionPath(section: ServerSection): string {
+  return `services/server/${section}`
+}
+export function serverSectionForRoute(path: string): ServerSection {
+  const [root, child, section] = path.split("/")
+  return root === "terminal" || (root === "server" && child === "terminal") ||
+    (root === "services" && child === "server" && section === "terminal")
+    ? "terminal" : "files"
+}
+
 export function serviceConnectionUrl(
   path: string,
   origin: string,

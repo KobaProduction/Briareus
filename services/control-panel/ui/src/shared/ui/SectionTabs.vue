@@ -14,6 +14,7 @@ const emit = defineEmits<{ "update:modelValue": [value: string] }>()
       type="button"
       class="flex min-w-max items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
       :class="modelValue === item.id ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'"
+      :aria-pressed="modelValue === item.id"
       :title="item.description"
       @click="emit('update:modelValue', item.id)"
     >

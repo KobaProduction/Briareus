@@ -22,7 +22,7 @@ const selected = computed(() => selectedId.value ? catalog.service(selectedId.va
 const rows = computed(() => catalog.groups.flatMap((group) => group.services))
 const columns = computed<DataTableColumn[]>(() => [
   { title: t("services.service"), dataIndex: "name", key: "name", width: 180 },
-  { title: t("services.group"), dataIndex: "group", key: "group", width: 130 },
+  { title: t("services.group"), dataIndex: "group", key: "group", width: 166 },
   { title: t("common.status"), dataIndex: "connected", key: "connected", width: 140 },
   { title: t("services.address"), dataIndex: "mcp_path", key: "address" },
   { title: "", key: "actions", width: 190 },
@@ -61,7 +61,7 @@ async function copy(service: McpServiceDescriptor): Promise<void> {
         <DataTable :columns="columns" :data-source="rows" :loading="catalog.loading" row-key="id" :framed="false" fill-height class="h-full">
           <template #bodyCell="{column, record}">
             <span v-if="column.key === 'name'" class="inline-flex min-w-0 items-center gap-2 font-medium"><ServiceLogo :service-id="record.id" /><span class="truncate">{{ record.name }}</span></span>
-            <span v-else-if="column.key === 'group'" class="text-muted-foreground">{{ groupLabel(record.group) }}</span>
+            <span v-else-if="column.key === 'group'" class="block truncate text-muted-foreground">{{ groupLabel(record.group) }}</span>
             <span v-else-if="column.key === 'connected'" class="inline-flex items-center gap-2 text-xs" :class="record.connected ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'">
               <span class="size-1.5 rounded-full" :class="record.connected ? 'bg-emerald-500' : 'bg-muted-foreground/50'" />
               {{ t(record.connected ? 'common.connected' : 'common.disconnected') }}

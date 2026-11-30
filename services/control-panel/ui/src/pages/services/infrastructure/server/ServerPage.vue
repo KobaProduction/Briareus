@@ -1,0 +1,29 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent } from "vue"
+import { useI18n } from "vue-i18n"
+import { serverSectionPath, type ServerSection } from "@/shared/services/catalog"
+import SectionTabs from "@/shared/ui/SectionTabs.vue"
+import ServiceLogo from "@/shared/ui/ServiceLogo.vue"
+
+defineProps<{ section: ServerSection }>()
+const { t } = useI18n()
+const FilesPage = defineAsyncComponent(() => import("./ServerFilesPage.vue"))
+const TerminalPage = defineAsyncComponent(() => import("./ServerTerminalPage.vue"))
+const tabs = computed(() => [
+  { id: "files", label: t("nav.files") },
+  { id: "terminal", label: t("nav.terminal") },
+])
+function select(value: string): void {
+  if (value === "files" || value === "terminal") location.hash = serverSectionPath(value)
+}
+</script>
+<template>
+  <div class="server-page space-y-4">
+    <div class="flex items-center gap-2 text-sm font-medium">
+      <ServiceLogo service-id="server" />Server
+    </div>
+    <SectionTabs :model-value="section" :items="tabs" @update:model-value="select" />
+    <FilesPage v-if="section === 'files'" />
+    <TerminalPage v-else />
+  </div>
+</template>

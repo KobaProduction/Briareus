@@ -5,6 +5,9 @@ import {
   serviceDisplayName,
   serviceForRoute,
   servicePath,
+  serviceDisplayGroup,
+  serverSectionForRoute,
+  serverSectionPath,
 } from "../src/shared/services/catalog"
 import type { McpServiceDescriptor } from "../src/shared/services/types"
 const services: McpServiceDescriptor[] = [
@@ -63,6 +66,35 @@ describe("discovered MCP catalog", () => {
     ).toBe(false)
     expect(revealed.some((group) => group.id === "infrastructure")).toBe(true)
     expect(groupedServices([], true)).toEqual([])
+  })
+  test("UI groups reflect service purpose, not its transport namespace", () => {
+    const server: McpServiceDescriptor = { id: "server", name: "Server", group: "server", connected: true, mcp_path: "/server/mcp" }
+    const serena: McpServiceDescriptor = { id: "serena", name: "Serena", group: "server", connected: true, mcp_path: "/server/serena/mcp" }
+    const playwright: McpServiceDescriptor = { id: "playwright", name: "Playwright", group: "web", connected: true, mcp_path: "/web/playwright/mcp" }
+    const groups = groupedServices([...services, server, serena, playwright], true)
+    expect(groups.map(group => group.id)).toEqual(["svc", "web", "development", "infrastructure", "custom"])
+    expect(groups.find(group => group.id === "development")?.services).toEqual([{ ...serena, group: "development" }])
+    expect(groups.find(group => group.id === "infrastructure")?.services.map(service => service.id)).toEqual(["coolify", "server"])
+    expect(server.group).toBe("server")
+    expect(serena.group).toBe("server")
+    expect(serviceDisplayGroup({ id: "future-provider", group: "custom" })).toBe("custom")
+    expect(serviceDisplayGroup({ id: "serena", group: "development" })).toBe("development")
+    expect(groupedServices([server, { ...serena, connected: false }], false).map(group => group.id)).toEqual(["infrastructure"])
+  })
+  test("Server tabs have one canonical route family and accept previous deep links", () => {
+    expect(servicePath("server")).toBe("services/server/files")
+    for (const [section, aliases] of [
+      ["files", ["server", "files", "server/files", "services/server", "services/server/files"]],
+      ["terminal", ["terminal", "server/terminal", "services/server/terminal"]],
+    ] as const) {
+      expect(serverSectionPath(section)).toBe("services/server/" + section)
+      for (const path of aliases) {
+        expect(serviceForRoute(path)).toBe("server")
+        expect(serverSectionForRoute(path)).toBe(section)
+      }
+    }
+    expect(serviceForRoute("services/github/parameters")).toBe("github")
+    expect(serviceForRoute("git/github/parameters")).toBe("github")
   })
   test("future providers remain addressable and Server retains Files and Terminal under one MCP", () => {
     expect(servicePath("future-provider")).toBe("services/future-provider")

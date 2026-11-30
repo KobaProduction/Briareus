@@ -45,7 +45,7 @@ import ConfirmationHost from "@/shared/ui/ConfirmationHost.vue"
 import LoadingSkeleton from "@/shared/ui/LoadingSkeleton.vue"
 import ToastHost from "@/shared/notifications/ToastHost.vue"
 import { useServiceCatalog } from "@/shared/services/store"
-import { serviceForRoute } from "@/shared/services/catalog"
+import { serverSectionForRoute, serviceForRoute } from "@/shared/services/catalog"
 
 const brandLogoUrl = `${import.meta.env.BASE_URL}briareus.svg`
 
@@ -54,12 +54,6 @@ const DashboardPage = defineAsyncComponent(
 )
 const CallsPage = defineAsyncComponent(
   () => import("@/pages/calls/CallsPage.vue"),
-)
-const FilesPage = defineAsyncComponent(
-  () => import("@/pages/services/server/ServerFilesPage.vue"),
-)
-const TerminalPage = defineAsyncComponent(
-  () => import("@/pages/services/server/ServerTerminalPage.vue"),
 )
 const SettingsPage = defineAsyncComponent(
   () => import("@/pages/settings/SettingsPage.vue"),
@@ -71,6 +65,9 @@ const ConnectionsPage = defineAsyncComponent(
   () => import("@/pages/connections/ConnectionsPage.vue"),
 )
 const providerPages: Record<string, ReturnType<typeof defineAsyncComponent>> = {
+  server: defineAsyncComponent(
+    () => import("@/pages/services/infrastructure/server/ServerPage.vue"),
+  ),
   github: defineAsyncComponent(
     () => import("@/pages/services/svc/github/GitHubPage.vue"),
   ),
@@ -96,7 +93,7 @@ const providerPages: Record<string, ReturnType<typeof defineAsyncComponent>> = {
     () => import("@/pages/services/analysis/analysis/AnalysisPage.vue"),
   ),
   serena: defineAsyncComponent(
-    () => import("@/pages/services/server/serena/SerenaPage.vue"),
+    () => import("@/pages/services/development/serena/SerenaPage.vue"),
   ),
   ghidra: defineAsyncComponent(
     () => import("@/pages/services/analysis/ghidra/GhidraPage.vue"),
@@ -155,19 +152,22 @@ function closeSidebar(restoreFocus = false): void {
   hoverBlocked = Boolean(document.getElementById("app-navigation")?.matches(":hover"))
   if (restoreFocus && wasOpen) void nextTick(() => sidebarToggle.value?.$el.focus({ preventScroll: true }))
 }
-function toggleSidebar(): void {
-  if (sidebarOpen.value) {
-    closeSidebar(true)
-    return
-  }
+function openSidebar(groupId?: string): void {
   clearSidebarHoverTimer()
   sidebarPinned.value = true
   void nextTick(() => {
     const nav = document.getElementById("app-navigation")
+    const group = [...(nav?.querySelectorAll<HTMLElement>("[data-nav-group]") ?? [])]
+      .find(element => element.dataset.navGroup === groupId)
     const active = nav?.querySelector<HTMLElement>('[aria-current="page"]')
-    const target = active?.getClientRects().length ? active : nav?.querySelector<HTMLElement>("button")
+    const target = group ?? (active?.getClientRects().length ? active : nav?.querySelector<HTMLElement>("button"))
     target?.focus({ preventScroll: true })
+    if (group) group.scrollIntoView({ block: "nearest" })
   })
+}
+function toggleSidebar(): void {
+  if (sidebarOpen.value) closeSidebar(true)
+  else openSidebar()
 }
 function handleSidebarEscape(event: KeyboardEvent): void {
   if (!sidebarOpen.value || event.defaultPrevented) return
@@ -188,17 +188,13 @@ const current = computed(() => {
   if (selectedServiceId.value) {
     const id = selectedServiceId.value
     const providerPage = Object.hasOwn(providerPages, id) ? providerPages[id] : undefined
-    const component =
-      id === "server"
-        ? activePath.value.endsWith("terminal")
-          ? TerminalPage
-          : FilesPage
-        : (providerPage ?? ServicesPage)
     return {
-      id: activePath.value,
+      // Internal sections belong to the same mounted provider page.
+      id: ["server", "github", "gitlab"].includes(id) ? id : activePath.value,
       label: selectedService.value?.name ?? id,
-      component,
-      props: providerPage || id === "server" ? {} : { serviceId: id },
+      component: providerPage ?? ServicesPage,
+      props: id === "server" ? { section: serverSectionForRoute(activePath.value) }
+        : providerPage ? {} : { serviceId: id },
     }
   }
   const pages = {
@@ -465,7 +461,7 @@ onBeforeUnmount(() => {
     </header>
     <div v-if="sidebarPinned" class="app-sidebar-backdrop" aria-hidden="true" @click="closeSidebar(true)" />
     <aside id="app-navigation" class="app-sidebar flex min-h-0 flex-col border-r border-border bg-sidebar" :data-expanded="sidebarOpen" @pointerenter="enterSidebar" @pointerleave="leaveSidebar">
-      <SidebarNav class="app-sidebar-scroll min-h-0 flex-1" :collapsed="!sidebarOpen" :active-path="activePath" @navigate="closeSidebar(true)" />
+      <SidebarNav class="app-sidebar-scroll min-h-0 flex-1" :collapsed="!sidebarOpen" :active-path="activePath" @navigate="closeSidebar(true)" @expand-group="openSidebar" />
     </aside>
     <main class="app-main min-w-0" :inert="sidebarPinned">
       <div
