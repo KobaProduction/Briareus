@@ -1,7 +1,7 @@
 # Briareus V1 Gateway — Rust
 
 The sole deployable public Gateway for V1 is native Rust.
-The transport-only release is already deployed on both production nodes. The current source integrates the separate Gateway-owned identity architecture; it must not be mixed with the previous Control Panel UI/API. See [coordinated identity migration](../../docs/oidc.md#coordinated-production-migration).
+The Rust transport and Gateway-owned identity architecture are deployed on both production nodes. Use the matching Control Panel UI/API; the retired transport-only and browser-owned identity contracts are not supported deployment targets. See [coordinated identity migration](../../docs/oidc.md#coordinated-production-migration).
 
 ## Implemented and locally tested
 
