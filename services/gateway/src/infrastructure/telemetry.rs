@@ -40,6 +40,29 @@ impl Route {
     }
 }
 
+/// Bounded diagnostic source for an HTTP proxy failure. Never contains
+/// upstream URLs, response content or provider error strings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProxyFailure {
+    Connect,
+    Timeout,
+    Transport,
+    ResponseBuild,
+    UpstreamHttp,
+}
+
+impl ProxyFailure {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Connect => "proxy_connect",
+            Self::Timeout => "proxy_timeout",
+            Self::Transport => "proxy_transport",
+            Self::ResponseBuild => "proxy_response_build",
+            Self::UpstreamHttp => "upstream_http",
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct GatewayTelemetry(Option<Arc<Inner>>);
 
@@ -82,7 +105,13 @@ impl GatewayTelemetry {
         }))))
     }
 
-    pub(crate) fn record(&self, route: Route, status: u16, started: Instant) {
+    pub(crate) fn record(
+        &self,
+        route: Route,
+        status: u16,
+        started: Instant,
+        failure: Option<ProxyFailure>,
+    ) {
         let Some(inner) = &self.0 else { return };
         let elapsed = started.elapsed();
         let outcome = if status >= 500 {
@@ -112,7 +141,9 @@ impl GatewayTelemetry {
             .with_start_time(now.checked_sub(elapsed).unwrap_or(now))
             .start(&inner.tracer);
         span.set_attributes(attrs.to_vec());
+        let failure = failure.map_or("unclassified", ProxyFailure::name);
         if status >= 500 {
+            span.set_attribute(KeyValue::new("gateway.failure", failure));
             span.set_status(Status::error("Gateway request failed"));
         }
         span.end_with_timestamp(now);
@@ -125,6 +156,7 @@ impl GatewayTelemetry {
                 [
                     ("gateway.route", route.name()),
                     ("gateway.outcome", outcome),
+                    ("gateway.failure", failure),
                 ],
             );
         }

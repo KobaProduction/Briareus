@@ -3,11 +3,17 @@
 //! receives a separate opaque handle resolved by the authenticated identity RPC.
 
 use super::contracts::{ErrorReply, SessionView};
-use crate::application::browser_session::{
-    AuthorizedSession, Entry, Pending, SessionError, Store, TICKET_PREFIX, matches_csrf,
-    resolve_session, valid_id,
+use crate::application::{
+    browser_login::{
+        AuthorizationDenial, AuthorizationOutcome, CallbackInput, ExchangeFailure, LoginFailure,
+        LoginLocale, LoginOptions, ReturnTarget,
+    },
+    browser_session::{
+        AuthorizedSession, BrowserSessionService, LogoutFailure, SESSION_TTL, SessionError,
+        TICKET_PREFIX, TRANSACTION_TTL, valid_id,
+    },
 };
-use crate::infrastructure::oidc_client::{GatewayOidcClient, PendingLogin, UserTokens};
+use crate::infrastructure::oidc_client::GatewayOidcClient;
 use axum::{
     Json,
     body::Body,
@@ -15,31 +21,19 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use briareus_oidc_verifier_rs::VerifiedPrincipal;
-use openidconnect::CsrfToken;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
+use std::collections::HashMap;
 
 pub const LOGIN: &str = "/api/identity/login";
 pub const CALLBACK: &str = "/admin/";
 pub const SESSION: &str = "/api/identity/session";
 pub const LOGOUT: &str = "/api/identity/logout";
 const CSRF_HEADER: &str = "x-briareus-csrf";
-const TRANSACTION_TTL: Duration = Duration::from_secs(600);
-const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-const MAX_PENDING: usize = 256;
-const MAX_SESSIONS: usize = 256;
 
-#[derive(Clone)]
 pub struct BrowserSessions {
-    client: GatewayOidcClient,
+    sessions: BrowserSessionService<GatewayOidcClient>,
     origin: String,
     host: String,
-    issuer: String,
     secure: bool,
-    store: Arc<Mutex<Store<PendingLogin, UserTokens>>>,
 }
 
 pub fn is_gateway_cookie(name: &str) -> bool {
@@ -71,10 +65,6 @@ pub fn session_failure(status: StatusCode) -> Response {
     } else {
         failure(status)
     }
-}
-
-fn random_id() -> String {
-    CsrfToken::new_random_len(32).secret().to_owned()
 }
 
 fn cookie(headers: &HeaderMap, name: &str) -> Result<Option<String>, StatusCode> {
@@ -118,19 +108,72 @@ fn params(query: Option<&str>) -> Result<HashMap<String, String>, StatusCode> {
     Ok(result)
 }
 
-fn return_path(raw: Option<&String>) -> String {
-    let Some(value) = raw else {
-        return "/admin/".into();
+fn login_options(query: Option<&str>) -> Result<LoginOptions, StatusCode> {
+    let params = params(query)?;
+    Ok(LoginOptions {
+        locale: LoginLocale::from_requested(params.get("locale").map(String::as_str)),
+        select_account: params
+            .get("select_account")
+            .is_some_and(|value| value == "1"),
+        return_to: ReturnTarget::from_requested(params.get("return_to").map(String::as_str)),
+    })
+}
+
+fn callback_input(query: Option<&str>) -> Result<CallbackInput, StatusCode> {
+    let mut params = params(query)?;
+    let outcome = match params.remove("error") {
+        Some(error) => {
+            AuthorizationOutcome::Denied(AuthorizationDenial::from_provider_code(&error))
+        }
+        None => AuthorizationOutcome::Code(params.remove("code").unwrap_or_default()),
     };
-    // Control Panel navigation is a hash router under one fixed entrypoint.
-    if value.len() > 2048
-        || !value.is_ascii()
-        || value.bytes().any(|b| b.is_ascii_control() || b == b'\\')
-        || !(value == "/admin/" || value.starts_with("/admin/#"))
-    {
-        return "/admin/".into();
+    Ok(CallbackInput {
+        state: params.remove("state").unwrap_or_default(),
+        issuer: params.remove("iss"),
+        outcome,
+    })
+}
+
+enum CallbackFailure {
+    InvalidRequest,
+    Login(LoginFailure),
+}
+
+impl From<LoginFailure> for CallbackFailure {
+    fn from(error: LoginFailure) -> Self {
+        Self::Login(error)
     }
-    value.clone()
+}
+
+fn login_failure_response(error: CallbackFailure) -> (&'static str, &'static str) {
+    let CallbackFailure::Login(error) = error else {
+        return ("callback", "missing_or_invalid_transaction_cookie");
+    };
+    match error {
+        LoginFailure::TransactionNotFound => ("callback", "transaction_not_found"),
+        LoginFailure::TransactionConsumed => ("callback", "transaction_already_consumed"),
+        LoginFailure::InvalidTransaction => ("callback", "transaction_state_or_issuer"),
+        LoginFailure::ExpiredDuringExchange => ("callback", "transaction_expired_during_exchange"),
+        LoginFailure::Capacity => ("providerUnavailable", "capacity"),
+        LoginFailure::ProviderDenied(denial) => {
+            let code = match denial {
+                AuthorizationDenial::AccessDenied => "accessDenied",
+                AuthorizationDenial::LoginRequired => "loginRequired",
+                AuthorizationDenial::InteractionRequired => "interactionRequired",
+                AuthorizationDenial::ProviderUnavailable => "providerUnavailable",
+                AuthorizationDenial::Other => "callback",
+            };
+            (code, "provider_authorization_denied")
+        }
+        LoginFailure::Exchange(error) => {
+            let code = match error {
+                ExchangeFailure::MissingGrant => "accessDenied",
+                ExchangeFailure::ProviderUnavailable => "providerUnavailable",
+                _ => "verificationFailed",
+            };
+            (code, error.reason())
+        }
+    }
 }
 
 fn no_store(mut response: Response) -> Response {
@@ -162,14 +205,16 @@ fn failure(status: StatusCode) -> Response {
 }
 
 impl BrowserSessions {
-    pub fn new(client: GatewayOidcClient, origin: String, host: String, issuer: String) -> Self {
+    pub(crate) fn new(
+        sessions: BrowserSessionService<GatewayOidcClient>,
+        origin: String,
+        host: String,
+    ) -> Self {
         Self {
-            client,
+            sessions,
             secure: origin.starts_with("https://"),
             origin,
             host,
-            issuer,
-            store: Arc::new(Mutex::new(Store::default())),
         }
     }
 
@@ -250,40 +295,26 @@ impl BrowserSessions {
     }
 
     fn login(&self, headers: &HeaderMap, query: Option<&str>) -> Response {
-        let Ok(params) = params(query) else {
+        let Ok(options) = login_options(query) else {
             return failure(StatusCode::BAD_REQUEST);
         };
-        let locale = params.get("locale").map(String::as_str).unwrap_or("en");
-        let select = params.get("select_account").is_some_and(|v| v == "1");
-        let (url, transaction) = self.client.begin_for(locale, select);
-        let id = random_id();
-        let mut store = self.store.lock().expect("session store lock");
-        store.prune();
-        if let Ok(Some(previous)) = cookie(headers, self.pending_cookie()) {
-            store.pending.remove(&previous);
-        }
-        if store.pending.len() >= MAX_PENDING {
-            return self.callback_error("providerUnavailable", "capacity");
-        }
-        store.pending.insert(
-            id.clone(),
-            Pending {
-                transaction: Some(transaction),
-                return_to: return_path(params.get("return_to")),
-                deadline: Instant::now() + TRANSACTION_TTL,
-            },
-        );
-        let mut response = redirect(url.as_str());
+        let previous = cookie(headers, self.pending_cookie()).ok().flatten();
+        let started = match self.sessions.begin(options, previous.as_deref()) {
+            Ok(started) => started,
+            Err(error) => return self.callback_error(error.into()),
+        };
+        let mut response = redirect(started.authorization_url.as_str());
         self.set_cookie(
             &mut response,
             self.pending_cookie(),
-            &id,
+            &started.id,
             TRANSACTION_TTL.as_secs(),
         );
         response
     }
 
-    fn callback_error(&self, code: &'static str, reason: &'static str) -> Response {
+    fn callback_error(&self, error: CallbackFailure) -> Response {
+        let (code, reason) = login_failure_response(error);
         // Only fixed categories: never log a query, cookie, code, claim,
         // credential, subject or raw provider response.
         eprintln!("browser_login_rejected reason={reason}");
@@ -293,135 +324,46 @@ impl BrowserSessions {
     }
 
     async fn callback(&self, headers: &HeaderMap, query: Option<&str>) -> Response {
-        let (Ok(Some(id)), Ok(params)) = (cookie(headers, self.pending_cookie()), params(query))
-        else {
-            return self.callback_error("callback", "missing_or_invalid_transaction_cookie");
+        let (Ok(Some(id)), Ok(callback)) = (
+            cookie(headers, self.pending_cookie()),
+            callback_input(query),
+        ) else {
+            return self.callback_error(CallbackFailure::InvalidRequest);
         };
-        let state = params.get("state").map(String::as_str).unwrap_or("");
-        let transaction = {
-            let mut store = self.store.lock().expect("session store lock");
-            store.prune();
-            let Some(pending) = store.pending.get_mut(&id) else {
-                return self.callback_error("callback", "transaction_not_found");
-            };
-            let Some(transaction) = pending.transaction.take() else {
-                return self.callback_error("callback", "transaction_already_consumed");
-            };
-            transaction
-        };
-        if transaction.check_state(state).is_err()
-            || params
-                .get("iss")
-                .is_some_and(|issuer| issuer != &self.issuer)
+        let previous = cookie(headers, self.session_cookie()).ok().flatten();
+        let completed = match self
+            .sessions
+            .complete(&id, callback, previous.as_deref())
+            .await
         {
-            self.store
-                .lock()
-                .expect("session store lock")
-                .pending
-                .remove(&id);
-            return self.callback_error("callback", "transaction_state_or_issuer");
-        }
-        if let Some(error) = params.get("error") {
-            self.store
-                .lock()
-                .expect("session store lock")
-                .pending
-                .remove(&id);
-            let code = match error.as_str() {
-                "access_denied" => "accessDenied",
-                "login_required" => "loginRequired",
-                "interaction_required" | "consent_required" | "account_selection_required" => {
-                    "interactionRequired"
-                }
-                "server_error" | "temporarily_unavailable" => "providerUnavailable",
-                _ => "callback",
-            };
-            return self.callback_error(code, "provider_authorization_denied");
-        }
-        let code = params.get("code").map(String::as_str).unwrap_or("");
-        let result = self.client.complete(transaction, state, code).await;
-        let mut store = self.store.lock().expect("session store lock");
-        store.prune();
-        let Some(pending) = store.pending.remove(&id) else {
-            return self.callback_error("callback", "transaction_expired_during_exchange");
+            Ok(completed) => completed,
+            Err(error) => return self.callback_error(error.into()),
         };
-        let tokens = match result {
-            Ok(tokens) => tokens,
-            Err(error) => {
-                let (code, reason) = match error.to_string().as_str() {
-                    "missing_grant" => ("accessDenied", "missing_grant"),
-                    "provider_unavailable" | "introspection_failed" | "OIDC discovery failed" => {
-                        ("providerUnavailable", "provider_unavailable")
-                    }
-                    "id_token_audience" => ("verificationFailed", "id_token_audience"),
-                    "id_token_authorized_party" => {
-                        ("verificationFailed", "id_token_authorized_party")
-                    }
-                    "id_token_project_binding" => {
-                        ("verificationFailed", "id_token_project_binding")
-                    }
-                    "id_token_issuer" => ("verificationFailed", "id_token_issuer"),
-                    "id_token_nonce" => ("verificationFailed", "id_token_nonce"),
-                    "id_token_expired" => ("verificationFailed", "id_token_expired"),
-                    "id_token_signature" => ("verificationFailed", "id_token_signature"),
-                    "id_token_claims" => ("verificationFailed", "id_token_claims"),
-                    "id_token_access_hash_missing" | "OIDC access token hash mismatch" => {
-                        ("verificationFailed", "id_token_access_hash")
-                    }
-                    "OIDC code exchange failed" => ("verificationFailed", "code_exchange"),
-                    "invalid_claims" => ("verificationFailed", "access_token_claims"),
-                    "invalid_audience" => ("verificationFailed", "access_token_audience"),
-                    "OIDC access token does not match the authenticated user/client" => {
-                        ("verificationFailed", "access_token_identity")
-                    }
-                    _ => ("verificationFailed", "token_verification"),
-                };
-                return self.callback_error(code, reason);
-            }
-        };
-        if let Ok(Some(old)) = cookie(headers, self.session_cookie()) {
-            store.remove(&old);
-        }
-        if store.browser.len() >= MAX_SESSIONS {
-            return self.callback_error("providerUnavailable", "capacity");
-        }
-        let id = random_id();
-        let ticket = format!("{TICKET_PREFIX}{}", random_id());
-        let entry = Arc::new(Entry::new(ticket.clone(), random_id(), tokens, SESSION_TTL));
-        store.browser.insert(id.clone(), entry.clone());
-        store.internal.insert(ticket, entry);
-        let mut response = redirect(&pending.return_to);
+        let mut response = redirect(completed.return_to.as_str());
         self.set_cookie(&mut response, self.pending_cookie(), "", 0);
         self.set_cookie(
             &mut response,
             self.session_cookie(),
-            &id,
+            &completed.id,
             SESSION_TTL.as_secs(),
         );
         response
     }
 
     fn logout(&self, headers: &HeaderMap) -> Response {
-        let mut store = self.store.lock().expect("session store lock");
-        store.prune();
         let id = match cookie(headers, self.session_cookie()) {
             Ok(id) => id,
             Err(status) => return failure(status),
         };
-        if let Some(id) = id {
-            if let Some(entry) = store.browser.get(&id) {
-                let Some(csrf) = one_header(headers, header::HeaderName::from_static(CSRF_HEADER))
-                else {
-                    return failure(StatusCode::FORBIDDEN);
-                };
-                if !matches_csrf(&entry.csrf, csrf) {
-                    return session_failure(StatusCode::CONFLICT);
-                }
-            }
-            store.remove(&id);
-        }
-        if let Ok(Some(id)) = cookie(headers, self.pending_cookie()) {
-            store.pending.remove(&id);
+        let pending = cookie(headers, self.pending_cookie()).ok().flatten();
+        let csrf = one_header(headers, header::HeaderName::from_static(CSRF_HEADER));
+        match self
+            .sessions
+            .logout(id.as_deref(), pending.as_deref(), csrf)
+        {
+            Ok(()) => {}
+            Err(LogoutFailure::MissingCsrf) => return failure(StatusCode::FORBIDDEN),
+            Err(LogoutFailure::SessionChanged) => return session_failure(StatusCode::CONFLICT),
         }
         let mut response = no_store(StatusCode::NO_CONTENT.into_response());
         self.set_cookie(&mut response, self.session_cookie(), "", 0);
@@ -441,37 +383,17 @@ impl BrowserSessions {
         if headers.contains_key(header::AUTHORIZATION) {
             return Err(StatusCode::UNAUTHORIZED);
         }
-        let entry = {
-            let mut store = self.store.lock().expect("session store lock");
-            store.prune();
-            store
-                .browser
-                .get(&id)
-                .cloned()
-                .ok_or(StatusCode::UNAUTHORIZED)?
-        };
-        resolve_session(&self.client, entry)
+        self.sessions
+            .authorize(&id)
             .await
             .map(Some)
             .map_err(session_status)
     }
 
     pub async fn verify_ticket(&self, ticket: &str) -> Result<VerifiedPrincipal, StatusCode> {
-        if !ticket.strip_prefix(TICKET_PREFIX).is_some_and(valid_id) {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-        let entry = {
-            let mut store = self.store.lock().expect("session store lock");
-            store.prune();
-            store
-                .internal
-                .get(ticket)
-                .cloned()
-                .ok_or(StatusCode::UNAUTHORIZED)?
-        };
-        resolve_session(&self.client, entry)
+        self.sessions
+            .verify_ticket(ticket)
             .await
-            .map(|session| session.principal)
             .map_err(session_status)
     }
 
@@ -539,18 +461,6 @@ impl BrowserSessions {
 mod tests {
     use super::*;
     #[test]
-    fn only_same_origin_admin_fragment_can_be_return_target() {
-        for value in [
-            "//evil.example",
-            "/admin/../../evil",
-            "/admin/?code=foo",
-            "/admin/#bad\nheader",
-        ] {
-            assert_eq!(return_path(Some(&value.into())), "/admin/");
-        }
-        assert_eq!(return_path(Some(&"/admin/#files".into())), "/admin/#files");
-    }
-    #[test]
     fn registered_admin_callback_does_not_consume_ordinary_panel_navigation() {
         for path in [
             "/admin/",
@@ -572,7 +482,7 @@ mod tests {
     #[test]
     fn duplicate_callback_and_session_credentials_are_rejected() {
         assert!(params(Some("state=first&state=second")).is_err());
-        let id = random_id();
+        let id = "A".repeat(43);
         assert!(valid_id(&id));
         let mut headers = HeaderMap::new();
         headers.insert(

@@ -8,16 +8,21 @@ Gateway-owned identity and native transport are deployed on both production node
 The process entrypoint delegates to the composition root (`bootstrap.rs`).
 `config.rs` is the only process configuration reader: it validates launch mode,
 canonical origin, external identity settings, private identity, discovery and
-transport limits before constructing adapters. Credentials never participate in
-debug or serialized configuration output.
+transport limits before constructing adapters. Cross-field deployment checks
+operate on parsed configuration owned by each subsystem, not another environment
+parser. Credentials never participate in debug or serialized configuration output.
 
 - `domain/`: validated values, independent of HTTP and provider SDKs.
-- `application/`: browser token lifecycle and MCP principal/session lifetime;
-  the browser token provider is an explicit typed application port.
+- `application/`: one-use browser authorization transactions, bounded session
+  storage, refresh and revocation, and MCP principal/session lifetime. Browser
+  authorization and token operations are explicit typed provider ports; application
+  outcomes are closed enums, not formatted provider error strings.
 - `infrastructure/`: OIDC SDK and provider provisioning, discovery, MCP backend
   connections and private runtime-policy client.
 - `presentation/`: typed HTTP/identity DTOs, cookie and WebSocket admission,
-  reverse proxy, MCP SDK facade and transport session manager.
+  HTTP status/redirect mapping, reverse proxy, MCP SDK facade and transport
+  session manager. Browser session transitions are delegated to application;
+  the HTTP adapter does not own the provider SDK or session store.
 
 The built-in catalog is consumed directly from the shared service catalog owner,
 not duplicated inside Gateway. Inner layers do not import concrete HTTP/provider adapters. The Gateway and
@@ -73,8 +78,12 @@ Gateway uses the shared native OTLP/HTTP exporters with the existing
 `OTEL_METRIC_EXPORT_INTERVAL_MS`. Its service name is `briareus-gateway`.
 HTTP admission counters, error/rejection counts, response-header duration and
 sanitized spans are recorded by bounded route category and HTTP status; these
-are not MCP tool completion or WebSocket lifetime metrics. Health probes are
-excluded. Exporters are disabled when no endpoint is configured.
+are not MCP tool completion or WebSocket lifetime metrics. For server errors,
+logs and spans also carry a bounded `gateway.failure` category: `proxy_connect`,
+`proxy_timeout`, `proxy_transport`, `proxy_response_build`, `upstream_http`,
+or `unclassified`. This distinguishes an upstream HTTP 502 from a locally
+generated 502 without logging request paths, credentials, or raw provider errors.
+Health probes are excluded. Exporters are disabled when no endpoint is configured.
 
 ## Deployment acceptance
 

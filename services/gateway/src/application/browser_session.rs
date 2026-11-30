@@ -1,17 +1,26 @@
 //! Browser session use cases; independent of HTTP routes and OIDC SDK.
+use super::browser_login::{
+    AuthorizationOutcome, BrowserLoginProvider, CallbackInput, LoginFailure, LoginOptions,
+    ReturnTarget,
+};
 use briareus_oidc_verifier_rs::VerifiedPrincipal;
 use std::{
     collections::HashMap,
     future::Future,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
+use url::Url;
 
 pub(crate) const TICKET_PREFIX: &str = "briareus-session.";
+pub(crate) const TRANSACTION_TTL: Duration = Duration::from_secs(600);
+pub(crate) const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const MAX_PENDING: usize = 256;
+const MAX_SESSIONS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RefreshFailure {
@@ -24,6 +33,8 @@ pub(crate) enum VerificationFailure {
     Unavailable,
     Expired,
     MissingGrant,
+    InvalidClaims,
+    InvalidAudience,
     Rejected,
 }
 
@@ -52,26 +63,26 @@ pub(crate) trait SessionTokenProvider {
     ) -> impl Future<Output = Result<VerifiedPrincipal, VerificationFailure>> + Send;
 }
 
-pub(crate) struct Pending<P> {
-    pub(crate) transaction: Option<P>,
-    pub(crate) return_to: String,
-    pub(crate) deadline: Instant,
+struct Pending<P> {
+    transaction: Option<P>,
+    return_to: ReturnTarget,
+    deadline: Instant,
 }
 struct TokenState<T> {
     tokens: T,
     retry_after: Instant,
 }
-pub(crate) struct Entry<T> {
+struct Entry<T> {
     ticket: String,
-    pub(crate) csrf: String,
+    csrf: String,
     active: Arc<AtomicBool>,
     deadline: Instant,
     tokens: tokio::sync::Mutex<TokenState<T>>,
 }
-pub(crate) struct Store<P, T> {
-    pub(crate) pending: HashMap<String, Pending<P>>,
-    pub(crate) browser: HashMap<String, Arc<Entry<T>>>,
-    pub(crate) internal: HashMap<String, Arc<Entry<T>>>,
+struct Store<P, T> {
+    pending: HashMap<String, Pending<P>>,
+    browser: HashMap<String, Arc<Entry<T>>>,
+    internal: HashMap<String, Arc<Entry<T>>>,
 }
 
 impl<P, T> Default for Store<P, T> {
@@ -85,14 +96,14 @@ impl<P, T> Default for Store<P, T> {
 }
 
 impl<P, T> Store<P, T> {
-    pub(crate) fn remove(&mut self, id: &str) {
+    fn remove(&mut self, id: &str) {
         if let Some(entry) = self.browser.remove(id) {
             entry.active.store(false, Ordering::Release);
             self.internal.remove(&entry.ticket);
         }
     }
 
-    pub(crate) fn prune(&mut self) {
+    fn prune(&mut self) {
         let now = Instant::now();
         self.pending.retain(|_, entry| entry.deadline > now);
         let expired = self
@@ -108,7 +119,7 @@ impl<P, T> Store<P, T> {
 }
 
 impl<T> Entry<T> {
-    pub(crate) fn new(ticket: String, csrf: String, tokens: T, ttl: Duration) -> Self {
+    fn new(ticket: String, csrf: String, tokens: T, ttl: Duration) -> Self {
         Self {
             ticket,
             csrf,
@@ -173,7 +184,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
-pub(crate) async fn resolve_session<P: SessionTokenProvider>(
+async fn resolve_session<P: SessionTokenProvider>(
     provider: &P,
     entry: Arc<Entry<P::Tokens>>,
 ) -> Result<AuthorizedSession, SessionError> {
@@ -181,6 +192,11 @@ pub(crate) async fn resolve_session<P: SessionTokenProvider>(
         return Err(SessionError::Unauthorized);
     }
     let mut guard = entry.tokens.lock().await;
+    // A caller waiting for the per-session refresh lock may have been
+    // revoked in the meantime. Do not start a new provider exchange.
+    if !entry.active.load(Ordering::Acquire) || entry.deadline <= Instant::now() {
+        return Err(SessionError::Unauthorized);
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| SessionError::Unavailable)?
@@ -238,6 +254,209 @@ pub(crate) async fn resolve_session<P: SessionTokenProvider>(
     })
 }
 
+/// The application owns the bounded store and every state transition.
+/// HTTP adapters provide parsed, validated inputs and render these results.
+pub(crate) struct BrowserSessionService<P: BrowserLoginProvider> {
+    provider: P,
+    issuer: String,
+    generate_id: fn() -> String,
+    store: Mutex<Store<P::Transaction, P::Tokens>>,
+}
+
+pub(crate) struct StartedLogin {
+    pub(crate) id: String,
+    pub(crate) authorization_url: Url,
+}
+
+pub(crate) struct CompletedLogin {
+    pub(crate) id: String,
+    pub(crate) return_to: ReturnTarget,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LogoutFailure {
+    MissingCsrf,
+    SessionChanged,
+}
+
+impl<P: BrowserLoginProvider> BrowserSessionService<P> {
+    pub(crate) fn new(provider: P, issuer: String, generate_id: fn() -> String) -> Self {
+        Self {
+            provider,
+            issuer,
+            generate_id,
+            store: Mutex::new(Store::default()),
+        }
+    }
+
+    pub(crate) fn begin(
+        &self,
+        options: LoginOptions,
+        previous: Option<&str>,
+    ) -> Result<StartedLogin, LoginFailure> {
+        let (authorization_url, transaction) = self.provider.begin_login(&options);
+        let id = (self.generate_id)();
+        let mut store = self.store.lock().expect("session store lock");
+        store.prune();
+        if let Some(previous) = previous {
+            store.pending.remove(previous);
+        }
+        if store.pending.len() >= MAX_PENDING || store.pending.contains_key(&id) {
+            return Err(LoginFailure::Capacity);
+        }
+        store.pending.insert(
+            id.clone(),
+            Pending {
+                transaction: Some(transaction),
+                return_to: options.return_to,
+                deadline: Instant::now() + TRANSACTION_TTL,
+            },
+        );
+        Ok(StartedLogin {
+            id,
+            authorization_url,
+        })
+    }
+
+    pub(crate) async fn complete(
+        &self,
+        id: &str,
+        callback: CallbackInput,
+        previous_session: Option<&str>,
+    ) -> Result<CompletedLogin, LoginFailure> {
+        let transaction = {
+            let mut store = self.store.lock().expect("session store lock");
+            store.prune();
+            let pending = store
+                .pending
+                .get_mut(id)
+                .ok_or(LoginFailure::TransactionNotFound)?;
+            pending
+                .transaction
+                .take()
+                .ok_or(LoginFailure::TransactionConsumed)?
+        };
+        if self
+            .provider
+            .check_state(&transaction, &callback.state)
+            .is_err()
+            || callback
+                .issuer
+                .as_ref()
+                .is_some_and(|issuer| issuer != &self.issuer)
+        {
+            self.store
+                .lock()
+                .expect("session store lock")
+                .pending
+                .remove(id);
+            return Err(LoginFailure::InvalidTransaction);
+        }
+        let code = match callback.outcome {
+            AuthorizationOutcome::Code(code) => code,
+            AuthorizationOutcome::Denied(denial) => {
+                self.store
+                    .lock()
+                    .expect("session store lock")
+                    .pending
+                    .remove(id);
+                return Err(LoginFailure::ProviderDenied(denial));
+            }
+        };
+        let result = self
+            .provider
+            .complete_login(transaction, &callback.state, &code)
+            .await;
+        let mut store = self.store.lock().expect("session store lock");
+        store.prune();
+        let pending = store
+            .pending
+            .remove(id)
+            .ok_or(LoginFailure::ExpiredDuringExchange)?;
+        let tokens = result.map_err(LoginFailure::Exchange)?;
+        if let Some(previous) = previous_session {
+            store.remove(previous);
+        }
+        let id = (self.generate_id)();
+        let ticket = format!("{TICKET_PREFIX}{}", (self.generate_id)());
+        if store.browser.len() >= MAX_SESSIONS
+            || store.browser.contains_key(&id)
+            || store.internal.contains_key(&ticket)
+        {
+            return Err(LoginFailure::Capacity);
+        }
+        let entry = Arc::new(Entry::new(
+            ticket.clone(),
+            (self.generate_id)(),
+            tokens,
+            SESSION_TTL,
+        ));
+        store.browser.insert(id.clone(), entry.clone());
+        store.internal.insert(ticket, entry);
+        Ok(CompletedLogin {
+            id,
+            return_to: pending.return_to,
+        })
+    }
+
+    pub(crate) fn logout(
+        &self,
+        browser_id: Option<&str>,
+        pending_id: Option<&str>,
+        csrf: Option<&str>,
+    ) -> Result<(), LogoutFailure> {
+        let mut store = self.store.lock().expect("session store lock");
+        store.prune();
+        if let Some(id) = browser_id {
+            if let Some(entry) = store.browser.get(id) {
+                let csrf = csrf.ok_or(LogoutFailure::MissingCsrf)?;
+                if !matches_csrf(&entry.csrf, csrf) {
+                    return Err(LogoutFailure::SessionChanged);
+                }
+            }
+            store.remove(id);
+        }
+        if let Some(id) = pending_id {
+            store.pending.remove(id);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn authorize(&self, id: &str) -> Result<AuthorizedSession, SessionError> {
+        let entry = {
+            let mut store = self.store.lock().expect("session store lock");
+            store.prune();
+            store
+                .browser
+                .get(id)
+                .cloned()
+                .ok_or(SessionError::Unauthorized)?
+        };
+        resolve_session(&self.provider, entry).await
+    }
+
+    pub(crate) async fn verify_ticket(
+        &self,
+        ticket: &str,
+    ) -> Result<VerifiedPrincipal, SessionError> {
+        if !ticket.strip_prefix(TICKET_PREFIX).is_some_and(valid_id) {
+            return Err(SessionError::Unauthorized);
+        }
+        let entry = {
+            let mut store = self.store.lock().expect("session store lock");
+            store.prune();
+            store
+                .internal
+                .get(ticket)
+                .cloned()
+                .ok_or(SessionError::Unauthorized)?
+        };
+        resolve_session(&self.provider, entry)
+            .await
+            .map(|session| session.principal)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,7 +479,23 @@ mod tests {
 
     struct Provider {
         refreshes: AtomicUsize,
+        exchanges: AtomicUsize,
         denied: bool,
+        block_exchange: bool,
+        exchange_started: tokio::sync::Notify,
+        exchange_resume: tokio::sync::Notify,
+    }
+    impl Provider {
+        fn new(denied: bool) -> Self {
+            Self {
+                refreshes: AtomicUsize::new(0),
+                exchanges: AtomicUsize::new(0),
+                denied,
+                block_exchange: false,
+                exchange_started: tokio::sync::Notify::new(),
+                exchange_resume: tokio::sync::Notify::new(),
+            }
+        }
     }
     impl SessionTokenProvider for Provider {
         type Tokens = Tokens;
@@ -300,10 +535,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_session_resolution_refreshes_once_and_revocation_invalidates_lease() {
-        let provider = Provider {
-            refreshes: AtomicUsize::new(0),
-            denied: false,
-        };
+        let provider = Provider::new(false);
         let entry = Arc::new(Entry::new(
             "ticket".into(),
             "csrf".into(),
@@ -332,10 +564,7 @@ mod tests {
 
     #[tokio::test]
     async fn denied_refresh_revokes_the_entry() {
-        let provider = Provider {
-            refreshes: AtomicUsize::new(0),
-            denied: true,
-        };
+        let provider = Provider::new(true);
         let entry = Arc::new(Entry::new(
             "ticket".into(),
             "csrf".into(),
@@ -349,5 +578,217 @@ mod tests {
             ));
         }
         assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
+    }
+    impl BrowserLoginProvider for Provider {
+        type Transaction = &'static str;
+
+        fn begin_login(&self, _: &LoginOptions) -> (Url, Self::Transaction) {
+            (
+                Url::parse("https://issuer.example/authorize").unwrap(),
+                "fixture-state",
+            )
+        }
+
+        fn check_state(
+            &self,
+            transaction: &Self::Transaction,
+            state: &str,
+        ) -> Result<(), crate::application::browser_login::ExchangeFailure> {
+            use crate::application::browser_login::ExchangeFailure;
+            if *transaction == state {
+                Ok(())
+            } else {
+                Err(ExchangeFailure::InvalidState)
+            }
+        }
+
+        async fn complete_login(
+            &self,
+            transaction: Self::Transaction,
+            state: &str,
+            code: &str,
+        ) -> Result<Tokens, crate::application::browser_login::ExchangeFailure> {
+            use crate::application::browser_login::ExchangeFailure;
+            self.check_state(&transaction, state)?;
+            self.exchanges.fetch_add(1, Ordering::SeqCst);
+            if self.block_exchange {
+                self.exchange_started.notify_one();
+                self.exchange_resume.notified().await;
+            }
+            if code != "fixture-code" {
+                return Err(ExchangeFailure::InvalidCode);
+            }
+            Ok(tokens(600))
+        }
+    }
+
+    fn next_id() -> String {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        format!("{:043}", NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    fn service(provider: Provider) -> BrowserSessionService<Provider> {
+        BrowserSessionService::new(provider, "https://issuer.example".into(), next_id)
+    }
+
+    fn options() -> LoginOptions {
+        LoginOptions {
+            locale: crate::application::browser_login::LoginLocale::Russian,
+            select_account: false,
+            return_to: ReturnTarget::from_requested(Some("/admin/#files")),
+        }
+    }
+
+    fn callback() -> CallbackInput {
+        CallbackInput {
+            state: "fixture-state".into(),
+            issuer: Some("https://issuer.example".into()),
+            outcome: AuthorizationOutcome::Code("fixture-code".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn revoked_while_waiting_for_refresh_lock_never_exchanges_credentials() {
+        let provider = Provider::new(false);
+        let entry = Arc::new(Entry::new(
+            "ticket".into(),
+            "csrf".into(),
+            tokens(1),
+            Duration::from_secs(60),
+        ));
+        let guard = entry.tokens.lock().await;
+        let mut waiting = std::pin::pin!(resolve_session(&provider, entry.clone()));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        entry.active.store(false, Ordering::Release);
+        drop(guard);
+        assert!(matches!(waiting.await, Err(SessionError::Unauthorized)));
+        assert_eq!(provider.refreshes.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn login_replay_and_logout_preserve_private_ticket_and_csrf_boundary() {
+        let service = service(Provider::new(false));
+        let started = service.begin(options(), None).unwrap();
+        let completed = service
+            .complete(&started.id, callback(), None)
+            .await
+            .unwrap();
+        assert_eq!(completed.return_to.as_str(), "/admin/#files");
+        assert!(matches!(
+            service.complete(&started.id, callback(), None).await,
+            Err(LoginFailure::TransactionNotFound)
+        ));
+        assert_eq!(service.provider.exchanges.load(Ordering::SeqCst), 1);
+        let authorized = service.authorize(&completed.id).await.unwrap();
+        assert_eq!(
+            service.verify_ticket(&authorized.ticket).await.unwrap(),
+            authorized.principal
+        );
+        assert_eq!(
+            service.logout(Some(&completed.id), None, None),
+            Err(LogoutFailure::MissingCsrf)
+        );
+        assert_eq!(
+            service.logout(Some(&completed.id), None, Some("incorrect")),
+            Err(LogoutFailure::SessionChanged)
+        );
+        assert!(authorized.lease.is_active());
+        service
+            .logout(Some(&completed.id), None, Some(&authorized.csrf))
+            .unwrap();
+        assert!(!authorized.lease.is_active());
+        assert!(matches!(
+            service.authorize(&completed.id).await,
+            Err(SessionError::Unauthorized)
+        ));
+        assert!(matches!(
+            service.verify_ticket(&authorized.ticket).await,
+            Err(SessionError::Unauthorized)
+        ));
+    }
+
+    #[tokio::test]
+    async fn state_issuer_and_provider_denial_consume_transaction_without_exchange() {
+        use crate::application::browser_login::AuthorizationDenial;
+        let service = service(Provider::new(false));
+        for (invalid, expected) in [
+            (
+                CallbackInput {
+                    state: "forged".into(),
+                    ..callback()
+                },
+                LoginFailure::InvalidTransaction,
+            ),
+            (
+                CallbackInput {
+                    issuer: Some("https://other.example".into()),
+                    ..callback()
+                },
+                LoginFailure::InvalidTransaction,
+            ),
+            (
+                CallbackInput {
+                    outcome: AuthorizationOutcome::Denied(AuthorizationDenial::AccessDenied),
+                    ..callback()
+                },
+                LoginFailure::ProviderDenied(AuthorizationDenial::AccessDenied),
+            ),
+        ] {
+            let started = service.begin(options(), None).unwrap();
+            assert!(
+                matches!(service.complete(&started.id, invalid, None).await, Err(error) if error == expected)
+            );
+            assert!(matches!(
+                service.complete(&started.id, callback(), None).await,
+                Err(LoginFailure::TransactionNotFound)
+            ));
+        }
+        assert_eq!(service.provider.exchanges.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn concurrent_callback_and_logout_cannot_resurrect_consumed_transaction() {
+        let mut provider = Provider::new(false);
+        provider.block_exchange = true;
+        let service = service(provider);
+        let started = service.begin(options(), None).unwrap();
+        let exchange = service.complete(&started.id, callback(), None);
+        let concurrent = async {
+            service.provider.exchange_started.notified().await;
+            assert!(matches!(
+                service.complete(&started.id, callback(), None).await,
+                Err(LoginFailure::TransactionConsumed)
+            ));
+            service.logout(None, Some(&started.id), None).unwrap();
+            service.provider.exchange_resume.notify_one();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(exchange, concurrent)
+        })
+        .await
+        .expect("isolated callback exchange must finish");
+        assert!(matches!(result, Err(LoginFailure::ExpiredDuringExchange)));
+        assert_eq!(service.provider.exchanges.load(Ordering::SeqCst), 1);
+        let store = service.store.lock().unwrap();
+        assert!(store.pending.is_empty() && store.browser.is_empty() && store.internal.is_empty());
+    }
+
+    #[tokio::test]
+    async fn replacement_and_pending_capacity_are_bounded() {
+        let service = service(Provider::new(false));
+        let first = service.begin(options(), None).unwrap();
+        let next = service.begin(options(), Some(&first.id)).unwrap();
+        assert!(matches!(
+            service.complete(&first.id, callback(), None).await,
+            Err(LoginFailure::TransactionNotFound)
+        ));
+        for _ in 1..MAX_PENDING {
+            service.begin(options(), None).unwrap();
+        }
+        assert!(matches!(
+            service.begin(options(), None),
+            Err(LoginFailure::Capacity)
+        ));
+        assert!(service.begin(options(), Some(&next.id)).is_ok());
     }
 }

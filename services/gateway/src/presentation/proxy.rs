@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use super::browser_sessions::is_gateway_cookie;
-use crate::application::browser_session::SessionLease;
+use crate::{application::browser_session::SessionLease, infrastructure::telemetry::ProxyFailure};
 use axum::{
     body::Body,
     http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode, header},
@@ -42,6 +42,16 @@ fn allowed_header(name: &HeaderName) -> bool {
 }
 
 impl Proxy {
+    fn unavailable(&self, failure: ProxyFailure) -> Response {
+        let mut response = (
+            StatusCode::BAD_GATEWAY,
+            format!("{} backend unavailable", self.name),
+        )
+            .into_response();
+        response.extensions_mut().insert(failure);
+        response
+    }
+
     pub fn new(raw_origin: &str, name: &'static str) -> anyhow::Result<Self> {
         let origin = Url::parse(raw_origin)?;
         anyhow::ensure!(
@@ -195,12 +205,16 @@ impl Proxy {
         outbound = outbound.headers(headers);
         let result = match tokio::time::timeout(Duration::from_secs(30), outbound.send()).await {
             Ok(Ok(result)) => result,
-            _ => {
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    format!("{} backend unavailable", self.name),
-                )
-                    .into_response();
+            Err(_) => return self.unavailable(ProxyFailure::Timeout),
+            Ok(Err(error)) => {
+                let failure = if error.is_timeout() {
+                    ProxyFailure::Timeout
+                } else if error.is_connect() {
+                    ProxyFailure::Connect
+                } else {
+                    ProxyFailure::Transport
+                };
+                return self.unavailable(failure);
             }
         };
         if lease.as_ref().is_some_and(|lease| !lease.is_active()) {
@@ -248,9 +262,21 @@ impl Proxy {
         } else {
             Body::from_stream(result.bytes_stream())
         };
-        builder
-            .body(body)
-            .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+        match builder.body(body) {
+            Ok(mut response) => {
+                if status.is_server_error() {
+                    response.extensions_mut().insert(ProxyFailure::UpstreamHttp);
+                }
+                response
+            }
+            Err(_) => {
+                let mut response = StatusCode::BAD_GATEWAY.into_response();
+                response
+                    .extensions_mut()
+                    .insert(ProxyFailure::ResponseBuild);
+                response
+            }
+        }
     }
 }
 

@@ -17,6 +17,8 @@ import httpx
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
 from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+from opentelemetry.proto.logs.v1.logs_pb2 import LogRecord
+from opentelemetry.proto.trace.v1.trace_pb2 import Span
 
 BINARY = Path(__file__).resolve().parents[1] / "target/debug/briareus-gateway"
 AUTH = "Bearer synthetic-collector-credential"
@@ -84,7 +86,29 @@ def free_port() -> int:
 
 
 @contextmanager
-def gateway(endpoint: str) -> Iterator[str]:
+def upstream_failure() -> Iterator[str]:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, _format: str, *_args: object) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+@contextmanager
+def gateway(endpoint: str, api_origin: str = "http://127.0.0.1:1") -> Iterator[str]:
     port = free_port()
     base = f"http://127.0.0.1:{port}"
     # Do not inherit real OIDC, provider or telemetry secrets from the terminal.
@@ -96,7 +120,7 @@ def gateway(endpoint: str) -> Iterator[str]:
         "PORT": str(port),
         "BRIAREUS_NODE_ID": "test",
         "DEPLOYMENT_ENVIRONMENT": "test",
-        "CONTROL_PANEL_URL": "http://127.0.0.1:1",
+        "CONTROL_PANEL_URL": api_origin,
         "CONTROL_PANEL_UI_URL": "http://127.0.0.1:1",
         "OTEL_ENDPOINT": endpoint,
         "OTEL_BEARER_TOKEN": AUTH.removeprefix("Bearer "),
@@ -129,6 +153,28 @@ def gateway(endpoint: str) -> Iterator[str]:
             process.stderr.close()
 
 
+def log_entries(records: list[tuple[str, bool, bytes]]) -> list[LogRecord]:
+    return [
+        entry
+        for path, _, body in records
+        if path == "/v1/logs"
+        for resource in ExportLogsServiceRequest.FromString(body).resource_logs
+        for scope in resource.scope_logs
+        for entry in scope.log_records
+    ]
+
+
+def trace_entries(records: list[tuple[str, bool, bytes]]) -> list[Span]:
+    return [
+        span
+        for path, _, body in records
+        if path == "/v1/traces"
+        for resource in ExportTraceServiceRequest.FromString(body).resource_spans
+        for scope in resource.scope_spans
+        for span in scope.spans
+    ]
+
+
 class GatewayTelemetryContract(unittest.TestCase):
     def exercise(self, base: str) -> None:
         with httpx.Client(trust_env=False, timeout=5) as client:
@@ -157,14 +203,7 @@ class GatewayTelemetryContract(unittest.TestCase):
                 self.assertTrue(authorized)
                 self.assertNotIn(MARKER.encode(), body)
                 self.assertNotIn(AUTH.removeprefix("Bearer ").encode(), body)
-            traces = [
-                span
-                for path, _, body in records
-                if path == "/v1/traces"
-                for resource in ExportTraceServiceRequest.FromString(body).resource_spans
-                for scope in resource.scope_spans
-                for span in scope.spans
-            ]
+            traces = trace_entries(records)
             self.assertTrue(any(span.name == "gateway.control_panel_api" for span in traces))
             self.assertTrue(all(span.name != "gateway.health" for span in traces))
             metrics = {
@@ -179,14 +218,7 @@ class GatewayTelemetryContract(unittest.TestCase):
                 {"gateway.requests", "gateway.request.errors", "gateway.request.duration"}
                 <= metrics
             )
-            logs = [
-                entry
-                for path, _, body in records
-                if path == "/v1/logs"
-                for resource in ExportLogsServiceRequest.FromString(body).resource_logs
-                for scope in resource.scope_logs
-                for entry in scope.log_records
-            ]
+            logs = log_entries(records)
             self.assertTrue(
                 any(
                     entry.body.string_value == "Gateway request failed"
@@ -195,6 +227,44 @@ class GatewayTelemetryContract(unittest.TestCase):
                     for entry in logs
                 )
             )
+
+            self.assert_failure_source(records, "proxy_connect")
+
+    def assert_failure_source(
+        self, records: list[tuple[str, bool, bytes]], expected: str
+    ) -> None:
+        self.assertIn(
+            expected,
+            {
+                attr.value.string_value
+                for span in trace_entries(records)
+                if span.name == "gateway.control_panel_api"
+                for attr in span.attributes
+                if attr.key == "gateway.failure"
+            },
+        )
+        self.assertIn(
+            expected,
+            {
+                attr.value.string_value
+                for entry in log_entries(records)
+                if entry.severity_text == "ERROR"
+                for attr in entry.attributes
+                if attr.key == "gateway.failure"
+            },
+        )
+
+    def test_upstream_http_502_has_distinct_failure_source(self) -> None:
+        with (
+            upstream_failure() as upstream,
+            collector() as sink,
+            gateway(sink.url, upstream) as base,
+        ):
+            self.exercise(base)
+            records = self.wait_signals(sink)
+            self.assert_failure_source(records, "upstream_http")
+            for _, _, body in records:
+                self.assertNotIn(MARKER.encode(), body)
 
     def test_collector_redirect_does_not_forward_authorization(self) -> None:
         with collector() as target, collector(target.url) as sink, gateway(sink.url) as base:

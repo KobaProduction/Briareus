@@ -13,7 +13,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use briareus_gateway::oidc_client::{GatewayOidcClient, PendingLogin};
+use briareus_gateway::oidc_client::{ExchangeFailure, GatewayOidcClient, PendingLogin};
 use briareus_oidc_verifier_rs::{
     ExternalTokenVerifier, JwtTokenVerifier, OidcSettings, RolesFormat,
 };
@@ -379,15 +379,19 @@ async fn authorization_code_and_rotating_refresh_are_verified_on_native_transpor
 async fn invalid_state_and_code_are_rejected_before_provider_call() {
     let fixture = Fixture::start().await;
     let (_, pending) = fixture.begin(Fault::None);
-    assert!(
+    assert_eq!(
         fixture
             .client
             .complete(pending, "forged-state", "fixture-code")
             .await
-            .is_err()
+            .err(),
+        Some(ExchangeFailure::InvalidState)
     );
     let (state, pending) = fixture.begin(Fault::None);
-    assert!(fixture.client.complete(pending, &state, "").await.is_err());
+    assert_eq!(
+        fixture.client.complete(pending, &state, "").await.err(),
+        Some(ExchangeFailure::InvalidCode)
+    );
     assert_eq!(fixture.calls(), 0);
 }
 
@@ -465,18 +469,28 @@ async fn zitadel_project_audiences_require_signed_client_project_and_access_bind
             .client
             .complete(pending, &state, "fixture-code")
             .await
-            .err()
-            .unwrap()
-            .to_string(),
-        "id_token_audience"
+            .err(),
+        Some(ExchangeFailure::IdTokenAudience)
     );
     let project = Fixture::start_with_policy(false, true).await;
     for (fault, reason) in [
-        (Fault::Audience, "id_token_audience"),
-        (Fault::WrongAuthorizedParty, "id_token_authorized_party"),
-        (Fault::MissingAuthorizedParty, "id_token_project_binding"),
-        (Fault::MissingProjectAudience, "id_token_project_binding"),
-        (Fault::MissingAccessHash, "id_token_access_hash_missing"),
+        (Fault::Audience, ExchangeFailure::IdTokenAudience),
+        (
+            Fault::WrongAuthorizedParty,
+            ExchangeFailure::IdTokenAuthorizedParty,
+        ),
+        (
+            Fault::MissingAuthorizedParty,
+            ExchangeFailure::IdTokenProjectBinding,
+        ),
+        (
+            Fault::MissingProjectAudience,
+            ExchangeFailure::IdTokenProjectBinding,
+        ),
+        (
+            Fault::MissingAccessHash,
+            ExchangeFailure::IdTokenAccessHashMissing,
+        ),
     ] {
         let (state, pending) = project.begin(fault);
         assert_eq!(
@@ -484,10 +498,8 @@ async fn zitadel_project_audiences_require_signed_client_project_and_access_bind
                 .client
                 .complete(pending, &state, "fixture-code")
                 .await
-                .err()
-                .unwrap()
-                .to_string(),
-            reason
+                .err(),
+            Some(reason)
         );
     }
     let (state, pending) = project.begin(Fault::ProjectAudience);

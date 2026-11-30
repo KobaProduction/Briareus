@@ -4,7 +4,7 @@
 //! Callers must bind each pending login to its initiating browser, consume
 //! it exactly once, and never expose the resulting tokens to browser code.
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Result, anyhow, ensure};
 use axum::http::Response;
 use briareus_oidc_verifier_rs::{ExternalTokenVerifier, VerifiedPrincipal};
 use openidconnect::{
@@ -30,7 +30,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use url::Url;
 
-const LOGIN_LIFETIME: Duration = Duration::from_secs(600);
+use crate::application::browser_session::TRANSACTION_TTL;
 const MAX_PROVIDER_BODY: usize = 256 * 1024;
 const MAX_CALLBACK_FIELD: usize = 4096;
 
@@ -159,23 +159,24 @@ impl PendingLogin {
         self.state.secret()
     }
 
-    pub fn check_state(&self, state: &str) -> Result<()> {
-        ensure!(Instant::now() < self.deadline, "OIDC transaction expired");
-        ensure!(
-            !state.is_empty()
-                && state.len() <= MAX_CALLBACK_FIELD
-                && bool::from(self.state.secret().as_bytes().ct_eq(state.as_bytes())),
-            "OIDC callback state mismatch"
-        );
+    pub fn check_state(&self, state: &str) -> Result<(), ExchangeFailure> {
+        if Instant::now() >= self.deadline {
+            return Err(ExchangeFailure::TransactionExpired);
+        }
+        if state.is_empty()
+            || state.len() > MAX_CALLBACK_FIELD
+            || !bool::from(self.state.secret().as_bytes().ct_eq(state.as_bytes()))
+        {
+            return Err(ExchangeFailure::InvalidState);
+        }
         Ok(())
     }
 
-    fn check(&self, state: &str, code: &str) -> Result<()> {
+    fn check(&self, state: &str, code: &str) -> Result<(), ExchangeFailure> {
         self.check_state(state)?;
-        ensure!(
-            !code.is_empty() && code.len() <= MAX_CALLBACK_FIELD,
-            "Invalid authorization code"
-        );
+        if code.is_empty() || code.len() > MAX_CALLBACK_FIELD {
+            return Err(ExchangeFailure::InvalidCode);
+        }
         Ok(())
     }
 }
@@ -249,6 +250,8 @@ async fn discover_public_client(
     Ok((client, http))
 }
 
+pub use crate::application::browser_login::ExchangeFailure;
+use crate::application::browser_login::{BrowserLoginProvider, LoginLocale, LoginOptions};
 pub use crate::application::browser_session::RefreshFailure;
 use crate::application::browser_session::{
     SessionTokenProvider, SessionTokens, VerificationFailure,
@@ -298,10 +301,10 @@ impl GatewayOidcClient {
     }
 
     pub fn begin(&self) -> (Url, PendingLogin) {
-        self.begin_for("en", false)
+        self.begin_for(LoginLocale::English, false)
     }
 
-    pub fn begin_for(&self, locale: &str, select_account: bool) -> (Url, PendingLogin) {
+    fn begin_for(&self, locale: LoginLocale, select_account: bool) -> (Url, PendingLogin) {
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let mut request = self
             .client
@@ -311,7 +314,7 @@ impl GatewayOidcClient {
                 Nonce::new_random,
             )
             .set_pkce_challenge(challenge);
-        request = request.add_extra_param("ui_locales", if locale == "ru" { "ru" } else { "en" });
+        request = request.add_extra_param("ui_locales", locale.as_str());
         if select_account {
             request = request.add_extra_param("prompt", "select_account");
         }
@@ -327,7 +330,7 @@ impl GatewayOidcClient {
                 state,
                 nonce,
                 verifier,
-                deadline: Instant::now() + LOGIN_LIFETIME,
+                deadline: Instant::now() + TRANSACTION_TTL,
             },
         )
     }
@@ -336,25 +339,22 @@ impl GatewayOidcClient {
         &self,
         response: &CoreTokenResponse,
         subject: &str,
-    ) -> Result<VerifiedPrincipal> {
-        ensure!(
-            response.token_type() == &CoreTokenType::Bearer,
-            "Unsupported OAuth token type"
-        );
+    ) -> Result<VerifiedPrincipal, ExchangeFailure> {
+        if response.token_type() != &CoreTokenType::Bearer {
+            return Err(ExchangeFailure::AccessTokenType);
+        }
         let token = response.access_token().secret();
-        ensure!(
-            !token.is_empty() && token.len() <= 16384,
-            "Invalid access token"
-        );
+        if token.is_empty() || token.len() > 16384 {
+            return Err(ExchangeFailure::AccessTokenInvalid);
+        }
         let principal = self
             .verifier
             .verify(token)
             .await
-            .map_err(|e| anyhow!(e.reason))?;
-        ensure!(
-            principal.subject == subject && principal.client_id == self.client_id,
-            "OIDC access token does not match the authenticated user/client"
-        );
+            .map_err(classify_access_error)?;
+        if principal.subject != subject || principal.client_id != self.client_id {
+            return Err(ExchangeFailure::AccessTokenIdentity);
+        }
         Ok(principal)
     }
 
@@ -363,22 +363,22 @@ impl GatewayOidcClient {
         pending: PendingLogin,
         state: &str,
         code: &str,
-    ) -> Result<UserTokens> {
+    ) -> Result<UserTokens, ExchangeFailure> {
         pending.check(state, code)?;
         let response = self
             .client
             .exchange_code(AuthorizationCode::new(code.to_owned()))
-            .map_err(|_| anyhow!("OIDC token endpoint unavailable"))?
+            .map_err(|_| ExchangeFailure::ProviderUnavailable)?
             .set_pkce_verifier(pending.verifier)
             .request_async(&self.http)
             .await
-            .map_err(|_| anyhow!("OIDC code exchange failed"))?;
-        let id_token = response
-            .id_token()
-            .context("OIDC provider omitted ID token")?;
+            .map_err(|_| ExchangeFailure::CodeExchange)?;
+        let id_token = response.id_token().ok_or(ExchangeFailure::IdTokenMissing)?;
         // A callback can arrive after provider signing-key rotation. Refresh
         // trusted metadata/JWKS without replaying the authorization code.
-        let (fresh_client, _) = discover_public_client(&self.issuer, &self.client_id).await?;
+        let (fresh_client, _) = discover_public_client(&self.issuer, &self.client_id)
+            .await
+            .map_err(|_| ExchangeFailure::ProviderUnavailable)?;
         let id_verifier = fresh_client.id_token_verifier();
         // ZITADEL includes every client in its project plus the project ID
         // in ID-token audiences. Trust that issuer-specific expansion only
@@ -393,63 +393,62 @@ impl GatewayOidcClient {
         };
         let signing_algorithm = id_token
             .signing_alg()
-            .map_err(|_| anyhow!("OIDC ID token algorithm rejected"))?;
-        ensure!(
-            matches!(
-                signing_algorithm,
-                openidconnect::core::CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256
-                    | openidconnect::core::CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha384
-                    | openidconnect::core::CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha512
-                    | openidconnect::core::CoreJwsSigningAlgorithm::EcdsaP256Sha256
-                    | openidconnect::core::CoreJwsSigningAlgorithm::EcdsaP384Sha384
-                    | openidconnect::core::CoreJwsSigningAlgorithm::EcdsaP521Sha512
-                    | openidconnect::core::CoreJwsSigningAlgorithm::EdDsa
-            ),
-            "OIDC ID token requires an asymmetric signing algorithm"
-        );
+            .map_err(|_| ExchangeFailure::IdTokenAlgorithm)?;
+        if !matches!(
+            signing_algorithm,
+            openidconnect::core::CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256
+                | openidconnect::core::CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha384
+                | openidconnect::core::CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha512
+                | openidconnect::core::CoreJwsSigningAlgorithm::EcdsaP256Sha256
+                | openidconnect::core::CoreJwsSigningAlgorithm::EcdsaP384Sha384
+                | openidconnect::core::CoreJwsSigningAlgorithm::EcdsaP521Sha512
+                | openidconnect::core::CoreJwsSigningAlgorithm::EdDsa
+        ) {
+            return Err(ExchangeFailure::IdTokenAlgorithm);
+        }
         let claims = id_token
             .claims(&id_verifier, &pending.nonce)
             .map_err(|error| {
                 use openidconnect::ClaimsVerificationError as Error;
-                anyhow!(match error {
-                    Error::InvalidAudience(_) => "id_token_audience",
-                    Error::InvalidIssuer(_) => "id_token_issuer",
-                    Error::InvalidNonce(_) => "id_token_nonce",
-                    Error::Expired(_) => "id_token_expired",
-                    Error::SignatureVerification(_) => "id_token_signature",
-                    _ => "id_token_claims",
-                })
+                match error {
+                    Error::InvalidAudience(_) => ExchangeFailure::IdTokenAudience,
+                    Error::InvalidIssuer(_) => ExchangeFailure::IdTokenIssuer,
+                    Error::InvalidNonce(_) => ExchangeFailure::IdTokenNonce,
+                    Error::Expired(_) => ExchangeFailure::IdTokenExpired,
+                    Error::SignatureVerification(_) => ExchangeFailure::IdTokenSignature,
+                    _ => ExchangeFailure::IdTokenClaims,
+                }
             })?;
         let azp = claims.authorized_party().map(|value| value.as_str());
         // The SDK currently does not validate azp itself. A token issued
         // to another application in the same project cannot start a session.
-        ensure!(
-            azp.is_none_or(|value| value == self.client_id),
-            "id_token_authorized_party"
-        );
+        if azp.is_some_and(|value| value != self.client_id) {
+            return Err(ExchangeFailure::IdTokenAuthorizedParty);
+        }
         if let Some(project) = self.project_audience.as_deref() {
-            ensure!(
-                azp == Some(self.client_id.as_str())
-                    && claims.audiences().iter().any(|aud| aud.as_str() == project),
-                "id_token_project_binding"
-            );
-            ensure!(
-                claims.access_token_hash().is_some(),
-                "id_token_access_hash_missing"
-            );
+            if azp != Some(self.client_id.as_str())
+                || !claims.audiences().iter().any(|aud| aud.as_str() == project)
+            {
+                return Err(ExchangeFailure::IdTokenProjectBinding);
+            }
+            if claims.access_token_hash().is_none() {
+                return Err(ExchangeFailure::IdTokenAccessHashMissing);
+            }
         }
         if let Some(expected) = claims.access_token_hash() {
             let actual = AccessTokenHash::from_token(
                 response.access_token(),
                 id_token
                     .signing_alg()
-                    .map_err(|_| anyhow!("OIDC ID token algorithm rejected"))?,
+                    .map_err(|_| ExchangeFailure::IdTokenAlgorithm)?,
                 id_token
                     .signing_key(&id_verifier)
-                    .map_err(|_| anyhow!("OIDC ID token key rejected"))?,
+                    .map_err(|_| ExchangeFailure::IdTokenSignature)?,
             )
-            .map_err(|_| anyhow!("OIDC access token hash rejected"))?;
-            ensure!(&actual == expected, "OIDC access token hash mismatch");
+            .map_err(|_| ExchangeFailure::IdTokenAccessHash)?;
+            if &actual != expected {
+                return Err(ExchangeFailure::IdTokenAccessHash);
+            }
         }
         let principal = self
             .verified_access(&response, claims.subject().as_str())
@@ -483,14 +482,16 @@ impl GatewayOidcClient {
             .await
             .map_err(|error| {
                 if let openidconnect::RequestTokenError::ServerResponse(reply) = error
-                    && matches!(
-                        reply.error().as_ref(),
-                        "invalid_grant"
-                            | "invalid_client"
-                            | "unauthorized_client"
-                            | "access_denied"
-                            | "invalid_scope"
-                    )
+                    && (matches!(
+                        reply.error(),
+                        CoreErrorResponseType::InvalidGrant
+                            | CoreErrorResponseType::InvalidClient
+                            | CoreErrorResponseType::UnauthorizedClient
+                            | CoreErrorResponseType::InvalidScope
+                    ) || matches!(
+                        reply.error(),
+                        CoreErrorResponseType::Extension(code) if code == "access_denied"
+                    ))
                 {
                     return RefreshFailure::Denied;
                 }
@@ -550,11 +551,60 @@ impl SessionTokenProvider for GatewayOidcClient {
     ) -> Result<VerifiedPrincipal, VerificationFailure> {
         GatewayOidcClient::verify_current(self, tokens)
             .await
-            .map_err(|error| match error.reason {
-                "provider_unavailable" | "introspection_failed" => VerificationFailure::Unavailable,
-                "expired" => VerificationFailure::Expired,
-                "missing_grant" => VerificationFailure::MissingGrant,
-                _ => VerificationFailure::Rejected,
-            })
+            .map_err(VerificationFailure::from)
     }
+}
+
+// The shared verifier currently exposes fixed reason strings. Decode them
+// at this single adapter boundary, never inspect formatted error messages.
+impl From<briareus_oidc_verifier_rs::TokenError> for VerificationFailure {
+    fn from(error: briareus_oidc_verifier_rs::TokenError) -> Self {
+        match error.reason {
+            "provider_unavailable" | "introspection_failed" => Self::Unavailable,
+            "expired" => Self::Expired,
+            "missing_grant" => Self::MissingGrant,
+            "invalid_claims" => Self::InvalidClaims,
+            "invalid_audience" => Self::InvalidAudience,
+            _ => Self::Rejected,
+        }
+    }
+}
+
+fn classify_access_error(error: briareus_oidc_verifier_rs::TokenError) -> ExchangeFailure {
+    match VerificationFailure::from(error) {
+        VerificationFailure::Unavailable => ExchangeFailure::ProviderUnavailable,
+        VerificationFailure::MissingGrant => ExchangeFailure::MissingGrant,
+        VerificationFailure::InvalidClaims => ExchangeFailure::AccessTokenClaims,
+        VerificationFailure::InvalidAudience => ExchangeFailure::AccessTokenAudience,
+        VerificationFailure::Expired | VerificationFailure::Rejected => {
+            ExchangeFailure::TokenVerification
+        }
+    }
+}
+
+impl BrowserLoginProvider for GatewayOidcClient {
+    type Transaction = PendingLogin;
+
+    fn begin_login(&self, options: &LoginOptions) -> (Url, Self::Transaction) {
+        self.begin_for(options.locale, options.select_account)
+    }
+
+    fn check_state(&self, transaction: &PendingLogin, state: &str) -> Result<(), ExchangeFailure> {
+        transaction.check_state(state)
+    }
+
+    async fn complete_login(
+        &self,
+        transaction: PendingLogin,
+        state: &str,
+        code: &str,
+    ) -> Result<UserTokens, ExchangeFailure> {
+        self.complete(transaction, state, code).await
+    }
+}
+
+/// Cryptographically random, URL-safe browser identifiers; the application
+/// receives only this generator, not the SDK or its secret types.
+pub(crate) fn random_session_id() -> String {
+    CsrfToken::new_random_len(32).secret().to_owned()
 }

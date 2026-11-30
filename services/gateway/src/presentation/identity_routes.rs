@@ -13,7 +13,7 @@ use super::{
     browser_sessions::BrowserSessions,
     contracts::{IdentityMetadata, IdentityProof},
 };
-use crate::application::browser_session::TICKET_PREFIX;
+use crate::application::browser_session::{TICKET_PREFIX, VerificationFailure};
 
 pub const METADATA_PATH: &str = "/internal/identity/v1/metadata";
 pub const VERIFY_PATH: &str = "/internal/identity/v1/verify";
@@ -120,16 +120,13 @@ impl IdentityRoutes {
             let Some(verifier) = auth.verifier.as_ref() else {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             };
-            verifier
-                .verify(&input.token)
-                .await
-                .map_err(|error| match error.reason {
-                    "missing_grant" => StatusCode::FORBIDDEN,
-                    "provider_unavailable" | "introspection_failed" => {
-                        StatusCode::SERVICE_UNAVAILABLE
-                    }
+            verifier.verify(&input.token).await.map_err(|error| {
+                match VerificationFailure::from(error) {
+                    VerificationFailure::MissingGrant => StatusCode::FORBIDDEN,
+                    VerificationFailure::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
                     _ => StatusCode::UNAUTHORIZED,
-                })
+                }
+            })
         };
         match result {
             Ok(principal) => {

@@ -59,6 +59,17 @@ class GatewayRuntimeContracts(unittest.TestCase):
             ):
                 self.assertNotRegex(contents, r"\b(?:axum|reqwest|openidconnect|rmcp)::")
                 self.assertNotRegex(contents, r"\b(?:presentation|infrastructure)::")
+            if path.is_relative_to(source / "domain"):
+                self.assertNotRegex(contents, r"\bapplication::")
+            if path.is_relative_to(source / "domain") or path.is_relative_to(
+                source / "application"
+            ):
+                self.assertNotRegex(contents, r"\bserde_json::(?:Value|json!)")
+        browser_http = (source / "presentation/browser_sessions.rs").read_text()
+        self.assertNotRegex(browser_http, r"\bopenidconnect::")
+        self.assertNotRegex(browser_http, r"\b(?:Store|Entry|Pending|resolve_session)\b")
+        self.assertNotIn("error.to_string().as_str()", browser_http)
+        self.assertIn("BrowserSessionService", browser_http)
         self.assertIn("briareus_gateway::run()", (source / "main.rs").read_text())
 
     def test_local_container_fails_closed_without_provider_discovery(self) -> None:

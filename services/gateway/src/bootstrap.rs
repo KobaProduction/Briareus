@@ -66,10 +66,13 @@ pub async fn run() -> anyhow::Result<()> {
                 private.service_token.clone(),
             )?),
             Some(browser_sessions::BrowserSessions::new(
-                client,
+                crate::application::browser_session::BrowserSessionService::new(
+                    client,
+                    issuer.to_owned(),
+                    oidc_client::random_session_id,
+                ),
                 origin.to_owned(),
                 host.to_owned(),
-                issuer.to_owned(),
             )),
         )
     } else {

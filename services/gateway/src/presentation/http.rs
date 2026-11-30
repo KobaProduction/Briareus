@@ -12,7 +12,7 @@ use crate::{
     config::GatewayMode,
     infrastructure::{
         discovery::GatewayDirectory,
-        telemetry::{GatewayTelemetry, Route},
+        telemetry::{GatewayTelemetry, ProxyFailure, Route},
     },
 };
 use axum::{
@@ -25,7 +25,6 @@ use axum::{
 };
 use std::{sync::Arc, time::Instant};
 
-#[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) mode: GatewayMode,
     pub(crate) node: String,
@@ -185,7 +184,12 @@ async fn observe(
     let started = Instant::now();
     let response = next.run(request).await;
     if let Some(route) = route {
-        telemetry.record(route, response.status().as_u16(), started);
+        telemetry.record(
+            route,
+            response.status().as_u16(),
+            started,
+            response.extensions().get::<ProxyFailure>().copied(),
+        );
     }
     response
 }

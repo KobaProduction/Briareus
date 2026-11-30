@@ -119,55 +119,39 @@ impl RuntimeConfig {
             .parse()
             .map_err(|_| anyhow::anyhow!("Invalid PORT"))?;
         anyhow::ensure!(port != 0, "Invalid PORT");
-        let config = Self {
+        Ok(Self {
             mode,
             ip,
             port,
             node: required_with("BRIAREUS_NODE_ID", read)?,
             api: required_with("CONTROL_PANEL_URL", read)?,
             ui: required_with("CONTROL_PANEL_UI_URL", read)?,
-        };
-        config.validate_deployed(read)?;
-        Ok(config)
+        })
     }
 
-    fn validate_deployed(&self, read: impl Fn(&str) -> Option<String>) -> anyhow::Result<()> {
-        if self.mode == GatewayMode::Test {
-            return Ok(());
-        }
-        // Reuse the registered public PKCE client and existing provisioning token.
-        // Only introspection requires the independent confidential resource client.
-        for key in [
-            "OIDC_ISSUER_URL",
-            "OIDC_AUDIENCE",
-            "OIDC_CLIENT_ID",
-            "OIDC_PROVISIONING_TOKEN",
-            "BRIAREUS_SERVICE_TOKEN",
-            "VALKEY_PASSWORD",
-            "DEPLOYMENT_ENVIRONMENT",
-        ] {
-            required_with(key, &read)?;
-        }
-        let panel_id = required_with("OIDC_CLIENT_ID", &read)?;
-        let audience = required_with("OIDC_AUDIENCE", &read)?;
+    /// Validate cross-field deployment invariants over parsed, owned inputs.
+    /// No environment reads or second credential/configuration parser.
+    fn validate_deployed(
+        &self,
+        identity: &IdentityConfig,
+        directory: &DirectoryConfig,
+        private: &PrivateIdentityConfig,
+    ) -> anyhow::Result<()> {
+        let audience = &identity.settings.audience;
+        let panel_id = &private.browser_client_id;
         anyhow::ensure!(
             panel_id != audience,
             "Public client and audience must be distinct"
         );
-        if read("OIDC_TOKEN_VERIFICATION").as_deref() == Some("introspection") {
-            let resource_id = required_with("MACHINE_OAUTH_CLIENT_ID", &read)?;
-            required_with("MACHINE_OAUTH_CLIENT_SECRET", &read)?;
+        if let VerificationStrategy::Introspection { client_id, .. } = &identity.strategy {
             anyhow::ensure!(
-                resource_id != panel_id && resource_id != audience,
+                client_id != panel_id && client_id != audience,
                 "Resource client and public client/audience must be distinct"
             );
         }
-        let origin = read("SERVICE_URL_GATEWAY")
-            .or_else(|| read("MCP_PUBLIC_BASE_URL"))
-            .ok_or_else(|| anyhow::anyhow!("Public origin required"))?;
-        PublicOrigin::parse(&origin)?;
+        let origin = identity.origin.url();
         if self.mode == GatewayMode::LocalContainer {
-            let url = url::Url::parse(&origin)?;
+            let url = url::Url::parse(origin)?;
             anyhow::ensure!(
                 url.host_str().is_some_and(|host| {
                     matches!(host, "localhost" | "127.0.0.1" | "[::1]")
@@ -181,12 +165,10 @@ impl RuntimeConfig {
                 self.port == 8000,
                 "Public Gateway must use the private service port 8000"
             );
-            // DEPLOYMENT_ENVIRONMENT is a deployment/discovery namespace,
-            // not a security classification. Preserve named node environments.
-            // DiscoveryReader owns validation of the namespace segment.
+            // DEPLOYMENT_ENVIRONMENT remains a validated deployment/discovery namespace,
+            // not a security classification or a hard-coded node allowlist.
             anyhow::ensure!(
-                external_https(&origin)
-                    && external_https(&required_with("OIDC_ISSUER_URL", &read)?),
+                external_https(origin) && external_https(&identity.settings.issuer),
                 "Public Gateway requires HTTPS public origin and issuer"
             );
             anyhow::ensure!(
@@ -195,7 +177,10 @@ impl RuntimeConfig {
                 "Public Gateway requires canonical private Control Panel endpoints"
             );
             anyhow::ensure!(
-                required_with("VALKEY_URL", &read)? == "redis://valkey:6379/0",
+                directory
+                    .discovery
+                    .as_ref()
+                    .is_some_and(|discovery| discovery.valkey_url == "redis://valkey:6379/0"),
                 "Public Gateway requires canonical private Valkey endpoint"
             );
         }
@@ -245,10 +230,16 @@ fn source_commit(read: impl Fn(&str) -> Option<String>) -> String {
 
 impl IdentityConfig {
     fn from_input(
+        mode: GatewayMode,
         node: &str,
         read: &impl Fn(&str) -> Option<String>,
     ) -> anyhow::Result<Option<Self>> {
-        let Some(issuer) = read("OIDC_ISSUER_URL") else {
+        let issuer = if mode == GatewayMode::Test {
+            read("OIDC_ISSUER_URL")
+        } else {
+            Some(required_with("OIDC_ISSUER_URL", read)?)
+        };
+        let Some(issuer) = issuer else {
             return Ok(None);
         };
         let audience = required_with("OIDC_AUDIENCE", read)?;
@@ -296,12 +287,29 @@ impl IdentityConfig {
 }
 
 impl DirectoryConfig {
-    fn from_input(read: &impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
-        let environment = read("DEPLOYMENT_ENVIRONMENT").unwrap_or_else(|| "test".into());
-        let password = read("VALKEY_PASSWORD").unwrap_or_default();
+    fn from_input(
+        mode: GatewayMode,
+        read: &impl Fn(&str) -> Option<String>,
+    ) -> anyhow::Result<Self> {
+        let (environment, password) = if mode == GatewayMode::Test {
+            (
+                read("DEPLOYMENT_ENVIRONMENT").unwrap_or_else(|| "test".into()),
+                read("VALKEY_PASSWORD").unwrap_or_default(),
+            )
+        } else {
+            (
+                required_with("DEPLOYMENT_ENVIRONMENT", read)?,
+                required_with("VALKEY_PASSWORD", read)?,
+            )
+        };
+        let valkey_url = if mode == GatewayMode::Public {
+            required_with("VALKEY_URL", read)?
+        } else {
+            read("VALKEY_URL").unwrap_or_else(|| "redis://valkey:6379/0".into())
+        };
         let discovery = (!password.is_empty()).then(|| DiscoveryConfig {
             enabled: true,
-            valkey_url: read("VALKEY_URL").unwrap_or_else(|| "redis://valkey:6379/0".into()),
+            valkey_url,
             username: read("VALKEY_USERNAME").unwrap_or_else(|| "default".into()),
             password,
             namespace: read("VALKEY_NAMESPACE").unwrap_or_else(|| "briareus:v1".into()),
@@ -337,6 +345,27 @@ impl DirectoryConfig {
     }
 }
 
+impl PrivateIdentityConfig {
+    fn from_input(
+        mode: GatewayMode,
+        read: &impl Fn(&str) -> Option<String>,
+    ) -> anyhow::Result<Option<Self>> {
+        let service_token = if mode == GatewayMode::Test {
+            read("BRIAREUS_SERVICE_TOKEN")
+        } else {
+            Some(required_with("BRIAREUS_SERVICE_TOKEN", read)?)
+        };
+        service_token
+            .map(|service_token| {
+                Ok(Self {
+                    service_token,
+                    browser_client_id: required_with("OIDC_CLIENT_ID", read)?,
+                })
+            })
+            .transpose()
+    }
+}
+
 impl GatewayConfig {
     pub(crate) fn from_env() -> anyhow::Result<Self> {
         let arguments: Vec<_> = env::args().skip(1).collect();
@@ -361,16 +390,25 @@ impl GatewayConfig {
         read: impl Fn(&str) -> Option<String>,
     ) -> anyhow::Result<Self> {
         let runtime = RuntimeConfig::from_input(arguments, &read)?;
-        let identity = IdentityConfig::from_input(&runtime.node, &read)?;
-        let directory = DirectoryConfig::from_input(&read)?;
-        let private_identity = read("BRIAREUS_SERVICE_TOKEN")
-            .map(|service_token| -> anyhow::Result<_> {
-                Ok(PrivateIdentityConfig {
-                    service_token,
-                    browser_client_id: required_with("OIDC_CLIENT_ID", &read)?,
-                })
-            })
-            .transpose()?;
+        let identity = IdentityConfig::from_input(runtime.mode, &runtime.node, &read)?;
+        let directory = DirectoryConfig::from_input(runtime.mode, &read)?;
+        let private_identity = PrivateIdentityConfig::from_input(runtime.mode, &read)?;
+        let provisioning_token = if runtime.mode == GatewayMode::Test {
+            read("OIDC_PROVISIONING_TOKEN")
+        } else {
+            Some(required_with("OIDC_PROVISIONING_TOKEN", &read)?)
+        };
+        if runtime.mode != GatewayMode::Test {
+            runtime.validate_deployed(
+                identity
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("OIDC configuration required"))?,
+                &directory,
+                private_identity
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("Private identity required"))?,
+            )?;
+        }
         let websocket_max_bytes = read("GATEWAY_WS_MAX_MESSAGE_BYTES")
             .map(|value| {
                 value
@@ -407,7 +445,7 @@ impl GatewayConfig {
             identity,
             directory,
             private_identity,
-            provisioning_token: read("OIDC_PROVISIONING_TOKEN"),
+            provisioning_token,
             websocket_max_bytes,
             commit: source_commit(&read),
             telemetry,
@@ -492,16 +530,26 @@ mod tests {
         }
     }
 
+    fn public_config(read: impl Fn(&str) -> Option<String>) -> anyhow::Result<GatewayConfig> {
+        GatewayConfig::from_input(&["--public".into()], |key| {
+            read(key).or_else(|| {
+                Some(
+                    match key {
+                        "BIND_HOST" => "0.0.0.0",
+                        "PORT" => "8000",
+                        "BRIAREUS_NODE_ID" => "fixture-node",
+                        "CONTROL_PANEL_URL" => "http://control-panel-api:8000",
+                        "CONTROL_PANEL_UI_URL" => "http://control-panel-ui:8080",
+                        _ => return None,
+                    }
+                    .to_owned(),
+                )
+            })
+        })
+    }
+
     #[test]
     fn public_mode_preserves_existing_named_deployment_environments() {
-        let config = RuntimeConfig {
-            mode: GatewayMode::Public,
-            ip: Ipv4Addr::UNSPECIFIED.into(),
-            port: 8000,
-            node: "fixture-node".into(),
-            api: "http://control-panel-api:8000".into(),
-            ui: "http://control-panel-ui:8080".into(),
-        };
         let read = |key: &str, environment: &str| match key {
             "DEPLOYMENT_ENVIRONMENT" => Some(environment.to_owned()),
             "OIDC_ISSUER_URL" => Some("https://auth.example".into()),
@@ -515,7 +563,7 @@ mod tests {
             _ => None,
         };
         for label in ["production", "staging", "morshansk"] {
-            assert!(config.validate_deployed(|key| read(key, label)).is_ok());
+            assert!(public_config(|key| read(key, label)).is_ok());
             // The namespace owner, rather than a mode-specific allowlist,
             // accepts the same label and scopes the discovery reader to it.
             assert!(
@@ -533,31 +581,22 @@ mod tests {
             );
         }
         for label in ["", " morshansk"] {
-            assert!(config.validate_deployed(|key| read(key, label)).is_err());
+            assert!(public_config(|key| read(key, label)).is_err());
         }
         assert!(
-            config
-                .validate_deployed(|key| {
-                    if key == "SERVICE_URL_GATEWAY" {
-                        Some("http://gateway.example".into())
-                    } else {
-                        read(key, "morshansk")
-                    }
-                })
-                .is_err()
+            public_config(|key| {
+                if key == "SERVICE_URL_GATEWAY" {
+                    Some("http://gateway.example".into())
+                } else {
+                    read(key, "morshansk")
+                }
+            })
+            .is_err()
         );
     }
 
     #[test]
     fn deployed_machine_credentials_are_independent_and_have_no_legacy_alias() {
-        let config = RuntimeConfig {
-            mode: GatewayMode::Public,
-            ip: Ipv4Addr::UNSPECIFIED.into(),
-            port: 8000,
-            node: "fixture-node".into(),
-            api: "http://control-panel-api:8000".into(),
-            ui: "http://control-panel-ui:8080".into(),
-        };
         let mut env = std::collections::HashMap::from([
             ("DEPLOYMENT_ENVIRONMENT", "production"),
             ("OIDC_ISSUER_URL", "https://auth.example"),
@@ -570,11 +609,7 @@ mod tests {
             ("OIDC_CLIENT_ID", "synthetic-public"),
             ("OIDC_TOKEN_VERIFICATION", "jwt"),
         ]);
-        assert!(
-            config
-                .validate_deployed(|key| env.get(key).map(|s| s.to_string()))
-                .is_ok()
-        );
+        assert!(public_config(|key| env.get(key).map(|s| s.to_string())).is_ok());
 
         env.insert("OIDC_TOKEN_VERIFICATION", "introspection");
         env.insert("OIDC_INTROSPECTION_CLIENT_ID", "legacy-resource");
@@ -583,18 +618,20 @@ mod tests {
             "synthetic-legacy-secret",
         );
         let validate = |env: &std::collections::HashMap<&str, &str>| {
-            config.validate_deployed(|key| env.get(key).map(|s| s.to_string()))
+            public_config(|key| env.get(key).map(|s| s.to_string()))
         };
         assert!(
             validate(&env)
-                .unwrap_err()
+                .err()
+                .expect("invalid configuration")
                 .to_string()
                 .contains("MACHINE_OAUTH_CLIENT_ID")
         );
         env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-machine");
         assert!(
             validate(&env)
-                .unwrap_err()
+                .err()
+                .expect("invalid configuration")
                 .to_string()
                 .contains("MACHINE_OAUTH_CLIENT_SECRET")
         );
@@ -610,7 +647,8 @@ mod tests {
         env.insert("OIDC_PANEL_CLIENT_ID", "synthetic-public");
         assert!(
             validate(&env)
-                .unwrap_err()
+                .err()
+                .expect("invalid configuration")
                 .to_string()
                 .contains("OIDC_CLIENT_ID")
         );
