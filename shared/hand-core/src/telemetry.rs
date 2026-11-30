@@ -1,15 +1,17 @@
 //! Hand-specific telemetry instruments on the shared bounded OTLP runtime.
-use std::{sync::Arc, time::{Instant, SystemTime}};
+use crate::HandError;
+pub use briareus_telemetry::TelemetryConfig;
+use briareus_telemetry::{DiagnosticSeverity, TelemetryProviders, emit_diagnostic};
 use opentelemetry::{
     KeyValue,
-    logs::{LogRecord, Logger},
     metrics::{Counter, Gauge, Histogram},
     trace::{Span, Status, Tracer as _},
 };
 use opentelemetry_sdk::{logs::SdkLogger, trace::SdkTracer};
-use briareus_telemetry::TelemetryProviders;
-pub use briareus_telemetry::TelemetryConfig;
-use crate::HandError;
+use std::{
+    sync::Arc,
+    time::{Instant, SystemTime},
+};
 
 #[derive(Clone)]
 pub struct Telemetry {
@@ -30,8 +32,12 @@ struct TelemetryInner {
 impl Telemetry {
     pub fn start(config: TelemetryConfig) -> Result<Self, HandError> {
         let scope = config.scope.clone();
-        let Some(providers) = TelemetryProviders::start(config, env!("CARGO_PKG_VERSION"),
-            vec![KeyValue::new("mcp.scope", scope.clone())]).map_err(|_| HandError::Configuration)?
+        let Some(providers) = TelemetryProviders::start(
+            config,
+            env!("CARGO_PKG_VERSION"),
+            vec![KeyValue::new("mcp.scope", scope.clone())],
+        )
+        .map_err(|_| HandError::Configuration)?
         else {
             return Ok(Self { inner: None });
         };
@@ -112,11 +118,17 @@ impl Telemetry {
         span.end_with_timestamp(now);
 
         if outcome.is_err() {
-            let mut record = inner.logger.create_log_record();
-            record.set_body("Rust Hand tool call failed".into());
-            record.set_severity_number(opentelemetry::logs::Severity::Error);
-            record.add_attributes([("mcp.scope", scope), ("mcp.tool", tool)]);
-            inner.logger.emit(record);
+            let (severity, message) = if rejected {
+                (DiagnosticSeverity::Warning, "Rust Hand tool call rejected")
+            } else {
+                (DiagnosticSeverity::Error, "Rust Hand tool call failed")
+            };
+            emit_diagnostic(
+                &inner.logger,
+                severity,
+                message,
+                [("mcp.scope", scope), ("mcp.tool", tool)],
+            );
         }
     }
 

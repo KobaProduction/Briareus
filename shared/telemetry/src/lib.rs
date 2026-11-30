@@ -1,7 +1,7 @@
 //! Shared bounded OpenTelemetry SDK runtime, independent of application or Hand contracts.
 use opentelemetry::{
     KeyValue,
-    logs::LoggerProvider as _,
+    logs::{LogRecord, Logger, LoggerProvider as _, Severity},
     metrics::{Meter, MeterProvider as _},
     trace::TracerProvider as _,
 };
@@ -86,6 +86,34 @@ impl TelemetryConfig {
         }
         Ok(format!("{base}/v1/{signal}"))
     }
+}
+
+/// Stable diagnostic severities shared by native services. Set both OTLP
+/// fields: collectors and existing alert filters may use the textual field.
+#[derive(Clone, Copy)]
+pub enum DiagnosticSeverity {
+    Warning,
+    Error,
+}
+
+/// Emit a bounded, static diagnostic. Consumers own outcome classification;
+/// the common exporter owns the wire-level severity representation.
+pub fn emit_diagnostic<const N: usize>(
+    logger: &SdkLogger,
+    severity: DiagnosticSeverity,
+    message: &'static str,
+    attributes: [(&'static str, &'static str); N],
+) {
+    let (number, text) = match severity {
+        DiagnosticSeverity::Warning => (Severity::Warn, "WARNING"),
+        DiagnosticSeverity::Error => (Severity::Error, "ERROR"),
+    };
+    let mut record = logger.create_log_record();
+    record.set_body(message.into());
+    record.set_severity_number(number);
+    record.set_severity_text(text);
+    record.add_attributes(attributes);
+    logger.emit(record);
 }
 
 pub struct TelemetryProviders {

@@ -27,6 +27,9 @@ from tests.run_briareus_contracts import source_roots  # noqa: E402
 sys.path[0:0] = [str(p) for p in source_roots()]
 import httpx  # noqa: E402
 from fastmcp import Client  # noqa: E402
+from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (  # noqa: E402
+    ExportLogsServiceRequest,
+)
 
 BINARY = Path(
     os.environ.get(
@@ -134,6 +137,12 @@ def make_otel_collector(recorder: Recorder) -> ThreadingHTTPServer:
                     "contains_provider_key": SIGNOZ_KEY.encode() in body,
                     "contains_panel_token": PANEL_TOKEN.encode() in body,
                     "contains_filter": b"severity_text = " in body,
+                    "log_severities": [
+                        (entry.severity_text, entry.severity_number)
+                        for resource in ExportLogsServiceRequest.FromString(body).resource_logs
+                        for scope in resource.scope_logs
+                        for entry in scope.log_records
+                    ] if self.path == "/v1/logs" else [],
                 },
             )
             self.send_response(200)
@@ -215,19 +224,31 @@ class RustSigNozParity(unittest.TestCase):
     async def check_otel_export(self) -> None:
         # The official OTel exporter must emit all three signals with only
         # static tool outcomes, not payloads or credentials, to our fake collector.
-        signals = {}
+        signals = []
+        severities = set()
+        expected = {("WARNING", 13), ("ERROR", 17)}
         for _ in range(100):
             with self.recorder.lock:
-                signals = {
-                    path: payload
+                signals = [
+                    (path, payload)
                     for method, path, payload in self.recorder.requests
                     if method == "OTLP"
-                }
-            if {"/v1/traces", "/v1/logs", "/v1/metrics"} <= signals.keys():
+                ]
+            severities = {
+                severity
+                for path, payload in signals
+                if path == "/v1/logs"
+                for severity in payload["log_severities"]
+            }
+            if (
+                {"/v1/traces", "/v1/logs", "/v1/metrics"} <= {path for path, _ in signals}
+                and expected <= severities
+            ):
                 break
             await asyncio.sleep(0.06)
-        self.assertEqual(set(signals), {"/v1/traces", "/v1/logs", "/v1/metrics"})
-        for path, safe in signals.items():
+        self.assertEqual({path for path, _ in signals}, {"/v1/traces", "/v1/logs", "/v1/metrics"})
+        self.assertEqual(severities, expected)
+        for path, safe in signals:
             self.assertGreater(safe["size"], 0, path)
             self.assertTrue(safe["authorized"], path)
             self.assertFalse(safe["contains_provider_key"], path)

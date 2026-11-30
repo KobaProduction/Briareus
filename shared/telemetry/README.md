@@ -29,5 +29,9 @@ The `briareus-telemetry` crate owns the common bounded OTLP/HTTP SDK exporters,
 configuration, collector authentication and lifecycle. Gateway and Hand core
 use independent instruments over those providers, with no raw user credentials,
 request paths, tool payloads or provider errors in their own telemetry.
+Native diagnostics share a typed severity mapping that populates both the
+OTLP severity number and text. Classified Hand caller rejections emit
+`WARNING` (13); runtime failures emit `ERROR` (17), matching the existing
+SigNoz textual filters. MCP error results and audit statuses are unchanged.
 Empty endpoint disables all exporters. Native images copy only the native
 manifest and source file.

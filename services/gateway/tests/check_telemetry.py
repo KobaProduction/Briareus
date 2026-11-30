@@ -188,7 +188,12 @@ class GatewayTelemetryContract(unittest.TestCase):
                 for entry in scope.log_records
             ]
             self.assertTrue(
-                any(entry.body.string_value == "Gateway request failed" for entry in logs)
+                any(
+                    entry.body.string_value == "Gateway request failed"
+                    and entry.severity_text == "ERROR"
+                    and entry.severity_number == 17
+                    for entry in logs
+                )
             )
 
     def test_collector_redirect_does_not_forward_authorization(self) -> None:

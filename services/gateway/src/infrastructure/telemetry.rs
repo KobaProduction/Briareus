@@ -1,8 +1,9 @@
 //! Gateway-owned HTTP admission metrics and sanitized spans.
-use briareus_telemetry::{TelemetryConfig, TelemetryProviders};
+use briareus_telemetry::{
+    DiagnosticSeverity, TelemetryConfig, TelemetryProviders, emit_diagnostic,
+};
 use opentelemetry::{
     KeyValue,
-    logs::{LogRecord, Logger},
     metrics::{Counter, Histogram},
     trace::{Span, SpanKind, Status, Tracer as _},
 };
@@ -117,14 +118,15 @@ impl GatewayTelemetry {
         span.end_with_timestamp(now);
         // No raw paths, query strings, cookies, credentials, subject or provider text.
         if status >= 500 {
-            let mut record = inner.logger.create_log_record();
-            record.set_body("Gateway request failed".into());
-            record.set_severity_number(opentelemetry::logs::Severity::Error);
-            record.add_attributes([
-                ("gateway.route", route.name()),
-                ("gateway.outcome", outcome),
-            ]);
-            inner.logger.emit(record);
+            emit_diagnostic(
+                &inner.logger,
+                DiagnosticSeverity::Error,
+                "Gateway request failed",
+                [
+                    ("gateway.route", route.name()),
+                    ("gateway.outcome", outcome),
+                ],
+            );
         }
     }
 
