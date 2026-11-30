@@ -699,7 +699,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
 
     def test_targeted_ci_keeps_renamed_owners_separate(self) -> None:
         for owner, path in (
-            ("gateway", "services/gateway-rust/src/main.rs"),
+            ("gateway", "services/gateway/src/main.rs"),
             (
                 "control-panel-api",
                 "services/control-panel/api/src/control_panel_api/application/identity.py",

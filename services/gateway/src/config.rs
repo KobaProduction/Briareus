@@ -1,0 +1,618 @@
+//! Launch admission for the three deployment boundaries. Public release is an
+//! explicit image command, not an operator-controlled authentication switch.
+use crate::domain::PublicOrigin;
+use briareus_oidc_verifier_rs::{OidcSettings, RolesFormat};
+use briareus_service_discovery_rs::{DiscoveryConfig, ServiceIdentity};
+use std::{collections::BTreeMap, env, net::IpAddr};
+use url::Url;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayMode {
+    Test,
+    LocalContainer,
+    Public,
+}
+
+pub fn configured_mode(
+    test: bool,
+    local: bool,
+    public: bool,
+    ip: IpAddr,
+    discovery: bool,
+    oidc: bool,
+) -> anyhow::Result<GatewayMode> {
+    let container_bind = ip == IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
+    match (test, local, public) {
+        (true, false, false) if ip.is_loopback() => Ok(GatewayMode::Test),
+        (false, true, false) if container_bind && discovery && oidc => {
+            Ok(GatewayMode::LocalContainer)
+        }
+        (false, false, true) if container_bind && discovery && oidc => Ok(GatewayMode::Public),
+        _ => anyhow::bail!(
+            "Gateway requires one explicit launch mode with its required network and identity configuration"
+        ),
+    }
+}
+
+fn flag(name: &str, read: &impl Fn(&str) -> Option<String>) -> anyhow::Result<bool> {
+    match read(name).as_deref() {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        _ => anyhow::bail!("Invalid {name} mode flag"),
+    }
+}
+
+fn required_with(name: &str, read: &impl Fn(&str) -> Option<String>) -> anyhow::Result<String> {
+    let value = read(name).ok_or_else(|| anyhow::anyhow!("{name} is required"))?;
+    anyhow::ensure!(
+        !value.trim().is_empty() && value.trim() == value,
+        "{name} must be configured"
+    );
+    Ok(value)
+}
+
+fn external_https(value: &str) -> bool {
+    url::Url::parse(value).is_ok_and(|url| {
+        url.scheme() == "https"
+            && match url.host() {
+                Some(url::Host::Domain(host)) => {
+                    let host = host.trim_end_matches('.');
+                    !host.eq_ignore_ascii_case("localhost") && !host.ends_with(".localhost")
+                }
+                Some(url::Host::Ipv4(address)) => {
+                    !address.is_loopback() && !address.is_unspecified()
+                }
+                Some(url::Host::Ipv6(address)) => {
+                    !address.is_loopback()
+                        && !address.is_unspecified()
+                        && address
+                            .to_ipv4_mapped()
+                            .is_none_or(|ip| !ip.is_loopback() && !ip.is_unspecified())
+                }
+                None => false,
+            }
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+pub struct RuntimeConfig {
+    pub mode: GatewayMode,
+    pub ip: IpAddr,
+    pub port: u16,
+    pub node: String,
+    pub api: String,
+    pub ui: String,
+}
+
+impl RuntimeConfig {
+    fn from_input(
+        arguments: &[String],
+        read: &impl Fn(&str) -> Option<String>,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            arguments.is_empty() || arguments == ["--public"] || arguments == ["--local"],
+            "Unknown Gateway launch argument"
+        );
+        let ip: IpAddr = read("BIND_HOST")
+            .unwrap_or_else(|| "127.0.0.1".into())
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Invalid BIND_HOST"))?;
+        let mode = configured_mode(
+            flag("GATEWAY_TEST_MODE", read)?,
+            arguments == ["--local"],
+            arguments == ["--public"],
+            ip,
+            read("VALKEY_PASSWORD").is_some_and(|v| !v.trim().is_empty()),
+            read("OIDC_ISSUER_URL").is_some_and(|v| !v.trim().is_empty()),
+        )?;
+        if mode != GatewayMode::Test {
+            anyhow::ensure!(
+                read("GATEWAY_TEST_TARGETS_JSON").is_none(),
+                "Deployed Gateway forbids test fixture target overrides"
+            );
+        }
+        let port: u16 = read("PORT")
+            .unwrap_or_else(|| "18082".into())
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Invalid PORT"))?;
+        anyhow::ensure!(port != 0, "Invalid PORT");
+        let config = Self {
+            mode,
+            ip,
+            port,
+            node: required_with("BRIAREUS_NODE_ID", read)?,
+            api: required_with("CONTROL_PANEL_URL", read)?,
+            ui: required_with("CONTROL_PANEL_UI_URL", read)?,
+        };
+        config.validate_deployed(read)?;
+        Ok(config)
+    }
+
+    fn validate_deployed(&self, read: impl Fn(&str) -> Option<String>) -> anyhow::Result<()> {
+        if self.mode == GatewayMode::Test {
+            return Ok(());
+        }
+        // Reuse the registered public PKCE client and existing provisioning token.
+        // Only introspection requires the independent confidential resource client.
+        for key in [
+            "OIDC_ISSUER_URL",
+            "OIDC_AUDIENCE",
+            "OIDC_CLIENT_ID",
+            "OIDC_PROVISIONING_TOKEN",
+            "BRIAREUS_SERVICE_TOKEN",
+            "VALKEY_PASSWORD",
+            "DEPLOYMENT_ENVIRONMENT",
+        ] {
+            required_with(key, &read)?;
+        }
+        let panel_id = required_with("OIDC_CLIENT_ID", &read)?;
+        let audience = required_with("OIDC_AUDIENCE", &read)?;
+        anyhow::ensure!(
+            panel_id != audience,
+            "Public client and audience must be distinct"
+        );
+        if read("OIDC_TOKEN_VERIFICATION").as_deref() == Some("introspection") {
+            let resource_id = required_with("MACHINE_OAUTH_CLIENT_ID", &read)?;
+            required_with("MACHINE_OAUTH_CLIENT_SECRET", &read)?;
+            anyhow::ensure!(
+                resource_id != panel_id && resource_id != audience,
+                "Resource client and public client/audience must be distinct"
+            );
+        }
+        let origin = read("SERVICE_URL_GATEWAY")
+            .or_else(|| read("MCP_PUBLIC_BASE_URL"))
+            .ok_or_else(|| anyhow::anyhow!("Public origin required"))?;
+        PublicOrigin::parse(&origin)?;
+        if self.mode == GatewayMode::LocalContainer {
+            let url = url::Url::parse(&origin)?;
+            anyhow::ensure!(
+                url.host_str().is_some_and(|host| {
+                    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+                        || host.ends_with(".localhost")
+                }),
+                "Local Gateway requires a loopback public origin"
+            );
+        }
+        if self.mode == GatewayMode::Public {
+            anyhow::ensure!(
+                self.port == 8000,
+                "Public Gateway must use the private service port 8000"
+            );
+            // DEPLOYMENT_ENVIRONMENT is a deployment/discovery namespace,
+            // not a security classification. Preserve named node environments.
+            // DiscoveryReader owns validation of the namespace segment.
+            anyhow::ensure!(
+                external_https(&origin)
+                    && external_https(&required_with("OIDC_ISSUER_URL", &read)?),
+                "Public Gateway requires HTTPS public origin and issuer"
+            );
+            anyhow::ensure!(
+                self.api == "http://control-panel-api:8000"
+                    && self.ui == "http://control-panel-ui:8080",
+                "Public Gateway requires canonical private Control Panel endpoints"
+            );
+            anyhow::ensure!(
+                required_with("VALKEY_URL", &read)? == "redis://valkey:6379/0",
+                "Public Gateway requires canonical private Valkey endpoint"
+            );
+        }
+        Ok(())
+    }
+}
+
+// Only this module reads process configuration. Credentials are not Debug/Serialize.
+pub(crate) enum VerificationStrategy {
+    Jwt,
+    Introspection {
+        client_id: String,
+        client_secret: String,
+    },
+}
+pub(crate) struct IdentityConfig {
+    pub settings: OidcSettings,
+    pub origin: PublicOrigin,
+    pub strategy: VerificationStrategy,
+}
+pub(crate) struct DirectoryConfig {
+    pub environment: String,
+    pub discovery: Option<DiscoveryConfig>,
+    pub targets: BTreeMap<String, Url>,
+}
+pub(crate) struct PrivateIdentityConfig {
+    pub service_token: String,
+    pub browser_client_id: String,
+}
+pub(crate) struct GatewayConfig {
+    pub runtime: RuntimeConfig,
+    pub identity: Option<IdentityConfig>,
+    pub directory: DirectoryConfig,
+    pub private_identity: Option<PrivateIdentityConfig>,
+    pub provisioning_token: Option<String>,
+    pub websocket_max_bytes: usize,
+    pub commit: String,
+}
+
+fn source_commit(read: impl Fn(&str) -> Option<String>) -> String {
+    read("SOURCE_COMMIT")
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| read("BUILD_SHA").filter(|value| !value.trim().is_empty()))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+impl IdentityConfig {
+    fn from_input(
+        node: &str,
+        read: &impl Fn(&str) -> Option<String>,
+    ) -> anyhow::Result<Option<Self>> {
+        let Some(issuer) = read("OIDC_ISSUER_URL") else {
+            return Ok(None);
+        };
+        let audience = required_with("OIDC_AUDIENCE", read)?;
+        let organization = read("OIDC_ROLES_ORGANIZATION_ID").unwrap_or_default();
+        let (roles_format, roles_claim_path) = if organization.is_empty() {
+            (RolesFormat::List, vec!["roles".into()])
+        } else {
+            (
+                RolesFormat::OrganizationGrants,
+                vec![format!("urn:zitadel:iam:org:project:{audience}:roles")],
+            )
+        };
+        let origin = PublicOrigin::parse(
+            &read("SERVICE_URL_GATEWAY")
+                .or_else(|| read("MCP_PUBLIC_BASE_URL"))
+                .ok_or_else(|| anyhow::anyhow!("Public origin required"))?,
+        )?;
+        let strategy = match read("OIDC_TOKEN_VERIFICATION").as_deref().unwrap_or("jwt") {
+            "jwt" => VerificationStrategy::Jwt,
+            "introspection" => VerificationStrategy::Introspection {
+                client_id: required_with("MACHINE_OAUTH_CLIENT_ID", read)?,
+                client_secret: required_with("MACHINE_OAUTH_CLIENT_SECRET", read)?,
+            },
+            _ => anyhow::bail!("Unsupported OIDC_TOKEN_VERIFICATION"),
+        };
+        let algorithms = read("OIDC_JWT_ALGORITHMS")
+            .unwrap_or_else(|| "RS256".into())
+            .split(',')
+            .map(|value| value.trim().to_owned())
+            .collect();
+        Ok(Some(Self {
+            settings: OidcSettings {
+                issuer,
+                audience,
+                required_role: node.to_owned(),
+                roles_claim_path,
+                roles_format,
+                roles_organization_id: organization,
+                algorithms,
+            },
+            origin,
+            strategy,
+        }))
+    }
+}
+
+impl DirectoryConfig {
+    fn from_input(read: &impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+        let environment = read("DEPLOYMENT_ENVIRONMENT").unwrap_or_else(|| "test".into());
+        let password = read("VALKEY_PASSWORD").unwrap_or_default();
+        let discovery = (!password.is_empty()).then(|| DiscoveryConfig {
+            enabled: true,
+            valkey_url: read("VALKEY_URL").unwrap_or_else(|| "redis://valkey:6379/0".into()),
+            username: read("VALKEY_USERNAME").unwrap_or_else(|| "default".into()),
+            password,
+            namespace: read("VALKEY_NAMESPACE").unwrap_or_else(|| "briareus:v1".into()),
+            environment: environment.clone(),
+        });
+        let mut targets = BTreeMap::new();
+        if let Some(value) = read("GATEWAY_TEST_TARGETS_JSON") {
+            let supplied: BTreeMap<String, String> = serde_json::from_str(&value)
+                .map_err(|_| anyhow::anyhow!("Invalid test target map"))?;
+            anyhow::ensure!(supplied.len() <= 25, "Too many test service targets");
+            for (key, value) in supplied {
+                ServiceIdentity::new(&key, "Fixture", "svc")?;
+                let url = Url::parse(&value)
+                    .map_err(|_| anyhow::anyhow!("Invalid test target origin"))?;
+                anyhow::ensure!(
+                    url.scheme() == "http"
+                        && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+                        && url.path() == "/"
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                        && url.username().is_empty()
+                        && url.password().is_none(),
+                    "Test service targets must be local HTTP origins"
+                );
+                targets.insert(key, url);
+            }
+        }
+        Ok(Self {
+            environment,
+            discovery,
+            targets,
+        })
+    }
+}
+
+impl GatewayConfig {
+    pub(crate) fn from_env() -> anyhow::Result<Self> {
+        let arguments: Vec<_> = env::args().skip(1).collect();
+        // Reject non-Unicode inputs for the mode flags instead of silently ignoring them.
+        for key in ["GATEWAY_TEST_MODE", "GATEWAY_TEST_TARGETS_JSON"] {
+            anyhow::ensure!(
+                env::var_os(key).is_none() || env::var(key).is_ok(),
+                "Invalid {key}"
+            );
+        }
+        let input: std::collections::HashMap<_, _> = env::vars_os().collect();
+        Self::from_input(&arguments, |key| {
+            input
+                .get(std::ffi::OsStr::new(key))
+                .and_then(|value| value.to_str())
+                .map(str::to_owned)
+        })
+    }
+
+    fn from_input(
+        arguments: &[String],
+        read: impl Fn(&str) -> Option<String>,
+    ) -> anyhow::Result<Self> {
+        let runtime = RuntimeConfig::from_input(arguments, &read)?;
+        let identity = IdentityConfig::from_input(&runtime.node, &read)?;
+        let directory = DirectoryConfig::from_input(&read)?;
+        let private_identity = read("BRIAREUS_SERVICE_TOKEN")
+            .map(|service_token| -> anyhow::Result<_> {
+                Ok(PrivateIdentityConfig {
+                    service_token,
+                    browser_client_id: required_with("OIDC_CLIENT_ID", &read)?,
+                })
+            })
+            .transpose()?;
+        let websocket_max_bytes = read("GATEWAY_WS_MAX_MESSAGE_BYTES")
+            .map(|value| {
+                value
+                    .parse::<usize>()
+                    .map_err(|_| anyhow::anyhow!("Invalid GATEWAY_WS_MAX_MESSAGE_BYTES"))
+            })
+            .transpose()?
+            .unwrap_or(8 * 1024 * 1024);
+        anyhow::ensure!(
+            (1024..=32 * 1024 * 1024).contains(&websocket_max_bytes),
+            "GATEWAY_WS_MAX_MESSAGE_BYTES outside allowed range"
+        );
+        Ok(Self {
+            runtime,
+            identity,
+            directory,
+            private_identity,
+            provisioning_token: read("OIDC_PROVISIONING_TOKEN"),
+            websocket_max_bytes,
+            commit: source_commit(&read),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn typed_configuration_is_independent_of_process_environment() {
+        let mut input = BTreeMap::from([
+            ("GATEWAY_TEST_MODE", "true"),
+            ("BRIAREUS_NODE_ID", "test"),
+            ("CONTROL_PANEL_URL", "http://127.0.0.1:1"),
+            ("CONTROL_PANEL_UI_URL", "http://127.0.0.1:2"),
+            ("OIDC_ISSUER_URL", "http://127.0.0.1:3"),
+            ("OIDC_AUDIENCE", "project"),
+            ("MCP_PUBLIC_BASE_URL", "http://127.0.0.1:4"),
+            ("GATEWAY_WS_MAX_MESSAGE_BYTES", "4096"),
+        ]);
+        let load = |input: &BTreeMap<&str, &str>| {
+            GatewayConfig::from_input(&[], |key| input.get(key).map(|value| value.to_string()))
+        };
+        let config = load(&input).unwrap();
+        assert_eq!(config.runtime.mode, GatewayMode::Test);
+        assert_eq!(config.websocket_max_bytes, 4096);
+        assert!(matches!(
+            config.identity.unwrap().strategy,
+            VerificationStrategy::Jwt
+        ));
+        assert!(config.directory.discovery.is_none());
+        input.insert("GATEWAY_WS_MAX_MESSAGE_BYTES", "1");
+        assert!(load(&input).is_err());
+        input.insert("GATEWAY_WS_MAX_MESSAGE_BYTES", "4096");
+        input.insert("OIDC_TOKEN_VERIFICATION", "unsupported");
+        assert!(load(&input).is_err());
+    }
+
+    #[test]
+    fn revision_prefers_deployed_source() {
+        assert_eq!(
+            source_commit(|key| match key {
+                "SOURCE_COMMIT" => Some("deployed-sha".into()),
+                "BUILD_SHA" => Some("fixture-sha".into()),
+                _ => None,
+            }),
+            "deployed-sha"
+        );
+        assert_eq!(
+            source_commit(|key| (key == "BUILD_SHA").then(|| "fixture-sha".into())),
+            "fixture-sha"
+        );
+        assert_eq!(source_commit(|_| None), "unknown");
+    }
+
+    #[test]
+    fn only_explicit_and_unmixed_modes_are_admitted() {
+        let local = Ipv4Addr::LOCALHOST.into();
+        let any = Ipv4Addr::UNSPECIFIED.into();
+        for bits in 0..8 {
+            let (s, p, r) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+            for address in [local, any] {
+                for discovery in [false, true] {
+                    for oidc in [false, true] {
+                        let expected = match (bits, address, discovery, oidc) {
+                            (1, a, _, _) if a == local => Some(GatewayMode::Test),
+                            (2, a, true, true) if a == any => Some(GatewayMode::LocalContainer),
+                            (4, a, true, true) if a == any => Some(GatewayMode::Public),
+                            _ => None,
+                        };
+                        assert_eq!(
+                            configured_mode(s, p, r, address, discovery, oidc).ok(),
+                            expected
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn public_mode_preserves_existing_named_deployment_environments() {
+        let config = RuntimeConfig {
+            mode: GatewayMode::Public,
+            ip: Ipv4Addr::UNSPECIFIED.into(),
+            port: 8000,
+            node: "fixture-node".into(),
+            api: "http://control-panel-api:8000".into(),
+            ui: "http://control-panel-ui:8080".into(),
+        };
+        let read = |key: &str, environment: &str| match key {
+            "DEPLOYMENT_ENVIRONMENT" => Some(environment.to_owned()),
+            "OIDC_ISSUER_URL" => Some("https://auth.example".into()),
+            "SERVICE_URL_GATEWAY" => Some("https://gateway.example".into()),
+            "VALKEY_URL" => Some("redis://valkey:6379/0".into()),
+            "OIDC_CLIENT_ID" => Some("synthetic-public".into()),
+            "OIDC_PROVISIONING_TOKEN"
+            | "OIDC_AUDIENCE"
+            | "BRIAREUS_SERVICE_TOKEN"
+            | "VALKEY_PASSWORD" => Some("synthetic-value".into()),
+            _ => None,
+        };
+        for label in ["production", "staging", "morshansk"] {
+            assert!(config.validate_deployed(|key| read(key, label)).is_ok());
+            // The namespace owner, rather than a mode-specific allowlist,
+            // accepts the same label and scopes the discovery reader to it.
+            assert!(
+                briareus_service_discovery_rs::DiscoveryReader::new(
+                    &briareus_service_discovery_rs::DiscoveryConfig {
+                        enabled: true,
+                        valkey_url: "redis://valkey:6379/0".into(),
+                        username: "default".into(),
+                        password: "synthetic-value".into(),
+                        namespace: "briareus:v1".into(),
+                        environment: label.into(),
+                    }
+                )
+                .is_ok()
+            );
+        }
+        for label in ["", " morshansk"] {
+            assert!(config.validate_deployed(|key| read(key, label)).is_err());
+        }
+        assert!(
+            config
+                .validate_deployed(|key| {
+                    if key == "SERVICE_URL_GATEWAY" {
+                        Some("http://gateway.example".into())
+                    } else {
+                        read(key, "morshansk")
+                    }
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn deployed_machine_credentials_are_independent_and_have_no_legacy_alias() {
+        let config = RuntimeConfig {
+            mode: GatewayMode::Public,
+            ip: Ipv4Addr::UNSPECIFIED.into(),
+            port: 8000,
+            node: "fixture-node".into(),
+            api: "http://control-panel-api:8000".into(),
+            ui: "http://control-panel-ui:8080".into(),
+        };
+        let mut env = std::collections::HashMap::from([
+            ("DEPLOYMENT_ENVIRONMENT", "production"),
+            ("OIDC_ISSUER_URL", "https://auth.example"),
+            ("SERVICE_URL_GATEWAY", "https://gateway.example"),
+            ("VALKEY_URL", "redis://valkey:6379/0"),
+            ("VALKEY_PASSWORD", "synthetic-cache"),
+            ("BRIAREUS_SERVICE_TOKEN", "synthetic-service"),
+            ("OIDC_PROVISIONING_TOKEN", "synthetic-provisioner"),
+            ("OIDC_AUDIENCE", "synthetic-project"),
+            ("OIDC_CLIENT_ID", "synthetic-public"),
+            ("OIDC_TOKEN_VERIFICATION", "jwt"),
+        ]);
+        assert!(
+            config
+                .validate_deployed(|key| env.get(key).map(|s| s.to_string()))
+                .is_ok()
+        );
+
+        env.insert("OIDC_TOKEN_VERIFICATION", "introspection");
+        env.insert("OIDC_INTROSPECTION_CLIENT_ID", "legacy-resource");
+        env.insert(
+            "OIDC_INTROSPECTION_CLIENT_SECRET",
+            "synthetic-legacy-secret",
+        );
+        let validate = |env: &std::collections::HashMap<&str, &str>| {
+            config.validate_deployed(|key| env.get(key).map(|s| s.to_string()))
+        };
+        assert!(
+            validate(&env)
+                .unwrap_err()
+                .to_string()
+                .contains("MACHINE_OAUTH_CLIENT_ID")
+        );
+        env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-machine");
+        assert!(
+            validate(&env)
+                .unwrap_err()
+                .to_string()
+                .contains("MACHINE_OAUTH_CLIENT_SECRET")
+        );
+        env.insert("MACHINE_OAUTH_CLIENT_SECRET", "synthetic-machine-secret");
+        assert!(validate(&env).is_ok());
+
+        env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-public");
+        assert!(validate(&env).is_err());
+        env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-project");
+        assert!(validate(&env).is_err());
+        env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-machine");
+        env.remove("OIDC_CLIENT_ID");
+        env.insert("OIDC_PANEL_CLIENT_ID", "synthetic-public");
+        assert!(
+            validate(&env)
+                .unwrap_err()
+                .to_string()
+                .contains("OIDC_CLIENT_ID")
+        );
+    }
+
+    #[test]
+    fn public_origins_cannot_be_insecure_or_loopback() {
+        assert!(external_https("https://auth.example/realms/briareus"));
+        for url in [
+            "http://auth.example",
+            "https://localhost",
+            "https://127.0.0.1",
+            "https://127.0.0.2",
+            "https://localhost.",
+            "https://0.0.0.0",
+            "https://[::ffff:127.0.0.1]",
+            "https://example.localhost",
+            "https://[::1]",
+            "https://user:pass@auth.example",
+            "https://auth.example?x=y",
+            "https://auth.example#fragment",
+        ] {
+            assert!(!external_https(url), "{url}");
+        }
+    }
+}

@@ -350,7 +350,7 @@ def built_panel() -> Iterator[str]:
 
 @unittest.skipUnless(
     os.environ.get("BRIAREUS_TEST_GATEWAY_BINARY")
-    or (ROOT / "services/gateway-rust/target/debug/briareus-gateway-rust").is_file(),
+    or (ROOT / "services/gateway/target/debug/briareus-gateway").is_file(),
     "Native Gateway must be built (mandatory in the Rust Gateway workflow)",
 )
 class GatewayRuntimeContracts(unittest.TestCase):
@@ -400,11 +400,11 @@ class GatewayRuntimeContracts(unittest.TestCase):
                 }
             )
         binary = os.environ.get("BRIAREUS_TEST_GATEWAY_BINARY") or str(
-            ROOT / "services/gateway-rust/target/debug/briareus-gateway-rust"
+            ROOT / "services/gateway/target/debug/briareus-gateway"
         )
         env.update(
             {
-                "RUST_GATEWAY_SHADOW_ONLY": "true",
+                "GATEWAY_TEST_MODE": "true",
                 "BIND_HOST": "127.0.0.1",
                 "PORT": str(self.gateway_port),
                 "CONTROL_PANEL_UI_URL": ui_url,

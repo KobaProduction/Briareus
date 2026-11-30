@@ -176,7 +176,7 @@ class CoolifyPackagingContracts(unittest.TestCase):
             self.assertNotIn(name, environment)
         gateway = mapping(
             mapping(
-                load_model(ROOT / "services/gateway-rust/docker-compose.coolify.yaml")["services"]
+                load_model(ROOT / "services/gateway/docker-compose.coolify.yaml")["services"]
             )["gateway"]
         )
         gateway_env = mapping(gateway["environment"])

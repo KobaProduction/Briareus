@@ -2,7 +2,7 @@ name: briareus-v1
 include:
 - path: services/control-panel/ui/docker-compose.yaml
 - path: services/control-panel/api/docker-compose.yaml
-- path: services/gateway-rust/docker-compose.yaml
+- path: services/gateway/docker-compose.yaml
 - path: services/dependencies/docker-compose.yaml
 - path: services/hands/svc/github/docker-compose.yaml
 - path: services/hands/svc/gitlab/docker-compose.yaml

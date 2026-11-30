@@ -1,0 +1,170 @@
+//! HTTP composition of application use cases and transport adapters.
+use super::{
+    auth::{self, GatewayAuth},
+    browser_sessions, browser_sockets,
+    contracts::{HealthReply, ServiceUnavailable},
+    identity_routes,
+    mcp::McpGateway,
+    proxy::{Proxy, ProxyKind},
+};
+use crate::{
+    application::browser_session::TICKET_PREFIX, config::GatewayMode,
+    infrastructure::discovery::GatewayDirectory,
+};
+use axum::{
+    Router,
+    body::Body,
+    extract::State,
+    http::{Request, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{any, get},
+};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub(crate) struct AppState {
+    pub(crate) mode: GatewayMode,
+    pub(crate) node: String,
+    pub(crate) commit: String,
+    pub(crate) websocket_max_bytes: usize,
+    pub(crate) api: Proxy,
+    pub(crate) ui: Proxy,
+    pub(crate) auth: GatewayAuth,
+    pub(crate) identity: Option<identity_routes::IdentityRoutes>,
+    pub(crate) sessions: Option<browser_sessions::BrowserSessions>,
+    pub(crate) directory: GatewayDirectory,
+    pub(crate) mcp: McpGateway,
+}
+
+async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    axum::Json(HealthReply {
+        status: "ok",
+        node: state.node.clone(),
+        commit: state.commit.clone(),
+    })
+}
+
+async fn handle(State(state): State<Arc<AppState>>, mut request: Request<Body>) -> Response {
+    let path = request.uri().path();
+    if let Some(identity) = state.identity.as_ref() {
+        match (request.method(), path) {
+            (&axum::http::Method::GET, identity_routes::METADATA_PATH) => {
+                return identity.metadata(request.headers());
+            }
+            (&axum::http::Method::POST, identity_routes::VERIFY_PATH) => {
+                return identity
+                    .verify(&state.auth, &state.node, state.sessions.as_ref(), request)
+                    .await;
+            }
+            (_, identity_routes::METADATA_PATH | identity_routes::VERIFY_PATH) => {
+                return StatusCode::METHOD_NOT_ALLOWED.into_response();
+            }
+            _ => {}
+        }
+    }
+    if path.starts_with("/internal/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if state.mode == GatewayMode::Public
+        && let Err(status) = state.auth.validate_mcp_headers(request.headers())
+    {
+        return status.into_response();
+    }
+    if path == "/admin/api" || path.starts_with("/admin/api/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if path == "/api/identity/config" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if browser_sessions::BrowserSessions::is_route(request.uri()) {
+        let Some(sessions) = state.sessions.as_ref() else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        return sessions.route(request).await;
+    }
+    if path == "/api" || path.starts_with("/api/") {
+        if let Some(sessions) = state.sessions.as_ref()
+            && let Err(status) = sessions.prepare_api(&mut request).await
+        {
+            return browser_sessions::session_failure(status);
+        }
+        return state.api.forward(request, ProxyKind::Api).await;
+    }
+    if path == "/admin" || path.starts_with("/admin/") {
+        if let Some(sessions) = state.sessions.as_ref() {
+            sessions.strip_gateway_cookies(request.headers_mut());
+        }
+        return state.ui.forward(request, ProxyKind::Ui).await;
+    }
+    if let Some(path) = path.strip_prefix("/.well-known/oauth-protected-resource") {
+        if request.method() == axum::http::Method::GET
+            && let Some(service) = state.directory.lookup(path).await
+            && let Some(metadata) = state.auth.resource_metadata(&service.identity)
+        {
+            if let Err(status) = state.auth.validate_mcp_headers(request.headers()) {
+                return status.into_response();
+            }
+            return axum::Json(metadata).into_response();
+        }
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if path.ends_with("/mcp") && path != "/mcp" {
+        let Some(service) = state.directory.lookup(path).await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Err(status) = state.auth.validate_mcp_headers(request.headers()) {
+            return status.into_response();
+        }
+        if state.directory.discovery_configured() && !service.connected {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(ServiceUnavailable {
+                    code: "service_unavailable",
+                    service: service.identity.id,
+                }),
+            )
+                .into_response();
+        }
+        // Every MCP HTTP request is authenticated *before* any session lookup.
+        let token = auth::bearer_token(request.headers());
+        let bearer_present = request.headers().contains_key(header::AUTHORIZATION);
+        let challenge = state
+            .auth
+            .challenge(&service.identity, bearer_present)
+            .and_then(|raw| header::HeaderValue::from_str(&raw).ok())
+            .unwrap_or_else(|| header::HeaderValue::from_static("Bearer"));
+        let mut response = if let (Some(verifier), Some(token)) =
+            (state.auth.verifier.as_ref(), token)
+            && !token.starts_with(TICKET_PREFIX)
+            && let Ok(principal) = verifier.verify(token).await
+        {
+            let backend_url = state.directory.backend_mcp_url(&service.identity);
+            state
+                .mcp
+                .handle(service.identity, backend_url, &principal, request)
+                .await
+        } else {
+            StatusCode::UNAUTHORIZED.into_response()
+        };
+        if response.status() == StatusCode::UNAUTHORIZED {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, challenge);
+        }
+        return response;
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+pub(crate) fn app(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/api/realtime", get(browser_sockets::realtime))
+        .route("/api/browser/operator/ws", get(browser_sockets::operator))
+        .route(
+            "/api/browser/cdp/page/{target_id}",
+            get(browser_sockets::cdp),
+        )
+        .fallback(any(handle))
+        .with_state(Arc::new(state))
+}

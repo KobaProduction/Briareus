@@ -1,0 +1,560 @@
+//! Public PKCE OIDC relying party for Gateway-owned browser sessions.
+//!
+//! This module owns the protocol, not cookies, persistence or HTTP routes.
+//! Callers must bind each pending login to its initiating browser, consume
+//! it exactly once, and never expose the resulting tokens to browser code.
+
+use anyhow::{Context, Result, anyhow, ensure};
+use axum::http::Response;
+use briareus_oidc_verifier_rs::{ExternalTokenVerifier, VerifiedPrincipal};
+use openidconnect::{
+    AccessTokenHash, AsyncHttpClient, AuthType, AuthorizationCode, Client, ClientId, CsrfToken,
+    EmptyAdditionalClaims, EmptyAdditionalProviderMetadata, EndpointMaybeSet, EndpointNotSet,
+    EndpointSet, HttpRequest, HttpResponse, IssuerUrl, Nonce, OAuth2TokenResponse,
+    PkceCodeChallenge, PkceCodeVerifier, ProviderMetadata, RedirectUrl, RefreshToken, Scope,
+    StandardErrorResponse, TokenResponse,
+    core::{
+        CoreAuthDisplay, CoreAuthPrompt, CoreAuthenticationFlow, CoreClaimName, CoreClaimType,
+        CoreClientAuthMethod, CoreErrorResponseType, CoreGenderClaim, CoreGrantType,
+        CoreJweContentEncryptionAlgorithm, CoreJweKeyManagementAlgorithm, CoreResponseMode,
+        CoreResponseType, CoreRevocableToken, CoreRevocationErrorResponse,
+        CoreSubjectIdentifierType, CoreTokenIntrospectionResponse, CoreTokenResponse,
+        CoreTokenType,
+    },
+};
+use std::{
+    future::Future,
+    pin::Pin,
+    time::{Duration, Instant},
+};
+use subtle::ConstantTimeEq;
+use url::Url;
+
+const LOGIN_LIFETIME: Duration = Duration::from_secs(600);
+const MAX_PROVIDER_BODY: usize = 256 * 1024;
+const MAX_CALLBACK_FIELD: usize = 4096;
+
+// Keep the SDK's Core protocol types; only the JWK signature backend is extended.
+type DiscoveredClient = Client<
+    EmptyAdditionalClaims,
+    CoreAuthDisplay,
+    CoreGenderClaim,
+    CoreJweContentEncryptionAlgorithm,
+    super::provider_key::ProviderKey,
+    CoreAuthPrompt,
+    StandardErrorResponse<CoreErrorResponseType>,
+    CoreTokenResponse,
+    CoreTokenIntrospectionResponse,
+    CoreRevocableToken,
+    CoreRevocationErrorResponse,
+    EndpointSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointMaybeSet,
+    EndpointMaybeSet,
+>;
+
+type IdentityProviderMetadata = ProviderMetadata<
+    EmptyAdditionalProviderMetadata,
+    CoreAuthDisplay,
+    CoreClientAuthMethod,
+    CoreClaimName,
+    CoreClaimType,
+    CoreGrantType,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJweKeyManagementAlgorithm,
+    super::provider_key::ProviderKey,
+    CoreResponseMode,
+    CoreResponseType,
+    CoreSubjectIdentifierType,
+>;
+
+#[derive(Clone)]
+struct ProviderHttp {
+    client: reqwest::Client,
+    issuer: Url,
+}
+
+#[derive(Debug)]
+struct ProviderTransportError;
+
+impl std::fmt::Display for ProviderTransportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OIDC provider transport failed")
+    }
+}
+
+impl std::error::Error for ProviderTransportError {}
+
+fn loopback(url: &Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        matches!(host, "localhost" | "127.0.0.1" | "[::1]") || host.ends_with(".localhost")
+    })
+}
+
+fn safe_endpoint(url: &Url, issuer: &Url) -> bool {
+    url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && (url.scheme() == "https"
+            || (url.scheme() == "http" && loopback(issuer) && url.origin() == issuer.origin()))
+}
+
+impl<'c> AsyncHttpClient<'c> for ProviderHttp {
+    type Error = ProviderTransportError;
+    type Future =
+        Pin<Box<dyn Future<Output = std::result::Result<HttpResponse, Self::Error>> + Send + 'c>>;
+
+    fn call(&'c self, request: HttpRequest) -> Self::Future {
+        Box::pin(async move {
+            let url = Url::parse(&request.uri().to_string()).map_err(|_| ProviderTransportError)?;
+            if !safe_endpoint(&url, &self.issuer) {
+                return Err(ProviderTransportError);
+            }
+            let (parts, body) = request.into_parts();
+            let mut upstream = self
+                .client
+                .request(parts.method, url)
+                .headers(parts.headers)
+                .body(body)
+                .send()
+                .await
+                .map_err(|_| ProviderTransportError)?;
+            if upstream.status().is_redirection()
+                || upstream
+                    .content_length()
+                    .is_some_and(|n| n > MAX_PROVIDER_BODY as u64)
+            {
+                return Err(ProviderTransportError);
+            }
+            let mut builder = Response::builder().status(upstream.status());
+            for (key, value) in upstream.headers() {
+                builder = builder.header(key, value);
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = upstream.chunk().await.map_err(|_| ProviderTransportError)? {
+                if chunk.len() > MAX_PROVIDER_BODY - bytes.len() {
+                    return Err(ProviderTransportError);
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            builder.body(bytes).map_err(|_| ProviderTransportError)
+        })
+    }
+}
+
+/// One-use authorization transaction. No Clone or Debug: the verifier and
+/// nonce belong only to the Gateway's server-side transaction store.
+pub struct PendingLogin {
+    state: CsrfToken,
+    nonce: Nonce,
+    verifier: PkceCodeVerifier,
+    deadline: Instant,
+}
+
+impl PendingLogin {
+    pub fn state(&self) -> &str {
+        self.state.secret()
+    }
+
+    pub fn check_state(&self, state: &str) -> Result<()> {
+        ensure!(Instant::now() < self.deadline, "OIDC transaction expired");
+        ensure!(
+            !state.is_empty()
+                && state.len() <= MAX_CALLBACK_FIELD
+                && bool::from(self.state.secret().as_bytes().ct_eq(state.as_bytes())),
+            "OIDC callback state mismatch"
+        );
+        Ok(())
+    }
+
+    fn check(&self, state: &str, code: &str) -> Result<()> {
+        self.check_state(state)?;
+        ensure!(
+            !code.is_empty() && code.len() <= MAX_CALLBACK_FIELD,
+            "Invalid authorization code"
+        );
+        Ok(())
+    }
+}
+
+/// Verified user credentials for server-side storage. Never serialized, logged
+/// or returned in browser session/status responses.
+pub struct UserTokens {
+    access: String,
+    refresh: Option<RefreshToken>,
+    principal: VerifiedPrincipal,
+    locale: Option<String>,
+}
+
+impl UserTokens {
+    pub fn access_token(&self) -> &str {
+        &self.access
+    }
+
+    pub fn principal(&self) -> &VerifiedPrincipal {
+        &self.principal
+    }
+
+    pub fn locale(&self) -> Option<&str> {
+        self.locale.as_deref()
+    }
+
+    pub fn can_refresh(&self) -> bool {
+        self.refresh.is_some()
+    }
+}
+
+async fn discover_public_client(
+    issuer: &str,
+    client_id: &str,
+) -> Result<(DiscoveredClient, ProviderHttp)> {
+    ensure!(
+        !client_id.trim().is_empty(),
+        "Registered public OIDC client ID is required"
+    );
+    let issuer_url = Url::parse(issuer).map_err(|_| anyhow!("Invalid OIDC issuer"))?;
+    ensure!(
+        safe_endpoint(&issuer_url, &issuer_url) && issuer_url.query().is_none(),
+        "OIDC issuer must use trusted HTTPS"
+    );
+    let http = ProviderHttp {
+        client: reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| anyhow!("Cannot configure OIDC transport"))?,
+        issuer: issuer_url.clone(),
+    };
+    let metadata = IdentityProviderMetadata::discover_async(
+        IssuerUrl::new(issuer.to_owned()).map_err(|_| anyhow!("Invalid OIDC issuer"))?,
+        &http,
+    )
+    .await
+    .map_err(|_| anyhow!("OIDC discovery failed"))?;
+    ensure!(
+        safe_endpoint(metadata.authorization_endpoint().url(), &issuer_url)
+            && metadata
+                .token_endpoint()
+                .is_some_and(|uri| safe_endpoint(uri.url(), &issuer_url)),
+        "Untrusted OIDC endpoint"
+    );
+    let client =
+        Client::from_provider_metadata(metadata, ClientId::new(client_id.to_owned()), None)
+            .set_auth_type(AuthType::RequestBody);
+    Ok((client, http))
+}
+
+pub use crate::application::browser_session::RefreshFailure;
+use crate::application::browser_session::{
+    SessionTokenProvider, SessionTokens, VerificationFailure,
+};
+
+/// Existing public PKCE registration, with server-owned transaction and token storage.
+#[derive(Clone)]
+pub struct GatewayOidcClient {
+    client: DiscoveredClient,
+    http: ProviderHttp,
+    client_id: String,
+    issuer: String,
+    scopes: Vec<String>,
+    project_audience: Option<String>,
+    verifier: ExternalTokenVerifier,
+}
+
+impl GatewayOidcClient {
+    /// Discover trusted provider endpoints. All credentials are explicit
+    /// constructor inputs; this capability introduces no additional ENV names.
+    pub async fn discover(
+        issuer: &str,
+        client_id: &str,
+        callback: &str,
+        scopes: Vec<String>,
+        project_audience: Option<&str>,
+        verifier: ExternalTokenVerifier,
+    ) -> Result<Self> {
+        let redirect = Url::parse(callback).map_err(|_| anyhow!("Invalid OIDC callback"))?;
+        ensure!(
+            safe_endpoint(&redirect, &redirect) && redirect.query().is_none(),
+            "OIDC callback must use trusted HTTPS"
+        );
+        let (client, http) = discover_public_client(issuer, client_id).await?;
+        let client = client.set_redirect_uri(
+            RedirectUrl::new(callback.to_owned()).map_err(|_| anyhow!("Invalid OIDC callback"))?,
+        );
+        Ok(Self {
+            client,
+            http,
+            client_id: client_id.to_owned(),
+            issuer: issuer.to_owned(),
+            scopes,
+            project_audience: project_audience.map(str::to_owned),
+            verifier,
+        })
+    }
+
+    pub fn begin(&self) -> (Url, PendingLogin) {
+        self.begin_for("en", false)
+    }
+
+    pub fn begin_for(&self, locale: &str, select_account: bool) -> (Url, PendingLogin) {
+        let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
+        let mut request = self
+            .client
+            .authorize_url(
+                CoreAuthenticationFlow::AuthorizationCode,
+                CsrfToken::new_random,
+                Nonce::new_random,
+            )
+            .set_pkce_challenge(challenge);
+        request = request.add_extra_param("ui_locales", if locale == "ru" { "ru" } else { "en" });
+        if select_account {
+            request = request.add_extra_param("prompt", "select_account");
+        }
+
+        // The OIDC library already includes openid.
+        for scope in self.scopes.iter().filter(|s| s.as_str() != "openid") {
+            request = request.add_scope(Scope::new(scope.clone()));
+        }
+        let (url, state, nonce) = request.url();
+        (
+            url,
+            PendingLogin {
+                state,
+                nonce,
+                verifier,
+                deadline: Instant::now() + LOGIN_LIFETIME,
+            },
+        )
+    }
+
+    async fn verified_access(
+        &self,
+        response: &CoreTokenResponse,
+        subject: &str,
+    ) -> Result<VerifiedPrincipal> {
+        ensure!(
+            response.token_type() == &CoreTokenType::Bearer,
+            "Unsupported OAuth token type"
+        );
+        let token = response.access_token().secret();
+        ensure!(
+            !token.is_empty() && token.len() <= 16384,
+            "Invalid access token"
+        );
+        let principal = self
+            .verifier
+            .verify(token)
+            .await
+            .map_err(|e| anyhow!(e.reason))?;
+        ensure!(
+            principal.subject == subject && principal.client_id == self.client_id,
+            "OIDC access token does not match the authenticated user/client"
+        );
+        Ok(principal)
+    }
+
+    pub async fn complete(
+        &self,
+        pending: PendingLogin,
+        state: &str,
+        code: &str,
+    ) -> Result<UserTokens> {
+        pending.check(state, code)?;
+        let response = self
+            .client
+            .exchange_code(AuthorizationCode::new(code.to_owned()))
+            .map_err(|_| anyhow!("OIDC token endpoint unavailable"))?
+            .set_pkce_verifier(pending.verifier)
+            .request_async(&self.http)
+            .await
+            .map_err(|_| anyhow!("OIDC code exchange failed"))?;
+        let id_token = response
+            .id_token()
+            .context("OIDC provider omitted ID token")?;
+        // A callback can arrive after provider signing-key rotation. Refresh
+        // trusted metadata/JWKS without replaying the authorization code.
+        let (fresh_client, _) = discover_public_client(&self.issuer, &self.client_id).await?;
+        let id_verifier = fresh_client.id_token_verifier();
+        // ZITADEL includes every client in its project plus the project ID
+        // in ID-token audiences. Trust that issuer-specific expansion only
+        // for tokens obtained from this server's code exchange; the signed
+        // client (azp), project, nonce and independent access-token proof
+        // below are still mandatory. Generic OIDC keeps the SDK's strict
+        // single-client audience policy.
+        let id_verifier = if self.project_audience.is_some() {
+            id_verifier.set_other_audience_verifier_fn(|aud| !aud.is_empty() && aud.len() <= 4096)
+        } else {
+            id_verifier
+        };
+        let signing_algorithm = id_token
+            .signing_alg()
+            .map_err(|_| anyhow!("OIDC ID token algorithm rejected"))?;
+        ensure!(
+            matches!(
+                signing_algorithm,
+                openidconnect::core::CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256
+                    | openidconnect::core::CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha384
+                    | openidconnect::core::CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha512
+                    | openidconnect::core::CoreJwsSigningAlgorithm::EcdsaP256Sha256
+                    | openidconnect::core::CoreJwsSigningAlgorithm::EcdsaP384Sha384
+                    | openidconnect::core::CoreJwsSigningAlgorithm::EcdsaP521Sha512
+                    | openidconnect::core::CoreJwsSigningAlgorithm::EdDsa
+            ),
+            "OIDC ID token requires an asymmetric signing algorithm"
+        );
+        let claims = id_token
+            .claims(&id_verifier, &pending.nonce)
+            .map_err(|error| {
+                use openidconnect::ClaimsVerificationError as Error;
+                anyhow!(match error {
+                    Error::InvalidAudience(_) => "id_token_audience",
+                    Error::InvalidIssuer(_) => "id_token_issuer",
+                    Error::InvalidNonce(_) => "id_token_nonce",
+                    Error::Expired(_) => "id_token_expired",
+                    Error::SignatureVerification(_) => "id_token_signature",
+                    _ => "id_token_claims",
+                })
+            })?;
+        let azp = claims.authorized_party().map(|value| value.as_str());
+        // The SDK currently does not validate azp itself. A token issued
+        // to another application in the same project cannot start a session.
+        ensure!(
+            azp.is_none_or(|value| value == self.client_id),
+            "id_token_authorized_party"
+        );
+        if let Some(project) = self.project_audience.as_deref() {
+            ensure!(
+                azp == Some(self.client_id.as_str())
+                    && claims.audiences().iter().any(|aud| aud.as_str() == project),
+                "id_token_project_binding"
+            );
+            ensure!(
+                claims.access_token_hash().is_some(),
+                "id_token_access_hash_missing"
+            );
+        }
+        if let Some(expected) = claims.access_token_hash() {
+            let actual = AccessTokenHash::from_token(
+                response.access_token(),
+                id_token
+                    .signing_alg()
+                    .map_err(|_| anyhow!("OIDC ID token algorithm rejected"))?,
+                id_token
+                    .signing_key(&id_verifier)
+                    .map_err(|_| anyhow!("OIDC ID token key rejected"))?,
+            )
+            .map_err(|_| anyhow!("OIDC access token hash rejected"))?;
+            ensure!(&actual == expected, "OIDC access token hash mismatch");
+        }
+        let principal = self
+            .verified_access(&response, claims.subject().as_str())
+            .await?;
+        Ok(UserTokens {
+            access: response.access_token().secret().to_owned(),
+            refresh: response.refresh_token().cloned(),
+            principal,
+            locale: claims
+                .locale()
+                .and_then(|tag| match tag.as_str().split(['-', '_']).next() {
+                    Some("ru") => Some("ru".into()),
+                    Some("en") => Some("en".into()),
+                    _ => None,
+                }),
+        })
+    }
+
+    /// Refresh preserves the old bundle on transport failure. The session owner
+    /// must serialize refreshes per session and atomically replace the bundle.
+    pub async fn refresh(
+        &self,
+        previous: &UserTokens,
+    ) -> std::result::Result<UserTokens, RefreshFailure> {
+        let refresh = previous.refresh.as_ref().ok_or(RefreshFailure::Denied)?;
+        let response = self
+            .client
+            .exchange_refresh_token(refresh)
+            .map_err(|_| RefreshFailure::Unavailable)?
+            .request_async(&self.http)
+            .await
+            .map_err(|error| {
+                if let openidconnect::RequestTokenError::ServerResponse(reply) = error
+                    && matches!(
+                        reply.error().as_ref(),
+                        "invalid_grant"
+                            | "invalid_client"
+                            | "unauthorized_client"
+                            | "access_denied"
+                            | "invalid_scope"
+                    )
+                {
+                    return RefreshFailure::Denied;
+                }
+                RefreshFailure::Unavailable
+            })?;
+        // Never install unverified credentials. If the exchange succeeded
+        // but the new token is invalid, the old refresh may already be spent.
+        let principal = self
+            .verified_access(&response, &previous.principal.subject)
+            .await
+            .map_err(|_| RefreshFailure::Denied)?;
+        Ok(UserTokens {
+            access: response.access_token().secret().to_owned(),
+            refresh: response
+                .refresh_token()
+                .cloned()
+                .or_else(|| previous.refresh.clone()),
+            principal,
+            locale: previous.locale.clone(),
+        })
+    }
+
+    pub async fn verify_current(
+        &self,
+        tokens: &UserTokens,
+    ) -> Result<VerifiedPrincipal, briareus_oidc_verifier_rs::TokenError> {
+        let principal = self.verifier.verify(tokens.access_token()).await?;
+        if principal.subject != tokens.principal.subject || principal.client_id != self.client_id {
+            return Err(briareus_oidc_verifier_rs::TokenError {
+                reason: "invalid_claims",
+            });
+        }
+        Ok(principal)
+    }
+}
+
+impl SessionTokens for UserTokens {
+    fn principal(&self) -> &VerifiedPrincipal {
+        self.principal()
+    }
+    fn can_refresh(&self) -> bool {
+        self.can_refresh()
+    }
+    fn locale(&self) -> Option<&str> {
+        self.locale()
+    }
+}
+
+impl SessionTokenProvider for GatewayOidcClient {
+    type Tokens = UserTokens;
+    async fn refresh(&self, previous: &UserTokens) -> Result<UserTokens, RefreshFailure> {
+        GatewayOidcClient::refresh(self, previous).await
+    }
+    async fn verify_current(
+        &self,
+        tokens: &UserTokens,
+    ) -> Result<VerifiedPrincipal, VerificationFailure> {
+        GatewayOidcClient::verify_current(self, tokens)
+            .await
+            .map_err(|error| match error.reason {
+                "provider_unavailable" | "introspection_failed" => VerificationFailure::Unavailable,
+                "expired" => VerificationFailure::Expired,
+                "missing_grant" => VerificationFailure::MissingGrant,
+                _ => VerificationFailure::Rejected,
+            })
+    }
+}

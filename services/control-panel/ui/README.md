@@ -174,7 +174,7 @@ required by the browser's UUID API.
 
 ## Identity and preference migration
 
-This UI revision requires the Rust Gateway session contract. Gateway owns
+This UI revision requires the Gateway session contract. Gateway owns
 Authorization Code + PKCE, provider token exchange, validation and renewal.
 The browser calls same-origin `/api/identity/login`, reads
 `/api/identity/session`, and signs out through `POST /api/identity/logout`.

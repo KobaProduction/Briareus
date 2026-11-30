@@ -14,6 +14,15 @@ The API **defaults to PostgreSQL**, with SQLAlchemy and versioned Alembic migrat
 
 API/Gateway read the shared `BRIAREUS_SERVICE_TOKEN` for private service communication. Gateway alone owns OIDC and provisioning. API obtains node and public-origin metadata from Gateway and has no provider configuration. A Hand obtains explicitly selected provider access through the private Control Panel client; it does not read the panel database.
 
+## Core typing boundary
+
+Gateway and both Control Panel applications are authoritative core services:
+use explicit typed configuration, application ports, domain models and
+validated request/response contracts. Keep the existing strict Python and
+TypeScript checks mandatory; do not use untyped JSON or broad casts to bypass
+the core contract. MCP Hand provider payloads may remain dynamic at the external
+protocol boundary, with validation for control-plane identity and permissions.
+
 ## Active contracts
 
 [UI README](../../services/control-panel/ui/README.md) · [API README](../../services/control-panel/api/README.md) · [OIDC](../oidc.md) · [MCP OAuth](../oauth-chatgpt.md) · [deployment](../operations/deployment.md).

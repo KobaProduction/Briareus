@@ -44,12 +44,12 @@
     },
     {
       "name": "gateway",
-      "compose": "services/gateway-rust/docker-compose.yaml",
-      "dockerfile": "services/gateway-rust/Dockerfile",
+      "compose": "services/gateway/docker-compose.yaml",
+      "dockerfile": "services/gateway/Dockerfile",
       "source_owners": [],
-      "directory": "services/gateway-rust",
+      "directory": "services/gateway",
       "watch_paths": [
-        "services/gateway-rust/**",
+        "services/gateway/**",
         "shared/oidc-verifier/**",
         "shared/service-discovery/**"
       ],
