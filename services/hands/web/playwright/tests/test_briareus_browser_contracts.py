@@ -18,6 +18,7 @@ from briareus_playwright.browser import (
     BrowserManager,
     BrowserRequestError,
     BrowserStaleStateError,
+    ClosedTab,
 )
 from briareus_playwright.browser_control import BrowserControlClient, BrowserControlState
 from briareus_playwright.browser_extensions import BrowserExtensionRegistry
@@ -775,3 +776,77 @@ class BrowserPageSummaryContracts(unittest.IsolatedAsyncioTestCase):
         pending.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await pending
+
+
+class ClosedTabContracts(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_restore_retains_history_and_closes_only_replacement(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = BrowserLifecycleContracts.manager(Path(directory))
+            manager._operator_pages["owner"] = "active"
+            record = ClosedTab("https://restore.example/", "fixture", False)
+            manager._closed_pages.append(record)
+            page = MagicMock()
+            page.is_closed.return_value = False
+            page.goto = AsyncMock(side_effect=PlaywrightTimeoutError("fixture timeout"))
+            page.close = AsyncMock()
+            with (
+                patch.object(manager, "_ensure_started", AsyncMock(return_value=MagicMock())),
+                patch.object(manager, "_new_page", AsyncMock(return_value=page)),
+                patch.object(manager, "_register_page", AsyncMock(return_value="replacement")),
+                patch.object(manager, "_forget_page") as forget,
+                self.assertRaises(PlaywrightTimeoutError),
+            ):
+                await manager.operator_reopen_closed_page("owner")
+            page.close.assert_awaited_once()
+            forget.assert_called_once_with("replacement", page)
+            self.assertEqual(manager._closed_pages, [record])
+            self.assertEqual(manager._operator_pages["owner"], "active")
+
+    async def test_successful_restore_consumes_once_and_preserves_tab_access(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = BrowserLifecycleContracts.manager(Path(directory))
+            manager._operator_pages.update({"owner": "active", "other": "active"})
+            manager._closed_pages.append(ClosedTab("https://restore.example/", "fixture", False))
+            page = MagicMock()
+            page.is_closed.return_value = False
+            page.close = AsyncMock()
+            async def navigate(*_args: object, **_kwargs: object) -> None:
+                self.assertFalse(manager._page_agent_access["replacement"])
+                self.assertEqual(manager._page_labels["replacement"], "fixture")
+            page.goto = AsyncMock(side_effect=navigate)
+            with (
+                patch.object(manager, "_ensure_started", AsyncMock(return_value=MagicMock())),
+                patch.object(manager, "_new_page", AsyncMock(return_value=page)) as new_page,
+                patch.object(manager, "_register_page", AsyncMock(return_value="replacement")),
+                patch.object(
+                    manager, "_summary", AsyncMock(return_value={"page_id": "replacement"})
+                ),
+            ):
+                results = await asyncio.gather(
+                    manager.operator_reopen_closed_page("owner"),
+                    manager.operator_reopen_closed_page("other"),
+                    return_exceptions=True,
+                )
+            self.assertEqual(sum(isinstance(item, dict) for item in results), 1)
+            self.assertEqual(sum(isinstance(item, BrowserRequestError) for item in results), 1)
+            new_page.assert_awaited_once()
+            page.goto.assert_awaited_once_with(
+                "https://restore.example/", wait_until="domcontentloaded"
+            )
+            self.assertEqual(manager._closed_pages, [])
+            self.assertEqual(list(manager._operator_pages.values()).count("replacement"), 1)
+            page.close.assert_not_awaited()
+
+    async def test_failed_close_does_not_create_history(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = BrowserLifecycleContracts.manager(Path(directory))
+            manager._operator_pages["owner"] = "active"
+            page = MagicMock(url="https://restore.example/")
+            page.close = AsyncMock(side_effect=BrowserError("fixture close failure"))
+            with (
+                patch.object(manager, "_page", AsyncMock(return_value=page)),
+                self.assertRaises(BrowserError),
+            ):
+                await manager.operator_close_page("owner", "background")
+            self.assertEqual(manager._closed_pages, [])
+            self.assertEqual(manager._operator_pages["owner"], "active")

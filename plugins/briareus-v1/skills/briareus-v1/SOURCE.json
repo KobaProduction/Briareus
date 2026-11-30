@@ -54,7 +54,7 @@
     "docs/services/dependencies.md": "a3a9bcaa24adde3a9000d2b158941fa3faab2fc7aa4a0953e5c941ec88ce46b7",
     "docs/services/gateway.md": "98160ffa79294fdb9621f3ce657b808a952ef8e645224db2e97af81506239770",
     "services/control-panel/api/README.md": "a807b50b935addd3c159f8269cbbce0d202e06113be7ba71d18645ccc2f4e2c6",
-    "services/control-panel/ui/README.md": "d7e5ae4028ac5a674490ce85870633b237be292bf880abf92bfd36d4827abde1",
+    "services/control-panel/ui/README.md": "4ebc6786db9bfd649337ae3a25279760fcb004c7847e570240a2f35fbcec150a",
     "services/dependencies/README.md": "a186628d2664186a0b649bdfba0edd760ce7361b9ccb947f9f49d3b007b93c03",
     "services/gateway/README.md": "5b93034220dabf999f01103fcfeb47b44edd61d5d23aeda210b1ea1956d9e4ef",
     "services/hands/analysis/README.md": "737547db8db0fc23da5879916b41ad485a833cc33084b8955353b15f2fb7ca3d",
@@ -67,7 +67,7 @@
     "services/hands/server/README.md": "ea27e675eb0f1a14093f690839b00a81e2066e5fd0829da048c89927d124db50",
     "services/hands/svc/github/README.md": "a97d4e3b56ba7aa815b5913464fc05439edfb0e4e2bc4f767e1f3b0d77b4c095",
     "services/hands/svc/gitlab/README.md": "c89f28a29114b2debad92fd9155597abc71bf69349e290ea83bf5658694e90db",
-    "services/hands/web/playwright/README.md": "ab7f6ed5b60542a085eb65b4f2d421adf05d98104e8b3e961d709227b2e7f636"
+    "services/hands/web/playwright/README.md": "6fda9b969b3f564191e3a550dfcbc7f511939a51ef0c311f784379ffe54e23cc"
   },
   "original_files": {
     "AGENTS.md": "cda5d7ea87393db95c0aba8354e00e27b8d98d27819d4b4ed7f48680b3d29eee",
@@ -122,7 +122,7 @@
     "docs/services/dependencies.md": "48348a002da853dc59692de98806e5ffc00b09feaa44c1e191bad87c3e32b75e",
     "docs/services/gateway.md": "98160ffa79294fdb9621f3ce657b808a952ef8e645224db2e97af81506239770",
     "services/control-panel/api/README.md": "a807b50b935addd3c159f8269cbbce0d202e06113be7ba71d18645ccc2f4e2c6",
-    "services/control-panel/ui/README.md": "d7e5ae4028ac5a674490ce85870633b237be292bf880abf92bfd36d4827abde1",
+    "services/control-panel/ui/README.md": "4ebc6786db9bfd649337ae3a25279760fcb004c7847e570240a2f35fbcec150a",
     "services/dependencies/README.md": "a186628d2664186a0b649bdfba0edd760ce7361b9ccb947f9f49d3b007b93c03",
     "services/gateway/README.md": "5b93034220dabf999f01103fcfeb47b44edd61d5d23aeda210b1ea1956d9e4ef",
     "services/hands/analysis/README.md": "737547db8db0fc23da5879916b41ad485a833cc33084b8955353b15f2fb7ca3d",
@@ -135,6 +135,6 @@
     "services/hands/server/README.md": "ea27e675eb0f1a14093f690839b00a81e2066e5fd0829da048c89927d124db50",
     "services/hands/svc/github/README.md": "a97d4e3b56ba7aa815b5913464fc05439edfb0e4e2bc4f767e1f3b0d77b4c095",
     "services/hands/svc/gitlab/README.md": "c89f28a29114b2debad92fd9155597abc71bf69349e290ea83bf5658694e90db",
-    "services/hands/web/playwright/README.md": "ab7f6ed5b60542a085eb65b4f2d421adf05d98104e8b3e961d709227b2e7f636"
+    "services/hands/web/playwright/README.md": "6fda9b969b3f564191e3a550dfcbc7f511939a51ef0c311f784379ffe54e23cc"
   }
 }

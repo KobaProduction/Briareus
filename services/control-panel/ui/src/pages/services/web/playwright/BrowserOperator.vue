@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requestConfirmation } from "@/shared/ui/confirmation"
+import { confirmAction, requestConfirmation } from "@/shared/ui/confirmation"
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { Select } from "ant-design-vue"
 import {
@@ -59,6 +59,7 @@ const pendingSelection = ref<string | null>(null)
 const framePageId = ref("")
 const allTabsOpen = ref(false)
 const settingsOpen = ref(false)
+const reopening = ref<{ requestId: string; selectedId: string; correlated: boolean } | null>(null)
 const preferencesOpen = ref(false)
 const runtimeAction = ref<"" | "restart" | "stop" | "reset">("")
 let recoveringUntil = 0
@@ -95,6 +96,15 @@ const selectedPage = computed(
   () => pages.value.find((page) => page.page_id === selectedId.value) ?? null,
 )
 const live = computed(() => status.value === "live")
+const canReopen = computed(() => live.value && !runtimeAction.value && !reopening.value && state.value.can_reopen_closed_tab === true)
+function reopenClosedPage(): void {
+  if (!canReopen.value) return
+  settingsOpen.value = false
+  const requestId = crypto.randomUUID()
+  if (send({ type: "reopen_closed_page", request_id: requestId }))
+    reopening.value = { requestId, selectedId: selectedId.value, correlated: capabilityEnabled("correlated_restore") }
+  else browserError.value = String(t("browser.reconnecting"))
+}
 function capabilityEnabled(name: string): boolean {
   const capabilities = state.value.capabilities
   if (Array.isArray(capabilities)) return capabilities.includes(name)
@@ -200,6 +210,7 @@ async function connect(): Promise<void> {
       if (!isCurrent()) return
       pendingSelection.value = null
       pendingNavigation.value = null
+      reopening.value = null
       clearPendingCopies()
       ws = null
       status.value = "disconnected"
@@ -232,6 +243,10 @@ async function connect(): Promise<void> {
       if (!isCurrent()) return
       const payload = JSON.parse(event.data) as BrowserOperatorMessage
       if (payload.type === "state") {
+        const restore = reopening.value
+        if (restore && (payload.request_id === restore.requestId ||
+          (!restore.correlated && payload.selected_page_id !== restore.selectedId)))
+          reopening.value = null
         state.value = payload
         runtimeAction.value = ""
         recoveringUntil = 0
@@ -282,6 +297,10 @@ async function connect(): Promise<void> {
           if (!addressFocused.value) addressDraft.value = payload.url
         }
       } else if (payload.type === "error") {
+        const restore = reopening.value
+        const failedRestore = restore !== null && (payload.request_id === restore.requestId ||
+          (!restore.correlated && !payload.request_id))
+        if (failedRestore) reopening.value = null
         if (payload.request_id && pendingCopies.has(payload.request_id)) {
           discardCopy(payload.request_id)
           clipboardFailure()
@@ -300,7 +319,7 @@ async function connect(): Promise<void> {
             ? t("browser.tabLimitReached", { limit })
             : (payload.message ?? String(t("browser.connectionFailed"))),
         )
-        if (browserOperatorShouldShowDialog(detail, surface === "navigation"))
+        if (failedRestore || browserOperatorShouldShowDialog(detail, surface === "navigation"))
           browserError.value = detail
         pendingSelection.value = null
         syncAddress()
@@ -353,8 +372,14 @@ function selectPage(pageId: string): void {
 function closePage(pageId: string = selectedId.value): void {
   if (pageId) send({ type: "close_page", page_id: pageId })
 }
-function closeAllPages(): void {
-  if (!send({ type: "close_all_pages" })) return
+async function closeAllPages(): Promise<void> {
+  const connection = ws
+  allTabsOpen.value = false
+  if (!live.value || !await requestConfirmation(t("confirmations.closeAllTabs"))) return
+  if (connection !== ws || !send({ type: "close_all_pages" })) {
+    browserError.value = String(t("browser.reconnecting"))
+    return
+  }
   pendingSelection.value = null
   clearFrame()
 }
@@ -436,24 +461,28 @@ function suspendBrowserConnection(): void {
   clearFrame()
   pendingSelection.value = null
   pendingNavigation.value = null
+  reopening.value = null
   status.value = "connecting"
   message.value = t("browser.runtimeChanging")
 }
 async function runRuntimeAction(action: "restart" | "stop"): Promise<void> {
   if (runtimeAction.value) return
-  runtimeAction.value = action
-  suspendBrowserConnection()
-  try {
-    if (action === "restart") await controlPanelApi.browserRestart()
-    else await controlPanelApi.browserHardStop()
-    notifications.success(String(t(action === "restart" ? "browser.restarted" : "browser.stopped")))
-  } catch (caught) {
-    recoveringUntil = 0
-    browserError.value = caught instanceof Error ? caught.message : String(t("browser.connectionFailed"))
-  } finally {
-    runtimeAction.value = ""
-    void connect()
-  }
+  await confirmAction(t(action === "restart" ? "confirmations.restartBrowser" : "confirmations.stopBrowser"), async () => {
+    if (runtimeAction.value) return
+    runtimeAction.value = action
+    suspendBrowserConnection()
+    try {
+      if (action === "restart") await controlPanelApi.browserRestart()
+      else await controlPanelApi.browserHardStop()
+      notifications.success(String(t(action === "restart" ? "browser.restarted" : "browser.stopped")))
+    } catch (caught) {
+      recoveringUntil = 0
+      throw caught
+    } finally {
+      runtimeAction.value = ""
+      void connect()
+    }
+  })
 }
 function acceptTabPolicy(policy: BrowserTabPolicy): void {
   state.value = { ...state.value, tab_policy: policy }
@@ -461,11 +490,17 @@ function acceptTabPolicy(policy: BrowserTabPolicy): void {
 
 async function cleanApp(): Promise<void> {
   settingsOpen.value = false
-  if (await requestConfirmation(String(t("browser.cleanAppConfirm")))) send({ type: "clean_app" })
+  const connection = ws
+  const page = selectedId.value
+  if (!await requestConfirmation(t("browser.cleanAppConfirm"))) return
+  if (connection !== ws || page !== selectedId.value || !send({ type: "clean_app" }))
+    browserError.value = String(t("browser.reconnecting"))
 }
 async function cleanBrowser(): Promise<void> {
   settingsOpen.value = false
-  if (runtimeAction.value || !await requestConfirmation(String(t("browser.cleanBrowserConfirm")))) return
+  const connection = ws
+  if (runtimeAction.value || !await requestConfirmation(t("browser.cleanBrowserConfirm"))) return
+  if (connection !== ws || runtimeAction.value) return
   if (send({ type: "clean_browser" })) {
     recoveringUntil = Date.now() + 20_000
     runtimeAction.value = "reset"
@@ -528,7 +563,7 @@ function key(page: string, event: KeyboardEvent): void {
     return
   }
   if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "t") {
-    send({ type: "reopen_closed_page" })
+    reopenClosedPage()
     event.preventDefault()
     return
   }
@@ -865,9 +900,12 @@ onBeforeUnmount(() => {
           >
             <button
               class="browser-menu-row"
-              @click="send({ type: 'reopen_closed_page' })"
+              :disabled="!canReopen"
+              :title="t('browser.reopenHint')"
+              @click="reopenClosedPage"
             >
               <RotateCcw class="size-4" />{{ t("browser.reopen") }}
+              <span class="ml-auto text-[10px] text-muted-foreground">Ctrl+Shift+T</span>
             </button>
             <button
               class="browser-menu-row"

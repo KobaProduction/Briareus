@@ -8,6 +8,7 @@ import shutil
 import uuid
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 from urllib.parse import urlsplit
@@ -59,6 +60,13 @@ class BrowserTabLimitError(BrowserError):
     def __init__(self, limit: int) -> None:
         self.limit = limit
         super().__init__(f"browser tab limit reached ({limit}); close a tab first")
+
+
+@dataclass(frozen=True)
+class ClosedTab:
+    url: str
+    label: str
+    agent_access: bool
 
 
 class BrowserManager:
@@ -153,7 +161,8 @@ class BrowserManager:
         self._page_labels: dict[str, str] = {}
         self._page_agent_access: dict[str, bool] = {}
         self._blocked_target_ids: set[str] = set()
-        self._closed_pages: list[dict[str, object]] = []
+        self._closed_pages: list[ClosedTab] = []
+        self._closed_tabs_lock = asyncio.Lock()
         self._load_policy()
 
     def _init_driver_lifecycle(self) -> None:
@@ -689,7 +698,12 @@ class BrowserManager:
             if sum(not page.is_closed() for page in context.pages) >= self._tab_policy.max_tabs:
                 raise BrowserTabLimitError(self._tab_policy.max_tabs)
             page = await context.new_page()
-            await self._register_page(page)
+            try:
+                await self._register_page(page)
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    await page.close()
+                raise
             return page
 
     async def set_tab_policy(
@@ -1029,6 +1043,7 @@ class BrowserManager:
                 "set_viewport": True,
                 "set_theme": True,
                 "remote_devtools": True,
+                "correlated_restore": True,
             },
             "color_scheme": self._color_scheme,
             "locale": self.locale,
@@ -1495,11 +1510,11 @@ class BrowserManager:
     async def _operator_state(self, owner_token: str) -> JsonObject:
         self._require_operator(owner_token)
         page_items = await self._operator_page_items()
-        valid_ids = {
+        valid_ids = [
             str(item.get("page_id"))
             for item in page_items
             if isinstance(item, dict) and item.get("page_id")
-        }
+        ]
         selected_page_id = self._operator_pages.get(owner_token, "")
         if selected_page_id not in valid_ids:
             selected_page_id = next(iter(valid_ids), "")
@@ -1625,6 +1640,7 @@ class BrowserManager:
             async with self._start_lock:
                 self._manually_stopped = True
                 await self._stop_runtime(stop_display=True)
+            self._closed_pages.clear()
             self._extension_registry.clear()
             await asyncio.to_thread(shutil.rmtree, self.profile_dir, True)
             state_root = self.profile_dir.parent
@@ -1684,47 +1700,65 @@ class BrowserManager:
 
     @page_interaction
     async def operator_reopen_closed_page(self, owner_token: str) -> JsonObject:
-        self._require_operator(owner_token)
-        if not self._closed_pages:
-            raise BrowserError("no recently closed browser tab")
-        item = self._closed_pages[-1]
-        context = await self._ensure_started()
-        page = await self._new_page(context)
-        self._closed_pages.pop()
-        page_id = await self._register_page(page)
-        url = str(item.get("url") or "about:blank")
-        if url != "about:blank":
-            await page.goto(self._operator_url(url), wait_until="domcontentloaded")
-        label = str(item.get("label") or "")
-        if label:
-            self._page_labels[page_id] = label
-        if item.get("page_agent_access") is False:
-            self._page_agent_access[page_id] = False
-        async with self._operator_lock:
-            self._operator_pages[owner_token] = page_id
-        result = await self._summary(page_id, page)
-        result["reopened"] = True
-        return result
+        # Keep close/reopen ordered across all operator connections. Retain the
+        # exact record until a replacement is registered and navigated.
+        async with self._reset_lock, self._closed_tabs_lock:
+            self._require_operator(owner_token)
+            if not self._closed_pages:
+                raise BrowserRequestError("no recently closed browser tab")
+            item = self._closed_pages[-1]
+            url = self._operator_url(item.url) if item.url != "about:blank" else item.url
+            context = await self._ensure_started()
+            page = await self._new_page(context)
+            page_id = ""
+            try:
+                page_id = await self._register_page(page)
+                # Restore the original access policy before exposing the page
+                # to its target URL, including while navigation is pending.
+                if item.label:
+                    self._page_labels[page_id] = item.label
+                if not item.agent_access:
+                    self._page_agent_access[page_id] = False
+                if url != "about:blank":
+                    await page.goto(url, wait_until="domcontentloaded")
+                result = await self._summary(page_id, page)
+                if page.is_closed():
+                    raise BrowserStaleStateError("restored browser tab disappeared")
+                async with self._operator_lock:
+                    self._require_operator(owner_token)
+                    self._operator_pages[owner_token] = page_id
+                self._closed_pages.pop()
+            except BaseException:
+                # The failed replacement is ours, not a pre-existing tab.
+                # Never discard the history entry on failure or cancellation.
+                with contextlib.suppress(Exception):
+                    await page.close()
+                    if page_id:
+                        self._forget_page(page_id, page)
+                raise
+            result["reopened"] = True
+            return result
 
     async def operator_close_page(self, owner_token: str, page_id: str) -> JsonObject:
-        self._require_operator(owner_token)
-        page = await self._page(page_id)
-        url = page.url
-        if not url.startswith("devtools://"):
-            self._closed_pages.append(
-                {
-                    "url": url or "about:blank",
-                    "label": self._page_labels.get(page_id, ""),
-                    "page_agent_access": self._page_agent_access.get(page_id, True),
-                }
+        async with self._reset_lock, self._closed_tabs_lock:
+            self._require_operator(owner_token)
+            page = await self._page(page_id)
+            url = page.url
+            item = ClosedTab(
+                url=url or "about:blank",
+                label=self._page_labels.get(page_id, ""),
+                agent_access=self._page_agent_access.get(page_id, True),
             )
-            del self._closed_pages[:-20]
-        await page.close()
-        self._forget_page(page_id)
-        async with self._operator_lock:
-            if self._operator_pages.get(owner_token) == page_id:
-                self._operator_pages[owner_token] = ""
-        return {"page_id": page_id, "closed": True}
+            # Do not publish a restore entry for a failed close.
+            await page.close()
+            if not url.startswith("devtools://"):
+                self._closed_pages.append(item)
+                del self._closed_pages[:-20]
+            self._forget_page(page_id)
+            async with self._operator_lock:
+                if self._operator_pages.get(owner_token) == page_id:
+                    self._operator_pages[owner_token] = ""
+            return {"page_id": page_id, "closed": True}
 
     async def _operator_pointer_session(
         self, owner_token: str, page_id: str, page: Page

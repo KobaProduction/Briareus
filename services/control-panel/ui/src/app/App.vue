@@ -42,6 +42,7 @@ import AuthLocaleSwitch from "@/shared/ui/AuthLocaleSwitch.vue"
 import RealtimeStatus from "@/shared/ui/RealtimeStatus.vue"
 import SidebarNav from "@/shared/ui/SidebarNav.vue"
 import ConfirmationHost from "@/shared/ui/ConfirmationHost.vue"
+import { discardConfirmations } from "@/shared/ui/confirmation"
 import LoadingSkeleton from "@/shared/ui/LoadingSkeleton.vue"
 import ToastHost from "@/shared/notifications/ToastHost.vue"
 import { useServiceCatalog } from "@/shared/services/store"
@@ -219,6 +220,7 @@ function syncIdentity(): void {
   if (account.value?.locale) setLocale(account.value.locale)
 }
 function expireAuth(): void {
+  discardConfirmations()
   syncIdentity()
   rememberSession({ authenticated: false, username: null, subject: null })
   bootstrap.value = null
@@ -230,6 +232,7 @@ function changeAccount(): void {
   void load()
 }
 function readHash(): void {
+  discardConfirmations()
   activePath.value = location.hash.slice(1) || "dashboard"
   closeSidebar()
 }

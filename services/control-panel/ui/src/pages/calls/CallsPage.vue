@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requestConfirmation } from "@/shared/ui/confirmation"
+import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { CheckCircle2, Trash2, XCircle } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
@@ -75,16 +75,19 @@ function accountDisplay(item: InvocationRecord): string {
 }
 
 async function clearAll(): Promise<void> {
-  if (!await requestConfirmation(String(t("calls.clearConfirm")))) return
-  const result = await controlPanelApi.clearCalls()
-  callStore.clear()
-  notifications.success(String(t("notifications.deleted")), `${result.deleted} ${t("nav.calls")}`)
+  await confirmAction(String(t("calls.clearConfirm")), async () => {
+    const result = await controlPanelApi.clearCalls()
+    callStore.clear()
+    notifications.success(String(t("notifications.deleted")), `${result.deleted} ${t("nav.calls")}`)
+  })
 }
 
 async function remove(item: InvocationRecord): Promise<void> {
-  await controlPanelApi.deleteCall(item.id)
-  callStore.remove(item.id)
-  notifications.success(String(t("notifications.deleted")))
+  await confirmAction(t("confirmations.deleteCall", { tool: item.module + "/" + item.tool, id: item.id }), async () => {
+    await controlPanelApi.deleteCall(item.id)
+    callStore.remove(item.id)
+    notifications.success(String(t("notifications.deleted")))
+  })
 }
 
 

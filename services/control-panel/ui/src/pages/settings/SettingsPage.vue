@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import { Save } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
@@ -126,16 +127,15 @@ async function save(): Promise<void> {
   }
 }
 async function cleanup(): Promise<void> {
-  cleaning.value = true
-  error.value = ""
-  try {
-    const result = await controlPanelApi.cleanupLogs()
-    notifications.success(t("settings.cleanupDone", { count: result.removed }))
-  } catch (caught) {
-    error.value = caught instanceof Error ? caught.message : t("app.unavailable")
-  } finally {
-    cleaning.value = false
-  }
+  await confirmAction(t("confirmations.cleanupLogs"), async () => {
+    cleaning.value = true
+    try {
+      const result = await controlPanelApi.cleanupLogs()
+      notifications.success(t("settings.cleanupDone", { count: result.removed }))
+    } finally {
+      cleaning.value = false
+    }
+  })
 }
 watch(
   () => settingsStore.state.value,

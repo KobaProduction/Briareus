@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requestConfirmation } from "@/shared/ui/confirmation"
+import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onMounted, onBeforeUnmount, ref } from "vue"
 import { InputNumber, Modal, Select, Tag } from "ant-design-vue"
 import { RefreshCw, Save, Trash2 } from "lucide-vue-next"
@@ -127,28 +127,33 @@ async function inspect(id: string) {
   selected.value = await controlPanelApi.terminalJob(id)
 }
 async function cancel(id: string) {
-  await controlPanelApi.cancelTerminalJob(id)
-  notifications.success(String(t("notifications.saved")))
-  await load()
-  if (selected.value) await inspect(id)
+  await confirmAction(t("confirmations.cancelJob", { id }), async () => {
+    await controlPanelApi.cancelTerminalJob(id)
+    notifications.success(String(t("notifications.saved")))
+    await load()
+    if (selected.value) await inspect(id)
+  })
 }
 async function deleteJob(id: string) {
-  if (!await requestConfirmation(t("confirmations.deleteJob", { id }))) return
-  await controlPanelApi.deleteTerminalJob(id)
-  notifications.success(String(t("notifications.deleted")))
-  await load()
+  await confirmAction(t("confirmations.deleteJob", { id }), async () => {
+    await controlPanelApi.deleteTerminalJob(id)
+    notifications.success(String(t("notifications.deleted")))
+    await load()
+  })
 }
 async function deleteWorkspace(id: string) {
-  if (!await requestConfirmation(t("confirmations.deleteWorkspace", { id }))) return
-  await controlPanelApi.deleteWorkspace(id)
-  notifications.success(String(t("notifications.deleted")), id)
-  await load()
+  await confirmAction(t("confirmations.deleteWorkspace", { id }), async () => {
+    await controlPanelApi.deleteWorkspace(id)
+    notifications.success(String(t("notifications.deleted")), id)
+    await load()
+  })
 }
 async function cleanup() {
-  if (!await requestConfirmation(String(t("terminal.cleanupConfirm")))) return
-  await controlPanelApi.cleanupTerminalJobs(168)
-  notifications.success(String(t("notifications.deleted")))
-  await load()
+  await confirmAction(String(t("terminal.cleanupConfirm")), async () => {
+    await controlPanelApi.cleanupTerminalJobs(168)
+    notifications.success(String(t("notifications.deleted")))
+    await load()
+  })
 }
 onMounted(() => { void load(); poll = setInterval(() => { if (pageActivity.isActive()) void load() }, 5000) })
 onBeforeUnmount(() => clearInterval(poll))

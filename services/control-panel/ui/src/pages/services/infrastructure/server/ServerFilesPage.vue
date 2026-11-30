@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requestConfirmation } from "@/shared/ui/confirmation"
+import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onMounted, ref } from "vue"
 import { Modal } from "ant-design-vue"
 import { ArrowUp, FolderPlus, RefreshCw, Upload } from "lucide-vue-next"
@@ -87,10 +87,11 @@ async function mkdir() {
 }
 async function remove(record: FileEntry) {
   const path = record.path
-  if (!await requestConfirmation(t("confirmations.deleteFile", { path }))) return
-  await controlPanelApi.deleteFile(path, record.type === "directory")
-  notifications.success(String(t("notifications.deleted")), path)
-  await load()
+  await confirmAction(t("confirmations.deleteFile", { path }), async () => {
+    await controlPanelApi.deleteFile(path, record.type === "directory")
+    notifications.success(String(t("notifications.deleted")), path)
+    await load()
+  })
 }
 async function download(path: string): Promise<void> {
   try {

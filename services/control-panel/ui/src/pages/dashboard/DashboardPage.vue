@@ -14,6 +14,7 @@ import { VirtualInfiniteTable, type DataTableColumn } from "@/shared/ui/table"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 import RefreshAction from "@/shared/ui/RefreshAction.vue"
 import StatCard from "@/shared/ui/StatCard.vue"
+import { snapshotMetric, snapshotStatus } from "./snapshot-display"
 
 const { t } = useI18n()
 const data = ref<DashboardState | null>(null)
@@ -33,13 +34,22 @@ const recentCallColumns = computed<DataTableColumn[]>(() => [
 
 function openCalls(): void { location.hash = "calls" }
 
-const staleSources = computed(() => {
-  if (!data.value) return [] as string[]
-  const items: string[] = []
-  if (catalog.connected("server") && (data.value.workspace_meta?.stale === true || data.value.workspace_meta?.status === "error")) items.push(String(t("dashboard.workspace")))
-  if (catalog.connected("ghidra") && (data.value.analysis_meta?.stale === true || data.value.analysis_meta?.status === "error")) items.push(String(t("dashboard.analysis")))
-  return items
+const snapshotWarnings = computed(() => {
+  if (!data.value) return []
+  const sources = [
+    { connected: catalog.connected("server"), label: t("dashboard.workspace"), meta: data.value.workspace_meta },
+    { connected: catalog.connected("ghidra"), label: t("dashboard.analysis"), meta: data.value.analysis_meta },
+  ]
+  return sources.filter(source => source.connected)
+    .map(source => ({ label: source.label, status: snapshotStatus(source.meta) }))
+    .filter(source => source.status !== "fresh")
 })
+function metric(value: number | undefined, source: "workspace" | "analysis"): number | undefined {
+  return data.value ? snapshotMetric(source === "workspace" ? data.value.workspace_meta : data.value.analysis_meta, value) : undefined
+}
+function countHint(value: number | undefined, suffix: string): string {
+  return value === undefined ? t("dashboard.snapshotUnavailable") : `${value} ${suffix}`
+}
 
 let eventEpoch = 0
 let loadRun = 0
@@ -90,8 +100,8 @@ onBeforeUnmount(() => unsubscribe?.())
     <p v-if="error" class="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
       {{ error }}
     </p>
-    <p v-if="staleSources.length" class="rounded-lg border border-amber-500/20 bg-amber-500/10 px-4 py-2 text-xs text-amber-700 dark:text-amber-300">
-      {{ t("dashboard.staleData") }}: {{ staleSources.join(", ") }}
+    <p v-for="source in snapshotWarnings" :key="source.label" class="rounded-lg border border-amber-500/20 bg-amber-500/10 px-4 py-2 text-xs text-amber-700 dark:text-amber-300">
+      {{ t(source.status === "unavailable" ? "dashboard.snapshotUnavailable" : "dashboard.staleData") }}: {{ source.label }}
     </p>
 
     <div v-if="data" class="space-y-6">
@@ -149,13 +159,13 @@ onBeforeUnmount(() => unsubscribe?.())
         <div class="grid gap-4 md:grid-cols-2">
           <StatCard
             :label="t('dashboard.ghidraProjects')"
-            :value="data.analysis.projects"
-            :hint="`${data.analysis.active_sessions} ${t('dashboard.ghidraActiveSessions')}`"
+            :value="metric(data.analysis.projects, 'analysis') ?? '—'"
+            :hint="countHint(metric(data.analysis.active_sessions, 'analysis'), t('dashboard.ghidraActiveSessions'))"
           />
           <StatCard
             :label="t('dashboard.ghidraWorkers')"
-            :value="data.analysis.workers"
-            :hint="`${data.analysis.running_workers} ${t('dashboard.ghidraRunningWorkers')}`"
+            :value="metric(data.analysis.workers, 'analysis') ?? '—'"
+            :hint="countHint(metric(data.analysis.running_workers, 'analysis'), t('dashboard.ghidraRunningWorkers'))"
           />
         </div>
       </section>
@@ -165,13 +175,13 @@ onBeforeUnmount(() => unsubscribe?.())
         <div class="grid gap-4 md:grid-cols-2">
           <StatCard
             :label="t('dashboard.workspaceFree')"
-            :value="formatBytes(data.workspace.free_bytes)"
-            :hint="`${String(data.workspace.files ?? 0)} ${t('dashboard.files')}`"
+            :value="formatBytes(metric(data.workspace.free_bytes, 'workspace'))"
+            :hint="countHint(metric(data.workspace.files, 'workspace'), t('dashboard.files'))"
           />
           <StatCard
             :label="t('dashboard.workspaceSize')"
-            :value="formatBytes(data.workspace.size_bytes)"
-            :hint="t('dashboard.cached')"
+            :value="formatBytes(metric(data.workspace.size_bytes, 'workspace'))"
+            :hint="metric(data.workspace.size_bytes, 'workspace') === undefined ? t('dashboard.snapshotUnavailable') : t('dashboard.cached')"
           />
         </div>
       </section>

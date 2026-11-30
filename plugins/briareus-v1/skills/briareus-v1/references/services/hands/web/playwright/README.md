@@ -60,3 +60,13 @@ no tabs are silently omitted from the reported browser status.
 
 After a Hand-only rollout, verify attachment with `browser_pages`; a passive
 `browser_status` probe alone does not establish a CDP session.
+
+Browser Operator closed-tab history is bounded to 20 individually closed tabs.
+Close and restore transitions serialize across operators. A failed close does
+not create a history entry, and a failed restore retains the original entry
+and closes only its failed replacement. The replacement restores the recorded
+label and agent-access policy before navigation. A successful restore consumes
+one entry; a browser profile reset clears the history. This recreates a tab at
+its recorded URL, not a full Chromium back/forward history or unsaved form state.
+The operator state advertises `can_reopen_closed_tab` and `correlated_restore`;
+an optional restore `request_id` is echoed in success/error responses.

@@ -41,7 +41,7 @@ class _OperatorSession:
         self.selected_page_id = page_id
         self.stream_task: asyncio.Task[None] | None = None
 
-    async def send_state(self) -> None:
+    async def send_state(self, request_id: str = "") -> None:
         state = await self.browser.operator_state(self.owner)
         selected = str(state.get("selected_page_id") or "")
         if selected != self.selected_page_id:
@@ -49,6 +49,8 @@ class _OperatorSession:
             self.selected_page_id = selected
         self.start_stream()
         state["type"] = "state"
+        if request_id:
+            state["request_id"] = request_id
         await self.websocket.send_json(state)
 
     async def stop_stream(self) -> None:
@@ -70,12 +72,12 @@ class _OperatorSession:
                 lambda task: task.exception() if not task.cancelled() else None
             )
 
-    async def select_page(self, page_id: str) -> None:
+    async def select_page(self, page_id: str, request_id: str = "") -> None:
         await self.browser.operator_select_page(self.owner, page_id)
         self.selected_page_id = page_id
         await self.stop_stream()
         self.start_stream()
-        await self.send_state()
+        await self.send_state(request_id)
 
     def input_page_id(self, requested: str) -> str:
         page_id = requested or self.selected_page_id
@@ -107,6 +109,9 @@ class _OperatorSession:
         payload: JsonObject = {"type": "error", "message": str(exc)}
         if isinstance(command, ClipboardCommand) or (
             isinstance(command, PageCommand) and command.type == "navigate" and command.request_id
+        ) or (
+            isinstance(command, StateCommand) and command.type == "reopen_closed_page"
+            and command.request_id
         ):
             payload["request_id"] = command.request_id
         code = getattr(exc, "code", None)
@@ -194,6 +199,9 @@ class _OperatorSession:
         )
 
     async def state_command(self, command: StateCommand) -> None:
+        if command.type == "reopen_closed_page":
+            await self.reopen_closed_page(command.request_id)
+            return
         handlers: dict[str, Callable[[], Awaitable[None]]] = {
             "refresh_state": self.send_state,
             "back": self.back,
@@ -201,7 +209,6 @@ class _OperatorSession:
             "clean_app": self.clean_app,
             "close_all_pages": self.close_all_pages,
             "clean_browser": self.clean_browser,
-            "reopen_closed_page": self.reopen_closed_page,
         }
         await handlers[command.type]()
 
@@ -224,9 +231,9 @@ class _OperatorSession:
         self.start_stream()
         await self.send_state()
 
-    async def reopen_closed_page(self) -> None:
+    async def reopen_closed_page(self, request_id: str = "") -> None:
         result = await self.browser.operator_reopen_closed_page(self.owner)
-        await self.select_page(str(result["page_id"]))
+        await self.select_page(str(result["page_id"]), request_id)
 
     async def close_page(self, page_id: str) -> None:
         await self.browser.operator_close_page(self.owner, page_id)

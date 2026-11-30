@@ -81,6 +81,22 @@ Current frontend infrastructure includes:
 - `shared/settings/` — typed helpers for preserving full backend settings while domain pages edit only owned values;
 - `shared/ui/DataTable.vue` — Ant Design Vue dense table wrapper with virtual scrolling and an end-of-scroll signal.
 
+### Dashboard snapshot and destructive-action contracts
+
+Dashboard workspace/Ghidra metrics require a successful snapshot timestamp.
+An uncollected or failed initial snapshot displays unavailable values, never
+synthetic zeroes. A failed refresh can retain the last successful measurement
+with an explicit stale indication; a measured zero is still valid.
+
+Use the shared ConfirmationHost for destructive operations. HTTP mutations
+remain in the dialog while pending; confirmation is single-dispatch, cancellation
+does not send a request, and an ambiguous failure is shown without a retry action.
+Route and identity changes discard unaccepted/queued intent, not effects already
+sent to the server. Ordinary single-tab closure remains a directly addressed
+browser operation. Browser cleanup and bulk close require confirmation; the
+restore command uses the backend's history capability and correlated response
+when available, with compatibility for the previous Hand version.
+
 ### Navigation layout
 
 The authenticated shell uses a fixed-width icon rail and a persistent top bar.

@@ -159,6 +159,48 @@ class OperatorLifecycleContracts(unittest.IsolatedAsyncioTestCase):
             {"selected_page_id": "active", "type": "state"}
         )
 
+    async def test_restore_result_and_error_are_correlated_to_request(self) -> None:
+        browser = MagicMock(spec=BrowserManager)
+        browser.operator_reopen_closed_page = AsyncMock(return_value={"page_id": "restored"})
+        browser.operator_select_page = AsyncMock()
+        browser.operator_state = AsyncMock(return_value={"selected_page_id": "restored"})
+        websocket = MagicMock(spec=WebSocket)
+        websocket.send_json = AsyncMock()
+        session = _OperatorSession(websocket, cast(BrowserManager, browser), "owner", "active")
+        command = parse_command('{"type":"reopen_closed_page","request_id":"restore-1"}')
+        assert command is not None
+        with patch.object(session, "start_stream"):
+            await session.dispatch(command)
+        websocket.send_json.assert_awaited_once_with({
+            "selected_page_id": "restored", "type": "state", "request_id": "restore-1"
+        })
+        websocket.send_json.reset_mock()
+        await session.send_error(BrowserError("fixture failure"), command)
+        websocket.send_json.assert_awaited_once_with({
+            "type": "error", "message": "fixture failure", "request_id": "restore-1"
+        })
+
+    async def test_ten_addressed_closes_preserve_active_selection(self) -> None:
+        browser = MagicMock(spec=BrowserManager)
+        browser.operator_close_page = AsyncMock()
+        browser.operator_state = AsyncMock(return_value={"selected_page_id": "active"})
+        websocket = MagicMock(spec=WebSocket)
+        websocket.send_json = AsyncMock()
+        session = _OperatorSession(websocket, cast(BrowserManager, browser), "owner", "active")
+        with (
+            patch.object(session, "stop_stream", new_callable=AsyncMock) as stop,
+            patch.object(session, "start_stream"),
+        ):
+            for index in range(10):
+                command = parse_command(f'{{"type":"close_page","page_id":"background-{index}"}}')
+                assert command is not None
+                await session.dispatch(command)
+        self.assertEqual([call.args for call in browser.operator_close_page.await_args_list],
+                         [("owner", f"background-{index}") for index in range(10)])
+        stop.assert_not_called()
+        browser.operator_select_page.assert_not_called()
+        self.assertEqual(session.selected_page_id, "active")
+
     async def test_stream_shutdown_does_not_wait_forever_for_unresponsive_renderer(self) -> None:
         started = asyncio.Event()
         blocked = asyncio.Event()

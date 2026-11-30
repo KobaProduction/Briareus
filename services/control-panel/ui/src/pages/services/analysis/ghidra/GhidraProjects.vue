@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requestConfirmation } from "@/shared/ui/confirmation"
+import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onMounted, reactive, ref } from "vue"
 import { InputNumber, Modal, Switch, Tag } from "ant-design-vue"
 import { Plus, RefreshCw, Save, LoaderCircle } from "lucide-vue-next"
@@ -144,45 +144,40 @@ async function releaseProject(id: string) {
   detail.value = null
 }
 async function deleteProject(id: string) {
-  if (!await requestConfirmation(t("confirmations.deleteProject", { id }))) return
-  await controlPanelApi.deleteAnalysisProject(id)
-  notifications.success(String(t("notifications.deleted")), id)
-  await load()
-  detail.value = null
+  await confirmAction(t("confirmations.deleteProject", { id }), async () => {
+    await controlPanelApi.deleteAnalysisProject(id)
+    notifications.success(String(t("notifications.deleted")), id)
+    await load()
+    detail.value = null
+  })
 }
 async function setWorker(index: number, enabled: boolean) {
   await controlPanelApi.setAnalysisWorker(index, enabled)
   await load()
 }
 async function clearWorkerQueue(index: number) {
-  workerActions[index] = "clearing"
-  try {
-    await controlPanelApi.clearAnalysisWorkerQueue(index)
-    await load()
-    notifications.success(String(t("analysis.queueCleared")))
-  } catch (e) {
-    notifications.error(
-      String(t("notifications.apiError")),
-      e instanceof Error ? e.message : String(e),
-    )
-  } finally {
-    workerActions[index] = "idle"
-  }
+  await confirmAction(t("confirmations.clearWorkerQueue", { index }), async () => {
+    workerActions[index] = "clearing"
+    try {
+      await controlPanelApi.clearAnalysisWorkerQueue(index)
+      await load()
+      notifications.success(String(t("analysis.queueCleared")))
+    } finally {
+      workerActions[index] = "idle"
+    }
+  })
 }
 async function recoverWorker(index: number) {
-  workerActions[index] = "recovering"
-  try {
-    await controlPanelApi.recoverAnalysisWorker(index)
-    await load()
-    notifications.success(String(t("analysis.workerRecovered")))
-  } catch (e) {
-    notifications.error(
-      String(t("notifications.apiError")),
-      e instanceof Error ? e.message : String(e),
-    )
-  } finally {
-    workerActions[index] = "idle"
-  }
+  await confirmAction(t("confirmations.recoverWorker", { index }), async () => {
+    workerActions[index] = "recovering"
+    try {
+      await controlPanelApi.recoverAnalysisWorker(index)
+      await load()
+      notifications.success(String(t("analysis.workerRecovered")))
+    } finally {
+      workerActions[index] = "idle"
+    }
+  })
 }
 async function inspect(id: string) {
   detailId.value = id

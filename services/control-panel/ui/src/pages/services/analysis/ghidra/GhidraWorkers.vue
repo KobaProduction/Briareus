@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { requestConfirmation } from "@/shared/ui/confirmation"
+import { confirmAction } from "@/shared/ui/confirmation"
 import { onMounted, reactive, ref } from "vue"
 import { InputNumber } from "ant-design-vue"
 import { useI18n } from "vue-i18n"
@@ -49,27 +49,31 @@ async function runGhidra(
     ghidraError.value = t("services.ghidraHeapRange")
     return
   }
-  if (
-    action === "stop" &&
-    !await requestConfirmation(t("services.ghidraStopConfirm", { index }))
-  )
-    return
-  ghidraBusy.value = index
-  ghidraError.value = ""
-  try {
-    if (action === "heap" && typeof heap === "number") {
-      await controlPanelApi.setWorkerHeap(index, heap)
+  async function apply(): Promise<void> {
+    if (ghidraBusy.value !== null) return
+    ghidraBusy.value = index
+    ghidraError.value = ""
+    try {
+      if (action === "heap" && typeof heap === "number") {
+        await controlPanelApi.setWorkerHeap(index, heap)
+      }
+      if (action === "stop") await controlPanelApi.hardStopWorker(index)
+      if (action === "start") await controlPanelApi.startWorker(index)
+      if (action === "restart") await controlPanelApi.recoverAnalysisWorker(index)
+      await loadGhidra()
+      notifications.success(String(t("notifications.saved")))
+    } finally {
+      ghidraBusy.value = null
     }
-    if (action === "stop") await controlPanelApi.hardStopWorker(index)
-    if (action === "start") await controlPanelApi.startWorker(index)
-    if (action === "restart") await controlPanelApi.recoverAnalysisWorker(index)
-    await loadGhidra()
-    notifications.success(String(t("notifications.saved")))
+  }
+  if (action === "stop" || action === "restart") {
+    await confirmAction(t(action === "stop" ? "services.ghidraStopConfirm" : "confirmations.recoverWorker", { index }), apply)
+    return
+  }
+  try {
+    await apply()
   } catch (caught) {
-    ghidraError.value =
-      caught instanceof Error ? caught.message : String(caught)
-  } finally {
-    ghidraBusy.value = null
+    ghidraError.value = caught instanceof Error ? caught.message : String(caught)
   }
 }
 onMounted(() => {
