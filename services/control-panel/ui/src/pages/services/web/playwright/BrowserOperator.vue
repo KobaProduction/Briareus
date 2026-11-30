@@ -617,20 +617,20 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3">
-    <div class="flex flex-wrap items-center gap-x-6 gap-y-3">
-      <label class="flex items-center gap-3 text-sm"><ShieldCheck class="size-4 text-muted-foreground" />{{ t("browser.agents") }}<Switch :model-value="state.agent_access_enabled !== false" :disabled="!live || Boolean(runtimeAction)" @update:model-value="send({ type: 'set_agent_access', allowed: $event })" /></label>
-      <label class="flex items-center gap-3 text-sm"><Code2 class="size-4 text-muted-foreground" />{{ t("browser.agentDeveloper") }}<Switch :model-value="state.developer_access_enabled === true" :disabled="!live || Boolean(runtimeAction)" @update:model-value="developer" /></label>
+  <div class="browser-access-toolbar flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
+    <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+      <label class="flex items-center gap-2 text-xs font-medium"><ShieldCheck class="size-3.5 shrink-0 text-muted-foreground" />{{ t("browser.agents") }}<Switch :model-value="state.agent_access_enabled !== false" :disabled="!live || Boolean(runtimeAction)" @update:model-value="send({ type: 'set_agent_access', allowed: $event })" /></label>
+      <label class="flex items-center gap-2 text-xs font-medium"><Code2 class="size-3.5 shrink-0 text-muted-foreground" />{{ t("browser.agentDeveloper") }}<Switch :model-value="state.developer_access_enabled === true" :disabled="!live || Boolean(runtimeAction)" @update:model-value="developer" /></label>
     </div>
-    <div class="flex flex-wrap gap-2">
-      <Button variant="outline" size="sm" :disabled="Boolean(runtimeAction)" @click="runRuntimeAction('restart')"><RefreshCw class="mr-2 size-4" :class="runtimeAction === 'restart' && 'animate-spin'" />{{ t("services.restartBrowser") }}</Button>
-      <Button variant="outline" size="sm" @click="preferencesOpen = true"><Settings class="mr-2 size-4" />{{ t("browser.playwrightSettings") }}</Button>
+    <div class="flex flex-wrap items-center gap-1.5">
+      <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2.5 text-xs" :disabled="Boolean(runtimeAction)" @click="runRuntimeAction('restart')"><RefreshCw class="size-3.5" :class="runtimeAction === 'restart' && 'animate-spin'" />{{ t("services.restartBrowser") }}</Button>
+      <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2.5 text-xs" @click="preferencesOpen = true"><Settings class="size-3.5" />{{ t("browser.playwrightSettings") }}</Button>
     </div>
   </div>
   <AppDialog :open="preferencesOpen" :title="t('browser.playwrightSettings')" :close-label="t('common.close')" width="680px" @close="preferencesOpen = false">
-    <p class="mb-5 text-sm text-muted-foreground">{{ t("browser.settingsHint") }}</p>
+    <p class="mb-3 text-xs text-muted-foreground">{{ t("browser.settingsHint") }}</p>
     <div class="space-y-3">
-            <div class="flex items-center justify-between gap-2 px-2 py-1.5">
+            <div class="flex items-center justify-between gap-2 px-2 py-1 text-xs">
               <span class="inline-flex items-center gap-2"
                 ><Monitor class="size-4" />{{ t("browser.viewport") }}</span
               ><Select
@@ -643,7 +643,7 @@ onBeforeUnmount(() => {
                 @change="setViewport(String($event))"
               />
             </div>
-            <div class="flex items-center justify-between gap-2 px-2 py-1.5">
+            <div class="flex items-center justify-between gap-2 px-2 py-1 text-xs">
               <span class="inline-flex items-center gap-2"
                 ><Circle class="size-4" />{{ t("browser.browserTheme") }}</span
               ><Select

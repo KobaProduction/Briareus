@@ -95,9 +95,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="space-y-3 border-t border-border pt-3">
+  <div class="space-y-2 border-t border-border pt-2">
     <h3 class="px-2 text-sm font-semibold">{{ t("browser.tabPolicy") }}</h3>
-    <label class="flex items-center justify-between gap-3 px-2 text-sm">
+    <label class="flex items-center justify-between gap-3 px-2 text-xs">
       <span>{{ t("browser.maxTabs") }}</span>
       <InputNumber
         :value="form.max_tabs"
@@ -106,17 +106,17 @@ onMounted(() => {
         :precision="0"
         :disabled="saving"
         class="w-28"
-        size="middle"
+        size="small"
         @update:value="updateLimit"
       />
     </label>
-    <label class="flex items-center justify-between gap-3 px-2 text-sm">
+    <label class="flex items-center justify-between gap-3 px-2 text-xs">
       <span>{{ t("browser.idleCloseEnabled") }}</span>
       <Switch v-model="form.idle_close_enabled" :disabled="saving" />
     </label>
     <label
       v-if="form.idle_close_enabled"
-      class="flex items-center justify-between gap-3 px-2 text-sm"
+      class="flex items-center justify-between gap-3 px-2 text-xs"
     >
       <span>{{ t("browser.idleCloseTimeout") }}</span>
       <InputNumber
@@ -126,17 +126,17 @@ onMounted(() => {
         :precision="0"
         :disabled="saving"
         class="w-28"
-        size="middle"
+        size="small"
         @update:value="updateIdleTimeout"
       />
     </label>
-    <p class="px-2 text-[11px] text-muted-foreground">
+    <p class="px-2 text-xs text-muted-foreground">
       {{ t("browser.idleCloseHint") }}
     </p>
     <Button
       class="ml-2"
       variant="outline"
-      size="default"
+      size="sm"
       :disabled="saving || !loaded || !dirty"
       @click="applyPolicy"
       >{{ t("browser.applyTabPolicy") }}</Button
@@ -144,7 +144,7 @@ onMounted(() => {
     <div class="flex flex-wrap gap-2 border-t border-border px-2 pt-3">
       <Button
         variant="outline"
-        size="default"
+        size="sm"
         :disabled="runtimeBusy"
         @click="emit('runtime-action', 'stop')"
         >{{ t("services.stopBrowser") }}</Button

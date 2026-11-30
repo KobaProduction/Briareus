@@ -66,6 +66,59 @@
 * { border-color: var(--border); }
 body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--background); color: var(--foreground); }
 
+/* Navigation is an overlay above an invariant rail; only main and nav scroll. */
+.app-shell {
+  --app-rail-width: 3.5rem;
+  --app-header-height: 3rem;
+  --app-sidebar-width: 14rem;
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--app-rail-width) minmax(0, 1fr);
+  grid-template-rows: var(--app-header-height) minmax(0, 1fr);
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+}
+.app-header { grid-column: 1 / -1; grid-row: 1; position: relative; z-index: 20; padding-inline-start: 0; }
+.app-brand-mark { display: grid; width: var(--app-rail-width); place-items: center; }
+.app-main {
+  grid-column: 2;
+  grid-row: 2;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.app-sidebar {
+  position: absolute;
+  inset-block: var(--app-header-height) 0;
+  inset-inline-start: 0;
+  width: var(--app-rail-width);
+  z-index: 30;
+  overflow: hidden;
+}
+.app-sidebar[data-expanded="true"] { width: min(var(--app-sidebar-width), calc(100vw - 1rem)); box-shadow: 6px 0 24px rgb(0 0 0 / .14); }
+.app-sidebar-backdrop { position: absolute; inset: var(--app-header-height) 0 0; z-index: 25; background: rgb(0 0 0 / .12); }
+.app-sidebar-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+  padding: .375rem .25rem;
+}
+.app-sidebar-scroll, .app-main {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--muted-foreground) 34%, transparent) transparent;
+}
+.app-sidebar-scroll::-webkit-scrollbar, .app-main::-webkit-scrollbar { width: 6px; height: 6px; }
+.app-sidebar-scroll::-webkit-scrollbar-button, .app-main::-webkit-scrollbar-button { display: none; }
+.app-sidebar-scroll::-webkit-scrollbar-thumb, .app-main::-webkit-scrollbar-thumb { background: color-mix(in oklab, var(--muted-foreground) 34%, transparent); border-radius: 999px; }
+@media (max-width: 639px) {
+  .app-shell { --app-rail-width: 3rem; }
+}
+
+
 .field { width:100%; min-height:2.25rem; border:1px solid var(--input); border-radius:.375rem; background:var(--background); padding:.45rem .7rem; color:var(--foreground); outline:none; }
 .field:focus { box-shadow:0 0 0 2px color-mix(in oklab,var(--ring) 45%,transparent); }
 .btn-link { display:inline-flex; align-items:center; min-height:2rem; padding:0 .5rem; font-size:.75rem; font-weight:500; text-decoration:underline; text-underline-offset:3px; }

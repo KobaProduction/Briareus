@@ -77,6 +77,19 @@ Current frontend infrastructure includes:
 - `shared/settings/` — typed helpers for preserving full backend settings while domain pages edit only owned values;
 - `shared/ui/DataTable.vue` — Ant Design Vue dense table wrapper with virtual scrolling and an end-of-scroll signal.
 
+### Navigation layout
+
+The authenticated shell uses a fixed-width icon rail and a persistent top bar.
+The expanded navigation overlays the main region instead of changing its grid
+width. Main content and the navigation scroll independently, with stable scrollbar
+gutters. Opening and closing navigation preserves content geometry and scroll
+position. The trigger exposes its expanded state; Escape and outside click
+dismiss the overlay and restore focus. The background main region is inert
+while the overlay is open. Navigation closes after selecting a route.
+
+The overlay always starts closed. Its transient state is no longer persisted;
+existing sidebar group and unavailable-service preferences are retained.
+
 ### Frontend telemetry contract
 
 The browser must never receive an OTLP/Bearer secret. When telemetry is enabled it sends sanitized events to the same-origin endpoint configured by `CONTROL_PANEL_UI_TELEMETRY_ENDPOINT` (default `/api/telemetry`) using the existing authenticated browser session.
@@ -118,6 +131,26 @@ mocked, so tests never verify, create, or delete production accounts. Happy DOM
 has no layout: virtual table tests use deterministic virtual positions to test
 both render branches; browser scroll/layout and native keyboard activation still
 require browser acceptance. Keep those validation levels separate.
+
+### Browser layout regression
+
+After `bun run build`, serve the built **preview** on an isolated loopback
+origin. This browser-only regression fixture checks actual Chromium geometry,
+scrolling, localized labels, focus, group state, and browser toolbar typography
+without a backend or production session. From the UI owner directory:
+
+```sh
+preview_dir=$(mktemp -d)
+ln -s "$PWD/dist" "$preview_dir/admin"
+cp tests/check-sidebar-layout.html "$preview_dir/index.html"
+python3 -m http.server 4187 --bind 127.0.0.1 --directory "$preview_dir"
+```
+
+Open `http://127.0.0.1:4187/` and verify that the fixture reports
+`ALL CHECKS PASSED`. The built runtime config must have `preview: true`.
+Stop the server afterwards; remove the temporary directory's symlink and
+fixture file, then the directory. Loopback provides the secure context
+required by the browser's UUID API.
 
 ## Identity and preference migration
 

@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Briareus sidebar layout regression</title>
+<style>
+  body { margin: 12px; font: 13px system-ui, sans-serif; background: #e8e8e8; color: #222; }
+  pre { margin: 0 0 8px; white-space: pre-wrap; }
+  iframe { display: block; border: 1px solid #888; }
+</style>
+<pre id="result" role="status">RUNNING</pre>
+<iframe id="preview" title="Isolated Control Panel preview"></iframe>
+<script type="module">
+const frame = document.querySelector("#preview")
+const output = document.querySelector("#result")
+const lines = []
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const assert = (condition, message) => { if (!condition) throw new Error(message) }
+const report = message => { lines.push(message); output.textContent = lines.join("\n") }
+async function until(test, message) {
+  for (let attempt = 0; attempt < 160; attempt++) {
+    if (test()) return
+    await sleep(50)
+  }
+  throw new Error(message)
+}
+const doc = () => frame.contentDocument
+const find = selector => doc().querySelector(selector)
+const rect = element => {
+  const { x, y, width, height } = element.getBoundingClientRect()
+  return [x, y, width, height]
+}
+const same = (left, right) => left.every((value, i) => Math.abs(value - right[i]) <= 0.5)
+const toggle = () => find('[aria-controls="app-navigation"]')
+async function expanded(value) {
+  await until(() => toggle()?.getAttribute("aria-expanded") === String(value), "Sidebar state did not settle")
+  await sleep(80)
+}
+async function resize(width, height) {
+  frame.style.width = width + "px"
+  frame.style.height = height + "px"
+  await until(() => frame.contentWindow.innerWidth === width && frame.contentWindow.innerHeight === height, "Viewport resize failed")
+  await sleep(80)
+}
+async function checkGeometry(width, height) {
+  await resize(width, height)
+  const main = find(".app-main"), sidebar = find(".app-sidebar"), header = find(".app-header")
+  const before = rect(main), headerBefore = rect(header), railWidth = rect(sidebar)[2]
+  const logo = rect(find(".app-brand-mark img"))
+  assert(Math.abs(logo[0] + logo[2] / 2 - railWidth / 2) <= 1, "Logo is not centered on the rail")
+  assert(doc().documentElement.scrollWidth <= width + 1, "Document overflows viewport horizontally")
+  assert(header.scrollWidth <= header.clientWidth + 1, "Header overflows viewport horizontally")
+  const scrollBefore = main.scrollTop
+  toggle().click()
+  await expanded(true)
+  assert(rect(sidebar)[2] > railWidth, "Expanded navigation did not grow")
+  assert(same(before, rect(main)) && same(headerBefore, rect(header)), "Main or header shifted when opening")
+  assert(main.inert, "Background content must be inert under open navigation")
+  assert(main.scrollTop === scrollBefore, "Opening navigation changed content scroll")
+  doc().activeElement.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+  await expanded(false)
+  assert(same(before, rect(main)) && same(headerBefore, rect(header)), "Main or header shifted when closing")
+  assert(!main.inert && main.scrollTop === scrollBefore, "Content scroll or inert state changed")
+  assert(doc().activeElement === toggle(), "Escape did not restore trigger focus")
+  report("PASS invariant main/header geometry, logo and keyboard — " + width + "×" + height)
+}
+async function checkNavigation() {
+  await resize(1024, 360)
+  const main = find(".app-main")
+  toggle().click()
+  await expanded(true)
+  const nav = find(".app-sidebar-scroll")
+  const reveal = nav.querySelector(".nav-reveal")
+  reveal.click()
+  await until(() => reveal.getAttribute("aria-pressed") === "true", "Reveal unavailable did not update")
+  assert(nav.querySelector('[aria-label="GitLab"]'), "Unavailable service is not revealed")
+  assert(nav.scrollHeight > nav.clientHeight, "Short sidebar is not independently scrollable")
+  const scrollBefore = main.scrollTop
+  nav.scrollTop = nav.scrollHeight
+  assert(nav.scrollTop > 0 && main.scrollTop === scrollBefore, "Sidebar scrolling affects main")
+  assert(frame.contentWindow.getComputedStyle(nav).scrollbarWidth === "thin", "Sidebar does not use a thin scrollbar")
+  find(".app-sidebar-backdrop").click()
+  await expanded(false)
+  assert(doc().activeElement === toggle(), "Backdrop close did not restore trigger focus")
+  toggle().click()
+  await expanded(true)
+  const group = nav.querySelector('[aria-label="SVC"]')
+  group.click()
+  await until(() => group.getAttribute("data-state") === "closed", "Group collapse failed")
+  toggle().click()
+  await expanded(false)
+  assert(nav.querySelector('[aria-label="GitHub"]')?.getClientRects().length, "Collapsed rail lost a service")
+  toggle().click()
+  await expanded(true)
+  assert(nav.querySelector('[aria-label="SVC"]').getAttribute("data-state") === "closed", "Expanded group preference was lost")
+  nav.querySelector('[aria-label="Playwright"]').click()
+  await expanded(false)
+  await until(() => find(".browser-access-toolbar"), "Browser operator did not render")
+  report("PASS independent scroll, thin scrollbar, reveal, group state, backdrop and navigation")
+}
+async function checkBrowserToolbar() {
+  await resize(1440, 900)
+  const toolbar = find(".browser-access-toolbar")
+  const controls = [...toolbar.querySelectorAll("label, button")].filter(element => element.tagName === "LABEL" || element.getAttribute("role") !== "switch")
+  assert(controls.length >= 4, "Expected browser access and runtime controls")
+  for (const control of controls) {
+    const font = parseFloat(frame.contentWindow.getComputedStyle(control).fontSize)
+    assert(font <= 12.1, "Oversized browser toolbar text: " + font)
+  }
+  const main = find(".app-main")
+  await resize(1024, 400)
+  await until(() => main.scrollHeight > main.clientHeight, "Browser content does not overflow test viewport")
+  main.scrollTop = 100
+  assert(main.scrollTop > 0, "Main region did not scroll")
+  const scrolled = main.scrollTop
+  toggle().click()
+  await expanded(true)
+  assert(main.scrollTop === scrolled, "Sidebar opening reset the scrolled page")
+  toggle().click()
+  await expanded(false)
+  assert(main.scrollTop === scrolled, "Sidebar closing reset the scrolled page")
+  report("PASS compact browser toolbar and stable scrolled content")
+}
+async function loadPreview(locale, theme) {
+  await resize(1440, 900)
+  const initialLoad = new Promise(resolve => frame.addEventListener("load", resolve, { once: true }))
+  frame.src = "/admin/?layout-test=" + locale + "#connections"
+  await initialLoad
+  assert(frame.contentWindow.__BRIAREUS_CONTROL_PANEL_UI_CONFIG__?.preview === true, "Run only against an isolated preview")
+  localStorage.setItem("briareus:ui:v1", JSON.stringify({theme, locale, density:"compact", telemetryEnabled:false, sidebarCollapsed:false}))
+  localStorage.removeItem("briareus:service-catalog-ui:v1")
+  const reload = new Promise(resolve => frame.addEventListener("load", resolve, { once: true }))
+  frame.contentWindow.location.reload()
+  await reload
+  await until(() => find(".app-shell") && toggle(), "Isolated preview did not boot")
+  assert(doc().documentElement.classList.contains("dark") === (theme === "dark"), "Unexpected theme")
+  await expanded(false)
+}
+async function checkRussianLabels() {
+  toggle().click()
+  await expanded(true)
+  const reveal = find(".nav-reveal")
+  const text = reveal.querySelector("span")
+  assert(text.textContent.trim() === "Показать недоступные", "Russian reveal label missing")
+  assert(text.scrollWidth <= text.clientWidth + 1, "Russian reveal label is clipped")
+  assert(reveal.getBoundingClientRect().height <= 28.5, "Reveal control is not compact")
+  const nav = find(".app-sidebar-scroll")
+  const gap = reveal.getBoundingClientRect().top - nav.querySelector('[aria-label="Настройки"]').getBoundingClientRect().bottom
+  assert(gap >= 0 && gap <= 12, "Excessive spacing before the reveal control: " + gap)
+  toggle().click()
+  await expanded(false)
+  report("PASS Russian labels and compact navigation spacing")
+}
+try {
+  await loadPreview("en", "dark")
+  for (const [width, height] of [[1440, 900], [1024, 500], [390, 640], [320, 480]]) await checkGeometry(width, height)
+  await checkNavigation()
+  await checkBrowserToolbar()
+  await loadPreview("ru", "light")
+  for (const [width, height] of [[1440, 900], [390, 640]]) await checkGeometry(width, height)
+  await resize(1440, 900)
+  await checkRussianLabels()
+  report("ALL CHECKS PASSED")
+  document.title = "PASS — sidebar layout"
+} catch (error) {
+  report("FAIL: " + error.message)
+  document.title = "FAIL — sidebar layout"
+}
+</script>
+</html>

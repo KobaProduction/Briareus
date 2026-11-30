@@ -26,7 +26,7 @@ function select(value: string): void {
 }
 </script>
 <template>
-  <div class="space-y-5">
+  <div class="space-y-3">
     <SectionTabs
       :model-value="mode.mode"
       :items="modes"

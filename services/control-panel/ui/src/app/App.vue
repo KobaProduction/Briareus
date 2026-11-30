@@ -2,11 +2,12 @@
 import {
   computed,
   defineAsyncComponent,
+  nextTick,
   onBeforeUnmount,
   onMounted,
   ref,
 } from "vue"
-import { Moon, PanelLeftClose, PanelLeftOpen, Sun } from "lucide-vue-next"
+import { LogOut, Moon, PanelLeftClose, PanelLeftOpen, Sun, UserRound } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import {
   controlPanelApi,
@@ -115,7 +116,33 @@ const activePath = ref(location.hash.slice(1) || "dashboard")
 const catalog = useServiceCatalog()
 let discoveryTimer: ReturnType<typeof setInterval> | null = null
 let unsubscribeNotifications: undefined | (() => void)
-const { theme, sidebarCollapsed } = useUiPreferences()
+const { theme } = useUiPreferences()
+// The expanded navigation is a temporary overlay, not a layout preference.
+const sidebarOpen = ref(false)
+const sidebarToggle = ref<InstanceType<typeof Button> | null>(null)
+function closeSidebar(restoreFocus = false): void {
+  if (!sidebarOpen.value) return
+  sidebarOpen.value = false
+  if (restoreFocus) void nextTick(() => sidebarToggle.value?.$el.focus())
+}
+function toggleSidebar(): void {
+  if (sidebarOpen.value) {
+    closeSidebar(true)
+    return
+  }
+  sidebarOpen.value = true
+  void nextTick(() => {
+    const nav = document.getElementById("app-navigation")
+    const active = nav?.querySelector<HTMLElement>('[aria-current="page"]')
+    const target = active?.getClientRects().length ? active : nav?.querySelector<HTMLElement>("button")
+    target?.focus({ preventScroll: true })
+  })
+}
+function handleSidebarEscape(event: KeyboardEvent): void {
+  if (!sidebarOpen.value || event.defaultPrevented) return
+  event.preventDefault()
+  closeSidebar(true)
+}
 const selectedServiceId = computed(() => serviceForRoute(activePath.value))
 const selectedService = computed(() =>
   selectedServiceId.value
@@ -177,6 +204,7 @@ function changeAccount(): void {
 }
 function readHash(): void {
   activePath.value = location.hash.slice(1) || "dashboard"
+  closeSidebar()
 }
 async function refreshServices(): Promise<void> {
   if (session.value?.authenticated && !document.hidden) await catalog.refresh()
@@ -351,59 +379,58 @@ onBeforeUnmount(() => {
   </div>
   <div
     v-else-if="bootstrap"
-    class="grid min-h-screen bg-background text-foreground"
-    :class="sidebarCollapsed ? 'grid-cols-[68px_1fr]' : 'grid-cols-[240px_1fr]'"
+    class="app-shell bg-background text-foreground"
+    :data-sidebar-open="sidebarOpen"
+    @keydown.esc="handleSidebarEscape"
   >
-    <aside class="sticky top-0 flex h-screen min-h-0 flex-col border-r border-border bg-sidebar p-3">
-      <div class="mb-5 flex min-h-10 items-center justify-between" :class="sidebarCollapsed && 'flex-col gap-2'">
-        <a href="#dashboard" :aria-label="t('app.title')" class="flex min-w-0 items-center gap-2 rounded-md font-semibold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          <img :src="brandLogoUrl" alt="" width="32" height="32" class="size-8 shrink-0" />
-          <span v-if="!sidebarCollapsed">{{ t("app.title") }}</span>
-        </a>
-        <Button
-          variant="ghost"
-          size="icon"
-          @click="sidebarCollapsed = !sidebarCollapsed"
-          ><PanelLeftOpen
-            v-if="sidebarCollapsed"
-            class="size-4" /><PanelLeftClose v-else class="size-4"
-        /></Button>
+    <header class="app-header flex min-w-0 items-center gap-2 border-b border-border bg-background px-2 sm:gap-3 sm:pr-4">
+      <a href="#dashboard" :aria-label="t('app.title')" class="app-brand flex shrink-0 items-center gap-2 rounded-md text-sm font-semibold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" @click="closeSidebar()">
+        <span class="app-brand-mark"><img :src="brandLogoUrl" alt="" width="28" height="28" class="size-7 shrink-0" /></span>
+        <span class="hidden sm:inline">{{ t("app.title") }}</span>
+      </a>
+      <Button
+        ref="sidebarToggle"
+        variant="ghost"
+        size="icon"
+        class="size-8 shrink-0 text-muted-foreground"
+        :aria-label="t(sidebarOpen ? 'app.sidebarCollapse' : 'app.sidebarExpand')"
+        :title="t(sidebarOpen ? 'app.sidebarCollapse' : 'app.sidebarExpand')"
+        :aria-expanded="sidebarOpen"
+        aria-controls="app-navigation"
+        @click="toggleSidebar"
+      >
+        <PanelLeftClose v-if="sidebarOpen" class="size-4" />
+        <PanelLeftOpen v-else class="size-4" />
+      </Button>
+      <span class="h-5 w-px shrink-0 bg-border" aria-hidden="true" />
+      <a href="#dashboard" :title="bootstrap.node.hostname" class="shrink-0 text-xs font-semibold capitalize sm:text-sm" @click="closeSidebar()">{{ bootstrap.node.id }}</a>
+      <span class="min-w-0 truncate text-xs text-muted-foreground sm:text-sm">{{ current.label }}</span>
+      <div class="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
+        <RealtimeStatus />
+        <span class="hidden max-w-40 truncate text-xs text-muted-foreground xl:inline">{{ accountName }}</span>
+        <Button variant="ghost" size="icon" class="size-8" :aria-label="t('app.toggleTheme')" :title="t('app.toggleTheme')" @click="toggleTheme">
+          <Sun v-if="theme === 'dark'" class="size-4" /><Moon v-else class="size-4" />
+        </Button>
+        <Button variant="outline" size="sm" class="gap-1.5 px-2" :aria-label="t('app.switchAccount')" :title="t('app.switchAccount')" @click="login(true)">
+          <UserRound class="size-3.5 sm:hidden" /><span class="hidden sm:inline">{{ t("app.switchAccount") }}</span>
+        </Button>
+        <Button v-if="!runtimeConfig.preview" variant="ghost" size="sm" class="gap-1.5 px-2" :aria-label="t('app.signOut')" :title="t('app.signOut')" @click="logout">
+          <LogOut class="size-3.5 sm:hidden" /><span class="hidden sm:inline">{{ t("app.signOut") }}</span>
+        </Button>
       </div>
-      <SidebarNav class="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]" :collapsed="sidebarCollapsed" :active-path="activePath" />
+    </header>
+    <div v-if="sidebarOpen" class="app-sidebar-backdrop" aria-hidden="true" @click="closeSidebar(true)" />
+    <aside id="app-navigation" class="app-sidebar flex min-h-0 flex-col border-r border-border bg-sidebar" :data-expanded="sidebarOpen">
+      <SidebarNav class="app-sidebar-scroll min-h-0 flex-1" :collapsed="!sidebarOpen" :active-path="activePath" @navigate="closeSidebar()" />
     </aside>
-    <main class="min-w-0">
+    <main class="app-main min-w-0" :inert="sidebarOpen">
       <div
         v-if="gatewayUnavailable"
-        class="border-b border-amber-500/20 bg-amber-500/10 px-6 py-2 text-xs text-amber-700 dark:text-amber-300"
+        class="border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-xs text-amber-700 dark:text-amber-300"
       >
-        {{ t("app.gatewayUnavailable") }} В· {{ error }}
+        {{ t("app.gatewayUnavailable") }} · {{ error }}
       </div>
-      <header
-        class="sticky top-0 z-20 flex h-14 items-center border-b border-border bg-background/90 px-6 backdrop-blur"
-      >
-        <a
-          href="#dashboard"
-          :title="bootstrap.node.hostname"
-          class="mr-4 text-sm font-semibold capitalize"
-          >{{ bootstrap.node.id }}</a
-        >
-        <div class="text-sm text-muted-foreground">{{ current.label }}</div>
-        <div class="ml-auto flex items-center gap-2">
-          <RealtimeStatus /><span class="mr-2 text-xs text-muted-foreground">{{
-            accountName
-          }}</span
-          ><Button variant="ghost" size="icon" @click="toggleTheme"
-            ><Sun v-if="theme === 'dark'" class="size-4" /><Moon
-              v-else
-              class="size-4" /></Button
-          ><Button variant="outline" size="sm" @click="login(true)">{{
-            t("app.switchAccount")
-          }}</Button><Button v-if="!runtimeConfig.preview" variant="ghost" size="sm" @click="logout">{{
-            t("app.signOut")
-          }}</Button>
-        </div>
-      </header>
-      <div class="mx-auto max-w-[1600px] p-6">
+      <div class="mx-auto max-w-[1600px] p-3 sm:p-4 lg:p-5">
         <component
           v-if="serviceAvailable"
           :is="current.component"
