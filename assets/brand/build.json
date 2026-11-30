@@ -94,7 +94,12 @@
     "serena": {
       "source": "sources/serena.svg",
       "viewBox": "83.14 83.14 2020 2020",
-        "slot": [262, 271, 500, 500],
+      "slot": [
+        262,
+        271,
+        500,
+        500
+      ],
       "scale": 1.16,
       "removeClasses": [
         "str1"
@@ -110,5 +115,6 @@
   "frontendFavicon": {
     "output": "../../services/control-panel/ui/src/shared/assets/briareus-favicon.svg",
     "viewBox": "12 21 1000 982"
-  }
+  },
+  "frontendServices": "../../services/control-panel/ui/src/shared/assets/services"
 }

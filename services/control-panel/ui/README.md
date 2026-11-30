@@ -83,12 +83,20 @@ The authenticated shell uses a fixed-width icon rail and a persistent top bar.
 The expanded navigation overlays the main region instead of changing its grid
 width. Main content and the navigation scroll independently, with stable scrollbar
 gutters. Opening and closing navigation preserves content geometry and scroll
-position. The trigger exposes its expanded state; Escape and outside click
-dismiss the overlay and restore focus. The background main region is inert
-while the overlay is open. Navigation closes after selecting a route.
+position. The trigger uses a shared Reka tooltip, exposes its expanded state, and
+precedes the brand mark. Mouse hover expands the non-modal sidebar and leaving
+it collapses it without blocking the main region; a click or keyboard trigger
+pins the overlay until dismissed. Escape and outside click dismiss the pinned
+overlay and restore focus. The main region is inert only during pinned mode.
+Navigation closes after selecting a route.
 
 The overlay always starts closed. Its transient state is no longer persisted;
 existing sidebar group and unavailable-service preferences are retained.
+Service logos are generated SVG exports from the repository brand owner
+(`python scripts/brand_assets.py frontend --check`); the UI uses a single
+`ServiceLogo` component and an unknown-provider fallback. Analyzer-G and
+Analyzer-R are consistent UI display names; discovery IDs and public paths
+remain unchanged.
 
 ### Frontend telemetry contract
 
@@ -136,7 +144,8 @@ require browser acceptance. Keep those validation levels separate.
 
 After `bun run build`, serve the built **preview** on an isolated loopback
 origin. This browser-only regression fixture checks actual Chromium geometry,
-scrolling, localized labels, focus, group state, and browser toolbar typography
+scrolling, localized labels, focus, group state, hover, tooltips, all branded SVGs,
+and browser toolbar typography
 without a backend or production session. From the UI owner directory:
 
 ```sh

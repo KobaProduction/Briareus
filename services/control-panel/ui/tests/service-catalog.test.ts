@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   groupedServices,
   serviceConnectionUrl,
+  serviceDisplayName,
   serviceForRoute,
   servicePath,
 } from "../src/shared/services/catalog"
@@ -37,6 +38,13 @@ const services: McpServiceDescriptor[] = [
   },
 ]
 describe("discovered MCP catalog", () => {
+  test("normalizes the Analyzer pair only for presentation", () => {
+    expect(serviceDisplayName("analysis-g", "Analyzer G")).toBe("Analyzer-G")
+    expect(serviceDisplayName("analysis", "Analyzer R")).toBe("Analyzer-R")
+    expect(serviceDisplayName("future-provider", "Future provider")).toBe("Future provider")
+    expect(servicePath("analysis-g")).toBe("services/analysis-g")
+    expect(servicePath("analysis")).toBe("services/analysis")
+  })
   test("only connected providers and non-empty groups are shown by default; reveal retains disconnected status", () => {
     expect(
       groupedServices(services, false).map((group) => [

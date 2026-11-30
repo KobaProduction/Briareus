@@ -81,7 +81,8 @@ body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--backgro
   isolation: isolate;
 }
 .app-header { grid-column: 1 / -1; grid-row: 1; position: relative; z-index: 20; padding-inline-start: 0; }
-.app-brand-mark { display: grid; width: var(--app-rail-width); place-items: center; }
+.app-nav-trigger { display: grid; width: var(--app-rail-width); flex-shrink: 0; place-items: center; margin-inline-end: -.375rem; }
+.app-brand-mark { display: grid; width: 1.625rem; flex-shrink: 0; place-items: center; }
 .app-main {
   grid-column: 2;
   grid-row: 2;

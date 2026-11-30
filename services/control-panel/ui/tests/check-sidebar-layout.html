@@ -46,7 +46,14 @@ async function checkGeometry(width, height) {
   const main = find(".app-main"), sidebar = find(".app-sidebar"), header = find(".app-header")
   const before = rect(main), headerBefore = rect(header), railWidth = rect(sidebar)[2]
   const logo = rect(find(".app-brand-mark img"))
-  assert(Math.abs(logo[0] + logo[2] / 2 - railWidth / 2) <= 1, "Logo is not centered on the rail")
+  const trigger = rect(toggle())
+  assert(Math.abs(trigger[0] + trigger[2] / 2 - railWidth / 2) <= 1, "Navigation trigger is not centered on the rail")
+  assert(logo[0] >= trigger[0] + trigger[2], "Navigation trigger must precede the logo")
+  assert(!toggle().hasAttribute("title"), "Native title must not be used for navigation")
+  const wordmark = find(".app-brand > span:last-child")
+  if (wordmark.getClientRects().length) {
+    assert(rect(wordmark)[0] - logo[0] - logo[2] <= 8, "Brand wordmark spacing is excessive")
+  }
   assert(doc().documentElement.scrollWidth <= width + 1, "Document overflows viewport horizontally")
   assert(header.scrollWidth <= header.clientWidth + 1, "Header overflows viewport horizontally")
   const scrollBefore = main.scrollTop
@@ -63,6 +70,60 @@ async function checkGeometry(width, height) {
   assert(doc().activeElement === toggle(), "Escape did not restore trigger focus")
   report("PASS invariant main/header geometry, logo and keyboard — " + width + "×" + height)
 }
+function pointer(element, type, pointerType = "mouse") {
+  element.dispatchEvent(new frame.contentWindow.PointerEvent(type, { pointerType, bubbles: type === "pointermove" }))
+}
+async function checkHoverAndTooltip() {
+  const sidebar = find(".app-sidebar"), main = find(".app-main")
+  const before = rect(main)
+  pointer(sidebar, "pointerenter", "touch")
+  await sleep(180)
+  assert(toggle().getAttribute("aria-expanded") === "false", "Touch must not activate mouse hover")
+  pointer(sidebar, "pointerenter")
+  await expanded(true)
+  assert(!main.inert && !find(".app-sidebar-backdrop"), "Hover must not block the rest of the page")
+  assert(same(before, rect(main)), "Hover shifted the main layout")
+  pointer(sidebar, "pointerleave")
+  await expanded(false)
+  pointer(toggle(), "pointermove")
+  await until(() => find('[role="tooltip"]')?.textContent.includes("Expand navigation"), "Custom hover tooltip did not appear")
+  assert(!toggle().hasAttribute("title"), "Native tooltip remains on trigger")
+  pointer(toggle(), "pointerleave")
+  // Reka permits hovering the tooltip itself. Move outside its grace polygon.
+  await sleep(50)
+  main.dispatchEvent(new frame.contentWindow.PointerEvent("pointermove", { pointerType: "mouse", bubbles: true, clientX: 800, clientY: 300 }))
+  await until(() => !find('[role="tooltip"]'), "Tooltip did not close after leaving its hover area")
+  toggle().click()
+  await expanded(true)
+  pointer(sidebar, "pointerenter")
+  await sleep(180)
+  pointer(sidebar, "pointerleave")
+  await sleep(200)
+  assert(toggle().getAttribute("aria-expanded") === "true" && main.inert, "Explicitly opened navigation must remain pinned")
+  toggle().click()
+  await expanded(false)
+  report("PASS hover expansion, touch, pinned navigation and custom tooltip")
+}
+async function checkBrandLogos() {
+  const nav = find(".app-sidebar-scroll")
+  toggle().click()
+  await expanded(true)
+  const reveal = nav.querySelector(".nav-reveal")
+  if (reveal.getAttribute("aria-pressed") !== "true") reveal.click()
+  const labels = ["GitHub","GitLab","Playwright","Server","Serena","SigNoz","Coolify","Analyzer-G","Analyzer-R","Ghidra","radare2"]
+  for (const label of labels) {
+    const row = nav.querySelector(`[aria-label="${label}"]`)
+    assert(row, "Service row is missing: " + label)
+    const logo = row.querySelector("img")
+    assert(logo, "Branded SVG is missing: " + label)
+    await until(() => logo.complete && logo.naturalWidth > 0, "Failed to load SVG: " + label)
+    assert(logo.getAttribute("alt") === "", "Decorative icon must not duplicate the service name")
+    assert(!row.hasAttribute("title"), "Native title remains on " + label)
+  }
+  toggle().click()
+  await expanded(false)
+  report("PASS all 11 branded SVGs and consistent Analyzer names")
+}
 async function checkNavigation() {
   await resize(1024, 360)
   const main = find(".app-main")
@@ -70,7 +131,7 @@ async function checkNavigation() {
   await expanded(true)
   const nav = find(".app-sidebar-scroll")
   const reveal = nav.querySelector(".nav-reveal")
-  reveal.click()
+  if (reveal.getAttribute("aria-pressed") !== "true") reveal.click()
   await until(() => reveal.getAttribute("aria-pressed") === "true", "Reveal unavailable did not update")
   assert(nav.querySelector('[aria-label="GitLab"]'), "Unavailable service is not revealed")
   assert(nav.scrollHeight > nav.clientHeight, "Short sidebar is not independently scrollable")
@@ -153,6 +214,8 @@ async function checkRussianLabels() {
 try {
   await loadPreview("en", "dark")
   for (const [width, height] of [[1440, 900], [1024, 500], [390, 640], [320, 480]]) await checkGeometry(width, height)
+  await checkHoverAndTooltip()
+  await checkBrandLogos()
   await checkNavigation()
   await checkBrowserToolbar()
   await loadPreview("ru", "light")

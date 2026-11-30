@@ -1,3 +1,5 @@
+import { serviceDisplayName } from "@/shared/services/catalog"
+
 export type ControlPanelApiErrorKind = "http" | "network" | "aborted"
 
 export class ControlPanelApiError extends Error {
@@ -26,10 +28,10 @@ export function unavailableServiceMessage(
     return translate("apiErrors.serviceUnavailable")
   }
   const names: Record<string, string> = {
-    playwright: "Playwright", server: "Server", ghidra: "Ghidra", analysis: "Analyzer-R", radare2: "radare2",
-    "analysis-g": "Analyzer G", serena: "Serena",
+    playwright: "Playwright", server: "Server", ghidra: "Ghidra", radare2: "radare2",
+    serena: "Serena",
     github: "GitHub", gitlab: "GitLab", signoz: "SigNoz", coolify: "Coolify",
   }
-  const label = Object.hasOwn(names, service) ? names[service] : service
+  const label = serviceDisplayName(service, Object.hasOwn(names, service) ? names[service] : service)
   return translate("apiErrors.namedServiceUnavailable", { service: label })
 }

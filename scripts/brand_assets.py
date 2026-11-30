@@ -143,7 +143,9 @@ def color_body(root: ET.Element, color: str, structure: tuple[int, ...]) -> None
 
 def write_svg(root: ET.Element, output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
-    ET.ElementTree(root).write(output, encoding="utf-8", xml_declaration=True)
+    data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    # Keep vector geometry and text intact; omit indentation on empty lines.
+    output.write_bytes(re.sub(rb"(?m)^[ \t]+$", b"", data))
 
 
 def export_palettes(destination: Path = BRAND) -> None:
@@ -267,6 +269,27 @@ def append_frame_overlay(output: Path, service: SymbolAdjustments, base: Path) -
     write_svg(root, output)
 
 
+def sync_frontend_services(config_path: Path, *, check: bool = False) -> None:
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    base = config_path.resolve().parent
+    destination = (base / config["frontendServices"]).resolve()
+    source = base / config["output"]
+    expected = {f"{name}.svg" for name in config["services"]}
+    if not check:
+        destination.mkdir(parents=True, exist_ok=True)
+    for name in sorted(expected):
+        original, target = source / name, destination / name
+        read_svg(original)
+        if check:
+            if not target.is_file() or original.read_bytes() != target.read_bytes():
+                raise ValueError(f"Stale frontend service logo: {name}")
+        else:
+            shutil.copyfile(original, target)
+    if {path.name for path in destination.glob("*.svg")} != expected:
+        raise ValueError("Unexpected frontend service logo inventory")
+    print(f"Frontend service logos: {len(expected)} ({'verified' if check else 'synced'})")
+
+
 def build_all(config_path: Path) -> None:
     config_path = config_path.resolve()
     config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -300,6 +323,8 @@ def build_all(config_path: Path) -> None:
         text=True,
         check=True,
     )
+    if config.get("frontendServices"):
+        sync_frontend_services(config_path)
     if config.get("frontendLogo"):
         target = (base / config["frontendLogo"]).resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -322,6 +347,9 @@ def main() -> None:
     commands.add_parser("palettes", help="Regenerate bronze files from marble SVG masters")
     batch = commands.add_parser("build", help="Rebuild configured SVGs and size-limited PNGs")
     batch.add_argument("--config", type=Path, default=BRAND / "build.json")
+    frontend = commands.add_parser("frontend", help="Sync or verify approved service SVG exports")
+    frontend.add_argument("--config", type=Path, default=BRAND / "build.json")
+    frontend.add_argument("--check", action="store_true")
     build = commands.add_parser("compose", help="Place a supplied service SVG inside a frame")
     build.add_argument("--icon", type=Path, required=True)
     build.add_argument("--output", type=Path, required=True)
@@ -336,6 +364,8 @@ def main() -> None:
             export_palettes()
         elif args.command == "build":
             build_all(args.config)
+        elif args.command == "frontend":
+            sync_frontend_services(args.config, check=args.check)
         else:
             compose(args.icon, args.output, frame=args.frame, theme=args.theme, scale=args.scale)
     except (OSError, ValueError, ET.ParseError, subprocess.CalledProcessError) as error:

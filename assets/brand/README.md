@@ -62,4 +62,11 @@ The build also copies the approved main SVG to the control-panel UI public direc
 trimmed SVG for the browser tab (`frontendFavicon`); Vite fingerprints its URL
 so updated artwork gets a new cache key, including under `/admin/`.
 
+The builder also exports all finished service SVGs to the self-contained UI
+source tree (`frontendServices` in `build.json`). These are byte-identical
+generated copies, not a second artwork owner. Refresh or verify them without
+the PNG renderer using `python scripts/brand_assets.py frontend` or
+`python scripts/brand_assets.py frontend --check`. The UI uses Vite-fingerprinted
+URLs and keeps unknown discovered providers usable with a generic icon.
+
 radare2 uses its upstream emblem; Analyzer-R adds the repository program-analysis badge. Its finished icon files are named `analysis-r.svg` and `analysis-r.png`. Serena uses the portrait from its upstream vector logo. The builder crops wordmarks in memory; source vectors and attribution are retained.

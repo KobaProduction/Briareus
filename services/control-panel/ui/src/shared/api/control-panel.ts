@@ -175,6 +175,11 @@ const previewBootstrap: ControlPanelBootstrap = {
     {id:"gitlab",name:"GitLab",group:"svc",connected:false,mcp_path:"/svc/gitlab/mcp"},
     {id:"signoz",name:"SigNoz",group:"observability",connected:true,mcp_path:"/observability/signoz/mcp"},
     {id:"coolify",name:"Coolify",group:"infrastructure",connected:false,mcp_path:"/infrastructure/coolify/mcp"},
+    {id:"serena",name:"Serena",group:"server",connected:true,mcp_path:"/server/serena/mcp"},
+    {id:"analysis-g",name:"Analyzer G",group:"analysis",connected:true,mcp_path:"/analysis/analysis-g/mcp"},
+    {id:"analysis",name:"Analyzer-R",group:"analysis",connected:true,mcp_path:"/analysis/mcp"},
+    {id:"ghidra",name:"Ghidra",group:"analysis",connected:true,mcp_path:"/analysis/ghidra/mcp"},
+    {id:"radare2",name:"radare2",group:"analysis",connected:true,mcp_path:"/analysis/radare2/mcp"},
   ],
   checked_at: new Date().toISOString(),
   navigation: [

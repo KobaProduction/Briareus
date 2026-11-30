@@ -13,6 +13,8 @@ import DataTable from "@/shared/ui/DataTable.vue"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 import RefreshAction from "@/shared/ui/RefreshAction.vue"
 import Switch from "@/shared/ui/Switch.vue"
+import ServiceLogo from "@/shared/ui/ServiceLogo.vue"
+import Tooltip from "@/shared/ui/Tooltip.vue"
 const { t, te } = useI18n()
 const catalog = useServiceCatalog()
 const selectedId = ref<string | null>(null)
@@ -58,7 +60,7 @@ async function copy(service: McpServiceDescriptor): Promise<void> {
       <div class="h-[min(62vh,560px)] min-h-72 overflow-hidden">
         <DataTable :columns="columns" :data-source="rows" :loading="catalog.loading" row-key="id" :framed="false" fill-height class="h-full">
           <template #bodyCell="{column, record}">
-            <span v-if="column.key === 'name'" class="font-medium">{{ record.name }}</span>
+            <span v-if="column.key === 'name'" class="inline-flex min-w-0 items-center gap-2 font-medium"><ServiceLogo :service-id="record.id" /><span class="truncate">{{ record.name }}</span></span>
             <span v-else-if="column.key === 'group'" class="text-muted-foreground">{{ groupLabel(record.group) }}</span>
             <span v-else-if="column.key === 'connected'" class="inline-flex items-center gap-2 text-xs" :class="record.connected ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'">
               <span class="size-1.5 rounded-full" :class="record.connected ? 'bg-emerald-500' : 'bg-muted-foreground/50'" />
@@ -66,7 +68,7 @@ async function copy(service: McpServiceDescriptor): Promise<void> {
             </span>
             <code v-else-if="column.key === 'address'" class="block truncate text-xs text-muted-foreground" :title="url(record) ?? undefined">{{ url(record) ?? '—' }}</code>
             <div v-else-if="column.key === 'actions'" class="flex items-center justify-end gap-1">
-              <Button variant="ghost" size="sm" :aria-label="t('services.copyAddress', {name: record.name})" :title="t('jsonView.copy')" :disabled="!record.connected || !url(record)" @click="copy(record)"><Copy class="size-3.5" /></Button>
+              <Tooltip :label="t('services.copyAddress', {name: record.name})"><Button variant="ghost" size="sm" :aria-label="t('services.copyAddress', {name: record.name})" :disabled="!record.connected || !url(record)" @click="copy(record)"><Copy class="size-3.5" /></Button></Tooltip>
               <Button variant="outline" size="sm" :disabled="!record.connected || !url(record)" @click="selectedId = record.id"><Cable class="mr-2 size-3.5" />{{ t("services.connect") }}</Button>
             </div>
           </template>

@@ -19,6 +19,9 @@ SYMBOL = f'''<svg xmlns="{brand.SVG}" id="badge" viewBox="10 20 200 100">
 
 
 class BrandAssetTests(unittest.TestCase):
+    def test_frontend_service_exports_match_canonical_brand(self) -> None:
+        brand.sync_frontend_services(brand.BRAND / "build.json", check=True)
+
     def test_composition_preserves_provider_and_scopes_references(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             icon, output = Path(temporary) / "provider.svg", Path(temporary) / "result.svg"

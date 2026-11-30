@@ -9,6 +9,7 @@ import {
 } from "vue"
 import { LogOut, Moon, PanelLeftClose, PanelLeftOpen, Sun, UserRound } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
+import { TooltipProvider } from "reka-ui"
 import {
   controlPanelApi,
   type ControlPanelBootstrap,
@@ -36,6 +37,7 @@ import {
   type NotificationLevel,
 } from "@/shared/notifications/bus"
 import Button from "@/shared/ui/Button.vue"
+import Tooltip from "@/shared/ui/Tooltip.vue"
 import AuthLocaleSwitch from "@/shared/ui/AuthLocaleSwitch.vue"
 import RealtimeStatus from "@/shared/ui/RealtimeStatus.vue"
 import SidebarNav from "@/shared/ui/SidebarNav.vue"
@@ -117,20 +119,49 @@ const catalog = useServiceCatalog()
 let discoveryTimer: ReturnType<typeof setInterval> | null = null
 let unsubscribeNotifications: undefined | (() => void)
 const { theme } = useUiPreferences()
-// The expanded navigation is a temporary overlay, not a layout preference.
-const sidebarOpen = ref(false)
+// Hover opens a non-modal overlay; the explicit trigger opens a pinned overlay.
+const sidebarPinned = ref(false)
+const sidebarHovered = ref(false)
+const sidebarOpen = computed(() => sidebarPinned.value || sidebarHovered.value)
 const sidebarToggle = ref<InstanceType<typeof Button> | null>(null)
+let sidebarHoverTimer: ReturnType<typeof setTimeout> | undefined
+let hoverBlocked = false
+function clearSidebarHoverTimer(): void {
+  if (sidebarHoverTimer !== undefined) clearTimeout(sidebarHoverTimer)
+  sidebarHoverTimer = undefined
+}
+function enterSidebar(event: PointerEvent): void {
+  if (event.pointerType !== "mouse" || hoverBlocked) return
+  clearSidebarHoverTimer()
+  sidebarHoverTimer = setTimeout(() => { sidebarHovered.value = true }, 120)
+}
+function leaveSidebar(event: PointerEvent): void {
+  if (event.pointerType !== "mouse") return
+  hoverBlocked = false
+  clearSidebarHoverTimer()
+  sidebarHoverTimer = setTimeout(() => {
+    sidebarHovered.value = false
+    if (!sidebarPinned.value && document.activeElement?.closest("#app-navigation")) {
+      void nextTick(() => sidebarToggle.value?.$el.focus({ preventScroll: true }))
+    }
+  }, 140)
+}
 function closeSidebar(restoreFocus = false): void {
-  if (!sidebarOpen.value) return
-  sidebarOpen.value = false
-  if (restoreFocus) void nextTick(() => sidebarToggle.value?.$el.focus())
+  clearSidebarHoverTimer()
+  const wasOpen = sidebarOpen.value
+  sidebarPinned.value = false
+  sidebarHovered.value = false
+  // Escape/click must close even while the pointer remains inside the rail.
+  hoverBlocked = Boolean(document.getElementById("app-navigation")?.matches(":hover"))
+  if (restoreFocus && wasOpen) void nextTick(() => sidebarToggle.value?.$el.focus({ preventScroll: true }))
 }
 function toggleSidebar(): void {
   if (sidebarOpen.value) {
     closeSidebar(true)
     return
   }
-  sidebarOpen.value = true
+  clearSidebarHoverTimer()
+  sidebarPinned.value = true
   void nextTick(() => {
     const nav = document.getElementById("app-navigation")
     const active = nav?.querySelector<HTMLElement>('[aria-current="page"]')
@@ -299,6 +330,7 @@ onMounted(() => {
   load()
 })
 onBeforeUnmount(() => {
+  clearSidebarHoverTimer()
   if (discoveryTimer) clearInterval(discoveryTimer)
   accountStore.stop()
   callStore.stop()
@@ -312,6 +344,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
+  <TooltipProvider :delay-duration="350" :skip-delay-duration="120" :ignore-non-keyboard-focus="true">
   <ToastHost />
   <ConfirmationHost />
   <div
@@ -384,46 +417,57 @@ onBeforeUnmount(() => {
     @keydown.esc="handleSidebarEscape"
   >
     <header class="app-header flex min-w-0 items-center gap-2 border-b border-border bg-background px-2 sm:gap-3 sm:pr-4">
-      <a href="#dashboard" :aria-label="t('app.title')" class="app-brand flex shrink-0 items-center gap-2 rounded-md text-sm font-semibold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" @click="closeSidebar()">
-        <span class="app-brand-mark"><img :src="brandLogoUrl" alt="" width="28" height="28" class="size-7 shrink-0" /></span>
+      <div class="app-nav-trigger">
+        <Tooltip :label="t(sidebarOpen ? 'app.sidebarCollapse' : 'app.sidebarExpand')" side="bottom">
+          <Button
+            ref="sidebarToggle"
+            variant="ghost"
+            size="icon"
+            class="size-8 shrink-0 text-muted-foreground"
+            :aria-label="t(sidebarOpen ? 'app.sidebarCollapse' : 'app.sidebarExpand')"
+            :aria-expanded="sidebarOpen"
+            aria-controls="app-navigation"
+            @click="toggleSidebar"
+          >
+            <PanelLeftClose v-if="sidebarOpen" class="size-4" />
+            <PanelLeftOpen v-else class="size-4" />
+          </Button>
+        </Tooltip>
+      </div>
+      <a href="#dashboard" :aria-label="t('app.title')" class="app-brand flex shrink-0 items-center gap-1.5 rounded-md text-sm font-semibold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" @click="closeSidebar()">
+        <span class="app-brand-mark"><img :src="brandLogoUrl" alt="" width="26" height="26" class="size-[26px] shrink-0" /></span>
         <span class="hidden sm:inline">{{ t("app.title") }}</span>
       </a>
-      <Button
-        ref="sidebarToggle"
-        variant="ghost"
-        size="icon"
-        class="size-8 shrink-0 text-muted-foreground"
-        :aria-label="t(sidebarOpen ? 'app.sidebarCollapse' : 'app.sidebarExpand')"
-        :title="t(sidebarOpen ? 'app.sidebarCollapse' : 'app.sidebarExpand')"
-        :aria-expanded="sidebarOpen"
-        aria-controls="app-navigation"
-        @click="toggleSidebar"
-      >
-        <PanelLeftClose v-if="sidebarOpen" class="size-4" />
-        <PanelLeftOpen v-else class="size-4" />
-      </Button>
       <span class="h-5 w-px shrink-0 bg-border" aria-hidden="true" />
-      <a href="#dashboard" :title="bootstrap.node.hostname" class="shrink-0 text-xs font-semibold capitalize sm:text-sm" @click="closeSidebar()">{{ bootstrap.node.id }}</a>
+      <Tooltip :label="bootstrap.node.hostname" side="bottom">
+        <a href="#dashboard" class="shrink-0 text-xs font-semibold capitalize sm:text-sm" @click="closeSidebar()">{{ bootstrap.node.id }}</a>
+      </Tooltip>
       <span class="min-w-0 truncate text-xs text-muted-foreground sm:text-sm">{{ current.label }}</span>
       <div class="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
         <RealtimeStatus />
         <span class="hidden max-w-40 truncate text-xs text-muted-foreground xl:inline">{{ accountName }}</span>
-        <Button variant="ghost" size="icon" class="size-8" :aria-label="t('app.toggleTheme')" :title="t('app.toggleTheme')" @click="toggleTheme">
-          <Sun v-if="theme === 'dark'" class="size-4" /><Moon v-else class="size-4" />
-        </Button>
-        <Button variant="outline" size="sm" class="gap-1.5 px-2" :aria-label="t('app.switchAccount')" :title="t('app.switchAccount')" @click="login(true)">
-          <UserRound class="size-3.5 sm:hidden" /><span class="hidden sm:inline">{{ t("app.switchAccount") }}</span>
-        </Button>
-        <Button v-if="!runtimeConfig.preview" variant="ghost" size="sm" class="gap-1.5 px-2" :aria-label="t('app.signOut')" :title="t('app.signOut')" @click="logout">
-          <LogOut class="size-3.5 sm:hidden" /><span class="hidden sm:inline">{{ t("app.signOut") }}</span>
-        </Button>
+        <Tooltip :label="t('app.toggleTheme')" side="bottom">
+          <Button variant="ghost" size="icon" class="size-8" :aria-label="t('app.toggleTheme')" @click="toggleTheme">
+            <Sun v-if="theme === 'dark'" class="size-4" /><Moon v-else class="size-4" />
+          </Button>
+        </Tooltip>
+        <Tooltip :label="t('app.switchAccount')" side="bottom">
+          <Button variant="outline" size="sm" class="gap-1.5 px-2" :aria-label="t('app.switchAccount')" @click="login(true)">
+            <UserRound class="size-3.5 sm:hidden" /><span class="hidden sm:inline">{{ t("app.switchAccount") }}</span>
+          </Button>
+        </Tooltip>
+        <Tooltip v-if="!runtimeConfig.preview" :label="t('app.signOut')" side="bottom">
+          <Button variant="ghost" size="sm" class="gap-1.5 px-2" :aria-label="t('app.signOut')" @click="logout">
+            <LogOut class="size-3.5 sm:hidden" /><span class="hidden sm:inline">{{ t("app.signOut") }}</span>
+          </Button>
+        </Tooltip>
       </div>
     </header>
-    <div v-if="sidebarOpen" class="app-sidebar-backdrop" aria-hidden="true" @click="closeSidebar(true)" />
-    <aside id="app-navigation" class="app-sidebar flex min-h-0 flex-col border-r border-border bg-sidebar" :data-expanded="sidebarOpen">
-      <SidebarNav class="app-sidebar-scroll min-h-0 flex-1" :collapsed="!sidebarOpen" :active-path="activePath" @navigate="closeSidebar()" />
+    <div v-if="sidebarPinned" class="app-sidebar-backdrop" aria-hidden="true" @click="closeSidebar(true)" />
+    <aside id="app-navigation" class="app-sidebar flex min-h-0 flex-col border-r border-border bg-sidebar" :data-expanded="sidebarOpen" @pointerenter="enterSidebar" @pointerleave="leaveSidebar">
+      <SidebarNav class="app-sidebar-scroll min-h-0 flex-1" :collapsed="!sidebarOpen" :active-path="activePath" @navigate="closeSidebar(true)" />
     </aside>
-    <main class="app-main min-w-0" :inert="sidebarOpen">
+    <main class="app-main min-w-0" :inert="sidebarPinned">
       <div
         v-if="gatewayUnavailable"
         class="border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-xs text-amber-700 dark:text-amber-300"
@@ -459,4 +503,5 @@ onBeforeUnmount(() => {
   >
     {{ error || t("app.unavailable") }}
   </div>
+  </TooltipProvider>
 </template>
