@@ -16,6 +16,27 @@ use url::Url;
 
 const SNAPSHOT_TTL: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(750);
+const MAX_PROBE_BYTES: usize = 4096;
+
+/// Enforce the limit while reading, including chunked responses without a
+/// declared length. Never accumulate an oversized readiness body.
+async fn read_probe_body(mut reply: reqwest::Response) -> Option<Vec<u8>> {
+    if !reply.status().is_success()
+        || reply
+            .content_length()
+            .is_some_and(|bytes| bytes > MAX_PROBE_BYTES as u64)
+    {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = reply.chunk().await.ok()? {
+        if chunk.len() > MAX_PROBE_BYTES - body.len() {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ServiceAvailability {
@@ -85,18 +106,10 @@ impl GatewayDirectory {
         let Ok(reply) = self.http.get(path).send().await else {
             return false;
         };
-        if !reply.status().is_success() || reply.content_length().is_some_and(|bytes| bytes > 4096)
-        {
-            return false;
-        }
-        // Response is an authenticated **private network** readiness signal,
-        // never a replacement for public bearer authorization.
-        let Ok(body) = reply.bytes().await else {
+        // A private readiness response is not a public authorization proof.
+        let Some(body) = read_probe_body(reply).await else {
             return false;
         };
-        if body.len() > 4096 {
-            return false;
-        }
         let Ok(health) = serde_json::from_slice::<ProbeHealth>(&body) else {
             return false;
         };
@@ -164,5 +177,63 @@ impl GatewayDirectory {
             .await
             .into_iter()
             .find(|service| service.mcp_path == path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Router,
+        body::{Body, Bytes},
+        routing::get,
+    };
+    use std::convert::Infallible;
+
+    #[tokio::test]
+    async fn chunked_probe_stops_at_limit_without_waiting_for_eof() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = Router::new()
+            .route(
+                "/oversized",
+                get(|| async {
+                    let chunks = stream::iter([
+                        Ok::<_, Infallible>(Bytes::from(vec![b' '; MAX_PROBE_BYTES])),
+                        Ok(Bytes::from_static(b"x")),
+                    ])
+                    .chain(stream::pending());
+                    Body::from_stream(chunks)
+                }),
+            )
+            .route(
+                "/at-limit",
+                get(|| async {
+                    Body::from_stream(stream::iter([
+                        Ok::<_, Infallible>(Bytes::from(vec![b' '; MAX_PROBE_BYTES / 2])),
+                        Ok(Bytes::from(vec![b' '; MAX_PROBE_BYTES / 2])),
+                    ]))
+                }),
+            );
+        let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(2), async {
+            let response = client
+                .get(format!("{base}/oversized"))
+                .send()
+                .await
+                .unwrap();
+            assert!(response.content_length().is_none());
+            assert!(read_probe_body(response).await.is_none());
+            let response = client.get(format!("{base}/at-limit")).send().await.unwrap();
+            assert!(response.content_length().is_none());
+            assert_eq!(
+                read_probe_body(response).await.unwrap().len(),
+                MAX_PROBE_BYTES
+            );
+        })
+        .await;
+        task.abort();
+        result.expect("oversized chunked response must be rejected before EOF");
     }
 }

@@ -10,13 +10,14 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 
 import httpx
 import jwt
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_mcp_parity import InitializeFault, provider_fixture, rpc  # noqa: E402
+from check_mcp_parity import BackendFault, provider_fixture, rpc  # noqa: E402
 from check_oidc_parity import issuer_fixture, rust_gateway  # noqa: E402
 from check_python_mcp_parity import initialized_client  # noqa: E402
 
@@ -188,10 +189,10 @@ class ConcurrentMcpSessions(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_interrupted_backend_initialization_is_repeated_once(self) -> None:
         for failures in (1, 2):
-            fault = InitializeFault(remaining=failures)
+            fault = BackendFault(remaining=failures)
             async with (
                 issuer_fixture() as (issuer, key),
-                provider_fixture("GitHub Synthetic", initialize_fault=fault) as (github, _),
+                provider_fixture("GitHub Synthetic", fault=fault) as (github, _),
                 rust_gateway(issuer, "list", '["roles"]', "", targets={"github": github}) as (
                     client,
                     endpoint,
@@ -211,6 +212,44 @@ class ConcurrentMcpSessions(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("result", result)
                 else:
                     self.assertEqual(result["error"]["message"], "MCP backend unavailable")
+
+    async def test_ambiguous_backend_404_never_replays_dispatched_business_request(self) -> None:
+        fault = BackendFault(remaining=0, fail_after_dispatch=True)
+        async with (
+            issuer_fixture() as (issuer, key),
+            provider_fixture("GitHub Synthetic", fault=fault) as (github, _),
+            rust_gateway(issuer, "list", '["roles"]', "", targets={"github": github}) as (
+                client,
+                endpoint,
+            ),
+        ):
+            path = endpoint.replace("/observability/signoz/mcp", "/svc/github/mcp")
+            headers = await initialized_client(client, path, signed_token(issuer, key))
+
+            async def call(number: int) -> dict[str, Any]:
+                return rpc(await client.post(
+                    path, headers=headers,
+                    json={
+                        "jsonrpc": "2.0", "id": number, "method": "tools/call",
+                        "params": {
+                            "name": "add_numbers",
+                            "arguments": {"left": number, "right": 9},
+                        },
+                    },
+                ))
+
+            failure = await call(2)
+            self.assertEqual(fault.simulated_effects, 1)
+            self.assertEqual(fault.business_posts, 1, "failed business POST must not be replayed")
+            self.assertTrue(failure.get("error") or failure.get("result", {}).get("isError"))
+            # Round-robin: the next call uses the other slot, the third call
+            # must establish a new session in the invalidated original slot.
+            for number in (3, 4):
+                result = (await call(number))["result"]
+                self.assertFalse(result.get("isError", False))
+                self.assertEqual(result["structuredContent"]["result"], number + 9)
+            self.assertEqual(fault.business_posts, 3)
+            self.assertEqual(fault.attempts, 3)
 
     async def test_standalone_sse_requires_renewal_at_admitting_bearer_expiry(self) -> None:
         async with (

@@ -1,5 +1,5 @@
 //! MCP backend connections and typed SDK operations; no public HTTP admission.
-use super::mcp_policy::McpPolicy;
+use super::mcp_policy::{McpPolicy, PolicyRunError};
 use rmcp::{
     ErrorData as McpError, ServiceExt,
     model::{
@@ -7,15 +7,16 @@ use rmcp::{
         GetPromptResponse, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
         ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse,
     },
-    service::{ClientInitializeError, Peer, RoleClient, RunningService},
+    service::{ClientInitializeError, Peer, RoleClient, RunningService, ServiceError},
     transport::{
         StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
     },
 };
 use std::{
+    future::Future,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -30,7 +31,44 @@ pub(crate) fn backend_error() -> McpError {
 
 type BackendSession = RunningService<RoleClient, ()>;
 struct BackendSlot {
-    session: Option<BackendSession>,
+    session: Option<OwnedBackend>,
+}
+
+struct OwnedBackend {
+    service: BackendSession,
+    invalidated: Arc<AtomicBool>,
+}
+
+/// Each generation owns its own invalidation flag. An error from an old
+/// in-flight request cannot invalidate a replacement connection.
+struct BackendConnection {
+    peer: Peer<RoleClient>,
+    invalidated: Arc<AtomicBool>,
+}
+
+impl BackendConnection {
+    async fn run<T>(
+        &self,
+        policy: &McpPolicy,
+        metadata: bool,
+        future: impl Future<Output = Result<T, ServiceError>>,
+    ) -> Result<T, PolicyRunError> {
+        policy
+            .run(metadata, async {
+                if self.invalidated.load(Ordering::Acquire) {
+                    return Err(ServiceError::TransportClosed);
+                }
+                let result = future.await;
+                if matches!(
+                    result,
+                    Err(ServiceError::TransportClosed | ServiceError::TransportSend(_))
+                ) {
+                    self.invalidated.store(true, Ordering::Release);
+                }
+                result
+            })
+            .await
+    }
 }
 
 #[derive(Clone)]
@@ -71,8 +109,9 @@ impl BackendPool {
                 let config = StreamableHttpClientTransportConfig::with_uri(self.url.clone())
                     .max_concurrent_requests(8)
                     .control_request_timeout(Duration::from_secs(3))
-                    .session_recovery_timeout(Duration::from_secs(4))
-                    .reinit_on_expired_session(true);
+                    // A 404 after dispatch does not prove that the Hand
+                    // performed no effect. Recover only on a later request.
+                    .reinit_on_expired_session(false);
                 let transport =
                     StreamableHttpClientTransport::with_client(self.client.clone(), config);
                 match ().serve(transport).await {
@@ -91,29 +130,33 @@ impl BackendPool {
         .map_err(|_| backend_error())?
     }
 
-    async fn peer(&self) -> Result<Peer<RoleClient>, McpError> {
+    async fn connection(&self) -> Result<BackendConnection, McpError> {
         let index = self.next_slot.fetch_add(1, Ordering::Relaxed) % BACKEND_POOL_SIZE;
         let mut slot = self.slots[index].lock().await;
-        let disconnected = slot.session.as_ref().is_none_or(BackendSession::is_closed);
+        let disconnected = slot.session.as_ref().is_none_or(|owned| {
+            owned.service.is_closed() || owned.invalidated.load(Ordering::Acquire)
+        });
         if disconnected {
             slot.session = None;
-            slot.session = Some(self.connect().await?);
+            slot.session = Some(OwnedBackend {
+                service: self.connect().await?,
+                invalidated: Arc::new(AtomicBool::new(false)),
+            });
         }
-        Ok(slot
-            .session
-            .as_ref()
-            .expect("session just set")
-            .peer()
-            .clone())
+        let owned = slot.session.as_ref().expect("session just set");
+        Ok(BackendConnection {
+            peer: owned.service.peer().clone(),
+            invalidated: owned.invalidated.clone(),
+        })
     }
 
     pub(crate) async fn list_tools(
         &self,
         request: Option<PaginatedRequestParams>,
     ) -> Result<ListToolsResult, McpError> {
-        let peer = self.peer().await?;
-        self.policy
-            .run(true, peer.list_tools(request))
+        let connection = self.connection().await?;
+        connection
+            .run(&self.policy, true, connection.peer.list_tools(request))
             .await
             .map_err(|_| backend_error())
     }
@@ -122,8 +165,11 @@ impl BackendPool {
         &self,
         params: CallToolRequestParams,
     ) -> Result<CallToolResponse, McpError> {
-        let peer = self.peer().await?;
-        match self.policy.run(false, peer.call_tool(params)).await {
+        let connection = self.connection().await?;
+        match connection
+            .run(&self.policy, false, connection.peer.call_tool(params))
+            .await
+        {
             Ok(result) => Ok(CallToolResponse::Complete(result)),
             _ => Ok(CallToolResponse::Complete(
                 rmcp::model::CallToolResult::error(vec![ContentBlock::text(
@@ -137,9 +183,9 @@ impl BackendPool {
         &self,
         request: Option<PaginatedRequestParams>,
     ) -> Result<ListPromptsResult, McpError> {
-        let peer = self.peer().await?;
-        self.policy
-            .run(true, peer.list_prompts(request))
+        let connection = self.connection().await?;
+        connection
+            .run(&self.policy, true, connection.peer.list_prompts(request))
             .await
             .map_err(|_| backend_error())
     }
@@ -148,9 +194,9 @@ impl BackendPool {
         &self,
         request: Option<PaginatedRequestParams>,
     ) -> Result<ListResourcesResult, McpError> {
-        let peer = self.peer().await?;
-        self.policy
-            .run(true, peer.list_resources(request))
+        let connection = self.connection().await?;
+        connection
+            .run(&self.policy, true, connection.peer.list_resources(request))
             .await
             .map_err(|_| backend_error())
     }
@@ -159,9 +205,13 @@ impl BackendPool {
         &self,
         request: Option<PaginatedRequestParams>,
     ) -> Result<ListResourceTemplatesResult, McpError> {
-        let peer = self.peer().await?;
-        self.policy
-            .run(true, peer.list_resource_templates(request))
+        let connection = self.connection().await?;
+        connection
+            .run(
+                &self.policy,
+                true,
+                connection.peer.list_resource_templates(request),
+            )
             .await
             .map_err(|_| backend_error())
     }
@@ -170,9 +220,13 @@ impl BackendPool {
         &self,
         request: ReadResourceRequestParams,
     ) -> Result<ReadResourceResponse, McpError> {
-        let peer = self.peer().await?;
-        self.policy
-            .run(false, peer.read_resource_once(request))
+        let connection = self.connection().await?;
+        connection
+            .run(
+                &self.policy,
+                false,
+                connection.peer.read_resource_once(request),
+            )
             .await
             .map_err(|_| backend_error())
     }
@@ -181,11 +235,17 @@ impl BackendPool {
         &self,
         request: GetPromptRequestParams,
     ) -> Result<GetPromptResponse, McpError> {
-        let peer = self.peer().await?;
-        let backend_info = peer.peer_info().map(|data| data.server_info.clone());
-        let response = self
-            .policy
-            .run(false, peer.get_prompt_once(request))
+        let connection = self.connection().await?;
+        let backend_info = connection
+            .peer
+            .peer_info()
+            .map(|data| data.server_info.clone());
+        let response = connection
+            .run(
+                &self.policy,
+                false,
+                connection.peer.get_prompt_once(request),
+            )
             .await
             .map_err(|_| backend_error())?;
         // Preserve the original Hand's serverInfo, matching Python FastMCPProxy.

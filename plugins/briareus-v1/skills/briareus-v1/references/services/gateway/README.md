@@ -46,7 +46,9 @@ fixture, not as deployable code.
   metadata cache and bounded SHA-256-keyed 30-second principal cache.
 - Dynamic node-scoped Valkey discovery, private readiness probe with strict
   service/environment match, 5-second snapshot, no stale availability on
-  discovery failure; no database or local identity issuer inside Gateway.
+  discovery failure. The readiness response is capped at 4096 bytes while
+  streaming, including responses without Content-Length. No database or
+  local identity issuer inside Gateway.
 - Official `rmcp` per-provider Streamable HTTP facade with separate frontend
   sessions and **two reusable backend MCP connections per Hand**, including
   `initialize`, tools, typed JSON schemas, resources and prompts. All MCP
@@ -58,13 +60,24 @@ fixture, not as deployable code.
   session headers are rejected. The public Bearer never reaches a private
   Hand. A changed backend identity/URL creates a fresh frontend and backend
   pool. Only an interrupted backend initialize response permits one bounded
-  retry within the existing connection timeout; Gateway does not replay a
-  dispatched business request. The existing private Control Panel MCP timeout
+  retry within the existing connection timeout. Automatic SDK POST replay
+  after an HTTP 404 is disabled: a transport failure invalidates that backend
+  generation, and a later independent request reconnects. A request that may
+  already have executed returns an error, never an automatic business retry.
+  Replacing a failed generation may interrupt its other in-flight requests;
+  those are not replayed either. The existing private Control Panel MCP timeout
   policy is read with the unchanged service credential and a five-second
   local cache; zero remains unlimited, and metadata calls retain at least
   thirty seconds. API policy lookup failure denies the call before dispatch; only an explicit zero policy permits unlimited calls.
 - Browser realtime, operator and CDP WebSocket relays with exact Origin,
-  `briareus.v1` plus a session-bound nonce or external bearer subprotocol, private Control Panel forwarding, text/binary messages, bounded payload size and expiry/revocation-triggered close.
+  `briareus.v1` plus a session-bound nonce or external bearer subprotocol,
+  private Control Panel forwarding, text/binary messages, bounded payload
+  size and expiry/revocation-triggered close. Connect and frame writes are
+  interruptible by authority expiry/revocation; connect is limited to 10 seconds,
+  a write to 5 seconds and a close attempt to 250 ms. Authority is rechecked
+  on write wakeups and at 100 ms intervals. If a blocked write is canceled,
+  both transports are dropped without retrying or flushing a partial frame;
+  a graceful close code is best-effort in that case.
 
 The tests call isolated local Python FastMCP providers and an RSA/JWKS/OIDC
 fixture; the retired Python Gateway under `tests/fixtures/gateway_reference` is used as the reference

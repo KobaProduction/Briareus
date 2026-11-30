@@ -1,6 +1,9 @@
 //! Browser WebSocket ownership: public OIDC, exact Origin, private API relay.
 //! This is not a public WebSocket proxy to arbitrary upstream hosts.
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    future::Future,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use axum::{
     extract::{
@@ -69,6 +72,71 @@ fn expiry_code(lease: Option<&SessionLease>, expires_at: u64) -> Option<u16> {
     (expires_at <= now).then_some(if lease.is_some() { 1012 } else { 4401 })
 }
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
+const AUTHORITY_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+
+struct RelayAuthority {
+    lease: Option<SessionLease>,
+    expires_at: u64,
+}
+
+impl RelayAuthority {
+    fn expiry(&self) -> Option<u16> {
+        expiry_code(self.lease.as_ref(), self.expires_at)
+    }
+
+    async fn wait_inactive(&self) -> u16 {
+        loop {
+            if let Some(code) = self.expiry() {
+                return code;
+            }
+            tokio::time::sleep(AUTHORITY_CHECK_INTERVAL).await;
+        }
+    }
+
+    async fn guard<T>(
+        &self,
+        operation: impl Future<Output = T>,
+        deadline: Duration,
+    ) -> Result<T, RelayInterrupted> {
+        let mut operation = std::pin::pin!(operation);
+        // Recheck on every wakeup, including a writable sink waking before
+        // the periodic revocation check. Do not start a write after expiry.
+        let guarded = std::future::poll_fn(|cx| {
+            if let Some(code) = self.expiry() {
+                std::task::Poll::Ready(Err(RelayInterrupted::AuthorityEnded(code)))
+            } else {
+                operation.as_mut().poll(cx).map(Ok)
+            }
+        });
+        bounded_io(guarded, self.wait_inactive(), deadline).await?
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum RelayInterrupted {
+    AuthorityEnded(u16),
+    Timeout,
+}
+
+/// A stalled connect/write must not suppress the authority check. Cancellation
+/// of a partially written frame requires dropping the transport, not retrying
+/// the write or flushing the outstanding frame after revocation.
+async fn bounded_io<T>(
+    operation: impl Future<Output = T>,
+    inactive: impl Future<Output = u16>,
+    deadline: Duration,
+) -> Result<T, RelayInterrupted> {
+    tokio::select! {
+        biased;
+        code = inactive => Err(RelayInterrupted::AuthorityEnded(code)),
+        result = tokio::time::timeout(deadline, operation) =>
+            result.map_err(|_| RelayInterrupted::Timeout),
+    }
+}
+
 async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
     let RelayConfig {
         backend_url,
@@ -80,10 +148,16 @@ async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
         lease,
         max_bytes,
     } = configuration;
+    let authority = RelayAuthority { lease, expires_at };
+    if let Some(code) = authority.expiry() {
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, caller.send(close(code))).await;
+        return;
+    }
     let mut request = match backend_url.into_client_request() {
         Ok(request) => request,
         Err(_) => {
-            let _ = caller.send(close(close_code::ERROR)).await;
+            let _ =
+                tokio::time::timeout(CLOSE_TIMEOUT, caller.send(close(close_code::ERROR))).await;
             return;
         }
     };
@@ -103,7 +177,8 @@ async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
     ];
     for (name, value) in values {
         let Ok(value) = HeaderValue::from_str(&value) else {
-            let _ = caller.send(close(close_code::ERROR)).await;
+            let _ =
+                tokio::time::timeout(CLOSE_TIMEOUT, caller.send(close(close_code::ERROR))).await;
             return;
         };
         headers.insert(name, value);
@@ -111,32 +186,33 @@ async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
     let config = WebSocketConfig::default()
         .max_message_size(Some(max_bytes))
         .max_frame_size(Some(max_bytes));
-    let attempt = tokio::time::timeout(
-        Duration::from_secs(10),
-        connect_async_with_config(request, Some(config), false),
-    )
-    .await;
-    let Ok(Ok((backend, _))) = attempt else {
-        let _ = caller.send(close(close_code::ERROR)).await;
-        return;
+    let attempt = authority
+        .guard(
+            connect_async_with_config(request, Some(config), false),
+            CONNECT_TIMEOUT,
+        )
+        .await;
+    let backend = match attempt {
+        Ok(Ok((backend, _))) => backend,
+        failure => {
+            let code = match failure {
+                Err(RelayInterrupted::AuthorityEnded(code)) => code,
+                _ => close_code::ERROR,
+            };
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, caller.send(close(code))).await;
+            return;
+        }
     };
     let (mut backend_tx, mut backend_rx) = backend.split();
     let (mut caller_tx, mut caller_rx) = caller.split();
-    let mut expiry = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
-            _ = expiry.tick() => {
-                if let Some(code) = expiry_code(lease.as_ref(), expires_at) {
-                    let _ = caller_tx.send(close(code)).await;
-                    break;
-                }
+            code = authority.wait_inactive() => {
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, caller_tx.send(close(code))).await;
+                return;
             }
             client_message = caller_rx.next() => {
                 let Some(Ok(message)) = client_message else { break; };
-                if let Some(code) = expiry_code(lease.as_ref(), expires_at) {
-                    let _ = caller_tx.send(close(code)).await;
-                    break;
-                }
                 let translated = match message {
                     Message::Text(value) => tungstenite::Message::Text(value.to_string().into()),
                     Message::Binary(value) => tungstenite::Message::Binary(value),
@@ -144,14 +220,17 @@ async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
                     Message::Pong(value) => tungstenite::Message::Pong(value),
                     Message::Close(_) => break,
                 };
-                if backend_tx.send(translated).await.is_err() { break; }
+                if !matches!(
+                    authority.guard(backend_tx.send(translated), WRITE_TIMEOUT).await,
+                    Ok(Ok(()))
+                ) {
+                    // A canceled send may leave buffered data. Drop both
+                    // transports; never flush it through a close handshake.
+                    return;
+                }
             }
             server_message = backend_rx.next() => {
                 let Some(Ok(message)) = server_message else { break; };
-                if let Some(code) = expiry_code(lease.as_ref(), expires_at) {
-                    let _ = caller_tx.send(close(code)).await;
-                    break;
-                }
                 let translated = match message {
                     tungstenite::Message::Text(value) => Message::Text(value.to_string().into()),
                     tungstenite::Message::Binary(value) => Message::Binary(value),
@@ -160,19 +239,28 @@ async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
                     tungstenite::Message::Close(frame) => {
                         if let Some(frame) = frame {
                             let code = u16::from(frame.code);
-                            let code = if code == 4401 && lease.as_ref().is_some_and(SessionLease::session_active) { 1012 } else { code };
-                            let _ = caller_tx.send(close(code)).await;
+                            let code = if code == 4401 && authority.lease.as_ref().is_some_and(SessionLease::session_active) { 1012 } else { code };
+                            let _ = tokio::time::timeout(CLOSE_TIMEOUT, caller_tx.send(close(code))).await;
                         }
-                        break;
+                        return;
                     },
                     tungstenite::Message::Frame(_) => continue,
                 };
-                if caller_tx.send(translated).await.is_err() { break; }
+                if !matches!(
+                    authority.guard(caller_tx.send(translated), WRITE_TIMEOUT).await,
+                    Ok(Ok(()))
+                ) {
+                    return;
+                }
             }
         }
     }
-    let _ = backend_tx.close().await;
-    let _ = caller_tx.close().await;
+    // Normal close is also bounded. An interrupted frame write never reaches
+    // this branch; an expiry/revocation needs no unbounded close handshake.
+    let _ = tokio::join!(
+        tokio::time::timeout(CLOSE_TIMEOUT, backend_tx.close()),
+        tokio::time::timeout(CLOSE_TIMEOUT, caller_tx.close()),
+    );
 }
 
 async fn route(
@@ -324,5 +412,72 @@ mod tests {
             HeaderValue::from_static("bearer.fixture"),
         );
         assert!(protocol_token(&headers).is_none());
+    }
+    #[tokio::test]
+    async fn blocked_write_is_interrupted_by_revocation_before_write_deadline() {
+        let (revoke, revoked) = tokio::sync::oneshot::channel::<u16>();
+        let mut write = std::pin::pin!(bounded_io(
+            std::future::pending::<()>(),
+            async { revoked.await.unwrap() },
+            Duration::from_secs(5),
+        ));
+        assert!(futures_util::poll!(&mut write).is_pending());
+        revoke.send(4401).unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), write)
+                .await
+                .unwrap(),
+            Err(RelayInterrupted::AuthorityEnded(4401))
+        );
+    }
+
+    #[tokio::test]
+    async fn blocked_write_is_bounded_even_when_authority_remains_valid() {
+        assert_eq!(
+            bounded_io(
+                std::future::pending::<()>(),
+                std::future::pending::<u16>(),
+                Duration::from_millis(10),
+            )
+            .await,
+            Err(RelayInterrupted::Timeout)
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_authority_preempts_ready_write() {
+        let authority = RelayAuthority {
+            lease: None,
+            expires_at: 0,
+        };
+        let written = std::sync::atomic::AtomicBool::new(false);
+        let result = authority
+            .guard(
+                async {
+                    written.store(true, std::sync::atomic::Ordering::Release);
+                },
+                WRITE_TIMEOUT,
+            )
+            .await;
+        assert_eq!(result, Err(RelayInterrupted::AuthorityEnded(4401)));
+        assert!(!written.load(std::sync::atomic::Ordering::Acquire));
+    }
+    #[tokio::test]
+    async fn stalled_write_cannot_outlive_actual_token_expiry() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let authority = RelayAuthority {
+            lease: None,
+            expires_at: now + 1,
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            authority.guard(std::future::pending::<()>(), WRITE_TIMEOUT),
+        )
+        .await
+        .expect("authority must interrupt a stalled write");
+        assert_eq!(result, Err(RelayInterrupted::AuthorityEnded(4401)));
     }
 }

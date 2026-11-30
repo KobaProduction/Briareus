@@ -40,11 +40,14 @@ def rpc(response: httpx.Response) -> dict[str, Any]:
 
 
 @dataclass
-class InitializeFault:
-    """Synthetic transport interruption, not an upstream business operation."""
+class BackendFault:
+    """Synthetic initialization loss or ambiguous post-dispatch HTTP failure."""
 
     remaining: int = 1
     attempts: int = 0
+    fail_after_dispatch: bool = False
+    business_posts: int = 0
+    simulated_effects: int = 0
 
     def wrap(self, app: ASGIApp) -> ASGIApp:
         async def handler(scope: Scope, receive: Receive, send: Send) -> None:
@@ -59,6 +62,16 @@ class InitializeFault:
                 if self.remaining:
                     self.remaining -= 1
                     await Response(b"", media_type="text/event-stream")(scope, receive, send)
+                    return
+            if isinstance(message, dict) and message.get("method") == "tools/call":
+                self.business_posts += 1
+                if self.fail_after_dispatch:
+                    assert request.headers.get("mcp-session-id")
+                    self.fail_after_dispatch = False
+                    # Model an effect committed by a backend before an ambiguous
+                    # HTTP failure. Only this synthetic counter is mutated.
+                    self.simulated_effects += 1
+                    await Response(status_code=404)(scope, receive, send)
                     return
 
             async def replay() -> dict[str, Any]:
@@ -75,7 +88,7 @@ class InitializeFault:
 
 @asynccontextmanager
 async def provider_fixture(
-    service_name: str, *, initialize_fault: InitializeFault | None = None
+    service_name: str, *, fault: BackendFault | None = None
 ) -> AsyncIterator[tuple[str, FastMCP[Any]]]:
     handler: FastMCP[Any] = FastMCP(service_name)
 
@@ -100,7 +113,7 @@ async def provider_fixture(
         return "Prompt from " + service_name
 
     app = handler.http_app(path="/mcp")
-    transport = initialize_fault.wrap(app) if initialize_fault else app
+    transport = fault.wrap(app) if fault else app
     port = free_port()
     server = FixtureServer(
         uvicorn.Config(
