@@ -55,7 +55,7 @@ copper base SVGs from `base/*-marble.svg`. If master geometry changes, update
 and transformations. Ghidra uses the original vector by Ryan Kurtz published
 in the upstream Ghidra discussion, with Apache-2.0 attribution retained in
 `LICENSES.txt`. Sources are necessary to regenerate combined icons after a
-frame change. Analyzer G combines the original Ghidra SVG with a repository-authored program-analysis badge (code brackets and a directional arrow). Server is repository-authored. The optional `overlay` service setting combines source SVGs in memory; no intermediate SVG is written.
+frame change. Analyzer-G combines the original Ghidra SVG with a repository-authored program-analysis badge (code brackets and a directional arrow). Server is repository-authored. The optional `overlay` service setting combines source SVGs in memory; no intermediate SVG is written.
 
 The build also copies the approved main SVG to the control-panel UI public directory
 (`frontendLogo` in `build.json`). The web app uses this SVG for its brand mark. The builder also exports a

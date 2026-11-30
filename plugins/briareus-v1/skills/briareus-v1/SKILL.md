@@ -22,8 +22,8 @@ Git, testing, development and deployment methods independently.
    - Browser: references/docs/hands/browser.md
    - Analysis: references/docs/hands/analysis.md; then choose
      references/docs/hands/analysis/analyzer-r.md for Analyzer-R or
-     references/docs/hands/analysis/analyzer-g.md for Analyzer G.
-     Before Analyzer G script execution, read
+     references/docs/hands/analysis/analyzer-g.md for Analyzer-G.
+     Before Analyzer-G script execution, read
      references/docs/hands/analysis/analyzer-g-scripting.md.
      Use public Analyzer-G tools, not direct external-engine calls.
    - Coolify and SigNoz: references/docs/hands/telemetry.md

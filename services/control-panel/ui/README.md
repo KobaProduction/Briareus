@@ -104,9 +104,9 @@ The overlay always starts closed. Its transient state is no longer persisted;
 existing sidebar group and unavailable-service preferences are retained.
 Service logos are generated SVG exports from the repository brand owner
 (`python scripts/brand_assets.py frontend --check`); the UI uses a single
-`ServiceLogo` component and an unknown-provider fallback. Analyzer-G and
-Analyzer-R are consistent UI display names; discovery IDs and public paths
-remain unchanged.
+`ServiceLogo` component and an unknown-provider fallback. Analyzer-G and Analyzer-R are canonical service names supplied by discovery;
+the UI renders them without renaming. Discovery IDs and public paths remain
+unchanged.
 
 ### Frontend telemetry contract
 

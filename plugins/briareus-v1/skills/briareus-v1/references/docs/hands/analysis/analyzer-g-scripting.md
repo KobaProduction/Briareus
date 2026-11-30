@@ -1,6 +1,6 @@
-# Analyzer G — scripted analysis and job safety
+# Analyzer-G — scripted analysis and job safety
 
-**Owner:** [Analyzer G](analyzer-g.md), [Briareus Server/jobs](../server.md).
+**Owner:** [Analyzer-G](analyzer-g.md), [Briareus Server/jobs](../server.md).
 This document contains **Briareus API-specific** operations. General
 reasons to automate, proof levels and semantic naming are owned by the
 standalone AI Agent Workflow `reverse-analysis` Skill.
@@ -19,7 +19,7 @@ tool surface. Do **not** invent that API or call synchronous methods
 and claim they provided a managed job.
 
 For longer scripts, the documented interim mechanism is an authorized
-**Server Terminal persistent job** that makes one real Analyzer G MCP
+**Server Terminal persistent job** that makes one real Analyzer-G MCP
 request. Do not create an ad-hoc local Python wrapper or a second analysis
 database just because an agent needs progress. Only use a project-approved
 runner capable of invoking the existing MCP contract and preserving logs.
@@ -27,7 +27,7 @@ If unavailable, stop and report the missing capability.
 
 ## Exact public tools and permissions
 
-Analyzer G exposes `run_analysis_script_inline(project_id, code, program,
+Analyzer-G exposes `run_analysis_script_inline(project_id, code, program,
 dry_run, args)` and `run_analysis_script(project_id, script_name, program,
 timeout_seconds, capture_output, dry_run, args)`. Both are project-scoped
 and gated by its analysis scripting setting; **tool presence alone does not
@@ -56,7 +56,7 @@ Before any managed script operation:
 For an actual supported tracked job, retain `job_id`, selected
 project/program, script version, inner/outer budgets and expected output.
 Inspect `job_status` and incremental `job_read(cursor)` before retrying.
-The Terminal process exiting 0 does not imply the inner Analyzer G
+The Terminal process exiting 0 does not imply the inner Analyzer-G
 operation succeeded: check the MCP result, script output, coverage
 and saved project state.
 

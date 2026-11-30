@@ -11,7 +11,7 @@ This is a **catalog view**, not an independent architecture source. The live res
 | Server | File access, command execution and durable jobs | [Hand](../hands/server.md) |
 | Playwright | Internal Chromium and external browser mode | [Hand](../hands/browser.md) |
 | GitHub and GitLab | Source control with provider-scoped accounts | [Hand](../hands/source-control.md) |
-| Analyzer-R, Analyzer G, radare2, Ghidra | Separate program-analysis providers and adapters | [Hands](../hands/analysis.md) |
+| Analyzer-R, Analyzer-G, radare2, Ghidra | Separate program-analysis providers and adapters | [Hands](../hands/analysis.md) |
 | SigNoz and Coolify | Read-only SigNoz and scoped Coolify observation/operations | [Hands](../hands/telemetry.md) |
 | Serena | Optional semantic tooling; not currently running | [Hand](../hands/semantic.md) |
 

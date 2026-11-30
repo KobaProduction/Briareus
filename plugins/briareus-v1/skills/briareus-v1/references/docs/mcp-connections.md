@@ -43,13 +43,13 @@ SVG рядом с PNG предназначен для использования
 | Briareus V1 / radare2 | Inspect executable files, machine instructions, and program structure with radare2 tools in the shared Server workspace. | [radare2.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/radare2.png) |
 | Briareus V1 / Analyzer-R | Inspect program modules, machine instructions, control flow, and dependencies through a unified analysis interface. | [analysis-r.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/analysis-r.png) |
 | Briareus V1 / Ghidra | Inspect programs, generate C pseudocode, and manage program analysis projects with Ghidra. | [ghidra.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/ghidra.png) |
-| Briareus V1 / Analyzer G | Inspect program modules, generate C pseudocode, and recover behavior contracts through a unified analysis interface. | [analysis-g.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/analysis-g.png) |
+| Briareus V1 / Analyzer-G | Inspect program modules, generate C pseudocode, and recover behavior contracts through a unified analysis interface. | [analysis-g.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/analysis-g.png) |
 
 В описаниях анализаторов используются однозначные технические термины:
 program analysis, machine instructions, C pseudocode, behavior contracts.
 Названия операций и идентификаторы инструментов сохраняются точно.
 
-**SigNoz** — название подключения наблюдаемости. **Analyzer-R** и **Analyzer G** —
+**SigNoz** — название подключения наблюдаемости. **Analyzer-R** и **Analyzer-G** —
 отдельные подключения с унифицированным интерфейсом анализа; **radare2** и
 **Ghidra** предоставляют инструменты соответствующих движков напрямую. Выбирайте
 нужные подключения по задаче. Телеметрия фронтенда не является отдельным MCP.

@@ -50,10 +50,10 @@ clear a stale handle without checking the open-file state.
 ## Do not mix analyzer models
 
 Analyzer-R uses radare2's addresses, functions, flags and decompiler
-selection; Analyzer G uses project-scoped **action nodes** and a separate
-persistent worker model. Do not pass Analyzer G `project_id` or action
+selection; Analyzer-G uses project-scoped **action nodes** and a separate
+persistent worker model. Do not pass Analyzer-G `project_id` or action
 labels to native radare2, and do not substitute radare2's temporary
-open-file state for Analyzer G's saved project database.
+open-file state for Analyzer-G's saved project database.
 
 **Acceptance:** intended file is demonstrably open, output addresses
 and target identity match, analysis evidence is bounded and verified,

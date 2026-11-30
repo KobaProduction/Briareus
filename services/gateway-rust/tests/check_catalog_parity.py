@@ -19,6 +19,13 @@ class GatewayCatalogContract(unittest.TestCase):
         self.assertEqual(actual, expected)
         self.assertEqual(len(actual), len({service["id"] for service in actual}))
 
+    def test_analyzer_names_are_canonical_without_changing_transport(self) -> None:
+        services = {service.id: service for service in BUILTIN_SERVICES}
+        self.assertEqual(services["analysis-g"].name, "Analyzer-G")
+        self.assertEqual(services["analysis"].name, "Analyzer-R")
+        self.assertEqual(services["analysis-g"].mcp_path, "/analysis/analysis-g/mcp")
+        self.assertEqual(services["analysis"].mcp_path, "/analysis/mcp")
+
     def test_only_the_native_gateway_is_deployable(self) -> None:
         catalog = json.loads((ROOT / "deploy/services.json").read_text())
         gateways = [service for service in catalog["services"] if "gateway" in service["name"]]

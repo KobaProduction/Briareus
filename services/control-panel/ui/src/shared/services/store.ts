@@ -6,7 +6,7 @@ import {
 import { panelPinia } from "../state/pinia"
 import { browserPersistence } from "../state/persistence"
 import type { McpServiceDescriptor } from "./types"
-import { groupedServices, serviceDisplayName } from "./catalog"
+import { groupedServices } from "./catalog"
 
 const useCatalog = defineStore("mcp-service-catalog", {
   state: () => ({
@@ -37,9 +37,7 @@ const useCatalog = defineStore("mcp-service-catalog", {
       return this.services.find((service) => service.id === id)
     },
     accept(value: ControlPanelBootstrap): void {
-      this.services = Array.isArray(value.services)
-        ? value.services.map(service => ({ ...service, name: serviceDisplayName(service.id, service.name) }))
-        : []
+      this.services = Array.isArray(value.services) ? value.services : []
       this.checkedAt = value.checked_at ?? ""
       this.error = false
     },

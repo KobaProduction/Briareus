@@ -1,11 +1,5 @@
 import type { McpServiceDescriptor } from "./types"
 
-export function serviceDisplayName(id: string, fallback = id): string {
-  if (id === "analysis-g") return "Analyzer-G"
-  if (id === "analysis") return "Analyzer-R"
-  return fallback
-}
-
 export interface ServiceGroup {
   id: string
   services: McpServiceDescriptor[]

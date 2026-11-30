@@ -16,7 +16,7 @@ Browser / MCP clients --> external OIDC authority
                   | Server (files + terminal/jobs) --> shared /workspace
                   | Playwright --> persistent Chromium (Dependencies)
                   | GitHub / GitLab
-                  | Analyzer-R / Analyzer G / radare2 / Ghidra adapter
+                  | Analyzer-R / Analyzer-G / radare2 / Ghidra adapter
                   | SigNoz (read) / Coolify (scoped operations)
                   | Serena (optional, intentionally stopped)
 ```

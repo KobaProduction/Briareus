@@ -1,6 +1,6 @@
-# Analyzer G — Briareus project/session and behavior tools
+# Analyzer-G — Briareus project/session and behavior tools
 
-**Owner:** [V1 analysis Hands](../analysis.md), [Analyzer G service](../../../services/hands/analysis-g/README.md).
+**Owner:** [V1 analysis Hands](../analysis.md), [Analyzer-G service](../../../services/hands/analysis-g/README.md).
 This is the **Briareus public facade**, not a direct command guide for its
 underlying external engine. Generic reverse-engineering evidence and naming
 methodology belongs exclusively to the independent AI Agent Workflow
@@ -23,7 +23,7 @@ methodology belongs exclusively to the independent AI Agent Workflow
    required capability; tool categories may be lazy-loaded. Discover schemas
    at call time. Do not invent a tool when it is not loaded or available.
 
-## Analyzer G action nodes, high and low views
+## Analyzer-G action nodes, high and low views
 
 The facade calls code units **action nodes**: action address/name,
 inbound/outbound action links, action route map, action metadata and
@@ -46,7 +46,7 @@ external processes, or arbitrary objects. Preserve exact program identities.
   update evidence-backed names/types/comments using actual exposed tools,
   save the project and **read back** the materialized result.
 
-Do not bypass Analyzer G by calling the underlying native adapter merely
+Do not bypass Analyzer-G by calling the underlying native adapter merely
 to work around an error or an unloaded group. The external analysis engine
 and its database are **not** the shared Server workspace.
 
@@ -67,7 +67,7 @@ Record sanitized operation and exact rejection, check policy/authority,
 do not repeat blindly or switch tools to evade the block.
 
 For repeatable script execution and long jobs, read
-[Analyzer G scripting/job contract](analyzer-g-scripting.md)
+[Analyzer-G scripting/job contract](analyzer-g-scripting.md)
 **before** launching a script.
 
 **Acceptance:** original project remains authoritative, exact program
