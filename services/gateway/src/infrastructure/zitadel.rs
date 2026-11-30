@@ -23,9 +23,57 @@ struct Role {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum ResultCount {
+    Number(u64),
+    Decimal(String),
+}
+
+impl ResultCount {
+    fn count(&self) -> Result<u64, ProvisioningError> {
+        match self {
+            Self::Number(value) => Ok(*value),
+            Self::Decimal(value) => value.parse().map_err(|_| ProvisioningError),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pagination {
+    total_result: Option<ResultCount>,
+}
+
+#[derive(Deserialize)]
 struct Roles {
-    #[serde(rename = "projectRoles", default)]
-    project_roles: Vec<Role>,
+    #[serde(rename = "projectRoles")]
+    project_roles: Option<Vec<Role>>,
+    pagination: Option<Pagination>,
+}
+
+impl Roles {
+    // The request is scoped to the exact project and equality-filtered role key.
+    // Some ZITADEL responses expose only the matching result count, not the rows.
+    fn confirms(&self, role: &NodeRole) -> Result<bool, ProvisioningError> {
+        if let Some(rows) = &self.project_roles {
+            // Never use count metadata to override a returned mismatching row.
+            return Ok(rows
+                .iter()
+                .any(|entry| entry.project_id == role.project() && entry.key == role.key()));
+        }
+        let pagination = self.pagination.as_ref().ok_or(ProvisioningError)?;
+        match pagination
+            .total_result
+            .as_ref()
+            .map(ResultCount::count)
+            .transpose()?
+            .unwrap_or(0)
+        {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(ProvisioningError),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -136,10 +184,7 @@ impl ZitadelRoleProvisioner {
             return Err(ProvisioningError);
         }
         let roles: Roles = serde_json::from_slice(&body).map_err(|_| ProvisioningError)?;
-        Ok(roles
-            .project_roles
-            .iter()
-            .any(|entry| entry.project_id == role.project() && entry.key == role.key()))
+        roles.confirms(role)
     }
 }
 
@@ -187,6 +232,23 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn exact_filter_accepts_count_only_without_overriding_explicit_rows() {
+        let role = NodeRole::new("project", "node").unwrap();
+        let check = |raw: &str| {
+            serde_json::from_str::<Roles>(raw)
+                .map_err(|_| ProvisioningError)
+                .and_then(|roles| roles.confirms(&role))
+        };
+        assert!(check(r#"{"pagination":{"totalResult":"1","appliedLimit":"100"}}"#).unwrap());
+        assert!(!check(r#"{"pagination":{"totalResult":"0"}}"#).unwrap());
+        assert!(!check(r#"{"pagination":{}}"#).unwrap());
+        assert!(!check(r#"{"pagination":{"totalResult":"1"},"projectRoles":[{"projectId":"other","key":"node"}]}"#).unwrap());
+        assert!(check(r#"{"pagination":{"totalResult":"2"}}"#).is_err());
+        assert!(check(r#"{"pagination":{"totalResult":"bad"}}"#).is_err());
+        assert!(check("{}").is_err());
+    }
 
     #[tokio::test]
     async fn conflicting_creation_requires_confirmation_of_exact_role() {

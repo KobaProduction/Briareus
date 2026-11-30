@@ -26,6 +26,9 @@ Gateway application port. A different provider requires its own compatible
 adapter before production startup is supported; do not treat generic token
 verification as proof of provisioning compatibility. A conflicting creation
 response is accepted only after verifying that the exact project role exists.
+The ZITADEL adapter accepts the exact equality-filtered, project-scoped
+lookup count of one when the provider omits the role rows; explicit mismatched
+rows, invalid counts and ambiguous counts are not accepted as proof.
 
 ## Browser and private API contract
 
