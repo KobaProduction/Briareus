@@ -1,6 +1,10 @@
 # Only the Rust pilot and its reusable Rust core may enter the image.
 **
 !shared/
+!shared/telemetry/
+!shared/telemetry/Cargo.toml
+!shared/telemetry/src/
+!shared/telemetry/src/lib.rs
 !shared/hand-core/
 !shared/hand-core/Cargo.toml
 !shared/hand-core/src/

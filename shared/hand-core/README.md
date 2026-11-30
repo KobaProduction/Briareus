@@ -15,7 +15,8 @@ The crate `briareus-hand-core` provides the first Rust contracts for:
   flushing; a reusable facility for other Rust Hands, not an audit database.
   It reports safe delivery counters (`AuditStatus`), distinguishing HTTP 204
   acceptance from durable audit-database verification.
-- `Telemetry` and `TelemetryConfig`: opt-in official OpenTelemetry Rust SDK
+- `Telemetry` and `TelemetryConfig`: Hand instruments using the shared
+  `shared/telemetry` OpenTelemetry SDK runtime
   for three OTLP/HTTP signals. All exporter workers and queues are absent when
   `OTEL_ENDPOINT` is empty; with a collector configured, trace/log queues
   are limited to 64/32 entries and exported batches to 16. Collector auth

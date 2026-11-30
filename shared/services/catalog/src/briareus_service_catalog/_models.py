@@ -1,4 +1,6 @@
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from importlib.resources import files
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 
 class ServiceDefinition(BaseModel):
@@ -29,19 +31,16 @@ class ServiceDefinition(BaseModel):
         return f"http://{self.internal_host}:8000"
 
 
-BUILTIN_SERVICES = (
-    ServiceDefinition(id="github", name="GitHub", group="svc"),
-    ServiceDefinition(id="gitlab", name="GitLab", group="svc"),
-    ServiceDefinition(id="server", name="Server", group="server"),
-    ServiceDefinition(id="playwright", name="Playwright", group="web"),
-    ServiceDefinition(id="signoz", name="SigNoz", group="observability"),
-    ServiceDefinition(id="coolify", name="Coolify", group="infrastructure"),
-    ServiceDefinition(id="analysis", name="Analyzer-R", group="analysis"),
-    ServiceDefinition(id="radare2", name="radare2", group="analysis"),
-    ServiceDefinition(id="analysis-g", name="Analyzer-G", group="analysis"),
-    ServiceDefinition(id="serena", name="Serena", group="server"),
-    ServiceDefinition(id="ghidra", name="Ghidra", group="analysis"),
-)
+def _load_catalog() -> tuple[ServiceDefinition, ...]:
+    entries = TypeAdapter(tuple[ServiceDefinition, ...]).validate_json(
+        files(__package__).joinpath("catalog.json").read_bytes()
+    )
+    if not entries or len(entries) != len({entry.id for entry in entries}):
+        raise ValueError("Invalid service catalog: empty or duplicate identity")
+    return entries
+
+
+BUILTIN_SERVICES = _load_catalog()
 
 
 def service_definition(service_id: str) -> ServiceDefinition:

@@ -8,8 +8,12 @@ use super::{
     proxy::{Proxy, ProxyKind},
 };
 use crate::{
-    application::browser_session::TICKET_PREFIX, config::GatewayMode,
-    infrastructure::discovery::GatewayDirectory,
+    application::browser_session::TICKET_PREFIX,
+    config::GatewayMode,
+    infrastructure::{
+        discovery::GatewayDirectory,
+        telemetry::{GatewayTelemetry, Route},
+    },
 };
 use axum::{
     Router,
@@ -19,7 +23,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, get},
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 #[derive(Clone)]
 pub(crate) struct AppState {
@@ -34,6 +38,7 @@ pub(crate) struct AppState {
     pub(crate) sessions: Option<browser_sessions::BrowserSessions>,
     pub(crate) directory: GatewayDirectory,
     pub(crate) mcp: McpGateway,
+    pub(crate) telemetry: GatewayTelemetry,
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -156,7 +161,37 @@ async fn handle(State(state): State<Arc<AppState>>, mut request: Request<Body>) 
     StatusCode::NOT_FOUND.into_response()
 }
 
+fn route_category(path: &str) -> Option<Route> {
+    Some(match path {
+        "/health" => return None,
+        "/api/realtime" | "/api/browser/operator/ws" => Route::WebSocket,
+        p if p.starts_with("/api/browser/cdp/page/") => Route::WebSocket,
+        p if p.starts_with("/internal/identity/") => Route::Identity,
+        p if p.starts_with("/api/identity/") => Route::BrowserIdentity,
+        p if p.starts_with("/.well-known/oauth-protected-resource") => Route::Metadata,
+        p if p.starts_with("/admin") => Route::ControlPanelUi,
+        p if p.starts_with("/api") => Route::ControlPanelApi,
+        p if p.ends_with("/mcp") => Route::Mcp,
+        _ => Route::Other,
+    })
+}
+
+async fn observe(
+    State(telemetry): State<GatewayTelemetry>,
+    request: Request<Body>,
+    next: axum::middleware::Next,
+) -> Response {
+    let route = route_category(request.uri().path());
+    let started = Instant::now();
+    let response = next.run(request).await;
+    if let Some(route) = route {
+        telemetry.record(route, response.status().as_u16(), started);
+    }
+    response
+}
+
 pub(crate) fn app(state: AppState) -> Router {
+    let telemetry = state.telemetry.clone();
     Router::new()
         .route("/health", get(health))
         .route("/api/realtime", get(browser_sockets::realtime))
@@ -166,5 +201,6 @@ pub(crate) fn app(state: AppState) -> Router {
             get(browser_sockets::cdp),
         )
         .fallback(any(handle))
+        .layer(axum::middleware::from_fn_with_state(telemetry, observe))
         .with_state(Arc::new(state))
 }

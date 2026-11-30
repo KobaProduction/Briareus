@@ -4,7 +4,7 @@ The `shared/` tree is a **library tree**, not a fourth runtime subsystem or a se
 
 ## Service catalog and discovery
 
-- `shared/services/catalog` defines known provider identity, group and MCP path metadata.
+- `shared/services/catalog` owns the single built-in provider catalog JSON and its validated Python/native consumers (identity, group and MCP path metadata).
 - `shared/services/discovery` is embedded in **Control Panel API and Gateway**; it is not a discovery container.
 - MCP Hands advertise bounded, environment-scoped leases in the existing Valkey.
 - Private readiness/identity metadata and node environment must agree before a provider is treated as connected.

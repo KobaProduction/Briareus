@@ -1,0 +1,12 @@
+# Shared service catalog
+
+The sole built-in provider catalog is
+[`src/briareus_service_catalog/catalog.json`](src/briareus_service_catalog/catalog.json).
+Each entry carries a stable service ID, display name and MCP route group.
+Python's `ServiceDefinition` and the native `briareus-service-catalog` crate
+validate this same file, including reserved route groups and unique IDs.
+There is no Gateway-local copy and no generated runtime inventory.
+
+Gateway and the Python discovery consumers depend on this owner. Runtime
+leases and private readiness probes still determine which Hands are available.
+Catalog inclusion never grants authorization or implies a deployment.

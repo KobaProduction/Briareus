@@ -1,7 +1,10 @@
 //! Composition root: resolve configuration, construct adapters and own listener lifecycle.
 use crate::{
+    application::node_registration::{NodeRole, ensure_node_role},
     config::{GatewayConfig, GatewayMode},
-    infrastructure::{discovery::GatewayDirectory, mcp_policy, node_registration, oidc_client},
+    infrastructure::{
+        discovery::GatewayDirectory, mcp_policy, oidc_client, zitadel::ZitadelRoleProvisioner,
+    },
     presentation::{
         auth::GatewayAuth,
         browser_sessions,
@@ -11,7 +14,6 @@ use crate::{
         proxy::Proxy,
     },
 };
-use briareus_service_discovery_rs::ServiceIdentity;
 use std::{net::SocketAddr, time::Duration};
 
 pub async fn run() -> anyhow::Result<()> {
@@ -27,14 +29,7 @@ pub async fn run() -> anyhow::Result<()> {
             "Deployed Gateway requires OIDC verifier"
         );
     }
-    let catalog: Vec<ServiceIdentity> = serde_json::from_str(include_str!("../catalog.json"))?;
-    anyhow::ensure!(
-        !catalog.is_empty()
-            && catalog.iter().all(|entry| {
-                ServiceIdentity::new(&entry.id, &entry.name, &entry.group).is_ok()
-            }),
-        "Invalid static Gateway catalog"
-    );
+    let catalog = briareus_service_catalog::builtin_services()?;
     let directory = GatewayDirectory::new(catalog, config.directory)?;
     let (identity, sessions) = if let Some(private) = config.private_identity.as_ref() {
         let issuer = auth
@@ -94,21 +89,25 @@ pub async fn run() -> anyhow::Result<()> {
         let issuer = auth
             .issuer()
             .ok_or_else(|| anyhow::anyhow!("OIDC issuer required"))?;
-        node_registration::ensure_node_role(
-            issuer,
+        let role = NodeRole::new(
             auth.audience()
                 .ok_or_else(|| anyhow::anyhow!("OIDC audience required"))?,
             &node,
-            token,
-        )
-        .await?;
+        )?;
+        let provisioner = ZitadelRoleProvisioner::new(issuer, token)?;
+        ensure_node_role(&provisioner, &role).await?;
     }
     let policy = match config.private_identity.as_ref() {
         Some(private) => mcp_policy::McpPolicy::new(&config.runtime.api, &private.service_token)?,
         None => mcp_policy::McpPolicy::default(),
     };
     let mcp = McpGateway::new(auth.public_host(), auth.public_origin(), policy);
+    let telemetry = tokio::task::spawn_blocking(move || {
+        crate::infrastructure::telemetry::GatewayTelemetry::start(config.telemetry)
+    })
+    .await??;
     let state = AppState {
+        telemetry: telemetry.clone(),
         mode,
         directory,
         mcp,
@@ -125,24 +124,27 @@ pub async fn run() -> anyhow::Result<()> {
         tokio::net::TcpListener::bind(SocketAddr::new(config.runtime.ip, config.runtime.port))
             .await?;
     let (shutdown, notification) = tokio::sync::oneshot::channel();
-    let server = axum::serve(listener, app(state))
-        .with_graceful_shutdown(async move {
-            let _ = notification.await;
-        })
-        .into_future();
-    tokio::pin!(server);
-    tokio::select! {
-        result = &mut server => result?,
-        _ = shutdown_signal() => {
-            let _ = shutdown.send(());
-            // The Compose stop grace is 25 seconds. Do not retain an open
-            // SSE response indefinitely and force the orchestrator to SIGKILL.
-            match tokio::time::timeout(Duration::from_secs(20), &mut server).await {
-                Ok(result) => result?,
-                Err(_) => eprintln!("Gateway shutdown drain deadline elapsed"),
+    {
+        let server = axum::serve(listener, app(state))
+            .with_graceful_shutdown(async move {
+                let _ = notification.await;
+            })
+            .into_future();
+        tokio::pin!(server);
+        tokio::select! {
+            result = &mut server => result?,
+            _ = shutdown_signal() => {
+                let _ = shutdown.send(());
+                // The Compose stop grace is 35 seconds, including exporter flush. Do not retain an open
+                // SSE response indefinitely and force the orchestrator to SIGKILL.
+                match tokio::time::timeout(Duration::from_secs(20), &mut server).await {
+                    Ok(result) => result?,
+                    Err(_) => eprintln!("Gateway shutdown drain deadline elapsed"),
+                }
             }
         }
     }
+    tokio::task::spawn_blocking(move || telemetry.shutdown()).await?;
     Ok(())
 }
 

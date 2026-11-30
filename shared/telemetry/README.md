@@ -22,3 +22,12 @@ duration metrics still include them. Genuine service, network, and process
 failures remain `ERROR` and increment `mcp.tool.errors`. Rejections are marked
 with `mcp.outcome=caller_rejected` in metric attributes; this classification
 never changes tool authorization, path checks, or the MCP `is_error` result.
+
+## Native runtime
+
+The `briareus-telemetry` crate owns the common bounded OTLP/HTTP SDK exporters,
+configuration, collector authentication and lifecycle. Gateway and Hand core
+use independent instruments over those providers, with no raw user credentials,
+request paths, tool payloads or provider errors in their own telemetry.
+Empty endpoint disables all exporters. Native images copy only the native
+manifest and source file.

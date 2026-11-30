@@ -7,6 +7,7 @@ on:
       - 'shared/hand-core/**'
       - 'shared/mcp-runtime/**'
       - 'shared/service-discovery/**'
+      - 'shared/telemetry/**'
       - 'services/hands/observability/signoz-rust/**'
       - '.github/workflows/rust-hands-pilot.yaml'
   push:
@@ -15,6 +16,7 @@ on:
       - 'shared/hand-core/**'
       - 'shared/mcp-runtime/**'
       - 'shared/service-discovery/**'
+      - 'shared/telemetry/**'
       - 'services/hands/observability/signoz-rust/**'
       - '.github/workflows/rust-hands-pilot.yaml'
   workflow_dispatch:

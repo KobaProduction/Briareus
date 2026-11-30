@@ -7,7 +7,7 @@ services:
       dockerfile: services/gateway/Dockerfile
     command: ["--local"]
     init: true
-    stop_grace_period: 25s
+    stop_grace_period: 35s
     restart: unless-stopped
     read_only: true
     user: "10001:10001"
@@ -36,6 +36,10 @@ services:
       VALKEY_NAMESPACE: "briareus:v1"
       VALKEY_USERNAME: "${VALKEY_USERNAME:-default}"
       VALKEY_PASSWORD: "${VALKEY_PASSWORD:?}"
+      OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"
+      OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"
+      OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
+      OTEL_METRIC_EXPORT_INTERVAL_MS: "${OTEL_METRIC_EXPORT_INTERVAL_MS:-30000}"
     networks: [briareus-private]
     ports: ["127.0.0.1:18080:8000"]
     healthcheck:

@@ -233,6 +233,7 @@ pub(crate) struct GatewayConfig {
     pub provisioning_token: Option<String>,
     pub websocket_max_bytes: usize,
     pub commit: String,
+    pub telemetry: briareus_telemetry::TelemetryConfig,
 }
 
 fn source_commit(read: impl Fn(&str) -> Option<String>) -> String {
@@ -382,6 +383,25 @@ impl GatewayConfig {
             (1024..=32 * 1024 * 1024).contains(&websocket_max_bytes),
             "GATEWAY_WS_MAX_MESSAGE_BYTES outside allowed range"
         );
+        let telemetry = briareus_telemetry::TelemetryConfig {
+            endpoint: read("OTEL_ENDPOINT").unwrap_or_default(),
+            bearer_token: read("OTEL_BEARER_TOKEN").unwrap_or_default(),
+            environment: directory.environment.clone(),
+            service_name: "briareus-gateway".into(),
+            scope: "gateway".into(),
+            namespace: read("OTEL_NAMESPACE").unwrap_or_else(|| "briareus".into()),
+            metric_interval: std::time::Duration::from_millis(
+                read("OTEL_METRIC_EXPORT_INTERVAL_MS")
+                    .map(|value| {
+                        value
+                            .parse::<u64>()
+                            .map_err(|_| anyhow::anyhow!("Invalid OTEL_METRIC_EXPORT_INTERVAL_MS"))
+                    })
+                    .transpose()?
+                    .unwrap_or(30_000),
+            ),
+        };
+        telemetry.validate()?;
         Ok(Self {
             runtime,
             identity,
@@ -390,6 +410,7 @@ impl GatewayConfig {
             provisioning_token: read("OIDC_PROVISIONING_TOKEN"),
             websocket_max_bytes,
             commit: source_commit(&read),
+            telemetry,
         })
     }
 }

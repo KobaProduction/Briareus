@@ -14,7 +14,9 @@ from briareus_service_catalog import BUILTIN_SERVICES  # noqa: E402
 
 class GatewayCatalogContract(unittest.TestCase):
     def test_known_rust_services_match_python_identity(self) -> None:
-        actual = json.loads((ROOT / "services/gateway/catalog.json").read_text())
+        source = ROOT / "shared/services/catalog/src/briareus_service_catalog/catalog.json"
+        actual = json.loads(source.read_text())
+        self.assertFalse((ROOT / "services/gateway/catalog.json").exists())
         expected = [service.model_dump() for service in BUILTIN_SERVICES]
         self.assertEqual(actual, expected)
         self.assertEqual(len(actual), len({service["id"] for service in actual}))
@@ -41,6 +43,8 @@ class GatewayCatalogContract(unittest.TestCase):
                 "services/gateway/**",
                 "shared/oidc-verifier/**",
                 "shared/service-discovery/**",
+                "shared/services/catalog/**",
+                "shared/telemetry/**",
             ],
         )
         self.assertTrue((ROOT / "services/gateway/docker-compose.yaml").is_file())

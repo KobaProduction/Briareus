@@ -1,0 +1,11 @@
+[package]
+name = "briareus-service-catalog"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+briareus-service-discovery-rs = { path = "../../service-discovery" }
+serde_json = "1"
+thiserror = "2"

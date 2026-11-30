@@ -2,6 +2,8 @@
 # Compile only this Hand and its focused Rust shared dependency.
 FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src
+COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml
+COPY shared/telemetry/src/lib.rs shared/telemetry/src/lib.rs
 COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml
 COPY shared/hand-core/src/ shared/hand-core/src/
 COPY shared/service-discovery/Cargo.toml shared/service-discovery/Cargo.toml

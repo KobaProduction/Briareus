@@ -7,6 +7,7 @@ on:
       - 'services/gateway/**'
       - 'tests/fixtures/gateway_reference/**'
       - 'shared/service-discovery/**'
+      - 'shared/telemetry/**'
       - 'shared/oidc-verifier/**'
       - 'shared/contracts/identity/**'
       - 'services/control-panel/api/**'
@@ -20,6 +21,7 @@ on:
       - 'services/gateway/**'
       - 'tests/fixtures/gateway_reference/**'
       - 'shared/service-discovery/**'
+      - 'shared/telemetry/**'
       - 'shared/oidc-verifier/**'
       - 'shared/contracts/identity/**'
       - 'services/control-panel/api/**'
@@ -57,10 +59,13 @@ jobs:
           cargo fmt --check --manifest-path services/gateway/Cargo.toml
           cargo fmt --check --manifest-path shared/service-discovery/Cargo.toml
           cargo fmt --check --manifest-path shared/oidc-verifier/Cargo.toml
+          cargo fmt --check --manifest-path shared/services/catalog/Cargo.toml
       - name: Verify shared Rust crates
         run: |
           cargo test --manifest-path shared/service-discovery/Cargo.toml
           cargo test --manifest-path shared/oidc-verifier/Cargo.toml
+          cargo test --manifest-path shared/services/catalog/Cargo.toml
+          cargo test --locked --manifest-path services/gateway/Cargo.toml -p briareus-telemetry
       - name: Verify Gateway binary and lints
         run: |
           cargo test --locked --manifest-path services/gateway/Cargo.toml
@@ -81,6 +86,7 @@ jobs:
           .venv/bin/python services/gateway/tests/check_catalog_parity.py -q
           .venv/bin/python services/gateway/tests/check_runtime_packaging.py -q
           .venv/bin/python services/gateway/tests/check_concurrent_mcp_sessions.py -q
+          .venv/bin/python services/gateway/tests/check_telemetry.py -q
       - name: Verify native Gateway and Control Panel identity runtime
         run: |
           BRIAREUS_TEST_GATEWAY_BINARY="$PWD/services/gateway/target/debug/briareus-gateway" python tests/run_briareus_contracts.py test_briareus_gateway_runtime

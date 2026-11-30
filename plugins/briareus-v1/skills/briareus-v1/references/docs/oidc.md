@@ -18,6 +18,15 @@ Gateway is the sole server-side OIDC authority in V1. It validates external acce
 
 Only Gateway receives these inputs. Scope requests are application-owned. For organization-bound ZITADEL grants the role claim is derived from the audience and the organization identifier; otherwise the generic list claim is `roles`. No operator scope list, role format, claim path or static user access/refresh/ID token is required. Reuse the existing provisioning service-account token through its protected environment-scoped reference. It is not a browser or resource client secret. Preserve independent registration permissions. The private service credential `BRIAREUS_SERVICE_TOKEN` is not an OIDC credential.
 
+## Node role provisioning adapter
+
+The external OIDC verifier is provider-neutral. Automatic project-role
+provisioning is currently implemented by the ZITADEL adapter behind the
+Gateway application port. A different provider requires its own compatible
+adapter before production startup is supported; do not treat generic token
+verification as proof of provisioning compatibility. A conflicting creation
+response is accepted only after verifying that the exact project role exists.
+
 ## Browser and private API contract
 
 Reuse the registered exact node HTTPS origin plus `/admin/` on the existing public client, with Authorization Code + PKCE S256 and refresh support. Gateway intercepts callback query parameters on that path; ordinary panel navigation is served by UI. No new registration, callback URL or client authentication method is needed. Gateway validates state, nonce, issuer, signature, audience, role and expiry; it keeps provider tokens server-side. For ZITADEL organization-bound grants, ID tokens include the issuer's project application audiences. Gateway accepts that expansion only for its server-side code exchange, with a signed authorized party matching the configured public client, the configured project in the audience, and the matching access-token hash and independently verified access-token identity. Generic OIDC retains strict single-client audience verification. Browser login rejection logs contain fixed reason categories only; no provider response, credentials or identity claims. The browser receives an opaque HttpOnly SameSite=Lax session cookie (Secure on HTTPS), a bounded session view and a request nonce. Unsafe requests require exact Origin. Browser session state is bounded and process-local; a Gateway restart requires a new browser session. Logout revokes the local session; it does not promise provider-wide SSO logout.

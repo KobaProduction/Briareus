@@ -51,12 +51,16 @@
       "watch_paths": [
         "services/gateway/**",
         "shared/oidc-verifier/**",
-        "shared/service-discovery/**"
+        "shared/service-discovery/**",
+        "shared/services/catalog/**",
+        "shared/telemetry/**"
       ],
       "runtime": "native",
       "native_shared_owners": [
         "shared/oidc-verifier",
-        "shared/service-discovery"
+        "shared/service-discovery",
+        "shared/services/catalog",
+        "shared/telemetry"
       ]
     },
     {
@@ -264,13 +268,15 @@
         "services/hands/observability/signoz-rust/**",
         "shared/hand-core/**",
         "shared/mcp-runtime/**",
-        "shared/service-discovery/**"
+        "shared/service-discovery/**",
+        "shared/telemetry/**"
       ],
       "runtime": "native",
       "native_shared_owners": [
         "shared/hand-core",
         "shared/mcp-runtime",
-        "shared/service-discovery"
+        "shared/service-discovery",
+        "shared/telemetry"
       ]
     },
     {

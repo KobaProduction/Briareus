@@ -19,7 +19,8 @@ debug or serialized configuration output.
 - `presentation/`: typed HTTP/identity DTOs, cookie and WebSocket admission,
   reverse proxy, MCP SDK facade and transport session manager.
 
-Inner layers do not import concrete HTTP/provider adapters. The Gateway and
+The built-in catalog is consumed directly from the shared service catalog owner,
+not duplicated inside Gateway. Inner layers do not import concrete HTTP/provider adapters. The Gateway and
 Control Panel use explicit typed configuration, domain models, ports and wire
 contracts. Arbitrary external MCP tool schemas and result payloads remain SDK
 values at the provider boundary; they do not justify weakening core contracts.
@@ -65,6 +66,16 @@ fixture; the retired Python Gateway under `tests/fixtures/gateway_reference` is 
 for schema and result parity. No real account tokens or production services
 are accessed. Rust tests and Clippy run without Docker.
 
+## Observability
+
+Gateway uses the shared native OTLP/HTTP exporters with the existing
+`OTEL_ENDPOINT`, `OTEL_BEARER_TOKEN`, `OTEL_NAMESPACE` and optional
+`OTEL_METRIC_EXPORT_INTERVAL_MS`. Its service name is `briareus-gateway`.
+HTTP admission counters, error/rejection counts, response-header duration and
+sanitized spans are recorded by bounded route category and HTTP status; these
+are not MCP tool completion or WebSocket lifetime metrics. Health probes are
+excluded. Exporters are disabled when no endpoint is configured.
+
 ## Deployment acceptance
 
 Deploy only the catalog-owned Gateway. Confirm the saved Coolify source,
@@ -93,6 +104,7 @@ cargo build --locked --manifest-path services/gateway/Cargo.toml
 .venv/bin/python services/gateway/tests/check_catalog_parity.py -q
 .venv/bin/python services/gateway/tests/check_runtime_packaging.py -q
 .venv/bin/python services/gateway/tests/check_concurrent_mcp_sessions.py -q
+.venv/bin/python services/gateway/tests/check_telemetry.py -q
 ```
 
 `deploy/services.json` declares one Gateway with these Watch Paths:
@@ -100,6 +112,8 @@ cargo build --locked --manifest-path services/gateway/Cargo.toml
 - `services/gateway/**`
 - `shared/oidc-verifier/**`
 - `shared/service-discovery/**`
+- `shared/services/catalog/**`
+- `shared/telemetry/**`
 
 The retired Python code is an isolated protocol-test reference; it has no
 deployment, image recipe, lock, Compose entrypoint or production watch.
@@ -124,6 +138,6 @@ Gateway owns the browser callback, refresh and logout, with a bounded process-lo
 
 The deployed modes use a fixed non-root user, read-only filesystem and
 dropped capabilities. SIGTERM/SIGINT stops admission and drains for at most
-20 seconds inside the 25-second Compose stop grace. Completion of in-flight
+20 seconds inside the 35-second Compose stop grace, including the bounded telemetry shutdown. Completion of in-flight
 effects after that deadline is not guaranteed. `/health` reports the
 Coolify `SOURCE_COMMIT` when supplied (with `BUILD_SHA` for local tests).
