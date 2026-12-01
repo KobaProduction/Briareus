@@ -319,7 +319,7 @@ class GitHubPrettyIdentityClient(GitHubActionsClient):
     def _creation_owner_installation(
         self, owner: str, *, require_all_repositories: bool = False
     ) -> tuple[str, int]:
-        for account_type, route in (("User", "users"), ("Organization", "orgs")):
+        for route in ("users", "orgs"):
             status, raw = self._request(
                 "GET",
                 f"{_GITHUB_API}/{route}/{urllib.parse.quote(owner, safe='')}/installation",
@@ -331,9 +331,12 @@ class GitHubPrettyIdentityClient(GitHubActionsClient):
                 continue
             installation = json_object(raw, context="GitHub owner installation")
             account = json_member_object(installation, "account", required=True)
+            # The installation response owns the account type. A lookup route
+            # is not proof of whether the named owner is a user or organization.
+            account_type = json_str(account.get("type"))
             if (
                 json_str(account.get("login")).casefold() != owner.casefold()
-                or json_str(account.get("type")) != account_type
+                or account_type not in {"User", "Organization"}
             ):
                 raise GitHubAgentError("GitHub installation owner does not match selected owner")
             if require_all_repositories and installation.get("repository_selection") != "all":

@@ -75,6 +75,64 @@ class GitHubRepositoryCreationContracts(unittest.TestCase):
         )
         self.assertEqual(request.call_args_list[-1].kwargs["token"], "org-token")
 
+    def test_owner_type_comes_from_installation_not_lookup_route(self) -> None:
+        client = self.client()
+        with (
+            patch.object(client, "_app_jwt", return_value="jwt"),
+            patch.object(client, "_installation_token_for_id", return_value="org-token"),
+            patch.object(client, "_request") as request,
+        ):
+            request.side_effect = [
+                (200, {"id": 99, "account": {"login": "KobaProduction", "type": "Organization"}}),
+                (201, self.created("KobaProduction")),
+            ]
+            result = client.create_repository("KobaProduction", "dram-repair")
+        self.assertEqual(result["full_name"], "KobaProduction/dram-repair")
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(
+            request.call_args_list[-1].args[1], "https://api.github.com/orgs/KobaProduction/repos"
+        )
+
+    def test_fork_uses_returned_organization_type_without_changing_identity(self) -> None:
+        client = self.client()
+        with (
+            patch.object(client, "_app_jwt", return_value="jwt"),
+            patch.object(client, "_installation_id", return_value=42),
+            patch.object(
+                client, "_installation_token_for_id", return_value="source-token"
+            ) as token,
+            patch.object(client, "_request") as request,
+        ):
+            request.side_effect = [
+                (200, {
+                    "id": 99, "repository_selection": "all",
+                    "account": {"login": "KobaProduction", "type": "Organization"},
+                }),
+                (202, {"fork": True, "full_name": "KobaProduction/copy", "id": 7}),
+            ]
+            result = client.fork_repository("ArthurKoba/example", "KobaProduction", "copy")
+        self.assertTrue(result["accepted"])
+        self.assertFalse(result["ready"])
+        token.assert_called_once_with(42)
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(
+            request.call_args.args,
+            ("POST", "https://api.github.com/repos/ArthurKoba/example/forks"),
+        )
+        self.assertEqual(request.call_args.kwargs["payload"]["organization"], "KobaProduction")
+
+    def test_unknown_owner_type_aborts_before_post(self) -> None:
+        client = self.client()
+        with (
+            patch.object(client, "_app_jwt", return_value="jwt"),
+            patch.object(client, "_request", return_value=(
+                200, {"id": 42, "account": {"login": "ArthurKoba", "type": "Bot"}},
+            )) as request,
+            self.assertRaises(GitHubAgentError),
+        ):
+            client.create_repository("ArthurKoba", "dram-repair")
+        request.assert_called_once()
+
     def test_wrong_owner_aborts_before_post(self) -> None:
         client = self.client()
         with (
