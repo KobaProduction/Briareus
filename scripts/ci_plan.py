@@ -49,10 +49,6 @@ def catalog_areas() -> dict[str, Area]:
         ("tests/fixtures/gateway_reference/",),
         ("tests/fixtures/gateway_reference/src",),
     )
-    areas["analyzer-reference"] = Area(
-        ("tests/fixtures/analyzer_reference/",),
-        ("tests/fixtures/analyzer_reference/src",),
-    )
     return areas
 
 
@@ -84,8 +80,7 @@ CONTRACTS: dict[str, tuple[str, ...]] = {
         "test_briareus_browser_contracts",
         "test_briareus_supervisor",
     ),
-    "analysis": ("test_briareus_operational_integrity", "test_briareus_analyzer_proxy"),
-    "analyzer-reference": ("test_briareus_analyzer_proxy",),
+    "analysis": ("test_briareus_operational_integrity",),
     "analysis-g": ("test_briareus_operational_integrity", "test_briareus_analysis_direct_cleanup"),
     "github": (
         "test_briareus_operational_integrity",
@@ -130,7 +125,6 @@ def source_roots() -> tuple[str, ...]:
     patterns = (
         "services/*/src/*/__init__.py",
         "tests/fixtures/gateway_reference/src/*/__init__.py",
-        "tests/fixtures/analyzer_reference/src/*/__init__.py",
         "services/control-panel/*/src/*/__init__.py",
         "services/hands/*/src/*/__init__.py",
         "services/hands/*/*/src/*/__init__.py",

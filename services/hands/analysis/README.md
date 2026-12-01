@@ -27,10 +27,12 @@ cargo clippy --locked --all-targets --manifest-path services/hands/analysis/Carg
 cargo build --locked --manifest-path services/hands/analysis/Cargo.toml
 ```
 
-The previous Python forwarding implementation is an isolated contract fixture
-under `tests/fixtures/analyzer_reference`, not part of the production image.
+The former Python forwarding implementation and its obsolete reference tests
+are retired. Rust is the sole Analyzer-R implementation; the separate radare2
+backend retains its own runtime and tests.
 The native audit uses the shared bounded, payload-omitting Rust reporter,
 rather than copying analyzer arguments/results into audit history. This
 transition does not implement new analysis operations, per-project state,
-a C decompiler, or migration of Ghidra databases. Preserve the running
-service until independent runtime/deployment and consumer acceptance.
+a C decompiler, or migration of Ghidra databases. Keep the independent
+radare2 backend and its data intact during Analyzer-R deployment; verify
+runtime and authenticated consumer behavior separately.

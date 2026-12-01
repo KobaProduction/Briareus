@@ -4,6 +4,7 @@ import logging
 import unittest
 from unittest.mock import AsyncMock
 
+from briareus_hand_runtime.tool_observability import management_audit_enabled
 from briareus_radare2.provider import Radare2Provider
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
@@ -12,6 +13,10 @@ from mcp.types import Tool as McpTool
 
 
 class Radare2ErrorClassificationTests(unittest.IsolatedAsyncioTestCase):
+    def test_forwarding_audits_once_at_public_proxy(self) -> None:
+        self.assertFalse(management_audit_enabled("radare2", "analysis"))
+        self.assertTrue(management_audit_enabled("analysis", ""))
+
     async def asyncSetUp(self) -> None:
         self.provider = Radare2Provider()
 
