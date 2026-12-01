@@ -7,6 +7,8 @@ services:
     build:
       context: ../../..
       dockerfile: services/hands/analysis/Dockerfile
+    cap_drop:
+    - ALL
     environment:
       BRIAREUS_SERVICE_TOKEN: ${BRIAREUS_SERVICE_TOKEN:?}
       CONTROL_PANEL_URL: http://control-panel-api:8000
@@ -19,8 +21,12 @@ services:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:?}
       VALKEY_URL: redis://valkey:6379/0
       VALKEY_USERNAME: ${VALKEY_USERNAME:-default}
+      BIND_HOST: 0.0.0.0
       OTEL_SERVICE_NAME: briareus-analysis
+      PORT: '8000'
       RADARE2_MCP_URL: ${RADARE2_MCP_URL:-http://radare2-mcp-hand:8000/mcp}
+      RUST_MCP_AUDIT_ENABLED: 'true'
+      RUST_MCP_DISCOVERY_ENABLED: 'true'
     healthcheck:
       interval: 5s
       retries: 20
@@ -35,6 +41,13 @@ services:
       - '8000'
       timeout: 3s
     image: briareus-v1-analysis:local
+    init: true
     networks:
       default: {}
+    read_only: true
     restart: unless-stopped
+    security_opt:
+    - no-new-privileges:true
+    tmpfs:
+    - /tmp:size=16m
+    user: 10001:10001

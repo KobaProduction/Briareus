@@ -102,7 +102,7 @@ pub fn emit_diagnostic<const N: usize>(
     logger: &SdkLogger,
     severity: DiagnosticSeverity,
     message: &'static str,
-    attributes: [(&'static str, &'static str); N],
+    attributes: [(&'static str, impl Into<opentelemetry::logs::AnyValue>); N],
 ) {
     let (number, text) = match severity {
         DiagnosticSeverity::Warning => (Severity::Warn, "WARNING"),
@@ -112,7 +112,7 @@ pub fn emit_diagnostic<const N: usize>(
     record.set_body(message.into());
     record.set_severity_number(number);
     record.set_severity_text(text);
-    record.add_attributes(attributes);
+    record.add_attributes(attributes.map(|(key, value)| (key, value.into())));
     logger.emit(record);
 }
 

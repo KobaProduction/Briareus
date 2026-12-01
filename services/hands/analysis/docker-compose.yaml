@@ -1,3 +1,4 @@
+# Existing Analyzer-R identity, now a native private MCP process.
 services:
   analysis-mcp-hand:
     extends:
@@ -7,9 +8,24 @@ services:
     build:
       context: ../../..
       dockerfile: services/hands/analysis/Dockerfile
+    init: true
+    read_only: true
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m
     environment:
+      PORT: "8000"
+      BIND_HOST: "0.0.0.0"
       RADARE2_MCP_URL: ${RADARE2_MCP_URL:-http://radare2-mcp-hand:8000/mcp}
       OTEL_SERVICE_NAME: briareus-analysis
+      RUST_MCP_AUDIT_ENABLED: "true"
+      RUST_MCP_DISCOVERY_ENABLED: "true"
+    networks:
+      - briareus-private
 networks:
   briareus-private:
     external: true

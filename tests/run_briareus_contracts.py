@@ -26,6 +26,7 @@ def source_roots() -> tuple[Path, ...]:
     patterns = (
         "services/*/src/*/__init__.py",
         "tests/fixtures/gateway_reference/src/*/__init__.py",
+        "tests/fixtures/analyzer_reference/src/*/__init__.py",
         "services/control-panel/*/src/*/__init__.py",
         "services/hands/*/src/*/__init__.py",
         "services/hands/*/*/src/*/__init__.py",

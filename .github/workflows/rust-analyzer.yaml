@@ -1,0 +1,46 @@
+name: Analyzer-R Rust
+
+on:
+  pull_request:
+    branches: [v1]
+    paths:
+      - 'services/hands/analysis/**'
+      - 'shared/hand-core/**'
+      - 'shared/mcp-runtime/**'
+      - 'shared/service-discovery/**'
+      - 'shared/services/catalog/**'
+      - 'shared/telemetry/**'
+      - '.github/workflows/rust-analyzer.yaml'
+  push:
+    branches: [v1]
+    paths:
+      - 'services/hands/analysis/**'
+      - 'shared/hand-core/**'
+      - 'shared/mcp-runtime/**'
+      - 'shared/service-discovery/**'
+      - 'shared/services/catalog/**'
+      - 'shared/telemetry/**'
+      - '.github/workflows/rust-analyzer.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-analyzer-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.95.0
+      - name: Check existing transport port
+        run: |
+          cargo fmt --check --manifest-path services/hands/analysis/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path services/hands/analysis/Cargo.toml -- -D warnings
+          cargo build --locked --manifest-path services/hands/analysis/Cargo.toml

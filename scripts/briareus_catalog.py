@@ -215,7 +215,11 @@ def watch_paths(service: Mapping[str, object]) -> tuple[str, ...]:
         owners = string_list(service, "native_shared_owners")
         if not owners or any(not (ROOT / owner / "Cargo.toml").is_file() for owner in owners):
             raise ValueError("Native shared owners require existing Cargo manifests")
-        return (directory.as_posix() + "/**", *(owner + "/**" for owner in sorted(owners)))
+        watches = {owner + "/**" for owner in owners}
+        # Native Hands may still consume the canonical common MCP Compose template.
+        if service.get("native_mcp_template") is True:
+            watches.add("deploy/templates/**")
+        return (directory.as_posix() + "/**", *sorted(watches))
     if directory.is_relative_to(Path("services/hands")):
         shared.add("deploy/templates/**")
     return (directory.as_posix() + "/**", *sorted(shared))

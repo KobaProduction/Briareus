@@ -311,29 +311,26 @@
       "name": "analysis",
       "compose": "services/hands/analysis/docker-compose.yaml",
       "dockerfile": "services/hands/analysis/Dockerfile",
-      "source_owners": [
-        "services/hands/analysis/src/briareus_analyzer"
-      ],
+      "source_owners": [],
       "directory": "services/hands/analysis",
       "watch_paths": [
         "services/hands/analysis/**",
         "deploy/templates/**",
-        "shared/cache/**",
-        "shared/contracts/accounts/**",
-        "shared/contracts/http-surface/**",
-        "shared/contracts/invocation-events/**",
-        "shared/contracts/json-values/**",
-        "shared/control_panel_client/**",
-        "shared/hand_runtime/**",
-        "shared/http_transport/**",
-        "shared/mcp_client/**",
-        "shared/python/environment-models/**",
-        "shared/python/environment-parsing/**",
-        "shared/service_runtime/**",
+        "shared/hand-core/**",
+        "shared/mcp-runtime/**",
+        "shared/service-discovery/**",
         "shared/services/catalog/**",
-        "shared/services/discovery/**",
         "shared/telemetry/**"
-      ]
+      ],
+      "runtime": "native",
+      "native_shared_owners": [
+        "shared/hand-core",
+        "shared/mcp-runtime",
+        "shared/service-discovery",
+        "shared/services/catalog",
+        "shared/telemetry"
+      ],
+      "native_mcp_template": true
     },
     {
       "name": "radare2",

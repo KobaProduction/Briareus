@@ -1,7 +1,36 @@
 # Briareus V1 / Analyzer-R
 
-Independent forwarding layer over the radare2 MCP hand. RADARE2_MCP_URL selects its private backend; the native engine is deployed separately.
+Native Rust forwarding layer over the independently deployed radare2 engine.
+This migration preserves the existing public Analyzer-R identity and MCP route
+(`analysis`, `/analysis/mcp`) and forwards the existing engine tool catalog
+without renaming or replacing analysis methods. The engine is selected by
+`RADARE2_MCP_URL` (default private radare2 service). The public API redesign,
+native-backend isolation and decompiler changes belong to later stages of
+[#567](https://github.com/KobaProduction/Briareus/issues/567).
 
-When the native radare2 engine rejects `list_files` before `open_file`, the
-proxy preserves the tool error for the caller and records it below warning
-severity to avoid a second alert. The public proxy owns the invocation audit.
+- `src/config.rs` validates process configuration and reads identity from the
+  shared service catalog.
+- `src/backend.rs` owns the cached upstream tool catalog and single persistent
+  serialized MCP session. A failed or interrupted dispatched request is not
+  automatically retried.
+- `src/mcp.rs` serves the current MCP catalog and preserves structured results,
+  text and caller-facing errors. `list_files` before `open_file` remains a
+  caller-state rejection; the public proxy audits it without a second warning.
+- `src/main.rs` composes the shared private HTTP runtime, discovery, audit and
+  telemetry. The existing private alias, port and network are unchanged.
+
+Use the frozen `Cargo.lock` with Rust 1.95.0:
+
+```sh
+cargo fmt --check --manifest-path services/hands/analysis/Cargo.toml
+cargo clippy --locked --all-targets --manifest-path services/hands/analysis/Cargo.toml -- -D warnings
+cargo build --locked --manifest-path services/hands/analysis/Cargo.toml
+```
+
+The previous Python forwarding implementation is an isolated contract fixture
+under `tests/fixtures/analyzer_reference`, not part of the production image.
+The native audit uses the shared bounded, payload-omitting Rust reporter,
+rather than copying analyzer arguments/results into audit history. This
+transition does not implement new analysis operations, per-project state,
+a C decompiler, or migration of Ghidra databases. Preserve the running
+service until independent runtime/deployment and consumer acceptance.

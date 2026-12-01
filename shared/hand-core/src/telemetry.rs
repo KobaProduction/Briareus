@@ -80,9 +80,22 @@ impl Telemetry {
     pub fn record_outcome(
         &self,
         scope: &'static str,
-        tool: &'static str,
+        tool: &str,
         started: Instant,
         outcome: Result<(), &HandError>,
+    ) {
+        self.record_outcome_with_rejection_warning(scope, tool, started, outcome, true);
+    }
+
+    /// The caller must pass a bounded, validated catalog tool name.
+    /// A native backend may already have reported an expected caller rejection.
+    pub fn record_outcome_with_rejection_warning(
+        &self,
+        scope: &'static str,
+        tool: &str,
+        started: Instant,
+        outcome: Result<(), &HandError>,
+        report_rejection: bool,
     ) {
         let Some(inner) = &self.inner else { return };
         let elapsed = started.elapsed();
@@ -90,7 +103,7 @@ impl Telemetry {
         let status = if outcome.is_ok() { "success" } else { "error" };
         let attrs = [
             KeyValue::new("mcp.scope", scope),
-            KeyValue::new("mcp.tool", tool),
+            KeyValue::new("mcp.tool", tool.to_owned()),
             KeyValue::new("mcp.status", status),
         ];
         inner.calls.add(1, &attrs);
@@ -112,12 +125,12 @@ impl Telemetry {
             .with_start_time(started_at)
             .start(&inner.tracer);
         span.set_attributes(attrs.to_vec());
-        if outcome.is_err() {
+        if outcome.is_err() && (!rejected || report_rejection) {
             span.set_status(Status::error("Rust Hand tool failed"));
         }
         span.end_with_timestamp(now);
 
-        if outcome.is_err() {
+        if outcome.is_err() && (!rejected || report_rejection) {
             let (severity, message) = if rejected {
                 (DiagnosticSeverity::Warning, "Rust Hand tool call rejected")
             } else {
@@ -127,7 +140,10 @@ impl Telemetry {
                 &inner.logger,
                 severity,
                 message,
-                [("mcp.scope", scope), ("mcp.tool", tool)],
+                [
+                    ("mcp.scope", scope.to_owned()),
+                    ("mcp.tool", tool.to_owned()),
+                ],
             );
         }
     }
