@@ -129,13 +129,10 @@ cargo build --locked --manifest-path services/gateway/Cargo.toml
 .venv/bin/python services/gateway/tests/check_telemetry.py -q
 ```
 
-`deploy/services.json` declares one Gateway with these Watch Paths:
-
-- `services/gateway/**`
-- `shared/oidc-verifier/**`
-- `shared/service-discovery/**`
-- `shared/services/catalog/**`
-- `shared/telemetry/**`
+The Gateway's canonical deployment entrypoint is in `services/gateway/`.
+Coolify watches only `services/gateway/**`. The shared Rust dependencies are
+derived from Cargo manifests for validation; deploy Gateway explicitly when
+an affected shared dependency changes.
 
 The retired Python code is an isolated protocol-test reference; it has no
 deployment, image recipe, lock, Compose entrypoint or production watch.

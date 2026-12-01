@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 from pathlib import Path
 from urllib.parse import unquote
+
+if __package__:
+    from .deployment_layout import discover_services
+else:
+    from deployment_layout import discover_services
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = frozenset({"control-panel-ui", "control-panel-api", "gateway", "dependencies"})
@@ -79,18 +83,17 @@ def broken_links(paths: list[Path]) -> list[str]:
 
 
 def catalog_failures() -> list[str]:
-    manifest = json.loads((ROOT / "deploy/services.json").read_text(encoding="utf-8"))
-    names = [item["name"] for item in manifest["services"]]
+    names = [owner.name for owner in discover_services(ROOT)]
     hands = set(names) - CORE
     failures: list[str] = []
     if len(names) != len(set(names)):
-        failures.append("deploy/services.json: repeated resource names")
+        failures.append("Duplicate deployment resource names")
     if not CORE.issubset(names):
-        failures.append("deploy/services.json: missing core service")
+        failures.append("Missing core deployment directory")
     if len(names) != 15 or len(hands) != 11:
         failures.append(
-            f"catalog count changed to {len(names)} resources/{len(hands)} Hands; "
-            "update the catalog contract and all owner documentation"
+            f"deployment count changed to {len(names)} resources/{len(hands)} Hands; "
+            "update the owner documentation and deployment contract"
         )
     text = (ROOT / "docs/hands/README.md").read_text(encoding="utf-8")
     present = set(SERVICE_NAME.findall(text))

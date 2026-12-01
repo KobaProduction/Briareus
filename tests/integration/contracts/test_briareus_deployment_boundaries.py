@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import fnmatch
-import json
 import shutil
 import subprocess
 import tempfile
@@ -20,6 +19,7 @@ from bootstrap_zitadel import (
     provision_roles,
 )
 from briareus_catalog import (
+    dependency_paths,
     export_text,
     refresh,
     source_closure,
@@ -36,15 +36,14 @@ from briareus_local import (
     start_units,
 )
 from ci_plan import plan
+from deployment_layout import discover_services
 from deployment_models import Mount, service_mounts
 from deployment_models import generic_model as load_model
 
 from scripts.briareus_coolify import mapping, rendered_model
 
 ROOT = next(
-    parent
-    for parent in Path(__file__).resolve().parents
-    if (parent / "deploy/services.json").is_file()
+    parent for parent in Path(__file__).resolve().parents if (parent / "AGENTS.md").is_file()
 )
 
 
@@ -95,31 +94,18 @@ class LocalIdentityBootstrapContracts(unittest.TestCase):
 
 
 def deployments() -> tuple[Deployment, ...]:
-    document: object = json.loads((ROOT / "deploy/services.json").read_text())
-    if not isinstance(document, dict) or not isinstance(document.get("services"), list):
-        raise AssertionError("Invalid Briareus deployment catalog")
-    result: list[Deployment] = []
-    for value in document["services"]:
-        if not isinstance(value, dict):
-            raise AssertionError("Invalid Briareus unit")
-        name, compose, watchers = value["name"], value["compose"], value["watch_paths"]
-        if (
-            not isinstance(name, str)
-            or not isinstance(compose, str)
-            or not isinstance(watchers, list)
-        ):
-            raise AssertionError("Invalid Briareus deployment contract")
-        if not all(isinstance(item, str) for item in watchers):
-            raise AssertionError("Invalid Briareus watcher")
-        result.append(Deployment(name, compose, tuple(watchers)))
-    return tuple(result)
+    return tuple(
+        Deployment(owner.name, owner.compose.relative_to(ROOT).as_posix(), owner.watch_paths(ROOT))
+        for owner in discover_services(ROOT)
+    )
 
 
 def consumers(changed_path: str) -> frozenset[str]:
+    """Build/CI dependency consumers, not automatic Coolify redeploys."""
     return frozenset(
-        unit.name
-        for unit in deployments()
-        if any(fnmatch.fnmatchcase(changed_path, pattern) for pattern in unit.watchers)
+        owner.name
+        for owner in discover_services(ROOT)
+        if any(fnmatch.fnmatchcase(changed_path, pattern) for pattern in dependency_paths(owner))
     )
 
 
@@ -259,9 +245,10 @@ class DeploymentIsolationContracts(unittest.TestCase):
         self.assertIn("server-mcp-hand", all_services)
         self.assertNotIn("files", all_services)
         self.assertNotIn("terminal", all_services)
-        document = json.loads((ROOT / "deploy/services.json").read_text())
-        server = next(unit for unit in document["services"] if unit["name"] == "server")
-        self.assertEqual(server["source_owners"], ["services/hands/server/src/briareus_server"])
+        server = next(unit for unit in discover_services(ROOT) if unit.name == "server")
+        self.assertEqual(
+            server.source_owners, (ROOT / "services/hands/server/src/briareus_server",)
+        )
         from briareus_mcp_resources import MCP_SURFACE_PATHS
 
         self.assertEqual(MCP_SURFACE_PATHS["server"], "/server/mcp")
@@ -278,17 +265,15 @@ class DeploymentIsolationContracts(unittest.TestCase):
         self.assertEqual(ingress["networks"], ["identity-private"])
 
     def test_dependencies_have_only_their_own_external_infrastructure_inputs(self) -> None:
-        document = json.loads((ROOT / "deploy/services.json").read_text())
-        dependency = next(unit for unit in document["services"] if unit["name"] == "dependencies")
-        self.assertEqual(dependency["source_owners"], [])
-        self.assertFalse(dependency.get("source_images", []))
-        self.assertNotIn("dockerfile", dependency)
-        self.assertEqual(dependency["watch_paths"], ["services/dependencies/**"])
-        for owner in document["services"]:
-            if owner["name"] == "dependencies":
-                continue
-            for pattern in owner["watch_paths"]:
-                self.assertNotEqual(pattern, "services/dependencies/**")
+        owners = discover_services(ROOT)
+        dependency = next(unit for unit in owners if unit.name == "dependencies")
+        self.assertEqual(dependency.source_owners, ())
+        self.assertIsNone(dependency.dockerfile)
+        self.assertEqual(dependency.watch_paths(ROOT), ("services/dependencies/**",))
+        self.assertEqual(dependency_paths(dependency), dependency.watch_paths(ROOT))
+        for owner in owners:
+            if owner.name != "dependencies":
+                self.assertNotIn("services/dependencies/**", owner.watch_paths(ROOT))
         for path in (
             "shared/contracts/json-values/src/briareus_json_values/__init__.py",
             "shared/python/environment-models/src/briareus_environment_models/__init__.py",
@@ -574,30 +559,33 @@ class DeploymentIsolationContracts(unittest.TestCase):
         )
         self.assertNotIn("dependencies", consumers("deploy/templates/mcp-service.yaml"))
         self.assertNotIn("control-panel-ui", consumers("deploy/templates/mcp-service.yaml"))
+        for unit in deployments():
+            self.assertFalse(
+                any(
+                    fnmatch.fnmatchcase("deploy/templates/mcp-service.yaml", p)
+                    for p in unit.watchers
+                )
+            )
 
     def test_operator_handout_is_private_and_all_watches_are_directory_globs(self) -> None:
         from briareus_catalog import EXPORT
 
-        document = json.loads((ROOT / "deploy/services.json").read_text())
-        refresh(document, check=True, images=True)
-        exported = export_text(document)
+        owners = discover_services(ROOT)
+        refresh(owners, check=True, images=True)
+        exported = export_text(owners)
         self.assertTrue(EXPORT.is_relative_to(ROOT / ".local"))
         self.assertFalse((ROOT / "deploy/watch-paths.txt").exists())
-        self.assertEqual(document["services"][0]["name"], "control-panel-ui")
-        self.assertLess(exported.index("[control-panel-ui]"), exported.index("[control-panel-api]"))
+        self.assertFalse((ROOT / "deploy/services.json").exists())
         self.assertEqual(
-            exported.count("Compose Location: /docker-compose.coolify.yaml\n"), len(deployments())
+            exported.count("Compose Location: /docker-compose.coolify.yaml\n"), len(owners)
         )
-        for unit in deployments():
-            for pattern in unit.watchers:
-                self.assertTrue(pattern.endswith("/**"), pattern)
-                self.assertNotIn("*", pattern[:-3])
-                self.assertTrue((ROOT / pattern[:-3]).is_dir(), pattern)
-                self.assertNotEqual(pattern, "shared/**")
+        for owner in owners:
+            directory = owner.directory.relative_to(ROOT).as_posix()
+            self.assertEqual(owner.watch_paths(ROOT), (directory + "/**",))
+            self.assertIn(f"Base Directory: /{directory}\n", exported)
+            self.assertIn(f"Watch Paths:\n{directory}/**\n", exported)
 
-    def test_package_copy_automatically_includes_new_files_and_new_shared_imports_refresh_watches(
-        self,
-    ) -> None:
+    def test_package_copy_discovers_shared_imports_without_extending_owner_watch(self) -> None:
         import briareus_catalog as catalog
 
         def clear_caches() -> None:
@@ -611,51 +599,50 @@ class DeploymentIsolationContracts(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            owner = root / "services/widget/src/widget"
+            deployment = root / "services/hands/nested/widget"
+            owner = deployment / "src/widget"
             owner.mkdir(parents=True)
             (owner / "__init__.py").write_text("")
             (owner / "runtime.py").write_text("")
+            (deployment / "pyproject.toml").write_text("[project]\nname = 'widget'\n")
             shared = root / "shared/contracts/feature/src/briareus_feature"
             shared.mkdir(parents=True)
             (shared / "__init__.py").write_text("")
             (shared / "contract.py").write_text("value = 1\n")
-            deployment = root / "services/widget"
-            (deployment / "docker-compose.yaml").write_text("services: {}\n")
+            (deployment / "docker-compose.yaml").write_text("services:\n  widget-mcp-hand: {}\n")
             dockerfile = deployment / "Dockerfile"
             dockerfile.write_text("FROM scratch\nENV ASGI_APP=widget.runtime:app\n")
-            service: dict[str, object] = {
-                "name": "widget",
-                "compose": "services/widget/docker-compose.yaml",
-                "dockerfile": "services/widget/Dockerfile",
-                "source_owners": ["services/widget/src/widget"],
-            }
-            document: dict[str, object] = {"services": [service]}
+            services = discover_services(root)
+            self.assertEqual(len(services), 1)
+            service = services[0]
+            self.assertEqual(service.name, "widget")
+            watch = ("services/hands/nested/widget/**",)
             clear_caches()
             try:
                 with patch("briareus_catalog.ROOT", root):
-                    refresh(document, check=False, images=True)
+                    refresh(services, check=False, images=True)
                     original = dockerfile.read_text()
                     (owner / "new_feature.py").write_text("")
-                    clear_caches()
-                    refresh(document, check=True, images=True)
+                    refresh(services, check=True, images=True)
                     self.assertEqual(dockerfile.read_text(), original)
                     (owner / "new_feature.py").write_text(
                         "from briareus_feature.contract import value\n"
                     )
-                    clear_caches()
-                    with self.assertRaisesRegex(ValueError, "watch paths: widget"):
-                        refresh(document, check=True, images=True)
-                    refresh(document, check=False, images=True)
-                    self.assertIn("shared/contracts/feature/**", service["watch_paths"])
+                    with self.assertRaisesRegex(
+                        ValueError, "Regenerate Briareus deployment inputs"
+                    ):
+                        refresh(services, check=True, images=True)
+                    refresh(services, check=False, images=True)
+                    self.assertIn("shared/contracts/feature/**", dependency_paths(service))
+                    self.assertEqual(service.watch_paths(root), watch)
                     self.assertIn(
                         "COPY shared/contracts/feature/src/briareus_feature "
                         "/app/src/briareus_feature",
                         dockerfile.read_text(),
                     )
                     (owner / "broken_import.py").write_text("from .missing_module import value\n")
-                    clear_caches()
                     with self.assertRaisesRegex(ValueError, "Unresolved first-party import"):
-                        refresh(document, check=True, images=True)
+                        refresh(services, check=True, images=True)
             finally:
                 clear_caches()
 
@@ -673,18 +660,16 @@ class DeploymentIsolationContracts(unittest.TestCase):
             {"playwright"},
         )
 
-    def test_every_imported_local_source_and_package_resource_is_owned_and_watched(self) -> None:
-        document = json.loads((ROOT / "deploy/services.json").read_text())
-        for service in document["services"]:
-            watchers = service["watch_paths"]
-            for owner in service["source_owners"]:
-                for path in source_closure(ROOT / owner):
+    def test_every_imported_local_source_is_owned_and_selected_by_ci(self) -> None:
+        for service in discover_services(ROOT):
+            dependencies = dependency_paths(service)
+            for owner in service.source_owners:
+                for path in source_closure(owner):
                     self.assertTrue(
-                        any(fnmatch.fnmatchcase(path, pattern) for pattern in watchers), path
+                        any(fnmatch.fnmatchcase(path, pattern) for pattern in dependencies), path
                     )
-            self.assertTrue(
-                any(fnmatch.fnmatchcase(service["compose"], pattern) for pattern in watchers)
-            )
+            compose = service.compose.relative_to(ROOT).as_posix()
+            self.assertTrue(fnmatch.fnmatchcase(compose, service.watch_paths(ROOT)[0]))
         template = (
             ROOT
             / "services/control-panel/api/src/control_panel_api"
@@ -744,13 +729,14 @@ class DeploymentIsolationContracts(unittest.TestCase):
             ],
             ["test_briareus_panel_tokens"],
         )
-        self.assertEqual(
-            plan(["deploy/services.json"])["contract_modules"],
-            [
+        template = plan(["deploy/templates/mcp-service.yaml"])
+        self.assertTrue(template["compose"])
+        self.assertTrue(
+            {
                 "test_briareus_deployment_boundaries",
                 "test_briareus_coolify_packaging",
                 "test_briareus_mcp_templates",
-            ],
+            }.issubset(template["contract_modules"])
         )
         self.assertEqual(
             plan(["services/control-panel/ui/src/app/App.vue"])["contract_modules"], []
@@ -805,10 +791,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
         self.assertIn("BRIAREUS_SERVICE_TOKEN", unit["environment"])
         self.assertNotIn(
             "signoz-rust",
-            [
-                row["name"]
-                for row in json.loads((ROOT / "deploy/services.json").read_text())["services"]
-            ],
+            [owner.name for owner in discover_services(ROOT)],
         )
         dockerfile = (pilot / "Dockerfile.pilot").read_text()
         for line in dockerfile.splitlines():

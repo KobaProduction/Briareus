@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve()
 ROOT = HERE.parents[5]
-assert (ROOT / "deploy/services.json").is_file(), "Wrong source root"
+assert (ROOT / "AGENTS.md").is_file(), "Wrong source root"
 sys.path.insert(0, str(ROOT))
 from tests.run_briareus_contracts import source_roots  # noqa: E402
 
@@ -142,7 +142,9 @@ def make_otel_collector(recorder: Recorder) -> ThreadingHTTPServer:
                         for resource in ExportLogsServiceRequest.FromString(body).resource_logs
                         for scope in resource.scope_logs
                         for entry in scope.log_records
-                    ] if self.path == "/v1/logs" else [],
+                    ]
+                    if self.path == "/v1/logs"
+                    else [],
                 },
             )
             self.send_response(200)
@@ -240,10 +242,9 @@ class RustSigNozParity(unittest.TestCase):
                 if path == "/v1/logs"
                 for severity in payload["log_severities"]
             }
-            if (
-                {"/v1/traces", "/v1/logs", "/v1/metrics"} <= {path for path, _ in signals}
-                and expected <= severities
-            ):
+            if {"/v1/traces", "/v1/logs", "/v1/metrics"} <= {
+                path for path, _ in signals
+            } and expected <= severities:
                 break
             await asyncio.sleep(0.06)
         self.assertEqual({path for path, _ in signals}, {"/v1/traces", "/v1/logs", "/v1/metrics"})

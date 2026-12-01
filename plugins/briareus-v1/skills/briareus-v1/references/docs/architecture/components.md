@@ -1,6 +1,6 @@
 # V1 component responsibilities
 
-This is a **catalog view**, not an independent architecture source. The live resource list is [`deploy/services.json`](../../deploy/services.json).
+This is a documentation view, not a deployment registry. Deployable resources are discovered from their [service-owned Compose directories](https://github.com/KobaProduction/Briareus/blob/v1/services).
 
 | Component | Responsibility | Documentation |
 | --- | --- | --- |

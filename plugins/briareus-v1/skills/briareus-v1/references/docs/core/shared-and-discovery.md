@@ -1,6 +1,6 @@
 # Shared packages, discovery and dependency boundaries
 
-The `shared/` tree is a **library tree**, not a fourth runtime subsystem or a separate backend. Services import only the explicit packages they consume. Each image copies these whole owned packages and each owner Watch Path set includes only its direct/transitive shared dependencies.
+The `shared/` tree is a **library tree**, not a fourth runtime subsystem or a separate backend. Services import only the explicit packages they consume. Each image copies these whole owned packages and CI derives direct/transitive dependencies from imports and Cargo manifests. Coolify watches only the owner directory; changes in shared packages require explicit deployment of their consumers.
 
 ## Service catalog and discovery
 
@@ -19,6 +19,6 @@ Runtime variables and special policies belong to the capability that uses them; 
 
 ## Verification
 
-Source imports, build-context generation and Watch Path catalog can be checked with `scripts/briareus_catalog.py --check` and `scripts/briareus_dockerfiles.py --check`. They cannot prove the **saved Coolify** Watch Path configuration, live Valkey leases, actual TLS/OIDC authorization or the provider's tool behavior.
+Source imports, build-context generation and directory ownership can be checked with `scripts/briareus_catalog.py --check` and `scripts/briareus_dockerfiles.py --check`. They cannot prove the **saved Coolify** Watch Path configuration, live Valkey leases, actual TLS/OIDC authorization or the provider's tool behavior.
 
 See [runtime](runtime.md), [service owners](../services/README.md), [Hands](../hands/README.md), and [build/Watch Paths](../operations/build-and-watch-paths.md).

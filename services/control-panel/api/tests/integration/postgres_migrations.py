@@ -48,9 +48,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 ROOT = next(
-    parent
-    for parent in Path(__file__).resolve().parents
-    if (parent / "deploy/services.json").is_file()
+    parent for parent in Path(__file__).resolve().parents if (parent / "AGENTS.md").is_file()
 )
 POSTGRES_IMAGE = "postgres:16-alpine"
 REVISION = "0002_terminal_concurrency"

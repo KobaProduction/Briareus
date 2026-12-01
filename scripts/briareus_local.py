@@ -13,6 +13,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+if __package__:
+    from .deployment_layout import discover_services, fixture_paths
+else:
+    from deployment_layout import discover_services, fixture_paths
+
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_CONFIGURATION = ROOT / ".local/briareus-development.json"
 
@@ -47,22 +52,18 @@ class LocalService:
     fixture: bool = False
 
 
-def catalog() -> tuple[LocalService, ...]:
-    document: object = json.loads((ROOT / "deploy/services.json").read_text(encoding="utf-8"))
-    if not isinstance(document, dict) or not isinstance(document.get("services"), list):
-        raise ValueError("Invalid Briareus service catalog")
-    services: list[LocalService] = []
-    fixtures = document.get("fixtures", [])
-    if not isinstance(fixtures, list):
-        raise ValueError("Invalid Briareus fixture catalog")
-    for item in [*document["services"], *fixtures]:
-        if not isinstance(item, dict):
-            raise ValueError("Invalid Briareus service entry")
-        name, relative = item.get("name"), item.get("compose")
-        if not isinstance(name, str) or not isinstance(relative, str):
-            raise ValueError("Invalid Briareus service paths")
-        services.append(LocalService(name, ROOT / relative, item in fixtures))
-    return tuple(services)
+def available_services() -> tuple[LocalService, ...]:
+    services = tuple(LocalService(owner.name, owner.compose) for owner in discover_services(ROOT))
+    # Keep the existing identity-test CLI name and persistent Compose project.
+    fixtures = tuple(
+        LocalService(
+            "identity-test" if path.parent.name == "zitadel" else path.parent.name,
+            path,
+            fixture=True,
+        )
+        for path in fixture_paths(ROOT)
+    )
+    return (*services, *fixtures)
 
 
 def run(command: list[str], *, environment: dict[str, str] | None = None) -> None:
@@ -284,7 +285,7 @@ def networks() -> None:
 
 
 def selected(names: list[str]) -> tuple[LocalService, ...]:
-    services = catalog()
+    services = available_services()
     missing = set(names) - {service.name for service in services}
     if missing:
         raise ValueError("Unknown services: " + ", ".join(sorted(missing)))
@@ -497,7 +498,7 @@ def validate_units(names: list[str]) -> None:
 
 
 def show_status(_names: list[str]) -> None:
-    for service in catalog():
+    for service in available_services():
         project = f"{PROJECT_PREFIX}-{deployment_environment()}-{service.name}"
         run(
             [

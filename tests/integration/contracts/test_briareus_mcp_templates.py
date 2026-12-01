@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import tempfile
 import unittest
@@ -11,19 +10,21 @@ from unittest.mock import patch
 from briareus_service_catalog import BUILTIN_SERVICES
 from deployment_models import generic_model
 
-from scripts.briareus_catalog import watch_paths
+from scripts.briareus_catalog import dependency_paths, watch_paths
 from scripts.briareus_coolify import ROOT, coolify_model, mapping, resolved_model
+from scripts.deployment_layout import discover_services
 
 
 class McpDeploymentTemplateContracts(unittest.TestCase):
     def test_hands_have_distinct_dns_names_on_only_the_private_network(self) -> None:
-        catalog = json.loads((ROOT / "deploy/services.json").read_text())
         hands = [
-            unit for unit in catalog["services"] if unit["compose"].startswith("services/hands/")
+            owner
+            for owner in discover_services(ROOT)
+            if owner.directory.is_relative_to(ROOT / "services/hands")
         ]
-        self.assertEqual({unit["name"] for unit in hands}, {s.id for s in BUILTIN_SERVICES})
+        self.assertEqual({unit.name for unit in hands}, {s.id for s in BUILTIN_SERVICES})
         for unit in hands:
-            path = ROOT / unit["compose"]
+            path = unit.compose
             for owner, network in (
                 (path, "briareus-private"),
                 (path.with_name("docker-compose.coolify.yaml"), "default"),
@@ -31,7 +32,7 @@ class McpDeploymentTemplateContracts(unittest.TestCase):
                 with self.subTest(owner=owner.relative_to(ROOT)):
                     model = generic_model(owner)
                     services = mapping(model["services"])
-                    self.assertEqual(set(services), {unit["name"] + "-mcp-hand"})
+                    self.assertEqual(set(services), {unit.name + "-mcp-hand"})
                     self.assertEqual(set(mapping(model["networks"])), {network})
                     service = mapping(next(iter(services.values())))
                     self.assertNotIn("container_name", service)
@@ -85,16 +86,12 @@ class McpDeploymentTemplateContracts(unittest.TestCase):
         self.assertEqual(mapping(environment)["TZ"], "UTC")
         self.assertEqual(mapping(environment)["VALKEY_PASSWORD"], "${VALKEY_PASSWORD:?}")
 
-    def test_template_watch_is_scoped_to_mcp_owners_not_dependencies(self) -> None:
-        provider = {
-            "name": "signoz",
-            "compose": "services/hands/observability/signoz-rust/docker-compose.yaml",
-            "source_owners": [],
-        }
-        dependencies = {
-            "name": "dependencies",
-            "compose": "services/dependencies/docker-compose.yaml",
-            "source_owners": [],
-        }
-        self.assertIn("deploy/templates/**", watch_paths(provider))
-        self.assertNotIn("deploy/templates/**", watch_paths(dependencies))
+    def test_template_dependency_is_separate_from_directory_watch(self) -> None:
+        owners = {owner.name: owner for owner in discover_services(ROOT)}
+        self.assertIn("deploy/templates/**", dependency_paths(owners["analysis"]))
+        for name in ("signoz", "dependencies"):
+            self.assertNotIn("deploy/templates/**", dependency_paths(owners[name]))
+        for owner in owners.values():
+            self.assertEqual(
+                watch_paths(owner), (owner.directory.relative_to(ROOT).as_posix() + "/**",)
+            )

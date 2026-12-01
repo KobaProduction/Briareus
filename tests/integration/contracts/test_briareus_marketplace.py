@@ -3,20 +3,16 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from scripts import briareus_marketplace as MARKET
+from scripts.deployment_layout import owner_directories
+
 ROOT = Path(__file__).resolve().parents[3]
-SPEC = importlib.util.spec_from_file_location(
-    "briareus_marketplace", ROOT / "scripts/briareus_marketplace.py"
-)
-assert SPEC is not None and SPEC.loader is not None
-MARKET = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(MARKET)
 
 
 class MarketplaceContracts(unittest.TestCase):
@@ -65,10 +61,9 @@ class MarketplaceContracts(unittest.TestCase):
     def test_source_provenance_and_service_ownership(self) -> None:
         root = ROOT / "plugins/briareus-v1/skills/briareus-v1"
         source = json.loads((root / "SOURCE.json").read_text())
-        catalogue = json.loads((ROOT / "deploy/services.json").read_text())
         self.assertEqual(source["repository"], "KobaProduction/Briareus")
-        for entry in catalogue["services"]:
-            readme = f"{entry['directory']}/README.md"
+        for directory in owner_directories(ROOT):
+            readme = (directory / "README.md").relative_to(ROOT).as_posix()
             self.assertIn(readme, source["files"])
         self.assertIn("AGENTS.md", source["files"])
         self.assertIn("docs/operations/testing.md", source["files"])

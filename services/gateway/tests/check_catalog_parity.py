@@ -8,8 +8,12 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "shared/services/catalog/src"))
 from briareus_service_catalog import BUILTIN_SERVICES  # noqa: E402
+
+from scripts.briareus_catalog import dependency_paths  # noqa: E402
+from scripts.deployment_layout import discover_services  # noqa: E402
 
 
 class GatewayCatalogContract(unittest.TestCase):
@@ -29,23 +33,23 @@ class GatewayCatalogContract(unittest.TestCase):
         self.assertEqual(services["analysis"].mcp_path, "/analysis/mcp")
 
     def test_only_the_native_gateway_is_deployable(self) -> None:
-        catalog = json.loads((ROOT / "deploy/services.json").read_text())
-        gateways = [service for service in catalog["services"] if "gateway" in service["name"]]
+        gateways = [owner for owner in discover_services(ROOT) if "gateway" in owner.name]
         self.assertEqual(len(gateways), 1)
         gateway = gateways[0]
-        self.assertEqual(gateway["name"], "gateway")
-        self.assertEqual(gateway["runtime"], "native")
-        self.assertEqual(gateway["directory"], "services/gateway")
-        self.assertEqual(gateway["source_owners"], [])
+        self.assertEqual(gateway.name, "gateway")
+        self.assertEqual(gateway.runtime, "native")
+        self.assertEqual(gateway.directory, ROOT / "services/gateway")
+        self.assertEqual(gateway.source_owners, ())
+        self.assertEqual(gateway.watch_paths(ROOT), ("services/gateway/**",))
         self.assertEqual(
-            gateway["watch_paths"],
-            [
+            set(dependency_paths(gateway)),
+            {
                 "services/gateway/**",
                 "shared/oidc-verifier/**",
                 "shared/service-discovery/**",
                 "shared/services/catalog/**",
                 "shared/telemetry/**",
-            ],
+            },
         )
         self.assertTrue((ROOT / "services/gateway/docker-compose.yaml").is_file())
         self.assertFalse((ROOT / "services/gateway/docker-compose.preview.yaml").exists())

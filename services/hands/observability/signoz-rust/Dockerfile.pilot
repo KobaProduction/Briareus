@@ -1,4 +1,4 @@
-# Optional V1 Rust SigNoz SHADOW image; not a deploy/services.json resource.
+# Optional V1 Rust SigNoz SHADOW image; not a canonical deployment entrypoint.
 # Compile only this Hand and its focused Rust shared dependency.
 FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src

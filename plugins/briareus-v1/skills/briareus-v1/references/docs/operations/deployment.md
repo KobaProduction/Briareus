@@ -1,6 +1,6 @@
 # Deploying Briareus V1 on Coolify
 
-**Source branch:** `v1`. **Deployment model:** four independent core applications plus whichever of the **11 optional Hands** are selected for this node. These are **15 possible catalog resources**, not one Docker Compose application. The catalog is [`deploy/services.json`](../../deploy/services.json); each resource owns its `docker-compose.yaml` and generated `docker-compose.coolify.yaml`.
+**Source branch:** `v1`. **Deployment model:** four independent core applications plus whichever of the **11 optional Hands** are selected for this node. These are **15 possible independent resources**, not one Docker Compose application. Each resource is identified by its [service directory](https://github.com/KobaProduction/Briareus/blob/v1/services) containing `docker-compose.yaml` and generated `docker-compose.coolify.yaml`.
 
 ## Topology and isolation
 
@@ -18,12 +18,12 @@ Do not reuse a Legacy MCP Bridge resource, deleted branch or persistent volume a
 4. Generate or check the deployment catalog, restricted Docker contexts and Coolify entrypoints:
 
 ```sh
-python scripts/briareus_catalog.py --check
-python scripts/briareus_dockerfiles.py --check
+uv run --frozen --no-env-file --group quality python scripts/briareus_catalog.py --check
+uv run --frozen --no-env-file --group quality python scripts/briareus_dockerfiles.py --check
 uv run --frozen --no-env-file --group quality python scripts/briareus_coolify.py --check
 ```
 
-5. Verify in Coolify the saved parser variables, mount/volume identities, resource paths, Watch Paths, route and secret references. A generated manifest does not update saved Coolify settings.
+5. Verify in Coolify the saved parser variables, mount/volume identities, resource paths, Watch Paths, route and secret references. Set each resource to its owner directory only; generated Compose does not update saved Coolify settings.
 6. Validate affected code and schema. For the coordinated Gateway identity migration verify both independent client registrations and protected references before publication. Deploy Dependencies (only if needed), Gateway, API and matching UI per node in that order; verify live revision/health, real browser and authenticated MCP calls. See [OIDC migration](../oidc.md#coordinated-production-migration).
 
 Owner source: [Core services](../services/README.md), [Hands](../hands/README.md). Template: [`deploy/templates/mcp-service.yaml`](https://github.com/KobaProduction/Briareus/blob/v1/deploy/templates/mcp-service.yaml). For optional standalone local development and the ZITADEL fixture, see [`deploy/README.md`](https://github.com/KobaProduction/Briareus/blob/v1/deploy/README.md) and [database/recovery](database-and-recovery.md).

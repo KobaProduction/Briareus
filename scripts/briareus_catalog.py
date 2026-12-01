@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import argparse
 import ast
-import json
-from collections.abc import Mapping
+import tomllib
+from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
+
+if __package__:
+    from .compose_portable import mapping, read
+    from .deployment_layout import DeploymentOwner, discover_services, owner_directories
+else:
+    from compose_portable import mapping, read
+    from deployment_layout import DeploymentOwner, discover_services, owner_directories
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPORT = ROOT / ".local/briareus-v1-coolify/watch-paths.txt"
@@ -17,17 +24,10 @@ END = "# END BRIAREUS SOURCE PACKAGES"
 
 @lru_cache
 def source_roots() -> tuple[Path, ...]:
-    patterns = (
-        "services/*/src",
-        "services/control-panel/*/src",
-        "services/hands/*/src",
-        "services/hands/*/*/src",
-        "services/dependencies/*/src",
-        "shared/*/src",
-        "shared/*/*/src",
-        "shared/*/*/*/src",
-    )
-    return tuple(sorted({p for pattern in patterns for p in ROOT.glob(pattern)}))
+    shared = ("shared/*/src", "shared/*/*/src", "shared/*/*/*/src")
+    roots = {directory / "src" for directory in owner_directories(ROOT)}
+    roots.update(p for pattern in shared for p in ROOT.glob(pattern))
+    return tuple(sorted(path for path in roots if path.is_dir()))
 
 
 @lru_cache
@@ -115,22 +115,6 @@ def source_closure(owner: Path) -> tuple[str, ...]:
     return owned_sources((owner.relative_to(ROOT).as_posix(),))
 
 
-def string_list(record: Mapping[str, object], key: str) -> tuple[str, ...]:
-    values = record.get(key, [])
-    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
-        raise ValueError(f"Invalid Briareus catalog {key}")
-    return tuple(values)
-
-
-def source_owners(service: Mapping[str, object]) -> tuple[str, ...]:
-    owners = string_list(service, "source_owners")
-    for owner in owners:
-        path = (ROOT / owner).resolve()
-        if not path.is_relative_to(ROOT / "services") or not (path / "__init__.py").is_file():
-            raise ValueError("Source owners must be service-owned Python packages")
-    return owners
-
-
 def owned_sources(owners: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(
         sorted(
@@ -141,39 +125,16 @@ def owned_sources(owners: tuple[str, ...]) -> tuple[str, ...]:
     )
 
 
-def package_resources(service: Mapping[str, object]) -> tuple[str, ...]:
-    return tuple(
-        sorted(
-            path.relative_to(ROOT).as_posix()
-            for owner in source_owners(service)
-            for path in (ROOT / owner).rglob("*")
-            if path.is_file()
-            and path.suffix not in {".py", ".pyc"}
-            and "__pycache__" not in path.parts
-        )
+def python_sources(owner: DeploymentOwner) -> tuple[Path, ...]:
+    sources = source_packages(
+        tuple(path.relative_to(ROOT).as_posix() for path in owner.source_owners)
     )
-
-
-def source_images(service: Mapping[str, object]) -> tuple[tuple[Path, tuple[str, ...]], ...]:
-    if service.get("runtime") == "native":
-        return ()  # Native images have their own Cargo/Dockerfile build contract.
-    result = []
-    images = service.get("source_images", [])
-    if not isinstance(images, list):
-        raise ValueError("Invalid source image catalog")
-    for image in images:
-        if not isinstance(image, dict):
-            raise ValueError("Invalid source image")
-        owner, dockerfile = image.get("source_owner"), image.get("dockerfile")
-        if not isinstance(owner, str) or not isinstance(dockerfile, str):
-            raise ValueError("Invalid source image ownership")
-        source = source_packages((owner,))
-        result.append((ROOT / dockerfile, tuple(p.relative_to(ROOT).as_posix() for p in source)))
-    dockerfile = service.get("dockerfile")
-    if isinstance(dockerfile, str):
-        source = source_packages(source_owners(service))
-        result.append((ROOT / dockerfile, tuple(p.relative_to(ROOT).as_posix() for p in source)))
-    return tuple(result)
+    for package in sources:
+        if not (package.is_relative_to(ROOT / "shared") or package.is_relative_to(owner.directory)):
+            raise ValueError(f"Cross-service source dependency: {owner.name} -> {package}")
+    if owner.runtime == "python" and not owner.source_owners:
+        raise ValueError(f"Missing Python source owner: {owner.directory}")
+    return sources
 
 
 def image_text(path: Path, sources: tuple[str, ...]) -> str:
@@ -195,86 +156,112 @@ def image_text(path: Path, sources: tuple[str, ...]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def compose_path(service: Mapping[str, object]) -> str:
-    path = service.get("compose")
-    if not isinstance(path, str) or not (ROOT / path).is_file():
-        raise ValueError("Invalid Briareus Compose path")
-    return path
+def watch_paths(owner: DeploymentOwner) -> tuple[str, ...]:
+    return owner.watch_paths(ROOT)
 
 
-def watch_paths(service: Mapping[str, object]) -> tuple[str, ...]:
-    directory = Path(compose_path(service)).parent
-    shared = set()
-    for package in source_packages(source_owners(service)):
-        relative = package.relative_to(ROOT)
-        if relative.parts[0] == "shared":
-            shared.add(package.parent.parent.relative_to(ROOT).as_posix() + "/**")
-        elif not package.is_relative_to(ROOT / directory):
-            raise ValueError(f"Cross-service source dependency: {service['name']} -> {relative}")
-    if service.get("runtime") == "native":
-        owners = string_list(service, "native_shared_owners")
-        if not owners or any(not (ROOT / owner / "Cargo.toml").is_file() for owner in owners):
-            raise ValueError("Native shared owners require existing Cargo manifests")
-        watches = {owner + "/**" for owner in owners}
-        # Native Hands may still consume the canonical common MCP Compose template.
-        if service.get("native_mcp_template") is True:
-            watches.add("deploy/templates/**")
-        return (directory.as_posix() + "/**", *sorted(watches))
-    if directory.is_relative_to(Path("services/hands")):
-        shared.add("deploy/templates/**")
-    return (directory.as_posix() + "/**", *sorted(shared))
+def _cargo_dependencies(manifest: Path) -> tuple[Path, ...]:
+    model = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    sections = [model, *mapping(model.get("target", {})).values()]
+    result: set[Path] = set()
+    for section in sections:
+        for key in ("dependencies", "build-dependencies", "dev-dependencies"):
+            for value in mapping(mapping(section).get(key, {})).values():
+                if isinstance(value, dict) and isinstance(value.get("path"), str):
+                    result.add((manifest.parent / value["path"]).resolve())
+    return tuple(sorted(result))
 
 
-def services(document: Mapping[str, object]) -> tuple[dict[str, object], ...]:
-    values = document.get("services")
-    if not isinstance(values, list) or not all(isinstance(value, dict) for value in values):
-        raise ValueError("Invalid Briareus service catalog")
-    return tuple(values)
+def native_dependencies(owner: DeploymentOwner) -> tuple[Path, ...]:
+    pending = [owner.directory]
+    visited: set[Path] = set()
+    while pending:
+        directory = pending.pop()
+        if directory in visited:
+            continue
+        if not (
+            directory.is_relative_to(owner.directory) or directory.is_relative_to(ROOT / "shared")
+        ):
+            raise ValueError(f"Cross-service Cargo dependency: {owner.name} -> {directory}")
+        visited.add(directory)
+        pending.extend(_cargo_dependencies(directory / "Cargo.toml"))
+    return tuple(sorted(path for path in visited if not path.is_relative_to(owner.directory)))
 
 
-def export_text(document: Mapping[str, object]) -> str:
-    lines = ["Briareus V1 — private Coolify setup handout", "Branch: v1"]
-    for service in services(document):
-        compose = Path(compose_path(service))
+def compose_dependencies(owner: DeploymentOwner) -> tuple[Path, ...]:
+    """The owned Compose resolver permits one level of local extends."""
+    result: set[Path] = set()
+    for service in mapping(read(owner.compose).get("services")).values():
+        extension = mapping(service).get("extends")
+        if extension is None:
+            continue
+        relative = mapping(extension).get("file")
+        if not isinstance(relative, str):
+            raise ValueError(f"Invalid Compose extension: {owner.compose}")
+        dependency = (owner.directory / relative).resolve()
+        if not dependency.is_relative_to(ROOT) or not dependency.is_file():
+            raise ValueError(f"Invalid Compose dependency: {dependency}")
+        if not dependency.is_relative_to(owner.directory):
+            result.add(dependency.parent)
+    return tuple(sorted(result))
+
+
+def dependency_paths(owner: DeploymentOwner) -> tuple[str, ...]:
+    """CI/build dependency closure, deliberately separate from Coolify watches."""
+    directories = set(compose_dependencies(owner))
+    if owner.runtime == "native":
+        directories.update(native_dependencies(owner))
+    elif owner.runtime == "python":
+        directories.update(
+            package.parent.parent
+            for package in python_sources(owner)
+            if package.is_relative_to(ROOT / "shared")
+        )
+    return (
+        *watch_paths(owner),
+        *(path.relative_to(ROOT).as_posix() + "/**" for path in sorted(directories)),
+    )
+
+
+def export_text(owners: Iterable[DeploymentOwner]) -> str:
+    lines = [
+        "Briareus V1 — private Coolify setup handout",
+        "Branch: v1",
+        "Only the owner directory is watched; shared updates require explicit consumer deployment.",
+    ]
+    for owner in owners:
         lines.extend(
             [
                 "",
-                f"[{service['name']}]",
-                f"Base Directory: /{compose.parent.as_posix()}",
+                f"[{owner.name}]",
+                f"Base Directory: /{owner.directory.relative_to(ROOT).as_posix()}",
                 "Compose Location: /docker-compose.coolify.yaml",
                 "Watch Paths:",
-                *string_list(service, "watch_paths"),
+                *watch_paths(owner),
             ]
         )
     return "\n".join(lines) + "\n"
 
 
-def refresh(document: dict[str, object], *, check: bool, images: bool) -> None:
+def refresh(owners: Iterable[DeploymentOwner], *, check: bool, images: bool) -> None:
     source_roots.cache_clear()
     packages.cache_clear()
     imports.cache_clear()
     source_packages.cache_clear()
-    stale = []
-    for service in services(document):
-        expected = list(watch_paths(service))
-        if check and service.get("watch_paths") != expected:
-            stale.append(f"watch paths: {service.get('name')}")
-        service["watch_paths"] = expected
-        if images:
-            stale.extend(refresh_images(service, check=check))
+    stale: list[str] = []
+    for owner in owners:
+        dependency_paths(owner)
+        if images and owner.runtime == "python":
+            path = owner.dockerfile
+            assert path is not None
+            sources = tuple(p.relative_to(ROOT).as_posix() for p in python_sources(owner))
+            expected = image_text(path, sources)
+            if not check:
+                path.write_text(expected, encoding="utf-8")
+            elif path.read_text(encoding="utf-8") != expected:
+                stale.append(path.relative_to(ROOT).as_posix())
     if stale:
         raise ValueError("Regenerate Briareus deployment inputs: " + ", ".join(stale))
-
-
-def refresh_images(service: Mapping[str, object], *, check: bool) -> list[str]:
-    stale = []
-    for path, sources in source_images(service):
-        expected = image_text(path, sources)
-        if not check:
-            path.write_text(expected, encoding="utf-8")
-        elif path.read_text(encoding="utf-8") != expected:
-            stale.append(path.relative_to(ROOT).as_posix())
-    return stale
 
 
 def main() -> None:
@@ -283,17 +270,14 @@ def main() -> None:
     parser.add_argument("--watch-only", action="store_true")
     parser.add_argument("--export", type=Path, help="Private handout under ignored .local")
     arguments = parser.parse_args()
-    path = ROOT / "deploy/services.json"
-    document = json.loads(path.read_text(encoding="utf-8"))
-    refresh(document, check=arguments.check, images=not arguments.watch_only)
-    if not arguments.check:
-        path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    owners = discover_services(ROOT)
+    refresh(owners, check=arguments.check, images=not arguments.watch_only)
     if arguments.export:
         target = arguments.export.resolve()
         if not target.is_relative_to(ROOT / ".local"):
             raise ValueError("Operator handout must stay in ignored .local directory")
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(export_text(document), encoding="utf-8")
+        target.write_text(export_text(owners), encoding="utf-8")
     print("Verified Briareus service ownership and directory watches.")
 
 

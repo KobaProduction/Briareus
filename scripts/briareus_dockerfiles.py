@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
+
+if __package__:
+    from .deployment_layout import discover_services
+else:
+    from deployment_layout import discover_services
 
 ROOT = Path(__file__).resolve().parents[1]
 BEGIN = "# BEGIN BRIAREUS PYTHON RUNTIME"
@@ -57,18 +61,11 @@ def standalone_dockerfile(source: str, owner: str) -> str:
 
 
 def image_paths() -> tuple[Path, ...]:
-    document = json.loads((ROOT / "deploy/services.json").read_text(encoding="utf-8"))
-    paths = [
-        ROOT / service["dockerfile"]
-        for service in document["services"]
-        if service.get("dockerfile") and service.get("runtime") != "native"
-    ]
-    paths.extend(
-        ROOT / image["dockerfile"]
-        for service in document["services"]
-        for image in service.get("source_images", [])
+    return tuple(
+        owner.directory / "Dockerfile"
+        for owner in discover_services(ROOT)
+        if owner.runtime == "python"
     )
-    return tuple(sorted(set(paths)))
 
 
 def context_inputs(source: str, owner: str) -> list[str]:

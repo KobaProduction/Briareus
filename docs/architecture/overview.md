@@ -21,7 +21,7 @@ Browser / MCP clients --> external OIDC authority
                   | Serena (optional, intentionally stopped)
 ```
 
-**Four core resources:** Control Panel UI, API, Gateway, Dependencies. **Eleven possible Hands** are enumerated in [`deploy/services.json`](../../deploy/services.json). No separate Management, Curl, Files/Terminal, local OAuth or root aggregate MCP Bridge application exists.
+**Four core resources:** Control Panel UI, API, Gateway, Dependencies. **Eleven possible Hands** have their own [service directories](../../services/hands/). No separate Management, Curl, Files/Terminal, local OAuth or root aggregate MCP Bridge application exists.
 
 OIDC and node access: [provider](../oidc.md), [MCP OAuth](../oauth-chatgpt.md). Per-owner details: [services](../services/README.md), [Hands](../hands/README.md), [deployment](../operations/deployment.md).
 

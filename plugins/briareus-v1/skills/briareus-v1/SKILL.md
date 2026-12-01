@@ -45,8 +45,8 @@ Git, testing, development and deployment methods independently.
 
 Read references/AGENTS.md, references/README.md and
 references/docs/core/runtime.md in full. Follow their owner routing.
-Use references/deploy/services.json for the service catalogue, and the
-selected reference under references/services/ for the service owner.
+Discover deployable owners by their own docker-compose.yaml under services/.
+Use the selected reference under references/services/ for its owner contract.
 Operations and validation start from references/docs/operations/README.md;
 Git and worktrees from references/docs/operations/git-and-worktrees.md.
 Verify the active v1 branch and distinct V2 policies before making changes.

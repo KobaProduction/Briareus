@@ -8,17 +8,17 @@ For specific tasks:
 - [Database, migrations and rollback](../docs/operations/database-and-recovery.md).
 - [Validation and live acceptance](../docs/operations/testing.md).
 - [Services](../docs/services/README.md) and [Hands](../docs/hands/README.md).
-- [Generated service catalog](services.json) and [MCP Compose template](templates/mcp-service.yaml).
+- [Independent directory ownership and Watch Paths](../docs/operations/build-and-watch-paths.md) and [MCP Compose template](templates/mcp-service.yaml).
 
-Briareus V1 deploys **four independent core resources** and up to **eleven independently deployed Hands**, defined by `deploy/services.json`. Each owner has `docker-compose.yaml` and `docker-compose.coolify.yaml`. A source update does not modify Coolify's saved Watch Paths or configuration automatically. The required external OIDC provider and native Ghidra MCP are not part of Dependencies.
+Briareus V1 deploys **four independent core resources** and up to **eleven independently deployed Hands**, discovered from their own directories under `services/`. Each owner has `docker-compose.yaml` and `docker-compose.coolify.yaml`. A source update does not modify Coolify's saved Watch Paths or configuration automatically. The required external OIDC provider and native Ghidra MCP are not part of Dependencies.
 
 ## Local developer commands
 
 ```sh
-python scripts/briareus_catalog.py --check
-python scripts/briareus_dockerfiles.py --check
+uv run --frozen --no-env-file --group quality python scripts/briareus_catalog.py --check
+uv run --frozen --no-env-file --group quality python scripts/briareus_dockerfiles.py --check
 uv run --frozen --no-env-file --group quality python scripts/briareus_coolify.py --check
-python scripts/briareus_local.py status
+uv run --frozen --no-env-file python scripts/briareus_local.py status
 ```
 
 The local launcher also supports `init`, `build`, `up` and explicitly selected owner resources. It uses the existing persistent development volumes and local-only configuration; do not run a second owner against the same physical volumes. Its optional ZITADEL test fixture is separate from production and requires explicit invocation.

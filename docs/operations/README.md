@@ -12,6 +12,6 @@ This directory contains **procedures**, separate from architectural ownership:
 - [Git, workspace and agent coordination](git-and-worktrees.md) — one canonical repository and temporary linked worktrees.
 - [Historical materials](../history/README.md) — explicitly non-operative legacy documents.
 
-The current deployment manifest is `deploy/services.json`; generated owner entrypoints are `services/**/docker-compose.coolify.yaml`. The historic `deploy/coolify` monolith is **not** a V1 deployment recipe.
+Each owner is discovered from `services/**/docker-compose.yaml`; its generated Coolify entrypoint is in the same directory. There is no central deployment manifest. The historic `deploy/coolify` monolith is **not** a V1 deployment recipe.
 
 Any required secrets, volumes, Coolify resources, user grants or rollout steps must be checked in the live environment. Documentation and source checks alone do not authorize a production cutover. For source-specific behavior follow the [core](../core/README.md), [services](../services/README.md), and [Hands](../hands/README.md) owners.

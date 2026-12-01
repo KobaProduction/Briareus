@@ -11,6 +11,11 @@ import re
 from pathlib import Path
 from urllib.parse import unquote
 
+if __package__:
+    from .deployment_layout import owner_directories
+else:
+    from deployment_layout import owner_directories
+
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = Path("plugins/briareus-v1")
 SKILL = PACKAGE / "skills/briareus-v1"
@@ -34,16 +39,14 @@ def _source_files() -> dict[str, bytes]:
     paths = {
         Path("AGENTS.md"),
         Path("README.md"),
-        Path("deploy/services.json"),
         *[
             p.relative_to(ROOT)
             for p in (ROOT / "docs").rglob("*.md")
             if p.is_file() and p.relative_to(ROOT).parts[1] not in {"history", "refactoring"}
         ],
     }
-    catalog = json.loads((ROOT / "deploy/services.json").read_text(encoding="utf-8"))
-    for owner in catalog["services"]:
-        paths.add(Path(owner["directory"]) / "README.md")
+    for directory in owner_directories(ROOT):
+        paths.add(directory.relative_to(ROOT) / "README.md")
     result: dict[str, bytes] = {}
     for path in sorted(paths):
         absolute = ROOT / path
@@ -168,8 +171,8 @@ Git, testing, development and deployment methods independently.
 
 Read references/AGENTS.md, references/README.md and
 references/docs/core/runtime.md in full. Follow their owner routing.
-Use references/deploy/services.json for the service catalogue, and the
-selected reference under references/services/ for the service owner.
+Discover deployable owners by their own docker-compose.yaml under services/.
+Use the selected reference under references/services/ for its owner contract.
 Operations and validation start from references/docs/operations/README.md;
 Git and worktrees from references/docs/operations/git-and-worktrees.md.
 Verify the active v1 branch and distinct V2 policies before making changes.

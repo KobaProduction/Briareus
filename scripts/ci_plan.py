@@ -6,6 +6,11 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+if __package__:
+    from .deployment_layout import discover_services, owner_directories
+else:
+    from deployment_layout import discover_services, owner_directories
+
 ROOT = Path(__file__).resolve().parents[1]
 # A separately gated Rust preview is not an existing Python/Coolify consumer.
 RUST_SIGNOZ_PILOT = "services/hands/observability/signoz-rust/"
@@ -16,6 +21,8 @@ FULL_TRIGGERS = (
     "uv.lock",
     "Dockerfile",
     "scripts/ci_plan.py",
+    "scripts/deployment_layout.py",
+    "scripts/briareus_catalog.py",
     "scripts/quality_gate.py",
     ".githooks/",
     "tests/run_briareus_contracts.py",
@@ -30,20 +37,15 @@ class Area:
 
 
 def catalog_areas() -> dict[str, Area]:
-    document = json.loads((ROOT / "deploy/services.json").read_text(encoding="utf-8"))
     areas = {
         "auth": Area(
             ("shared/identity/token-verification/",), ("shared/identity/token-verification/src",)
         )
     }
-    for service in document["services"]:
-        directory = service["directory"]
-        roots = tuple(
-            sorted(
-                {str(Path(owner).parent.as_posix()) for owner in service.get("source_owners", [])}
-            )
-        )
-        areas[service["name"]] = Area((directory + "/",), roots)
+    for owner in discover_services(ROOT):
+        directory = owner.directory.relative_to(ROOT).as_posix()
+        roots = (directory + "/src",) if owner.source_owners else ()
+        areas[owner.name] = Area((directory + "/",), roots)
     # Retired Gateway is a test reference only, never a deployment consumer.
     areas["gateway-reference"] = Area(
         ("tests/fixtures/gateway_reference/",),
@@ -109,39 +111,34 @@ DEPLOYMENT_CONTRACTS = (
 @lru_cache
 def all_contracts() -> tuple[str, ...]:
     patterns = (
-        "services/*/tests/test_*.py",
-        "services/control-panel/*/tests/test_*.py",
-        "services/hands/*/tests/test_*.py",
-        "services/hands/*/*/tests/test_*.py",
-        "services/dependencies/*/tests/test_*.py",
         "shared/**/tests/test_*.py",
         "tests/**/test_*.py",
     )
-    return tuple(sorted({path.stem for pattern in patterns for path in ROOT.glob(pattern)}))
+    owners = owner_directories(ROOT)
+    files = {path for owner in owners for path in (owner / "tests").glob("test_*.py")}
+    files.update(path for pattern in patterns for path in ROOT.glob(pattern))
+    return tuple(sorted({path.stem for path in files}))
 
 
 @lru_cache
 def source_roots() -> tuple[str, ...]:
     patterns = (
-        "services/*/src/*/__init__.py",
         "tests/fixtures/gateway_reference/src/*/__init__.py",
-        "services/control-panel/*/src/*/__init__.py",
-        "services/hands/*/src/*/__init__.py",
-        "services/hands/*/*/src/*/__init__.py",
-        "services/dependencies/*/src/*/__init__.py",
         "shared/*/src/*/__init__.py",
         "shared/*/*/src/*/__init__.py",
         "shared/*/*/*/src/*/__init__.py",
     )
-    return tuple(
-        sorted(
-            {
-                path.parent.parent.relative_to(ROOT).as_posix()
-                for pattern in patterns
-                for path in ROOT.glob(pattern)
-            }
-        )
+    roots = {
+        path.parent.parent.relative_to(ROOT).as_posix()
+        for pattern in patterns
+        for path in ROOT.glob(pattern)
+    }
+    roots.update(
+        path.parent.parent.relative_to(ROOT).as_posix()
+        for owner in owner_directories(ROOT)
+        for path in (owner / "src").glob("*/__init__.py")
     )
+    return tuple(sorted(roots))
 
 
 def _unique(values: list[str]) -> list[str]:
@@ -155,11 +152,15 @@ def _matches(path: str, prefix: str) -> bool:
 def shared_consumers(path: str) -> tuple[str, ...]:
     from fnmatch import fnmatchcase
 
-    document = json.loads((ROOT / "deploy/services.json").read_text(encoding="utf-8"))
+    if __package__:
+        from .briareus_catalog import dependency_paths
+    else:
+        from briareus_catalog import dependency_paths
+
     return tuple(
-        service["name"]
-        for service in document["services"]
-        if any(fnmatchcase(path, pattern) for pattern in service["watch_paths"])
+        owner.name
+        for owner in discover_services(ROOT)
+        if any(fnmatchcase(path, pattern) for pattern in dependency_paths(owner))
     )
 
 
@@ -183,7 +184,7 @@ def changed_areas(paths: list[str]) -> tuple[list[str], bool]:
         owner = path_owner(path)
         if owner and "/tests/" not in path:
             matched.append(owner)
-        elif path.startswith("shared/"):
+        elif path.startswith(("shared/", "deploy/templates/")):
             # Native crate changes are owned by the Rust workflows, not Python checks.
             native = (
                 "shared/hand-core/",

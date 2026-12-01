@@ -8,7 +8,8 @@ on:
       - 'README.md'
       - 'docs/**'
       - 'services/**/README.md'
-      - 'deploy/services.json'
+      - 'services/**/docker-compose.yaml'
+      - 'scripts/deployment_layout.py'
       - 'assets/brand/base/briareus.svg'
       - 'scripts/briareus_marketplace.py'
       - '.github/workflows/publish-plugin-marketplace.yml'
@@ -31,6 +32,12 @@ jobs:
           ref: v1
           fetch-depth: 0
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
       - name: Rebuild the Briareus-owned project Skill
         run: |
           python3 scripts/briareus_marketplace.py
@@ -38,7 +45,7 @@ jobs:
 
       - name: Verify the project Skill and its references
         run: |
-          python3 scripts/check_docs.py
+          uv run --frozen --no-env-file --no-install-project python scripts/check_docs.py
           python3 -m unittest discover -s tests/integration/contracts -p test_briareus_marketplace.py -v
           git diff --check
 

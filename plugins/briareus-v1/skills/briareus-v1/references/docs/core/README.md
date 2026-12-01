@@ -12,6 +12,6 @@ Read in this order:
 
 Specialized contracts: [external OIDC](../oidc.md), [MCP client OAuth](../oauth-chatgpt.md), [repository map](../repository-map.md), [architecture decisions](../decisions/README.md).
 
-**Source hierarchy:** implementation and `deploy/services.json` determine what exists; the documented owner contracts explain intended behavior; generated Compose and saved Coolify settings require separate verification; a healthy container does not prove end-to-end acceptance. Historical documents cannot override the live V1 contract.
+**Source hierarchy:** implementation and service-owned Compose entrypoints determine what exists; the documented owner contracts explain intended behavior; generated Compose and saved Coolify settings require separate verification; a healthy container does not prove end-to-end acceptance. Historical documents cannot override the live V1 contract.
 
 V1 is maintained on `v1`. V2 is a **different architecture** maintained on `v2`, with its own root `AGENTS.md` and documentation. Do not transplant V2's Infrastructure/Node/Project/session authority into V1 or treat V1's single-node control plane as the V2 target.

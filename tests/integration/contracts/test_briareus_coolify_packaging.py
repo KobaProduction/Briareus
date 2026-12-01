@@ -7,15 +7,14 @@ from pathlib import Path
 
 from briareus_dockerfiles import dockerignore, image_paths, standalone_dockerfile
 from briareus_local import ensure_dependency_environment, runtime_values
+from deployment_layout import discover_services
 from deployment_models import Mount, service_mounts
 from deployment_models import generic_model as load_model
 
 from scripts.briareus_coolify import coolify_model, mapping
 
 ROOT = next(
-    parent
-    for parent in Path(__file__).resolve().parents
-    if (parent / "deploy/services.json").is_file()
+    parent for parent in Path(__file__).resolve().parents if (parent / "AGENTS.md").is_file()
 )
 
 
@@ -23,9 +22,8 @@ class CoolifyPackagingContracts(unittest.TestCase):
     def test_coolify_volume_names_use_supported_variables_and_environment_remains_required(
         self,
     ) -> None:
-        document = json.loads((ROOT / "deploy/services.json").read_text())
-        for unit in document["services"]:
-            path = (ROOT / unit["compose"]).with_name("docker-compose.coolify.yaml")
+        for unit in discover_services(ROOT):
+            path = unit.compose.with_name("docker-compose.coolify.yaml")
             model = load_model(path)
             for value in mapping(model.get("volumes", {})).values():
                 name = str(mapping(value)["name"])
@@ -38,11 +36,10 @@ class CoolifyPackagingContracts(unittest.TestCase):
                 )
 
     def test_coolify_workspace_uses_literal_target_and_matching_consumer_paths(self) -> None:
-        document = json.loads((ROOT / "deploy/services.json").read_text())
         consumers: set[str] = set()
-        for unit in document["services"]:
-            generic = load_model(ROOT / unit["compose"])
-            deployed = load_model((ROOT / unit["compose"]).with_name("docker-compose.coolify.yaml"))
+        for unit in discover_services(ROOT):
+            generic = load_model(unit.compose)
+            deployed = load_model(unit.compose.with_name("docker-compose.coolify.yaml"))
             for name, value in mapping(deployed["services"]).items():
                 service = mapping(value)
                 original = mapping(mapping(generic["services"])[name])
@@ -93,14 +90,10 @@ class CoolifyPackagingContracts(unittest.TestCase):
 
     def test_each_python_image_has_the_current_self_contained_dependency_recipe(self) -> None:
         paths = image_paths()
-        document = json.loads((ROOT / "deploy/services.json").read_text())
-        expected = sum(
-            bool(service.get("dockerfile"))
-            for service in document["services"]
-            if service.get("runtime") != "native"
+        expected = tuple(
+            owner.dockerfile for owner in discover_services(ROOT) if owner.runtime == "python"
         )
-        expected += sum(len(service.get("source_images", [])) for service in document["services"])
-        self.assertEqual(len(paths), expected)
+        self.assertEqual(set(paths), set(expected))
         for path in paths:
             with self.subTest(path=path.relative_to(ROOT)):
                 source = path.read_text()
@@ -126,12 +119,11 @@ class CoolifyPackagingContracts(unittest.TestCase):
                 self.assertIn("apt-get install -y --no-install-recommends git shellcheck", contents)
 
     def test_coolify_has_one_public_route_and_no_host_checkout_or_secret_files(self) -> None:
-        document = json.loads((ROOT / "deploy/services.json").read_text())
         routes: list[tuple[str, str]] = []
-        for unit in document["services"]:
-            path = (ROOT / unit["compose"]).with_name("docker-compose.coolify.yaml")
+        for unit in discover_services(ROOT):
+            path = unit.compose.with_name("docker-compose.coolify.yaml")
             model = load_model(path)
-            with self.subTest(resource=unit["name"]):
+            with self.subTest(resource=unit.name):
                 self.assertNotIn("secrets", model)
                 for name, value in mapping(model["services"]).items():
                     service = mapping(value)
@@ -175,9 +167,9 @@ class CoolifyPackagingContracts(unittest.TestCase):
         ):
             self.assertNotIn(name, environment)
         gateway = mapping(
-            mapping(
-                load_model(ROOT / "services/gateway/docker-compose.coolify.yaml")["services"]
-            )["gateway"]
+            mapping(load_model(ROOT / "services/gateway/docker-compose.coolify.yaml")["services"])[
+                "gateway"
+            ]
         )
         gateway_env = mapping(gateway["environment"])
         self.assertEqual(gateway_env["SERVICE_URL_GATEWAY"], "${SERVICE_URL_GATEWAY}")
@@ -192,10 +184,9 @@ class CoolifyPackagingContracts(unittest.TestCase):
         self.assertEqual(gateway_env["OIDC_ISSUER_URL"], "${OIDC_ISSUER_URL:?}")
 
     def test_cross_resource_volumes_are_external_and_share_one_fresh_name(self) -> None:
-        document = json.loads((ROOT / "deploy/services.json").read_text())
         shared: dict[str, set[str]] = {}
-        for unit in document["services"]:
-            path = (ROOT / unit["compose"]).with_name("docker-compose.coolify.yaml")
+        for unit in discover_services(ROOT):
+            path = unit.compose.with_name("docker-compose.coolify.yaml")
             for key, value in mapping(load_model(path).get("volumes", {})).items():
                 volume = mapping(value)
                 if key in {"workspace", "browser-profile", "browser-transfers"}:

@@ -31,16 +31,23 @@ jobs:
         with:
           python-version: "3.13"
 
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install frozen validation dependencies
+        run: uv sync --frozen --group web --group quality
+
       - name: Render native project Skill from reviewed source for CI
         run: python scripts/briareus_marketplace.py
 
       - name: Validate V1 documentation and owner catalog
-        run: python scripts/check_docs.py
+        run: .venv/bin/python scripts/check_docs.py
 
       - name: Verify Briareus image inputs and Watch Paths
         run: |
-          python scripts/briareus_catalog.py --check
-          python scripts/briareus_dockerfiles.py --check
+          .venv/bin/python scripts/briareus_catalog.py --check
+          .venv/bin/python scripts/briareus_dockerfiles.py --check
 
       - id: plan
         name: Build targeted CI plan
@@ -53,18 +60,18 @@ jobs:
         run: |
           case "$EVENT_NAME" in
             workflow_dispatch)
-              python scripts/ci_plan.py --force-full --github-output "$GITHUB_OUTPUT"
+              .venv/bin/python scripts/ci_plan.py --force-full --github-output "$GITHUB_OUTPUT"
               ;;
             pull_request)
               mapfile -t changed < <(git diff --name-only "$PR_BASE_SHA" "$PR_HEAD_SHA")
-              python scripts/ci_plan.py --github-output "$GITHUB_OUTPUT" "${changed[@]}"
+              .venv/bin/python scripts/ci_plan.py --github-output "$GITHUB_OUTPUT" "${changed[@]}"
               ;;
             push)
               if [[ ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]]; then
                 mapfile -t changed < <(git diff --name-only "$PUSH_BEFORE_SHA" "$PUSH_AFTER_SHA")
-                python scripts/ci_plan.py --github-output "$GITHUB_OUTPUT" "${changed[@]}"
+                .venv/bin/python scripts/ci_plan.py --github-output "$GITHUB_OUTPUT" "${changed[@]}"
               else
-                python scripts/ci_plan.py --force-full --github-output "$GITHUB_OUTPUT"
+                .venv/bin/python scripts/ci_plan.py --force-full --github-output "$GITHUB_OUTPUT"
               fi
               ;;
             *)
@@ -78,14 +85,9 @@ jobs:
           echo 'areas=${{ steps.plan.outputs.areas }}'
           echo 'full=${{ steps.plan.outputs.full }}'
 
-      - uses: astral-sh/setup-uv@v6
-        if: steps.plan.outputs.compose == 'true' || steps.plan.outputs.ruff_paths != '[]' || steps.plan.outputs.mypy_paths != '[]' || steps.plan.outputs.contract_modules != '[]'
-        with:
-          enable-cache: true
-
       - name: Verify independently owned service dependency locks
         if: steps.plan.outputs.ruff_paths != '[]' || steps.plan.outputs.mypy_paths != '[]' || steps.plan.outputs.contract_modules != '[]'
-        run: python scripts/validate_locks.py
+        run: .venv/bin/python scripts/validate_locks.py
 
       - uses: actions/cache@v4
         if: steps.plan.outputs.mypy_paths != '[]'
@@ -97,9 +99,6 @@ jobs:
 
       - run: uv lock --check
         if: steps.plan.outputs.full == 'true'
-
-      - run: uv sync --frozen --group web --group quality
-        if: steps.plan.outputs.compose == 'true' || steps.plan.outputs.ruff_paths != '[]' || steps.plan.outputs.mypy_paths != '[]' || steps.plan.outputs.contract_modules != '[]'
 
       - name: Validate Compose topology without Docker
         if: steps.plan.outputs.compose == 'true'

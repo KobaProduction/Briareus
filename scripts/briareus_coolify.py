@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import json
 from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
@@ -20,6 +19,11 @@ class YamlCodec(Protocol):
 
 
 yaml = cast(YamlCodec, import_module("yaml"))
+
+if __package__:
+    from .deployment_layout import owner_directories
+else:
+    from deployment_layout import owner_directories
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -181,15 +185,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     arguments = parser.parse_args()
-    catalog = json.loads((ROOT / "deploy/services.json").read_text(encoding="utf-8"))
-    paths = [ROOT / service["compose"] for service in catalog["services"]]
+    paths = [directory / "docker-compose.yaml" for directory in owner_directories(ROOT)]
     for path in paths:
         materialize(
             path.with_name("docker-compose.coolify.yaml"),
             rendered_model(path),
             check=arguments.check,
         )
-
 
 
 if __name__ == "__main__":

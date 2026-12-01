@@ -3,45 +3,31 @@
 from __future__ import annotations
 
 import argparse
-import json
 import subprocess
 from pathlib import Path
+
+if __package__:
+    from .deployment_layout import discover_services
+else:
+    from deployment_layout import discover_services
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def validate_native_lock(service: dict[str, object]) -> bool:
-    if service.get("runtime") != "native":
-        return False
-    directory = service.get("directory")
-    if not isinstance(directory, str):
-        raise ValueError("Native service directory must be a path")
-    owner = (ROOT / directory).resolve()
-    if not owner.is_relative_to(ROOT / "services"):
-        raise ValueError("Native build ownership must remain under services")
-    if not all((owner / name).is_file() for name in ("Cargo.toml", "Cargo.lock")):
-        raise ValueError(f"Missing native manifest/lock: {owner.relative_to(ROOT)}")
-    return True
-
-
 def project_paths() -> tuple[Path, ...]:
-    document = json.loads((ROOT / "deploy/services.json").read_text(encoding="utf-8"))
-    paths: set[Path] = set()
-    for service in document["services"]:
-        if validate_native_lock(service):
-            continue  # Cargo owns the native lock; never run uv on a Rust image.
-        images = [service["dockerfile"]] if service.get("dockerfile") else []
-        images.extend(image["dockerfile"] for image in service.get("source_images", []))
-        for dockerfile in images:
-            owner = (ROOT / dockerfile).resolve().parent
-            if not owner.is_relative_to(ROOT / "services"):
-                raise ValueError("Python build ownership must remain under services")
-            if not all((owner / name).is_file() for name in ("pyproject.toml", "uv.lock")):
-                raise ValueError(
-                    f"Missing owned dependency manifest/lock: {owner.relative_to(ROOT)}"
-                )
-            paths.add(owner)
-    return tuple(sorted(paths))
+    paths: list[Path] = []
+    for owner in discover_services(ROOT):
+        directory = owner.directory
+        if owner.runtime == "native":
+            manifests = ("Cargo.toml", "Cargo.lock")
+        elif owner.runtime == "python":
+            manifests = ("pyproject.toml", "uv.lock")
+            paths.append(directory)
+        else:
+            continue
+        if not all((directory / name).is_file() for name in manifests):
+            raise ValueError(f"Missing owned manifest/lock: {directory.relative_to(ROOT)}")
+    return tuple(paths)
 
 
 def main() -> None:
@@ -52,7 +38,7 @@ def main() -> None:
     if arguments.project:
         selected = (ROOT / arguments.project).resolve()
         if selected not in paths:
-            raise ValueError("Selected project must belong to a catalog Python image")
+            raise ValueError("Selected project must belong to an owned Python image")
         paths = (selected,)
     for owner in paths:
         subprocess.run(["uv", "lock", "--check", "--project", str(owner)], cwd=ROOT, check=True)

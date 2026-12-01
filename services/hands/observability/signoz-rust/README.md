@@ -12,7 +12,7 @@ The running Coolify resource is `Hand / SigNoz Rust Preview` (UUID
 `mc69ggckxx68aub0d3hmmjbt`) in the existing `tambov` environment.
 Despite the historical preview name, its current private service alias is
 the active production SigNoz backend. This remains an explicit **source
-migration boundary**: `deploy/services.json` now names this Rust backend; the stopped Python
+migration boundary**: this owner directory contains the production Compose entrypoint; the stopped Python
 Coolify resource is an image-only rollback asset and must not be rebuilt.
 The running Rust resource retains its pre-migration Coolify base directory
 and pilot Compose entrypoint until the saved application settings can be
@@ -185,7 +185,7 @@ No database migration or Gateway code change was part of the cutover.
 The owner-local `Dockerfile.pilot` and `docker-compose.pilot.yaml` are
 **historically opt-in deployment inputs**. The separate Rust application
 is now the selected private SigNoz backend on `tambov`, and its manifest is now the canonical `signoz` entry in
-`deploy/services.json`. Its running Coolify resource still uses the
+its own directory under `services/hands/observability/`. Its running Coolify resource still uses the
 pre-migration pilot entrypoint until those saved settings are changed.
 The public Gateway service catalog ID and route are unchanged.
 

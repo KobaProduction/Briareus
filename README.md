@@ -19,7 +19,7 @@ The active version is maintained on Git branch `v1`; **`v2` is a separate, futur
 
 ## What exists in V1
 
-The authoritative [deployment catalog](deploy/services.json) currently declares **15 independent resources**: 4 core services and 11 **optional** MCP Hands. Not every Hand is deployed on every node; a resource's source presence does not confirm live availability.
+The independent [service directories](services/) currently contain **15 independent resources**: 4 core services and 11 **optional** MCP Hands. Not every Hand is deployed on every node; a resource's source presence does not confirm live availability.
 
 - **Control Panel UI** — web frontend at `/admin/*`.
 - **Control Panel API** — node administration, encrypted account credentials, persistence and realtime at `/api/*`.
@@ -38,13 +38,12 @@ services/
   dependencies/                 # PostgreSQL / Valkey / Chromium
   hands/                        # 11 independently built optional MCP services
 shared/                         # focused consumer-imported capabilities
-deploy/services.json            # authoritative application/Watch Path catalog
 deploy/templates/               # shared MCP Compose inputs
 docs/{core,services,hands,operations,history}/
 tests/                           # cross-owner contracts and fixtures
 ```
 
-Services own manifests/locks/build inputs; shared packages serve explicit consumers. Each application has its own Compose entrypoint; changing a Hand does not imply restarting Dependencies. See [repository map](docs/repository-map.md) and [deployment](docs/operations/deployment.md).
+Services own manifests/locks/build inputs; shared packages serve explicit consumers. Each application is defined by its own directory and Compose entrypoint; Coolify watches only that directory; changing a Hand does not imply restarting Dependencies. See [repository map](docs/repository-map.md) and [deployment](docs/operations/deployment.md).
 
 ## Identity, data and validation
 

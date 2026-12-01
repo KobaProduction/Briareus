@@ -13,6 +13,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from scripts.deployment_layout import owner_directories  # noqa: E402
+
 IMAGE = "briareus-v1-contracts:local"
 TARGETED = (
     "test_briareus_external_browser",
@@ -24,32 +27,32 @@ TARGETED = (
 
 def source_roots() -> tuple[Path, ...]:
     patterns = (
-        "services/*/src/*/__init__.py",
         "tests/fixtures/gateway_reference/src/*/__init__.py",
-        "services/control-panel/*/src/*/__init__.py",
-        "services/hands/*/src/*/__init__.py",
-        "services/hands/*/*/src/*/__init__.py",
-        "services/dependencies/*/src/*/__init__.py",
         "shared/*/src/*/__init__.py",
         "shared/*/*/src/*/__init__.py",
         "shared/*/*/*/src/*/__init__.py",
     )
-    return tuple(
-        sorted({path.parent.parent for pattern in patterns for path in ROOT.glob(pattern)})
+    roots = {path.parent.parent for pattern in patterns for path in ROOT.glob(pattern)}
+    roots.update(
+        path.parent.parent
+        for owner in owner_directories(ROOT)
+        for path in (owner / "src").glob("*/__init__.py")
     )
+    return tuple(sorted(roots))
 
 
 def test_directories() -> tuple[Path, ...]:
     patterns = (
-        "services/*/tests/test_*.py",
-        "services/control-panel/*/tests/test_*.py",
-        "services/hands/*/tests/test_*.py",
-        "services/hands/*/*/tests/test_*.py",
-        "services/dependencies/*/tests/test_*.py",
         "shared/**/tests/test_*.py",
         "tests/**/test_*.py",
     )
-    return tuple(sorted({path.parent for pattern in patterns for path in ROOT.glob(pattern)}))
+    directories = {path.parent for pattern in patterns for path in ROOT.glob(pattern)}
+    directories.update(
+        path.parent
+        for owner in owner_directories(ROOT)
+        for path in (owner / "tests").glob("test_*.py")
+    )
+    return tuple(sorted(directories))
 
 
 def contract_modules() -> tuple[str, ...]:
@@ -115,6 +118,7 @@ def source_snapshot() -> Path:
             path.parts[0] not in allowed
             and relative
             not in {
+                "AGENTS.md",
                 "Dockerfile",
                 "pyproject.toml",
                 "uv.lock",

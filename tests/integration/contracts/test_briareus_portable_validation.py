@@ -33,12 +33,23 @@ class PortableComposeContracts(unittest.TestCase):
             for index, step in enumerate(steps)
             if step.get("name") == "Validate Compose topology without Docker"
         )
+        plan = next(index for index, step in enumerate(steps) if step.get("id") == "plan")
+        discovery = next(
+            index
+            for index, step in enumerate(steps)
+            if step.get("name") == "Verify Briareus image inputs and Watch Paths"
+        )
         self.assertLess(setup, sync)
-        self.assertLess(sync, compose)
+        self.assertLess(sync, discovery)
+        self.assertLess(discovery, plan)
+        self.assertLess(plan, compose)
+        # Discovery reads YAML before a plan exists; dependency setup must not
+        # depend on outputs from that later step.
+        self.assertNotIn("if", steps[setup])
+        self.assertNotIn("if", steps[sync])
         self.assertIn("--frozen", steps[compose]["run"])
         self.assertIn("python scripts/validate_compose.py", steps[compose]["run"])
-        self.assertIn("steps.plan.outputs.compose == 'true'", steps[setup]["if"])
-        self.assertIn("steps.plan.outputs.compose == 'true'", steps[sync]["if"])
+        self.assertIn("steps.plan.outputs.compose == 'true'", steps[compose]["if"])
 
     def test_native_resolution_preserves_all_current_coolify_models(self) -> None:
         files = sorted(Path("services").glob("**/docker-compose.coolify.yaml"))
