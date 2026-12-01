@@ -20,9 +20,9 @@ Each source owner owns its manifest, frozen dependency lock, Dockerfile and Comp
 
 Configure each Coolify resource using its own directory:
 
-- Base Directory: `/services/hands/analysis` (example).
+- Base Directory: `/services/hands/analysis-r` (example).
 - Compose Location: `/docker-compose.coolify.yaml`.
-- Watch Paths: `services/hands/analysis/**` only.
+- Watch Paths: `services/hands/analysis-r/**` only.
 
 Do not watch other services, shared directories or the repository root. CI separately derives the actual dependency closure from Python imports, Cargo path dependencies and Compose template references. Shared library/template changes do not trigger directory-only Coolify watches: validate affected consumers, regenerate their owner inputs if necessary, and explicitly deploy only the consumers that need the change. Do not copy shared implementation into each service to trigger builds.
 

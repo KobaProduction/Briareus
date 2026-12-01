@@ -13,16 +13,16 @@ COPY shared/mcp-runtime/src/ shared/mcp-runtime/src/
 COPY shared/services/catalog/Cargo.toml shared/services/catalog/Cargo.toml
 COPY shared/services/catalog/src/lib.rs shared/services/catalog/src/lib.rs
 COPY shared/services/catalog/src/briareus_service_catalog/catalog.json shared/services/catalog/src/briareus_service_catalog/catalog.json
-COPY services/hands/analysis/Cargo.toml services/hands/analysis/Cargo.toml
-COPY services/hands/analysis/Cargo.lock services/hands/analysis/Cargo.lock
-COPY services/hands/analysis/src/ services/hands/analysis/src/
+COPY services/hands/analysis-r/Cargo.toml services/hands/analysis-r/Cargo.toml
+COPY services/hands/analysis-r/Cargo.lock services/hands/analysis-r/Cargo.lock
+COPY services/hands/analysis-r/src/ services/hands/analysis-r/src/
 ENV CARGO_BUILD_JOBS=2
-RUN cargo build --locked --release --manifest-path services/hands/analysis/Cargo.toml
+RUN cargo build --locked --release --manifest-path services/hands/analysis-r/Cargo.toml
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netcat-openbsd \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/services/hands/analysis/target/release/briareus-analyzer /usr/local/bin/briareus-analyzer
+COPY --from=build /src/services/hands/analysis-r/target/release/briareus-analyzer /usr/local/bin/briareus-analyzer
 USER 10001:10001
 ENV PORT=8000 BIND_HOST=0.0.0.0
 EXPOSE 8000

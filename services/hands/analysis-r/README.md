@@ -1,6 +1,8 @@
 # Briareus V1 / Analyzer-R
 
 Native Rust forwarding layer over the independently deployed radare2 engine.
+The deployment owner directory is `services/hands/analysis-r/`; the runtime
+identity remains `analysis` and the private DNS name `analysis-mcp-hand`.
 This migration preserves the existing public Analyzer-R identity and MCP route
 (`analysis`, `/analysis/mcp`) and forwards the existing engine tool catalog
 without renaming or replacing analysis methods. The engine is selected by
@@ -22,9 +24,9 @@ native-backend isolation and decompiler changes belong to later stages of
 Use the frozen `Cargo.lock` with Rust 1.95.0:
 
 ```sh
-cargo fmt --check --manifest-path services/hands/analysis/Cargo.toml
-cargo clippy --locked --all-targets --manifest-path services/hands/analysis/Cargo.toml -- -D warnings
-cargo build --locked --manifest-path services/hands/analysis/Cargo.toml
+cargo fmt --check --manifest-path services/hands/analysis-r/Cargo.toml
+cargo clippy --locked --all-targets --manifest-path services/hands/analysis-r/Cargo.toml -- -D warnings
+cargo build --locked --manifest-path services/hands/analysis-r/Cargo.toml
 ```
 
 The former Python forwarding implementation and its obsolete reference tests

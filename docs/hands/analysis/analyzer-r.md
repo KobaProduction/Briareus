@@ -1,7 +1,7 @@
 # Analyzer-R — Briareus radare2 proxy and native tool prerequisites
 
 **Owner:** [V1 analysis Hands](../analysis.md),
-[Analyzer-R](../../../services/hands/analysis/README.md),
+[Analyzer-R](../../../services/hands/analysis-r/README.md),
 [native radare2](../../../services/hands/radare2/README.md).
 Analyzer-R and native radare2 are *separate deployments*.
 This guide describes **tool prerequisites and provider errors**, not

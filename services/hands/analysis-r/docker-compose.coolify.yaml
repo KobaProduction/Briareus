@@ -6,7 +6,7 @@ services:
   analysis-mcp-hand:
     build:
       context: ../../..
-      dockerfile: services/hands/analysis/Dockerfile
+      dockerfile: services/hands/analysis-r/Dockerfile
     cap_drop:
     - ALL
     environment:

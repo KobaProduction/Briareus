@@ -4,7 +4,7 @@
 
 | Hand | Responsibility | Source |
 | --- | --- | --- |
-| Analyzer-R (`analysis`) | Proxy/unified analysis interface over native radare2 | [README](../../services/hands/analysis/README.md) |
+| Analyzer-R (`analysis`) | Proxy/unified analysis interface over native radare2 | [README](../../services/hands/analysis-r/README.md) |
 | Analyzer-G (`analysis-g`) | Provider-neutral Ghidra-backed analysis facade | [README](../../services/hands/analysis-g/README.md) |
 | radare2 (`radare2`) | Native radare2 tool engine | [README](../../services/hands/radare2/README.md) |
 | Ghidra (`ghidra`) | Briareus adapter to a separately deployed Ghidra MCP | [README](../../services/hands/ghidra/README.md) |

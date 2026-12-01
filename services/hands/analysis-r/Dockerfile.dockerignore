@@ -26,11 +26,11 @@
 !shared/services/catalog/src/briareus_service_catalog/catalog.json
 !services/
 !services/hands/
-!services/hands/analysis/
-!services/hands/analysis/Cargo.toml
-!services/hands/analysis/Cargo.lock
-!services/hands/analysis/src/
-!services/hands/analysis/src/**
+!services/hands/analysis-r/
+!services/hands/analysis-r/Cargo.toml
+!services/hands/analysis-r/Cargo.lock
+!services/hands/analysis-r/src/
+!services/hands/analysis-r/src/**
 **/.env
 **/.env.*
 **/*.pem

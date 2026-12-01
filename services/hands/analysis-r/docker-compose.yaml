@@ -7,7 +7,7 @@ services:
     image: briareus-v1-analysis:local
     build:
       context: ../../..
-      dockerfile: services/hands/analysis/Dockerfile
+      dockerfile: services/hands/analysis-r/Dockerfile
     init: true
     read_only: true
     user: "10001:10001"

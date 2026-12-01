@@ -7,7 +7,7 @@ include:
 - path: services/hands/svc/github/docker-compose.yaml
 - path: services/hands/svc/gitlab/docker-compose.yaml
 - path: services/hands/server/docker-compose.yaml
-- path: services/hands/analysis/docker-compose.yaml
+- path: services/hands/analysis-r/docker-compose.yaml
 - path: services/hands/ghidra/docker-compose.yaml
 - path: services/hands/web/playwright/docker-compose.yaml
 - path: services/hands/observability/signoz-rust/docker-compose.yaml
