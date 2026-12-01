@@ -14,11 +14,30 @@ pub fn decode_content(content: &str) -> Result<Vec<u8>, HandError> {
         .decode(encoded)
         .map_err(|_| HandError::InvalidResponse)
 }
+pub fn encode_content(content: &str, encoding: FileEncoding) -> Result<String, HandError> {
+    match encoding {
+        FileEncoding::Utf8 => Ok(STANDARD.encode(content.as_bytes())),
+        FileEncoding::Base64 => {
+            STANDARD
+                .decode(content)
+                .map_err(|_| HandError::Invalid("invalid base64 content".into()))?;
+            Ok(content.to_owned())
+        }
+    }
+}
 pub fn content_fields(data: &[u8], encoding: FileEncoding) -> Value {
     match encoding {
         FileEncoding::Utf8 => json!({"content":String::from_utf8_lossy(data)}),
         FileEncoding::Base64 => json!({"content_base64":STANDARD.encode(data)}),
     }
+}
+pub fn binary_result(data: &[u8]) -> Value {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(data);
+    let mut result = content_fields(data, FileEncoding::Base64);
+    result["size"] = json!(data.len());
+    result["sha256"] = json!(hash.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    result
 }
 #[cfg(test)]
 mod tests {

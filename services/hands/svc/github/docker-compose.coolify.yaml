@@ -19,6 +19,11 @@ services:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:?}
       VALKEY_URL: redis://valkey:6379/0
       VALKEY_USERNAME: ${VALKEY_USERNAME:-default}
+      GITHUB_AGENT_PROTECTED_BRANCHES: ${GITHUB_AGENT_PROTECTED_BRANCHES:-}
+      GITHUB_AGENT_REQUIRED_CHECKS: ${GITHUB_AGENT_REQUIRED_CHECKS:-test,docker}
+      GITHUB_AGENT_REQUIRED_REVIEWERS: ${GITHUB_AGENT_REQUIRED_REVIEWERS:-}
+      GITHUB_PUBLIC_ALLOW_ANONYMOUS_FALLBACK: ${GITHUB_PUBLIC_ALLOW_ANONYMOUS_FALLBACK:-true}
+      GITHUB_PUBLIC_READER_ACCOUNT: ${GITHUB_PUBLIC_READER_ACCOUNT:-}
       OTEL_SERVICE_NAME: briareus-github
       SERVER_MOUNT_PATH: /workspace
       SOURCE_COMMIT: ${SOURCE_COMMIT:-}
@@ -36,9 +41,11 @@ services:
       - '8000'
       timeout: 3s
     image: briareus-v1-github:local
+    init: true
     networks:
       default: {}
     restart: unless-stopped
+    stop_grace_period: 35s
     volumes:
     - source: workspace
       target: /workspace

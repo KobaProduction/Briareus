@@ -9,7 +9,7 @@ use briareus_hand_core::{
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::{GitHub, app_jwt};
+use super::GitHub;
 
 impl GitHub {
     async fn public_reader<D: AccountDirectory>(
@@ -18,36 +18,18 @@ impl GitHub {
         owner: &str,
         repo: &str,
     ) -> Result<JsonHttp, HandError> {
-        let selector = self.public_reader_account.trim();
-        let http = if selector.is_empty() {
-            if !self.public_allow_anonymous_fallback {
-                return Err(HandError::Invalid(
-                    "GitHub public read-only access is disabled".into(),
-                ));
-            }
-            JsonHttp::anonymous(&self.origin, true, None, Self::headers())?
-        } else {
-            let account = selected_account(directory, selector)
-                .await?
-                .ok_or(HandError::AccountUnavailable)?;
-            if account.auth_type != "github_token" {
-                return Err(HandError::Invalid(
-                    "GITHUB_PUBLIC_READER_ACCOUNT must reference a github_token account".into(),
-                ));
-            }
-            self.client(account.credential.trim())?
-        };
-        let metadata = http
+        let access = self.public_transport(directory).await?;
+        let metadata = access
+            .http
             .json(Method::GET, &["repos", owner, repo], &[], None)
             .await?;
-        // Never allow a configured public reader token to expose a private repository.
-        if metadata.get("private").and_then(Value::as_bool) != Some(false) {
+        if metadata["private"].as_bool() != Some(false) {
             return Err(HandError::Forbidden);
         }
-        Ok(http)
+        Ok(access.http)
     }
 
-    async fn read_client<D: AccountDirectory>(
+    pub(super) async fn read_client<D: AccountDirectory>(
         &self,
         directory: &D,
         selector: &str,
@@ -62,10 +44,10 @@ impl GitHub {
         };
         match account.auth_type.as_str() {
             "github_token" => self
-                .client(account.credential.trim())
+                .scoped_client(&account, "user_token", account.credential.trim())
                 .map(|http| (http, false)),
             "github_app" => {
-                let jwt = self.client(&app_jwt(&account)?)?;
+                let jwt = self.jwt_client(&account)?;
                 match jwt
                     .json(
                         Method::GET,
@@ -81,6 +63,7 @@ impl GitHub {
                         .map(|http| (http, true)),
                     Ok(value) => self
                         .installation_client(
+                            &account,
                             &jwt,
                             value["id"].as_u64().ok_or(HandError::InvalidResponse)?,
                         )

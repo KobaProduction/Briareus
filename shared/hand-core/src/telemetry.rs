@@ -3,15 +3,49 @@ use crate::HandError;
 pub use briareus_telemetry::TelemetryConfig;
 use briareus_telemetry::{DiagnosticSeverity, TelemetryProviders, emit_diagnostic};
 use opentelemetry::{
-    KeyValue,
+    Context, KeyValue,
     metrics::{Counter, Gauge, Histogram},
-    trace::{Span, Status, Tracer as _},
+    trace::{Span, SpanKind, Status, TraceContextExt, Tracer as _},
 };
 use opentelemetry_sdk::{logs::SdkLogger, trace::SdkTracer};
 use std::{
     sync::Arc,
     time::{Instant, SystemTime},
 };
+
+// A task-local parent is retained across async awaits without attaching an
+// OpenTelemetry thread-local guard to a movable Tokio task.
+struct ActiveToolTrace {
+    scope: &'static str,
+    context: Context,
+    tracer: SdkTracer,
+}
+tokio::task_local! { static ACTIVE_TOOL: ActiveToolTrace; }
+
+pub(crate) fn provider_span(
+    scope: &'static str,
+    method: &str,
+) -> Option<opentelemetry_sdk::trace::Span> {
+    ACTIVE_TOOL
+        .try_with(|active| {
+            if active.scope != scope {
+                return None;
+            }
+            Some(
+                active
+                    .tracer
+                    .span_builder(format!("provider.{scope}.http"))
+                    .with_kind(SpanKind::Client)
+                    .with_attributes(vec![
+                        KeyValue::new("provider", scope),
+                        KeyValue::new("http.request.method", method.to_owned()),
+                    ])
+                    .start_with_context(&active.tracer, &active.context),
+            )
+        })
+        .ok()
+        .flatten()
+}
 
 #[derive(Clone)]
 pub struct Telemetry {
@@ -77,6 +111,40 @@ impl Telemetry {
         self.inner.is_some()
     }
 
+    /// Start the tool span before dispatch so provider HTTP exchanges become
+    /// children of the actual invocation. Existing callers of record_outcome
+    /// can retain their independent timing-only span.
+    pub async fn instrument_tool<T>(
+        &self,
+        scope: &'static str,
+        tool: &str,
+        started: Instant,
+        future: impl std::future::Future<Output = Result<T, HandError>>,
+    ) -> Result<T, HandError> {
+        let Some(inner) = &self.inner else {
+            return future.await;
+        };
+        let now = SystemTime::now();
+        let start = now.checked_sub(started.elapsed()).unwrap_or(now);
+        let span = inner
+            .tracer
+            .span_builder(format!("mcp.tool.{tool}"))
+            .with_start_time(start)
+            .start(&inner.tracer);
+        let active = ActiveToolTrace {
+            scope,
+            context: Context::current_with_span(span),
+            tracer: inner.tracer.clone(),
+        };
+        ACTIVE_TOOL
+            .scope(active, async {
+                let result = future.await;
+                self.record_outcome(scope, tool, started, result.as_ref().map(|_| ()));
+                result
+            })
+            .await
+    }
+
     pub fn record_outcome(
         &self,
         scope: &'static str,
@@ -119,16 +187,34 @@ impl Telemetry {
 
         let now = SystemTime::now();
         let started_at = now.checked_sub(elapsed).unwrap_or(now);
-        let mut span = inner
-            .tracer
-            .span_builder(format!("mcp.tool.{tool}"))
-            .with_start_time(started_at)
-            .start(&inner.tracer);
-        span.set_attributes(attrs.to_vec());
-        if outcome.is_err() && (!rejected || report_rejection) {
-            span.set_status(Status::error("Rust Hand tool failed"));
+        let completed_in_scope = ACTIVE_TOOL
+            .try_with(|active| {
+                if active.scope != scope {
+                    return false;
+                }
+                let span = active.context.span();
+                for attr in &attrs {
+                    span.set_attribute(attr.clone());
+                }
+                if outcome.is_err() && (!rejected || report_rejection) {
+                    span.set_status(Status::error("Hand tool failed"));
+                }
+                span.end_with_timestamp(now);
+                true
+            })
+            .unwrap_or(false);
+        if !completed_in_scope {
+            let mut span = inner
+                .tracer
+                .span_builder(format!("mcp.tool.{tool}"))
+                .with_start_time(started_at)
+                .start(&inner.tracer);
+            span.set_attributes(attrs.to_vec());
+            if outcome.is_err() && (!rejected || report_rejection) {
+                span.set_status(Status::error("Hand tool failed"));
+            }
+            span.end_with_timestamp(now);
         }
-        span.end_with_timestamp(now);
 
         if outcome.is_err() && (!rejected || report_rejection) {
             let (severity, message) = if rejected {

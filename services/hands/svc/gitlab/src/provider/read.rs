@@ -14,13 +14,16 @@ use serde_json::{Value, json};
 
 use super::GitLab;
 
-struct ReadClient {
-    account_id: String,
-    authenticated: Option<JsonHttp>,
+pub(super) struct ReadClient {
+    pub(super) account_id: String,
+    pub(super) authenticated: Option<JsonHttp>,
     anonymous: JsonHttp,
 }
 impl ReadClient {
-    fn new(account: Option<ResolvedAccount>) -> Result<Self, HandError> {
+    pub(super) fn new(
+        provider: &GitLab,
+        account: Option<ResolvedAccount>,
+    ) -> Result<Self, HandError> {
         let (account_id, origin, tls, ca) = match &account {
             Some(a) => (
                 a.id.clone(),
@@ -31,8 +34,9 @@ impl ReadClient {
             None => ("public".into(), "https://gitlab.com", true, None),
         };
         let base = format!("{}/api/v4", origin.trim_end_matches('/'));
-        let anonymous = JsonHttp::anonymous(&base, tls, ca, HeaderMap::new())?;
-        let authenticated = account.as_ref().map(GitLab::client).transpose()?;
+        let anonymous =
+            JsonHttp::anonymous(&base, tls, ca, HeaderMap::new())?.with_provider_scope("gitlab");
+        let authenticated = account.as_ref().map(|a| provider.client(a)).transpose()?;
         Ok(Self {
             account_id,
             authenticated,
@@ -40,7 +44,10 @@ impl ReadClient {
         })
     }
 
-    async fn get(
+    pub(super) fn raw_client(&self) -> &JsonHttp {
+        self.authenticated.as_ref().unwrap_or(&self.anonymous)
+    }
+    pub(super) async fn get(
         &self,
         segments: &[ApiSegment<'_>],
         query: &[(&str, &str)],
@@ -156,7 +163,7 @@ impl GitLab {
         operation: ReadOperation,
     ) -> Result<Value, HandError> {
         let account = selected_account(directory, operation.account_id()).await?;
-        let client = ReadClient::new(account)?;
+        let client = ReadClient::new(self, account)?;
         match operation {
             ReadOperation::File(v) => client.file(v).await,
             ReadOperation::GitLabCompare(v) => {
@@ -532,7 +539,7 @@ mod tests {
             .with_state(state.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let directory = PanelAccountDirectory::new(&origin, "panel-fixture", "gitlab").unwrap();
-        let app = SourceControl::new(directory, GitLab).unwrap();
+        let app = SourceControl::new(directory, GitLab::default()).unwrap();
         let p = "team/sub/repo";
         let projects = app
             .read(

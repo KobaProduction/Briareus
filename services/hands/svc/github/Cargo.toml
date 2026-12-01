@@ -11,9 +11,17 @@ briareus-hand-core = { path = "../../../../shared/hand-core" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+time = { version = "0.3", features = ["formatting","parsing"] }
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 
+tokio = { version = "1", features = ["macros","rt-multi-thread","sync"] }
+
+[build-dependencies]
+sha2 = "0.11"
+
 [dev-dependencies]
+briareus-mcp-runtime = { path = "../../../../shared/mcp-runtime" }
+rmcp = { version = "=3.10.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
 rand = "=0.8.8"
 rsa = "=0.9.10"
 axum = "0.8"

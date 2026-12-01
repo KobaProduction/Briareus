@@ -59,6 +59,13 @@ struct ProviderFixture {
 }
 
 impl SourceControlProvider for ProviderFixture {
+    fn workflow_skill(&self) -> &'static str {
+        "# Isolated test workflow"
+    }
+    fn source_fingerprint(&self) -> &'static str {
+        "src-000000000000"
+    }
+
     fn provider(&self) -> Provider {
         self.provider
     }
@@ -80,6 +87,64 @@ impl SourceControlProvider for ProviderFixture {
         Ok(json!({"account_id":account.id,"repository":operation.repository()}))
     }
 
+    async fn collaborate<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: briareus_git::collaboration::Collaboration,
+    ) -> Result<Value, HandError> {
+        let account = briareus_git::read::selected_account(directory, operation.account_id())
+            .await?
+            .ok_or(HandError::AccountUnavailable)?;
+        Ok(json!({"account_id":account.id,"repository":operation.repository()}))
+    }
+
+    async fn ci<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: briareus_git::ci::CiOperation,
+    ) -> Result<Value, HandError> {
+        let account = briareus_git::read::selected_account(directory, operation.account_id())
+            .await?
+            .ok_or(HandError::AccountUnavailable)?;
+        Ok(json!({"account_id":account.id,"repository":operation.repository()}))
+    }
+
+    async fn review<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: briareus_git::review::ReviewOperation,
+    ) -> Result<Value, HandError> {
+        let account = briareus_git::read::selected_account(directory, operation.account_id())
+            .await?
+            .ok_or(HandError::AccountUnavailable)?;
+        Ok(json!({"account_id":account.id,"repository":operation.repository()}))
+    }
+
+    async fn account<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        _operation: briareus_git::accounts::AccountOperation,
+    ) -> Result<Value, HandError> {
+        directory.sources().await
+    }
+    async fn mutate<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: briareus_git::mutation::MutationOperation,
+    ) -> Result<Value, HandError> {
+        let account = briareus_git::read::selected_account(directory, operation.account_id())
+            .await?
+            .ok_or(HandError::AccountUnavailable)?;
+        Ok(json!({"account_id":account.id,"repository":operation.repository()}))
+    }
+
+    async fn local_git<D: AccountDirectory>(
+        &self,
+        _directory: &D,
+        _operation: briareus_git::local_git::LocalOperation,
+    ) -> Result<Value, HandError> {
+        Err(HandError::Invalid("fixture has no workspace".into()))
+    }
     async fn create(
         &self,
         account: ResolvedAccount,
@@ -162,8 +227,8 @@ async fn shared_runtime_preserves_wire_shape_and_rechecks_selected_account() {
         );
         let client = ().serve(transport).await.unwrap();
         let tools = client.list_all_tools().await.unwrap();
-        let count = if provider == Provider::GitHub { 10 } else { 12 };
-        assert_eq!(tools.len(), count);
+        let count = if provider == Provider::GitHub { 72 } else { 62 };
+        assert_eq!(tools.len(), count + 1);
         let baseline = match provider {
             Provider::GitHub => {
                 include_str!("../../../services/hands/svc/github/tests/mcp_catalog.json")
@@ -173,7 +238,10 @@ async fn shared_runtime_preserves_wire_shape_and_rechecks_selected_account() {
             }
         };
         let baseline: Value = serde_json::from_str(baseline).unwrap();
-        for entry in &tools {
+        for entry in tools
+            .iter()
+            .filter(|tool| tool.name != "read_project_workflow")
+        {
             let actual = serde_json::to_value(entry).unwrap();
             let expected = baseline["tools"]
                 .as_array()

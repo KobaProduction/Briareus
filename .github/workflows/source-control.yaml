@@ -11,6 +11,8 @@ on:
       - 'shared/mcp-runtime/**'
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
+      - 'shared/services/catalog/**'
+      - 'shared/hand_runtime/src/briareus_hand_runtime/skills/source-control-publishing/**'
       - '.github/workflows/source-control.yaml'
   push:
     branches: [v1]
@@ -22,6 +24,8 @@ on:
       - 'shared/mcp-runtime/**'
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
+      - 'shared/services/catalog/**'
+      - 'shared/hand_runtime/src/briareus_hand_runtime/skills/source-control-publishing/**'
       - '.github/workflows/source-control.yaml'
   workflow_dispatch:
 

@@ -1,11 +1,23 @@
+mod accounts;
+mod ci;
+mod collaboration;
+mod local_git;
+mod mutation;
 mod provision;
 mod read;
+mod review;
 
 use briareus_git::{
+    accounts::AccountOperation,
     application::SourceControlProvider,
+    ci::CiOperation,
+    collaboration::Collaboration,
     domain::{AcceptedFork, ForkResult, ForkTarget, Provider},
+    local_git::LocalOperation,
+    mutation::MutationOperation,
     provision::CreateOperation,
     read::{GITLAB_READS, ReadOperation},
+    review::ReviewOperation,
 };
 use briareus_hand_core::{
     AccountDirectory, HandError, JsonHttp, ResolvedAccount,
@@ -16,7 +28,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Default)]
-pub struct GitLab;
+pub struct GitLab {
+    protected_branches: std::collections::BTreeSet<String>,
+    workspace_root: Option<std::path::PathBuf>,
+    http_cache: briareus_hand_core::ProviderHttpCache,
+}
 
 #[derive(Deserialize)]
 struct Namespace {
@@ -34,7 +50,19 @@ struct ForkReply {
 }
 
 impl GitLab {
-    fn client(account: &ResolvedAccount) -> Result<JsonHttp, HandError> {
+    pub fn with_workspace_root(mut self, root: std::path::PathBuf) -> Self {
+        self.workspace_root = Some(root);
+        self
+    }
+
+    pub fn with_protected_branches(mut self, branches: std::collections::BTreeSet<String>) -> Self {
+        self.protected_branches = branches;
+        self
+    }
+    fn client(&self, account: &ResolvedAccount) -> Result<JsonHttp, HandError> {
+        self.client_at(account, "api/v4")
+    }
+    fn client_at(&self, account: &ResolvedAccount, suffix: &str) -> Result<JsonHttp, HandError> {
         if account.provider != "gitlab" || !account.enabled || account.credential.trim().is_empty()
         {
             return Err(HandError::AccountUnavailable);
@@ -52,14 +80,18 @@ impl GitLab {
                 ));
             }
         };
-        let base = format!("{}/api/v4", account.base_url.trim_end_matches('/'));
-        JsonHttp::new(
-            &base,
-            header,
-            &secret,
-            account.verify_tls,
-            account.ca_cert_pem.as_deref(),
-        )
+        let base = format!("{}/{}", account.base_url.trim_end_matches('/'), suffix);
+        let client = self.http_cache.get_or_create_with(account, suffix, || {
+            JsonHttp::new(
+                &base,
+                header,
+                &secret,
+                account.verify_tls,
+                account.ca_cert_pem.as_deref(),
+            )
+            .map(|http| http.with_provider_scope("gitlab"))
+        })?;
+        Ok((*client).clone())
     }
     async fn namespace_id(http: &JsonHttp, namespace: &str) -> Result<u64, HandError> {
         let response = http
@@ -80,6 +112,13 @@ impl GitLab {
 }
 
 impl SourceControlProvider for GitLab {
+    fn workflow_skill(&self) -> &'static str {
+        include_str!("briareus_gitlab/skills/gitlab-repository-workflow/SKILL.md")
+    }
+    fn source_fingerprint(&self) -> &'static str {
+        env!("BRIAREUS_SOURCE_VERSION")
+    }
+
     fn provider(&self) -> Provider {
         Provider::GitLab
     }
@@ -94,6 +133,54 @@ impl SourceControlProvider for GitLab {
         operation: ReadOperation,
     ) -> Result<Value, HandError> {
         self.read_repository(directory, operation).await
+    }
+
+    async fn collaborate<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: Collaboration,
+    ) -> Result<Value, HandError> {
+        self.collaborate_repository(directory, operation).await
+    }
+
+    async fn ci<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: CiOperation,
+    ) -> Result<Value, HandError> {
+        self.ci_repository(directory, operation).await
+    }
+
+    async fn review<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: ReviewOperation,
+    ) -> Result<Value, HandError> {
+        self.review_repository(directory, operation).await
+    }
+
+    async fn account<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: AccountOperation,
+    ) -> Result<Value, HandError> {
+        self.account_operation(directory, operation).await
+    }
+
+    async fn mutate<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: MutationOperation,
+    ) -> Result<Value, HandError> {
+        self.mutate_repository(directory, operation).await
+    }
+
+    async fn local_git<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: LocalOperation,
+    ) -> Result<Value, HandError> {
+        self.local_repository(directory, operation).await
     }
 
     async fn create(
@@ -117,7 +204,7 @@ impl SourceControlProvider for GitLab {
                 "fork requires an authorized GitLab user token".into(),
             ));
         }
-        let http = Self::client(&account)?;
+        let http = self.client(&account)?;
         let namespace_id = Self::namespace_id(&http, target.namespace()).await?;
         let response=http.json_response(Method::POST,
             &[Literal("projects"),Opaque(target.source()),Literal("fork")],&[],
@@ -218,7 +305,10 @@ mod tests {
             },
         )
         .unwrap();
-        let result = GitLab.fork(account.clone(), target).await.unwrap();
+        let result = GitLab::default()
+            .fork(account.clone(), target)
+            .await
+            .unwrap();
         let value = serde_json::to_value(result).unwrap();
         assert_eq!(value["repository"], "team/sub/copy");
         assert_eq!(value["accepted"], true);
@@ -228,7 +318,10 @@ mod tests {
             vec![json!({"namespace_id":8,"name":"copy","path":"copy","visibility":"private"})]
         );
         let operation=CreateOperation::parse(Provider::GitLab,json!({"account_id":"fixture","name":"copy","namespace":"team/sub","initialize_with_readme":true})).unwrap();
-        let result = GitLab.create(account.clone(), operation).await.unwrap();
+        let result = GitLab::default()
+            .create(account.clone(), operation)
+            .await
+            .unwrap();
         assert_eq!(
             result,
             json!({"created":true,"account_id":"fixture","id":11,"path_with_namespace":"team/sub/copy",
@@ -239,7 +332,10 @@ mod tests {
             json!({"account_id":"fixture","name":"personal","visibility":"internal"}),
         )
         .unwrap();
-        let result = GitLab.create(account.clone(), personal).await.unwrap();
+        let result = GitLab::default()
+            .create(account.clone(), personal)
+            .await
+            .unwrap();
         assert_eq!(result["path_with_namespace"], "me/personal");
         let wrong = CreateOperation::parse(
             Provider::GitLab,
@@ -247,7 +343,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            GitLab.create(account.clone(), wrong).await,
+            GitLab::default().create(account.clone(), wrong).await,
             Err(HandError::InvalidResponse)
         ));
         let mut job = account;
@@ -258,7 +354,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            GitLab.create(job, operation).await,
+            GitLab::default().create(job, operation).await,
             Err(HandError::Invalid(_))
         ));
         assert_eq!(
@@ -271,4 +367,19 @@ mod tests {
         );
         server.abort();
     }
+}
+
+#[cfg(test)]
+#[path = "../../../../../shared/git/tests/support/replay.rs"]
+mod parity_support;
+
+#[cfg(test)]
+#[tokio::test]
+async fn python_behavioral_parity() {
+    parity_support::replay(
+        Provider::GitLab,
+        |_| GitLab::default(),
+        include_str!("../../../../../shared/git/tests/reference/gitlab.json"),
+    )
+    .await;
 }

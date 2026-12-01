@@ -303,8 +303,8 @@ class DeploymentIsolationContracts(unittest.TestCase):
 
     def test_narrow_policy_modules_select_only_their_semantic_consumers(self) -> None:
         expected = {
-            "github": {"control-panel-api", "github"},
-            "gitlab": {"control-panel-api", "gitlab"},
+            "github": {"control-panel-api"},
+            "gitlab": {"control-panel-api"},
             "terminal": {"control-panel-api", "server"},
             "browser": {"control-panel-api", "playwright"},
         }
@@ -320,6 +320,17 @@ class DeploymentIsolationContracts(unittest.TestCase):
             self.assertNotIn("shared/policies/**", unit.watchers)
             self.assertNotIn("shared/python/**", unit.watchers)
 
+    def test_native_source_control_dependency_ownership(self) -> None:
+        owners = {owner.name: owner for owner in discover_services(ROOT)}
+        for provider in ("github", "gitlab"):
+            with self.subTest(provider=provider):
+                owner = owners[provider]
+                self.assertEqual(owner.runtime, "native")
+                self.assertEqual(owner.watch_paths(ROOT), (f"services/hands/svc/{provider}/**",))
+                other = "gitlab" if provider == "github" else "github"
+                self.assertNotIn(f"services/hands/svc/{other}/**", dependency_paths(owner))
+        self.assertEqual(consumers("shared/git/src/policy.rs"), {"github", "gitlab"})
+
     def test_server_browser_git_and_api_mount_the_same_canonical_workspace(self) -> None:
         expected = {
             "server",
@@ -332,7 +343,9 @@ class DeploymentIsolationContracts(unittest.TestCase):
             "serena",
         }
         watched = consumers("shared/server/workspace-mount/src/briareus_server_mount/__init__.py")
-        self.assertEqual(watched, expected)
+        # Native Git Hands retain the mount contract without importing the Python package.
+        self.assertEqual(watched, expected - {"github", "gitlab"})
+        self.assertEqual(consumers("shared/git/src/local_git.rs"), {"github", "gitlab"})
         volumes = set()
         for unit in deployments():
             if unit.name not in expected:

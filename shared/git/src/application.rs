@@ -5,19 +5,57 @@ use std::future::Future;
 use briareus_hand_core::{AccountDirectory, HandError, ResolvedAccount};
 
 use crate::{
+    accounts::AccountOperation,
+    ci::CiOperation,
+    collaboration::Collaboration,
     domain::{ForkInput, ForkResult, ForkTarget, Provider},
+    local_git::LocalOperation,
+    mutation::MutationOperation,
     provision::CreateOperation,
     read::{ReadOperation, public_selector, selected_account},
+    review::ReviewOperation,
 };
 use serde_json::Value;
 
 pub trait SourceControlProvider: Send + Sync {
     fn provider(&self) -> Provider;
+    fn workflow_skill(&self) -> &'static str;
+    fn source_fingerprint(&self) -> &'static str;
     fn read_tools(&self) -> &'static [&'static str];
     fn read<D: AccountDirectory>(
         &self,
         directory: &D,
         operation: ReadOperation,
+    ) -> impl Future<Output = Result<Value, HandError>> + Send;
+    fn collaborate<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: Collaboration,
+    ) -> impl Future<Output = Result<Value, HandError>> + Send;
+    fn ci<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: CiOperation,
+    ) -> impl Future<Output = Result<Value, HandError>> + Send;
+    fn review<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: ReviewOperation,
+    ) -> impl Future<Output = Result<Value, HandError>> + Send;
+    fn account<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: AccountOperation,
+    ) -> impl Future<Output = Result<Value, HandError>> + Send;
+    fn mutate<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: MutationOperation,
+    ) -> impl Future<Output = Result<Value, HandError>> + Send;
+    fn local_git<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: LocalOperation,
     ) -> impl Future<Output = Result<Value, HandError>> + Send;
     fn create(
         &self,
@@ -51,6 +89,13 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControl<D, P> {
         self.provider.provider()
     }
 
+    pub fn workflow_skill(&self) -> &'static str {
+        self.provider.workflow_skill()
+    }
+    pub fn source_fingerprint(&self) -> &'static str {
+        self.provider.source_fingerprint()
+    }
+
     pub fn read_tools(&self) -> &'static [&'static str] {
         self.provider.read_tools()
     }
@@ -61,6 +106,48 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControl<D, P> {
         }
         let operation = ReadOperation::parse(self.provider(), name, args)?;
         self.provider.read(&self.directory, operation).await
+    }
+
+    pub async fn collaborate(&self, name: &str, args: Value) -> Result<Value, HandError> {
+        let operation = Collaboration::parse(self.provider(), name, args)?;
+        self.provider.collaborate(&self.directory, operation).await
+    }
+
+    pub async fn ci(&self, name: &str, args: Value) -> Result<Value, HandError> {
+        let operation = CiOperation::parse(self.provider(), name, args)?;
+        self.provider.ci(&self.directory, operation).await
+    }
+
+    pub async fn review(&self, name: &str, args: Value) -> Result<Value, HandError> {
+        let operation = ReviewOperation::parse(self.provider(), name, args)?;
+        self.provider.review(&self.directory, operation).await
+    }
+
+    pub async fn account(&self, name: &str, args: Value) -> Result<Value, HandError> {
+        self.provider
+            .account(
+                &self.directory,
+                AccountOperation::parse(self.provider(), name, args)?,
+            )
+            .await
+    }
+
+    pub async fn mutate(&self, name: &str, args: Value) -> Result<Value, HandError> {
+        self.provider
+            .mutate(
+                &self.directory,
+                MutationOperation::parse(self.provider(), name, args)?,
+            )
+            .await
+    }
+
+    pub async fn local_git(&self, name: &str, args: Value) -> Result<Value, HandError> {
+        self.provider
+            .local_git(
+                &self.directory,
+                LocalOperation::parse(self.provider(), name, args)?,
+            )
+            .await
     }
 
     pub async fn create(&self, args: Value) -> Result<Value, HandError> {

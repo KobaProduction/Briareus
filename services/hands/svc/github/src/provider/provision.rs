@@ -3,7 +3,7 @@ use briareus_hand_core::{HandError, ResolvedAccount, http::ApiSegment::Literal};
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::{GitHub, OwnerKind, app_jwt};
+use super::{GitHub, OwnerKind};
 
 impl GitHub {
     pub(super) async fn create_repository(
@@ -18,10 +18,10 @@ impl GitHub {
         let (http, kind) = match account.auth_type.as_str() {
             "github_token" => self.user_authority(&account, &v.owner).await?,
             "github_app" => {
-                let jwt = self.client(&app_jwt(&account)?)?;
+                let jwt = self.jwt_client(&account)?;
                 let install = Self::owner_installation(&jwt, &v.owner, false).await?;
                 (
-                    self.installation_client(&jwt, install.id).await?,
+                    self.installation_client(&account, &jwt, install.id).await?,
                     install.account.kind,
                 )
             }

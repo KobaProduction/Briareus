@@ -23,6 +23,7 @@ impl ClientEntry {
             && self.account.id == account.id
             && self.auth_header == auth_header
             && self.account.updated_at == account.updated_at
+            && self.account.external_id == account.external_id
             && self.account.auth_type == account.auth_type
             && self.account.base_url == account.base_url
             && self.account.credential == account.credential
@@ -48,6 +49,12 @@ pub struct ProviderHttpCache {
     entries: Mutex<VecDeque<ClientEntry>>,
 }
 
+impl Default for ProviderHttpCache {
+    fn default() -> Self {
+        Self::new(32)
+    }
+}
+
 impl ProviderHttpCache {
     pub fn new(capacity: usize) -> Self {
         Self {
@@ -61,34 +68,53 @@ impl ProviderHttpCache {
         account: &ResolvedAccount,
         auth_header: &str,
     ) -> Result<Arc<JsonHttp>, HandError> {
+        self.get_or_create_with(account, auth_header, || {
+            Self::new_http(account, auth_header)
+        })
+    }
+
+    /// Reuse the same revision-aware pool for provider-specific API prefixes,
+    /// static headers and authentication schemes. The key is an internal
+    /// transport variant, never a credential or a caller-controlled URL.
+    pub fn get_or_create_with(
+        &self,
+        account: &ResolvedAccount,
+        key: &str,
+        build: impl FnOnce() -> Result<JsonHttp, HandError>,
+    ) -> Result<Arc<JsonHttp>, HandError> {
         // Do not pool connections for untrusted, disabled or empty-credential
         // records, even if an earlier version of the account was valid.
         if !account.enabled || account.credential.is_empty() {
             return Err(HandError::AccountUnavailable);
         }
         if self.capacity == 0 {
-            return Ok(Arc::new(Self::new_http(account, auth_header)?));
+            return Ok(Arc::new(build()?));
         }
         let mut entries = self.entries.lock().map_err(|_| HandError::Configuration)?;
+        entries.retain(|entry| {
+            entry.account.provider != account.provider
+                || entry.account.id != account.id
+                || entry.matches(account, &entry.auth_header)
+        });
         if let Some(index) = entries
             .iter()
-            .position(|entry| entry.same_key(account, auth_header))
+            .position(|entry| entry.same_key(account, key))
         {
             let entry = entries.remove(index).ok_or(HandError::Configuration)?;
-            if entry.matches(account, auth_header) {
+            if entry.matches(account, key) {
                 let client = Arc::clone(&entry.client);
                 entries.push_back(entry);
                 return Ok(client);
             }
             // Rotation invalidates the old connection pool before building a new one.
         }
-        let client = Arc::new(Self::new_http(account, auth_header)?);
+        let client = Arc::new(build()?);
         if entries.len() >= self.capacity {
             entries.pop_front();
         }
         entries.push_back(ClientEntry {
             account: account.clone(),
-            auth_header: auth_header.to_owned(),
+            auth_header: key.to_owned(),
             client: Arc::clone(&client),
         });
         Ok(client)
@@ -193,5 +219,34 @@ mod tests {
         let first = no_cache.get_or_create(&a, "SIGNOZ-API-KEY").unwrap();
         let second = no_cache.get_or_create(&a, "SIGNOZ-API-KEY").unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
+    }
+    #[test]
+    fn variants_are_separate_and_external_id_rotation_invalidates_siblings() {
+        let cache = ProviderHttpCache::new(4);
+        let mut a = account("fixture");
+        a.external_id = Some("old-app".into());
+        let build =
+            || super::JsonHttp::new(&a.base_url, "Authorization", "synthetic-token", true, None);
+        let first = cache.get_or_create_with(&a, "rest", build).unwrap();
+        let other = cache.get_or_create_with(&a, "graphql", build).unwrap();
+        assert!(!Arc::ptr_eq(&first, &other));
+        let same = cache
+            .get_or_create_with(&a, "rest", || panic!("cache miss"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &same));
+        a.external_id = Some("new-app".into());
+        let rotated = cache
+            .get_or_create_with(&a, "rest", || {
+                super::JsonHttp::new(&a.base_url, "Authorization", "new-token", true, None)
+            })
+            .unwrap();
+        assert!(!Arc::ptr_eq(&first, &rotated));
+        assert_eq!(cache.entries.lock().unwrap().len(), 1);
+        let updated = cache
+            .get_or_create_with(&a, "graphql", || {
+                super::JsonHttp::new(&a.base_url, "Authorization", "new-token", true, None)
+            })
+            .unwrap();
+        assert!(!Arc::ptr_eq(&other, &updated));
     }
 }

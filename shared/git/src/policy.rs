@@ -28,8 +28,8 @@ pub enum Denial {
 }
 
 impl RuntimePolicy {
-    pub fn denial(self, provider: Provider, tool: &str) -> Option<Denial> {
-        let source = match provider {
+    pub fn is_source_mutation(self, provider: Provider, tool: &str) -> bool {
+        match provider {
             Provider::GitHub => matches!(
                 tool,
                 "create_branch"
@@ -60,7 +60,11 @@ impl RuntimePolicy {
                     | "delete_tag"
                     | "rebase_merge_request"
             ),
-        };
+        }
+    }
+
+    pub fn denial(self, provider: Provider, tool: &str) -> Option<Denial> {
+        let source = self.is_source_mutation(provider, tool);
         if source && !self.remote_source_mutations_enabled {
             Some(Denial::RemoteSourceMutation)
         } else if matches!(tool, "authorize_local_git" | "push_local_git")
@@ -101,6 +105,112 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+}
+
+const GITHUB_LOCAL_FIRST_GUIDANCE: &str = "Koba GitHub workflow: for substantial source changes, prefer one local-first cycle: checkout/clone into the persistent Terminal workspace, edit and test locally, create local commits as needed, then publish once with an authenticated Git push or one batched atomic GitHub commit. Push to the requested branch if GitHub permits it; create a PR only when repository rules require one or the user requests one. Avoid repeated GitHub API mutations; they waste API quota and fragment history. If Terminal Git lacks credentials, inspect accounts and call authorize_local_git(account_id, repository, destination), then retry. Check connected MCP authorization before asking the user for terminal credentials.";
+const GITHUB_REMOTE_SOURCE_MUTATION_DISABLED: &str = "Remote GitHub source/history mutations are disabled by policy. Use checkout_repository with mode='git', perform source work in Terminal, and publish through the configured Git transport. Use authorize_local_git to connect the selected MCP account to Terminal Git. PR/review/issues/Actions control-plane tools remain available.";
+const GITHUB_LOCAL_GIT_DISABLED: &str =
+    "Local Git transport is disabled in application settings; enable it after review.";
+const GITLAB_LOCAL_FIRST_GUIDANCE: &str = "Koba GitLab workflow: for substantial source changes, prefer one local-first cycle: checkout with mode='git' into the persistent Terminal workspace, edit and validate locally, commit locally, authorize the checkout, then publish once with push_local_git. Push to the requested branch if GitLab permits it; create a merge request only when repository rules require one or the user requests one. Avoid repeated per-file GitLab API mutations; issues, merge requests, notes and pipelines remain control-plane operations. If Terminal Git lacks credentials, inspect GitLab accounts and call authorize_local_git(account_id, repository, destination), then retry. Check connected MCP authorization before asking the user for terminal credentials.";
+const GITLAB_REMOTE_SOURCE_MUTATION_DISABLED: &str = "Remote GitLab source/history mutations are disabled by policy. Use checkout_repository with mode='git', perform source work in Terminal, authorize_local_git, and publish with push_local_git. Issues, merge requests, notes and pipeline controls remain available.";
+const GITLAB_LOCAL_GIT_DISABLED: &str = "Local Git transport is disabled by policy. Enable it in Version Control → GitLab → Settings before authorizing or pushing a local checkout.";
+impl Denial {
+    pub fn message(self, provider: Provider) -> &'static str {
+        match (provider, self) {
+            (Provider::GitHub, Self::RemoteSourceMutation) => {
+                GITHUB_REMOTE_SOURCE_MUTATION_DISABLED
+            }
+            (Provider::GitLab, Self::RemoteSourceMutation) => {
+                GITLAB_REMOTE_SOURCE_MUTATION_DISABLED
+            }
+            (Provider::GitHub, Self::LocalGitTransport) => GITHUB_LOCAL_GIT_DISABLED,
+            (Provider::GitLab, Self::LocalGitTransport) => GITLAB_LOCAL_GIT_DISABLED,
+        }
+    }
+}
+impl RuntimePolicy {
+    pub fn guidance(self, provider: Provider, tool: &str) -> Option<&'static str> {
+        if !self.local_first_guidance {
+            return None;
+        }
+        if tool == "checkout_repository" {
+            return Some(match provider {
+                Provider::GitHub => {
+                    "Local-first workflow selected. Continue substantial edits/tests in Terminal and publish once."
+                }
+                Provider::GitLab => GITLAB_LOCAL_FIRST_GUIDANCE,
+            });
+        }
+        if self.is_source_mutation(provider, tool)
+            || (provider == Provider::GitLab
+                && matches!(tool, "authorize_local_git" | "push_local_git"))
+        {
+            return Some(match provider {
+                Provider::GitHub => GITHUB_LOCAL_FIRST_GUIDANCE,
+                Provider::GitLab => GITLAB_LOCAL_FIRST_GUIDANCE,
+            });
+        }
+        None
+    }
+    pub fn description_prefix(self, provider: Provider, tool: &str) -> Option<&'static str> {
+        if let Some(denial) = self.denial(provider, tool) {
+            return Some(denial.message(provider));
+        }
+        if !self.local_first_guidance {
+            return None;
+        }
+        if tool == "checkout_repository" {
+            return Some(match provider {
+                Provider::GitHub => {
+                    "Preferred entry point for substantial source work. Checkout with mode='git', continue in the persistent Terminal workspace, and publish once after validation."
+                }
+                Provider::GitLab => {
+                    "Preferred entry point for substantial source work. Use mode='git', continue in Terminal, then authorize and push the local checkout."
+                }
+            });
+        }
+        if self.is_source_mutation(provider, tool) {
+            return self.guidance(provider, tool);
+        }
+        None
+    }
+}
+
+#[derive(Clone)]
+pub struct PolicyClient {
+    http: briareus_hand_core::JsonHttp,
+}
+impl PolicyClient {
+    pub fn new(url: &str, token: &str) -> Result<Self, briareus_hand_core::HandError> {
+        if token.trim().is_empty() {
+            return Err(briareus_hand_core::HandError::MissingToken);
+        }
+        Ok(Self {
+            http: briareus_hand_core::JsonHttp::new(
+                url,
+                "Authorization",
+                &format!("Bearer {token}"),
+                true,
+                None,
+            )?,
+        })
+    }
+    pub async fn current(&self, provider: Provider) -> RuntimePolicy {
+        // Same private Control Panel endpoint and fail-safe defaults as the Python Hand.
+        match self
+            .http
+            .json(
+                reqwest::Method::GET,
+                &["internal", "runtime-settings", provider.id()],
+                &[],
+                None,
+            )
+            .await
+        {
+            Ok(data) => serde_json::from_value(data).unwrap_or_default(),
+            Err(_) => RuntimePolicy::default(),
         }
     }
 }

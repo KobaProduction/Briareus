@@ -19,6 +19,7 @@ services:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:?}
       VALKEY_URL: redis://valkey:6379/0
       VALKEY_USERNAME: ${VALKEY_USERNAME:-default}
+      GITLAB_PROTECTED_BRANCHES: ${GITLAB_PROTECTED_BRANCHES:-}
       OTEL_SERVICE_NAME: briareus-gitlab
       SERVER_MOUNT_PATH: /workspace
       SOURCE_COMMIT: ${SOURCE_COMMIT:-}
@@ -36,9 +37,11 @@ services:
       - '8000'
       timeout: 3s
     image: briareus-v1-gitlab:local
+    init: true
     networks:
       default: {}
     restart: unless-stopped
+    stop_grace_period: 35s
     volumes:
     - source: workspace
       target: /workspace

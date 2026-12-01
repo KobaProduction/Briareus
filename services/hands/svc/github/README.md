@@ -84,16 +84,19 @@ deletion is performed by that guidance. Check actual merged state before cleanup
 
 ## Native migration
 
-The in-place Cargo crate is an implementation checkpoint, not a deployed
-replacement. The existing Dockerfile/Compose still run the complete Python
-Hand. The native provider adapter uses the shared `briareus-git` application
-and MCP contracts and the common `briareus-hand-core` transport.
+The owner Dockerfile now builds the native executable with its frozen Cargo
+lock and starts it in explicit `--private` mode. Existing Compose service ID,
+private DNS alias, workspace volume, account IDs and public path are unchanged.
+Python source remains as the comparison baseline until rollout acceptance.
+The native provider uses `briareus-git`, `briareus-hand-core` and
+`briareus-mcp-runtime`; default/`--local` launch is loopback-only.
 
-`tests/mcp_catalog.json` is the frozen business-tool reference from the Python
-MCP transport; the shared native MCP tests enforce exact metadata and wire shape for
-implemented operations. The complete catalog, workflow resources, local Git transport,
-effective permissions, diagnostics, discovery and live acceptance are cutover
-gates. Do not advertise missing operations or deploy a reduced tool surface.
+`tests/mcp_catalog.json` freezes the 72 Python business-tool contracts.
+The native executable implements the full catalog, workflow resources and
+prompt. The shared loopback suite checks metadata, Python-derived HTTP replay
+cases, selected identity, policy changes and telemetry. This is local fixture
+acceptance, not production readiness. See [shared git](../../../../shared/git/README.md)
+for the remaining cutover gates and test commands.
 
 Run native owner tests with the tracked lockfile:
 

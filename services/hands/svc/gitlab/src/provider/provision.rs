@@ -16,7 +16,7 @@ impl GitLab {
                 "project creation requires an authorized GitLab user token".into(),
             ));
         }
-        let http = Self::client(&account)?;
+        let http = self.client(&account)?;
         let mut payload = json!({"name":v.name,"path":v.path,"visibility":v.visibility,
             "description":v.description,"initialize_with_readme":v.initialize_with_readme});
         if !v.namespace.is_empty() {

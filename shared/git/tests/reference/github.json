@@ -1,0 +1,4101 @@
+[
+  {
+    "tool": "list_issues",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "state": "all",
+      "page": 2
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/issues",
+        "query": "state=all&per_page=50&page=2",
+        "payload": null,
+        "response": {
+          "body": [
+            {
+              "id": 21,
+              "number": 2,
+              "iid": 2,
+              "title": "Issue",
+              "body": "Body",
+              "description": "Body",
+              "state": "open",
+              "html_url": "https://example.test/issue/2"
+            },
+            {
+              "pull_request": {},
+              "number": 3
+            }
+          ],
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "issues": [
+        {
+          "number": 2,
+          "title": "Issue",
+          "state": "open",
+          "body": "Body",
+          "html_url": "https://example.test/issue/2"
+        }
+      ],
+      "page": 2
+    }
+  },
+  {
+    "tool": "get_issue",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/issues/2",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 21,
+            "number": 2,
+            "iid": 2,
+            "title": "Issue",
+            "body": "Body",
+            "description": "Body",
+            "state": "open",
+            "html_url": "https://example.test/issue/2"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "issue": {
+        "number": 2,
+        "title": "Issue",
+        "state": "open",
+        "body": "Body",
+        "html_url": "https://example.test/issue/2"
+      }
+    }
+  },
+  {
+    "tool": "create_issue",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "title": "Issue",
+      "body": "Body",
+      "labels": [
+        "bug"
+      ]
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/issues",
+        "query": "",
+        "payload": {
+          "title": "Issue",
+          "body": "Body",
+          "labels": [
+            "bug"
+          ]
+        },
+        "response": {
+          "body": {
+            "id": 21,
+            "number": 2,
+            "iid": 2,
+            "title": "Issue",
+            "body": "Body",
+            "description": "Body",
+            "state": "open",
+            "html_url": "https://example.test/issue/2"
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "issue": {
+        "number": 2,
+        "title": "Issue",
+        "state": "open",
+        "body": "Body",
+        "html_url": "https://example.test/issue/2"
+      }
+    }
+  },
+  {
+    "tool": "update_issue",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2,
+      "state": "closed",
+      "labels": []
+    },
+    "requests": [
+      {
+        "method": "PATCH",
+        "path": "/repos/team/repo/issues/2",
+        "query": "",
+        "payload": {
+          "state": "closed",
+          "labels": []
+        },
+        "response": {
+          "body": {
+            "id": 21,
+            "number": 2,
+            "iid": 2,
+            "title": "Issue",
+            "body": "Body",
+            "description": "Body",
+            "state": "closed",
+            "html_url": "https://example.test/issue/2"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "issue": {
+        "number": 2,
+        "title": "Issue",
+        "state": "closed",
+        "body": "Body",
+        "html_url": "https://example.test/issue/2"
+      }
+    }
+  },
+  {
+    "tool": "add_issue_comment",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2,
+      "body": "Note"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/issues/2/comments",
+        "query": "",
+        "payload": {
+          "body": "Note"
+        },
+        "response": {
+          "body": {
+            "id": 9,
+            "body": "Note",
+            "user": {
+              "id": 17,
+              "login": "fixture",
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "type": "User",
+              "username": "fixture",
+              "state": "active"
+            },
+            "author": {
+              "id": 17,
+              "login": "fixture",
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "type": "User",
+              "username": "fixture",
+              "state": "active"
+            },
+            "html_url": "https://example.test/comment/9",
+            "created_at": "2026-01-01",
+            "updated_at": "2026-01-02",
+            "in_reply_to_id": 8
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "number": 2,
+      "comment_id": 9,
+      "html_url": "https://example.test/comment/9"
+    }
+  },
+  {
+    "tool": "update_issue_comment",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "comment_id": 9,
+      "body": "Note"
+    },
+    "requests": [
+      {
+        "method": "PATCH",
+        "path": "/repos/team/repo/issues/comments/9",
+        "query": "",
+        "payload": {
+          "body": "Note"
+        },
+        "response": {
+          "body": {
+            "id": 9,
+            "body": "Note",
+            "user": {
+              "id": 17,
+              "login": "fixture",
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "type": "User",
+              "username": "fixture",
+              "state": "active"
+            },
+            "author": {
+              "id": 17,
+              "login": "fixture",
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "type": "User",
+              "username": "fixture",
+              "state": "active"
+            },
+            "html_url": "https://example.test/comment/9",
+            "created_at": "2026-01-01",
+            "updated_at": "2026-01-02",
+            "in_reply_to_id": 8
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "comment_id": 9,
+      "html_url": "https://example.test/comment/9",
+      "body": "Note",
+      "updated": true
+    }
+  },
+  {
+    "tool": "delete_issue_comment",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "comment_id": 9,
+      "confirm": true
+    },
+    "requests": [
+      {
+        "method": "DELETE",
+        "path": "/repos/team/repo/issues/comments/9",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": null,
+          "status": 204,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "comment_id": 9,
+      "deleted": true
+    }
+  },
+  {
+    "tool": "list_conversation_comments",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2,
+      "per_page": 1
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/issues/2/comments",
+        "query": "per_page=1&page=1",
+        "payload": null,
+        "response": {
+          "body": [
+            {
+              "id": 9,
+              "body": "Note",
+              "user": {
+                "id": 17,
+                "login": "fixture",
+                "name": "Fixture",
+                "email": "fixture@example.test",
+                "type": "User",
+                "username": "fixture",
+                "state": "active"
+              },
+              "author": {
+                "id": 17,
+                "login": "fixture",
+                "name": "Fixture",
+                "email": "fixture@example.test",
+                "type": "User",
+                "username": "fixture",
+                "state": "active"
+              },
+              "html_url": "https://example.test/comment/9",
+              "created_at": "2026-01-01",
+              "updated_at": "2026-01-02",
+              "in_reply_to_id": 8
+            }
+          ],
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "number": 2,
+      "comments": [
+        {
+          "id": 9,
+          "user": "fixture",
+          "body": "Note",
+          "created_at": "2026-01-01",
+          "updated_at": "2026-01-02",
+          "html_url": "https://example.test/comment/9"
+        }
+      ],
+      "page": 1,
+      "per_page": 1,
+      "returned_count": 1,
+      "has_next_page": true,
+      "next_page": 2
+    }
+  },
+  {
+    "tool": "list_pull_requests",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "state": "all"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/pulls",
+        "query": "state=all&per_page=50&page=1",
+        "payload": null,
+        "response": {
+          "body": [
+            {
+              "id": 22,
+              "number": 2,
+              "title": "PR",
+              "state": "open",
+              "body": "Body",
+              "draft": false,
+              "merged": false,
+              "head": {
+                "ref": "feature",
+                "sha": "abc",
+                "repo": {
+                  "full_name": "team/repo"
+                }
+              },
+              "base": {
+                "ref": "main",
+                "repo": {
+                  "full_name": "team/repo"
+                }
+              },
+              "mergeable": true,
+              "mergeable_state": "clean",
+              "html_url": "https://example.test/pull/2",
+              "node_id": "PR_fixture"
+            }
+          ],
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "pull_requests": [
+        {
+          "number": 2,
+          "title": "PR",
+          "state": "open",
+          "draft": false,
+          "head": "feature",
+          "head_sha": "abc",
+          "base": "main",
+          "merged": false,
+          "html_url": "https://example.test/pull/2"
+        }
+      ],
+      "page": 1
+    }
+  },
+  {
+    "tool": "get_pull_request",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/pulls/2",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 22,
+            "number": 2,
+            "title": "PR",
+            "state": "closed",
+            "body": "Body",
+            "draft": false,
+            "merged": true,
+            "head": {
+              "ref": "feature",
+              "sha": "abc",
+              "repo": {
+                "full_name": "team/repo"
+              }
+            },
+            "base": {
+              "ref": "main",
+              "repo": {
+                "full_name": "team/repo"
+              }
+            },
+            "mergeable": true,
+            "mergeable_state": "clean",
+            "html_url": "https://example.test/pull/2",
+            "node_id": "PR_fixture"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "pull_request": {
+        "number": 2,
+        "title": "PR",
+        "state": "closed",
+        "draft": false,
+        "head": "feature",
+        "head_sha": "abc",
+        "base": "main",
+        "merged": true,
+        "html_url": "https://example.test/pull/2",
+        "body": "Body",
+        "mergeable": true,
+        "mergeable_state": "clean"
+      },
+      "branch_cleanup_reminder": "Source 'feature', target 'main'. Merge confirmed. Check whether the source branch still exists and is needed. If no longer needed, verify the exact repository and unchanged merged head SHA, check other open requests, worktrees and protected/default branches, then remove only an authorized obsolete source branch. Never delete a fork's branch implicitly."
+    }
+  },
+  {
+    "tool": "create_pull_request",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "title": "PR",
+      "head": "feature",
+      "base": "main"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/pulls",
+        "query": "",
+        "payload": {
+          "title": "PR",
+          "head": "feature",
+          "base": "main",
+          "body": "",
+          "draft": false
+        },
+        "response": {
+          "body": {
+            "id": 22,
+            "number": 2,
+            "title": "PR",
+            "state": "open",
+            "body": "Body",
+            "draft": false,
+            "merged": false,
+            "head": {
+              "ref": "feature",
+              "sha": "abc",
+              "repo": {
+                "full_name": "team/repo"
+              }
+            },
+            "base": {
+              "ref": "main",
+              "repo": {
+                "full_name": "team/repo"
+              }
+            },
+            "mergeable": true,
+            "mergeable_state": "clean",
+            "html_url": "https://example.test/pull/2",
+            "node_id": "PR_fixture"
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "pull_request": {
+        "number": 2,
+        "title": "PR",
+        "state": "open",
+        "draft": false,
+        "head": "feature",
+        "head_sha": "abc",
+        "base": "main",
+        "merged": false,
+        "html_url": "https://example.test/pull/2"
+      },
+      "branch_cleanup_reminder": "After a confirmed merge, review whether the source branch is still needed. Do not delete an unmerged or merely queued branch."
+    }
+  },
+  {
+    "tool": "update_pull_request",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2,
+      "title": "Updated"
+    },
+    "requests": [
+      {
+        "method": "PATCH",
+        "path": "/repos/team/repo/pulls/2",
+        "query": "",
+        "payload": {
+          "title": "Updated"
+        },
+        "response": {
+          "body": {
+            "id": 22,
+            "number": 2,
+            "title": "Updated",
+            "state": "open",
+            "body": "Body",
+            "draft": false,
+            "merged": false,
+            "head": {
+              "ref": "feature",
+              "sha": "abc",
+              "repo": {
+                "full_name": "team/repo"
+              }
+            },
+            "base": {
+              "ref": "main",
+              "repo": {
+                "full_name": "team/repo"
+              }
+            },
+            "mergeable": true,
+            "mergeable_state": "clean",
+            "html_url": "https://example.test/pull/2",
+            "node_id": "PR_fixture"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "pull_request": {
+        "number": 2,
+        "title": "Updated",
+        "state": "open",
+        "draft": false,
+        "head": "feature",
+        "head_sha": "abc",
+        "base": "main",
+        "merged": false,
+        "html_url": "https://example.test/pull/2"
+      }
+    }
+  },
+  {
+    "tool": "pull_files",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/pulls/2/files",
+        "query": "per_page=100",
+        "payload": null,
+        "response": {
+          "body": [
+            {
+              "filename": "file.txt",
+              "status": "modified",
+              "additions": 1,
+              "deletions": 2,
+              "patch": "fixture"
+            }
+          ],
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "number": 2,
+      "files": [
+        {
+          "filename": "file.txt",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 2,
+          "patch": "fixture"
+        }
+      ]
+    }
+  },
+  {
+    "tool": "list_reviews",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/pulls/2/reviews",
+        "query": "per_page=100",
+        "payload": null,
+        "response": {
+          "body": [
+            {
+              "id": 8,
+              "user": {
+                "id": 17,
+                "login": "fixture",
+                "name": "Fixture",
+                "email": "fixture@example.test",
+                "type": "User",
+                "username": "fixture",
+                "state": "active"
+              },
+              "state": "APPROVED",
+              "body": "Reviewed",
+              "submitted_at": "2026-01-01",
+              "commit_id": "abc"
+            }
+          ],
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "number": 2,
+      "reviews": [
+        {
+          "id": 8,
+          "user": "fixture",
+          "state": "APPROVED",
+          "body": "Reviewed",
+          "submitted_at": "2026-01-01"
+        }
+      ]
+    }
+  },
+  {
+    "tool": "create_review",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2,
+      "event": "COMMENT",
+      "body": "Reviewed",
+      "commit_id": "abc"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/pulls/2/reviews",
+        "query": "",
+        "payload": {
+          "event": "COMMENT",
+          "body": "Reviewed",
+          "commit_id": "abc"
+        },
+        "response": {
+          "body": {
+            "id": 8,
+            "user": {
+              "id": 17,
+              "login": "fixture",
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "type": "User",
+              "username": "fixture",
+              "state": "active"
+            },
+            "state": "APPROVED",
+            "body": "Reviewed",
+            "submitted_at": "2026-01-01",
+            "commit_id": "abc"
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "number": 2,
+      "review_id": 8,
+      "state": "APPROVED",
+      "commit_id": "abc"
+    }
+  },
+  {
+    "tool": "list_review_comments",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/pulls/2/comments",
+        "query": "per_page=100",
+        "payload": null,
+        "response": {
+          "body": [
+            {
+              "id": 9,
+              "body": "Note",
+              "user": {
+                "id": 17,
+                "login": "fixture",
+                "name": "Fixture",
+                "email": "fixture@example.test",
+                "type": "User",
+                "username": "fixture",
+                "state": "active"
+              },
+              "author": {
+                "id": 17,
+                "login": "fixture",
+                "name": "Fixture",
+                "email": "fixture@example.test",
+                "type": "User",
+                "username": "fixture",
+                "state": "active"
+              },
+              "html_url": "https://example.test/comment/9",
+              "created_at": "2026-01-01",
+              "updated_at": "2026-01-02",
+              "in_reply_to_id": 8,
+              "path": "file.txt",
+              "line": 2,
+              "side": "RIGHT",
+              "commit_id": "abc"
+            }
+          ],
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "number": 2,
+      "comments": [
+        {
+          "id": 9,
+          "user": "fixture",
+          "path": "file.txt",
+          "line": 2,
+          "side": "RIGHT",
+          "body": "Note",
+          "commit_id": "abc",
+          "html_url": "https://example.test/comment/9"
+        }
+      ]
+    }
+  },
+  {
+    "tool": "update_review_comment",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "comment_id": 9,
+      "body": "Note"
+    },
+    "requests": [
+      {
+        "method": "PATCH",
+        "path": "/repos/team/repo/pulls/comments/9",
+        "query": "",
+        "payload": {
+          "body": "Note"
+        },
+        "response": {
+          "body": {
+            "id": 9,
+            "body": "Note",
+            "user": {
+              "id": 17,
+              "login": "fixture",
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "type": "User",
+              "username": "fixture",
+              "state": "active"
+            },
+            "author": {
+              "id": 17,
+              "login": "fixture",
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "type": "User",
+              "username": "fixture",
+              "state": "active"
+            },
+            "html_url": "https://example.test/comment/9",
+            "created_at": "2026-01-01",
+            "updated_at": "2026-01-02",
+            "in_reply_to_id": 8
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "comment_id": 9,
+      "body": "Note",
+      "html_url": "https://example.test/comment/9"
+    }
+  },
+  {
+    "tool": "reply_to_review_comment",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2,
+      "comment_id": 8,
+      "body": "Note"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/pulls/2/comments/8/replies",
+        "query": "",
+        "payload": {
+          "body": "Note"
+        },
+        "response": {
+          "body": {
+            "id": 9,
+            "body": "Note",
+            "user": {
+              "id": 17,
+              "login": "fixture",
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "type": "User",
+              "username": "fixture",
+              "state": "active"
+            },
+            "author": {
+              "id": 17,
+              "login": "fixture",
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "type": "User",
+              "username": "fixture",
+              "state": "active"
+            },
+            "html_url": "https://example.test/comment/9",
+            "created_at": "2026-01-01",
+            "updated_at": "2026-01-02",
+            "in_reply_to_id": 8
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "number": 2,
+      "comment_id": 9,
+      "in_reply_to_id": 8,
+      "html_url": "https://example.test/comment/9"
+    }
+  },
+  {
+    "tool": "request_reviewers",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2,
+      "reviewers": [
+        "fixture"
+      ],
+      "team_reviewers": [
+        "team"
+      ]
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/pulls/2/requested_reviewers",
+        "query": "",
+        "payload": {
+          "reviewers": [
+            "fixture"
+          ],
+          "team_reviewers": [
+            "team"
+          ]
+        },
+        "response": {
+          "body": {
+            "requested_reviewers": [
+              {
+                "id": 17,
+                "login": "fixture",
+                "name": "Fixture",
+                "email": "fixture@example.test",
+                "type": "User",
+                "username": "fixture",
+                "state": "active"
+              }
+            ],
+            "requested_teams": [
+              {
+                "slug": "team"
+              }
+            ]
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "number": 2,
+      "reviewers": [
+        "fixture"
+      ],
+      "teams": [
+        "team"
+      ]
+    }
+  },
+  {
+    "tool": "remove_requested_reviewers",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2,
+      "reviewers": [
+        "fixture"
+      ]
+    },
+    "requests": [
+      {
+        "method": "DELETE",
+        "path": "/repos/team/repo/pulls/2/requested_reviewers",
+        "query": "",
+        "payload": {
+          "reviewers": [
+            "fixture"
+          ]
+        },
+        "response": {
+          "body": {
+            "id": 22,
+            "number": 2,
+            "title": "PR",
+            "state": "open",
+            "body": "Body",
+            "draft": false,
+            "merged": false,
+            "head": {
+              "ref": "feature",
+              "sha": "abc",
+              "repo": {
+                "full_name": "team/repo"
+              }
+            },
+            "base": {
+              "ref": "main",
+              "repo": {
+                "full_name": "team/repo"
+              }
+            },
+            "mergeable": true,
+            "mergeable_state": "clean",
+            "html_url": "https://example.test/pull/2",
+            "node_id": "PR_fixture"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "number": 2,
+      "removed": true
+    }
+  },
+  {
+    "tool": "required_checks",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "ref": "abc"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/commits/abc/check-runs",
+        "query": "per_page=100",
+        "payload": null,
+        "response": {
+          "body": {
+            "check_runs": [
+              {
+                "name": "test",
+                "status": "completed",
+                "conclusion": "success",
+                "app": {
+                  "slug": "fixture"
+                },
+                "details_url": "https://example.test/check"
+              },
+              {
+                "name": "docker",
+                "status": "completed",
+                "conclusion": "success",
+                "app": {
+                  "slug": "fixture"
+                },
+                "details_url": "https://example.test/check"
+              }
+            ]
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "ref": "abc",
+      "required": [
+        "test",
+        "docker"
+      ],
+      "status": "ok"
+    }
+  },
+  {
+    "tool": "required_reviews",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2
+    },
+    "requests": [],
+    "expected": {
+      "repository": "team/repo",
+      "number": 2,
+      "required_reviewers": [],
+      "status": "not_configured"
+    }
+  },
+  {
+    "tool": "merge_pull_request",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2,
+      "expected_head_sha": "abc"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/pulls/2",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 22,
+            "number": 2,
+            "title": "PR",
+            "state": "open",
+            "body": "Body",
+            "draft": false,
+            "merged": false,
+            "head": {
+              "ref": "feature",
+              "sha": "abc",
+              "repo": {
+                "full_name": "team/repo"
+              }
+            },
+            "base": {
+              "ref": "main",
+              "repo": {
+                "full_name": "team/repo"
+              }
+            },
+            "mergeable": true,
+            "mergeable_state": "clean",
+            "html_url": "https://example.test/pull/2",
+            "node_id": "PR_fixture"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/commits/abc/check-runs",
+        "query": "per_page=100",
+        "payload": null,
+        "response": {
+          "body": {
+            "check_runs": [
+              {
+                "name": "test",
+                "status": "completed",
+                "conclusion": "success",
+                "app": {
+                  "slug": "fixture"
+                },
+                "details_url": "https://example.test/check"
+              },
+              {
+                "name": "docker",
+                "status": "completed",
+                "conclusion": "success",
+                "app": {
+                  "slug": "fixture"
+                },
+                "details_url": "https://example.test/check"
+              }
+            ]
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "PUT",
+        "path": "/repos/team/repo/pulls/2/merge",
+        "query": "",
+        "payload": {
+          "merge_method": "squash",
+          "sha": "abc"
+        },
+        "response": {
+          "body": {
+            "merged": true,
+            "sha": "merged",
+            "message": "Merged"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "number": 2,
+      "merged": true,
+      "sha": "merged",
+      "message": "Merged",
+      "merge_method": "squash",
+      "source_branch": "feature",
+      "source_head_sha": "abc",
+      "target_branch": "main",
+      "branch_cleanup_reminder": "Source 'feature', target 'main'. Merge confirmed. Check whether the source branch still exists and is needed. If no longer needed, verify the exact repository and unchanged merged head SHA, check other open requests, worktrees and protected/default branches, then remove only an authorized obsolete source branch. Never delete a fork's branch implicitly."
+    }
+  },
+  {
+    "tool": "check_runs",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "ref": "abc"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/commits/abc/check-runs",
+        "query": "per_page=100",
+        "payload": null,
+        "response": {
+          "body": {
+            "check_runs": [
+              {
+                "name": "test",
+                "status": "completed",
+                "conclusion": "success",
+                "app": {
+                  "slug": "fixture"
+                },
+                "details_url": "https://example.test/check"
+              },
+              {
+                "name": "docker",
+                "status": "completed",
+                "conclusion": "success",
+                "app": {
+                  "slug": "fixture"
+                },
+                "details_url": "https://example.test/check"
+              }
+            ]
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "ref": "abc",
+      "check_runs": [
+        {
+          "name": "test",
+          "status": "completed",
+          "conclusion": "success",
+          "app": "fixture",
+          "details_url": "https://example.test/check"
+        },
+        {
+          "name": "docker",
+          "status": "completed",
+          "conclusion": "success",
+          "app": "fixture",
+          "details_url": "https://example.test/check"
+        }
+      ]
+    }
+  },
+  {
+    "tool": "workflow_runs",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "branch": "feature",
+      "page": 2
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/actions/runs",
+        "query": "per_page=30&page=2&branch=feature",
+        "payload": null,
+        "response": {
+          "body": {
+            "workflow_runs": [
+              {
+                "id": 4,
+                "name": "CI",
+                "head_branch": "feature",
+                "head_sha": "abc",
+                "status": "completed",
+                "conclusion": "success",
+                "event": "push",
+                "html_url": "https://example.test/run/4"
+              }
+            ]
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "workflow_runs": [
+        {
+          "id": 4,
+          "name": "CI",
+          "head_branch": "feature",
+          "head_sha": "abc",
+          "status": "completed",
+          "conclusion": "success",
+          "event": "push",
+          "html_url": "https://example.test/run/4"
+        }
+      ],
+      "page": 2
+    }
+  },
+  {
+    "tool": "workflow_jobs",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "run_id": 4
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/actions/runs/4/jobs",
+        "query": "per_page=100",
+        "payload": null,
+        "response": {
+          "body": {
+            "jobs": [
+              {
+                "id": 5,
+                "name": "test",
+                "status": "completed",
+                "conclusion": "success",
+                "html_url": "https://example.test/job/5"
+              }
+            ]
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "run_id": 4,
+      "jobs": [
+        {
+          "id": 5,
+          "name": "test",
+          "status": "completed",
+          "conclusion": "success",
+          "html_url": "https://example.test/job/5"
+        }
+      ]
+    }
+  },
+  {
+    "tool": "workflow_files",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "run_id": 4
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/actions/runs/4/artifacts",
+        "query": "per_page=100&page=1",
+        "payload": null,
+        "response": {
+          "body": {
+            "total_count": 1,
+            "artifacts": [
+              {
+                "id": 6,
+                "name": "artifact",
+                "size_in_bytes": 12,
+                "expired": false,
+                "created_at": "2026-01-01",
+                "expires_at": "2026-02-01"
+              }
+            ]
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "run_id": 4,
+      "total_count": 1,
+      "files": [
+        {
+          "id": 6,
+          "name": "artifact",
+          "size_in_bytes": 12,
+          "expired": false,
+          "created_at": "2026-01-01",
+          "expires_at": "2026-02-01"
+        }
+      ],
+      "page": 1
+    }
+  },
+  {
+    "tool": "enable_workflow",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "workflow_id": "ci.yaml"
+    },
+    "requests": [
+      {
+        "method": "PUT",
+        "path": "/repos/team/repo/actions/workflows/ci.yaml/enable",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": null,
+          "status": 204,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "workflow_id": "ci.yaml",
+      "status": 204,
+      "enabled": true
+    }
+  },
+  {
+    "tool": "dispatch_workflow",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "workflow_id": "ci.yaml",
+      "ref": "feature",
+      "inputs": {
+        "name": "fixture"
+      }
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/actions/workflows/ci.yaml/dispatches",
+        "query": "",
+        "payload": {
+          "ref": "feature",
+          "inputs": {
+            "name": "fixture"
+          }
+        },
+        "response": {
+          "body": null,
+          "status": 204,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "workflow_id": "ci.yaml",
+      "ref": "feature",
+      "inputs": {
+        "name": "fixture"
+      },
+      "status": 204,
+      "dispatched": true
+    }
+  },
+  {
+    "tool": "rerun_workflow_job",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "job_id": 5
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/actions/jobs/5/rerun",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": null,
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "job_id": 5,
+      "status": 201
+    }
+  },
+  {
+    "tool": "rerun_failed_workflow_jobs",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "run_id": 4
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/actions/runs/4/rerun-failed-jobs",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": null,
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "run_id": 4,
+      "status": 201
+    }
+  },
+  {
+    "tool": "rerun_workflow_run",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "run_id": 4
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/actions/runs/4/rerun",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": null,
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "run_id": 4,
+      "status": 201
+    }
+  },
+  {
+    "tool": "cancel_workflow_run",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "run_id": 4
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/actions/runs/4/cancel",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": null,
+          "status": 202,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "run_id": 4,
+      "status": 202
+    }
+  },
+  {
+    "tool": "create_branch",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "branch": "feature",
+      "from_branch": "main"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/ref/heads/main",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "object": {
+              "sha": "abc"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/git/refs",
+        "query": "",
+        "payload": {
+          "ref": "refs/heads/feature",
+          "sha": "abc"
+        },
+        "response": {
+          "body": {
+            "ref": "refs/heads/feature"
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "branch": "feature",
+      "sha": "abc",
+      "result": {
+        "ref": "refs/heads/feature"
+      }
+    }
+  },
+  {
+    "tool": "delete_branch",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "branch": "feature"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/branches/feature",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "protected": false
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/repos/team/repo/git/refs/heads/feature",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": null,
+          "status": 204,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "branch": "feature",
+      "deleted": true
+    }
+  },
+  {
+    "tool": "rename_branch",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "branch": "feature",
+      "new_name": "renamed"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/branches/feature/rename",
+        "query": "",
+        "payload": {
+          "new_name": "renamed"
+        },
+        "response": {
+          "body": {
+            "name": "renamed"
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "old_branch": "feature",
+      "new_branch": "renamed",
+      "result": {
+        "name": "renamed"
+      }
+    }
+  },
+  {
+    "tool": "fast_forward",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "branch": "feature",
+      "to_ref": "main"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/commits/main",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "abc"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/repos/team/repo/git/refs/heads/feature",
+        "query": "",
+        "payload": {
+          "sha": "abc",
+          "force": false
+        },
+        "response": {
+          "body": {
+            "object": {
+              "sha": "abc"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "branch": "feature",
+      "sha": "abc",
+      "result": {
+        "object": {
+          "sha": "abc"
+        }
+      }
+    }
+  },
+  {
+    "tool": "create_tag",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "tag": "v1",
+      "target_ref": "main"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/commits/main",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "abc"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/git/refs",
+        "query": "",
+        "payload": {
+          "ref": "refs/tags/v1",
+          "sha": "abc"
+        },
+        "response": {
+          "body": {
+            "ref": "refs/tags/v1"
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "tag": "v1",
+      "target_sha": "abc",
+      "annotated": false
+    }
+  },
+  {
+    "tool": "delete_tag",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "tag": "v1"
+    },
+    "requests": [
+      {
+        "method": "DELETE",
+        "path": "/repos/team/repo/git/refs/tags/v1",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": null,
+          "status": 204,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "tag": "v1",
+      "deleted": true
+    }
+  },
+  {
+    "tool": "put_file",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "path": "src/file.txt",
+      "content": "a",
+      "message": "save",
+      "branch": "feature"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/contents/src/file.txt",
+        "query": "ref=feature",
+        "payload": null,
+        "response": {
+          "body": {
+            "type": "file",
+            "sha": "blob",
+            "path": "src/file.txt",
+            "size": 1,
+            "encoding": "base64",
+            "content": "YQ=="
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/user",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 17,
+            "login": "fixture",
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "type": "User",
+            "username": "fixture",
+            "state": "active"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "PUT",
+        "path": "/repos/team/repo/contents/src/file.txt",
+        "query": "",
+        "payload": {
+          "message": "save",
+          "content": "YQ==",
+          "branch": "feature",
+          "sha": "blob",
+          "author": {
+            "name": "Fixture",
+            "email": "fixture@example.test"
+          },
+          "committer": {
+            "name": "Fixture",
+            "email": "fixture@example.test"
+          }
+        },
+        "response": {
+          "body": {
+            "commit": {
+              "sha": "new"
+            },
+            "content": {
+              "sha": "blob"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "status": 200,
+      "operation": "update",
+      "repository": "team/repo",
+      "branch": "feature",
+      "path": "src/file.txt",
+      "commit_sha": "new",
+      "content_sha": "blob"
+    }
+  },
+  {
+    "tool": "delete_file",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "path": "src/file.txt",
+      "message": "remove",
+      "branch": "feature"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/contents/src/file.txt",
+        "query": "ref=feature",
+        "payload": null,
+        "response": {
+          "body": {
+            "type": "file",
+            "sha": "blob",
+            "path": "src/file.txt",
+            "size": 1,
+            "encoding": "base64",
+            "content": "YQ=="
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/user",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 17,
+            "login": "fixture",
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "type": "User",
+            "username": "fixture",
+            "state": "active"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/repos/team/repo/contents/src/file.txt",
+        "query": "",
+        "payload": {
+          "message": "remove",
+          "sha": "blob",
+          "branch": "feature",
+          "author": {
+            "name": "Fixture",
+            "email": "fixture@example.test"
+          },
+          "committer": {
+            "name": "Fixture",
+            "email": "fixture@example.test"
+          }
+        },
+        "response": {
+          "body": {
+            "commit": {
+              "sha": "new"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "branch": "feature",
+      "path": "src/file.txt",
+      "commit_sha": "new"
+    }
+  },
+  {
+    "tool": "reset_branch",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "branch": "feature",
+      "target_ref": "base",
+      "expected_head_sha": "old"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/ref/heads/feature",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "object": {
+              "sha": "old"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/commits/base",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "base"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/compare/base...old",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "status": "ahead",
+            "behind_by": 0
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "branch": "feature",
+      "previous_head_sha": "old",
+      "target_ref": "base",
+      "target_sha": "base",
+      "protected_branch_override": false,
+      "dry_run": true
+    }
+  },
+  {
+    "tool": "merge_branch",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "base": "feature",
+      "head": "main"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/merges",
+        "query": "",
+        "payload": {
+          "base": "feature",
+          "head": "main"
+        },
+        "response": {
+          "body": null,
+          "status": 204,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "base": "feature",
+      "head": "main",
+      "status": 204,
+      "merged": false,
+      "message": "base already contains head"
+    }
+  },
+  {
+    "tool": "update_pull_branch",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "number": 2,
+      "expected_head_sha": "abc"
+    },
+    "requests": [
+      {
+        "method": "PUT",
+        "path": "/repos/team/repo/pulls/2/update-branch",
+        "query": "",
+        "payload": {
+          "expected_head_sha": "abc"
+        },
+        "response": {
+          "body": {
+            "message": "queued"
+          },
+          "status": 202,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "number": 2,
+      "result": {
+        "message": "queued"
+      }
+    }
+  },
+  {
+    "tool": "commit_files",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "branch": "feature",
+      "message": "save",
+      "expected_head_sha": "old",
+      "changes": [
+        {
+          "path": "new.txt",
+          "content": "a"
+        }
+      ]
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/ref/heads/feature",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "object": {
+              "sha": "old"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/commits/old",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "old",
+            "tree": {
+              "sha": "tree"
+            },
+            "message": "commit tree",
+            "parents": [
+              {
+                "sha": "base"
+              }
+            ],
+            "author": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/git/blobs",
+        "query": "",
+        "payload": {
+          "content": "a",
+          "encoding": "utf-8"
+        },
+        "response": {
+          "body": {
+            "sha": "blob"
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/git/trees",
+        "query": "",
+        "payload": {
+          "base_tree": "tree",
+          "tree": [
+            {
+              "path": "new.txt",
+              "mode": "100644",
+              "type": "blob",
+              "sha": "blob"
+            }
+          ]
+        },
+        "response": {
+          "body": {
+            "sha": "new-tree"
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/user",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 17,
+            "login": "fixture",
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "type": "User",
+            "username": "fixture",
+            "state": "active"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/git/commits",
+        "query": "",
+        "payload": {
+          "message": "save",
+          "tree": "new-tree",
+          "parents": [
+            "old"
+          ],
+          "author": {
+            "name": "Fixture",
+            "email": "fixture@example.test"
+          },
+          "committer": {
+            "name": "Fixture",
+            "email": "fixture@example.test"
+          }
+        },
+        "response": {
+          "body": {
+            "sha": "new"
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/ref/heads/feature",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "object": {
+              "sha": "old"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/repos/team/repo/git/refs/heads/feature",
+        "query": "",
+        "payload": {
+          "sha": "new",
+          "force": false
+        },
+        "response": {
+          "body": {
+            "object": {
+              "sha": "new"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "branch": "feature",
+      "previous_head_sha": "old",
+      "commit_sha": "new",
+      "tree_sha": "new-tree",
+      "changed_paths": [
+        "new.txt"
+      ]
+    }
+  },
+  {
+    "tool": "copy_files",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "source_ref": "feature",
+      "branch": "feature",
+      "message": "copy",
+      "expected_head_sha": "old",
+      "copies": [
+        {
+          "source_path": "file.txt",
+          "destination_path": "copy.txt"
+        }
+      ]
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/commits/feature",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "old"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/ref/heads/feature",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "object": {
+              "sha": "old"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/commits/old",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "old",
+            "tree": {
+              "sha": "tree"
+            },
+            "message": "commit tree",
+            "parents": [
+              {
+                "sha": "base"
+              }
+            ],
+            "author": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/trees/tree",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "tree": [
+              {
+                "path": "file.txt",
+                "sha": "blob",
+                "type": "blob",
+                "mode": "100644",
+                "size": 1
+              }
+            ]
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/trees/tree",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "tree": [
+              {
+                "path": "file.txt",
+                "sha": "blob",
+                "type": "blob",
+                "mode": "100644",
+                "size": 1
+              }
+            ]
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/git/trees",
+        "query": "",
+        "payload": {
+          "base_tree": "tree",
+          "tree": [
+            {
+              "path": "copy.txt",
+              "mode": "100644",
+              "type": "blob",
+              "sha": "blob"
+            }
+          ]
+        },
+        "response": {
+          "body": {
+            "sha": "new-tree"
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/user",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 17,
+            "login": "fixture",
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "type": "User",
+            "username": "fixture",
+            "state": "active"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/git/commits",
+        "query": "",
+        "payload": {
+          "message": "copy",
+          "tree": "new-tree",
+          "parents": [
+            "old"
+          ],
+          "author": {
+            "name": "Fixture",
+            "email": "fixture@example.test"
+          },
+          "committer": {
+            "name": "Fixture",
+            "email": "fixture@example.test"
+          }
+        },
+        "response": {
+          "body": {
+            "sha": "new"
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/ref/heads/feature",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "object": {
+              "sha": "old"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/repos/team/repo/git/refs/heads/feature",
+        "query": "",
+        "payload": {
+          "sha": "new",
+          "force": false
+        },
+        "response": {
+          "body": {
+            "object": {
+              "sha": "new"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "source_ref": "feature",
+      "source_sha": "old",
+      "branch": "feature",
+      "operation": "copy",
+      "previous_head_sha": "old",
+      "commit_sha": "new",
+      "tree_sha": "new-tree",
+      "copied": [
+        {
+          "source_path": "file.txt",
+          "destination_path": "copy.txt",
+          "sha": "blob",
+          "mode": "100644",
+          "size": 1
+        }
+      ],
+      "moved": []
+    }
+  },
+  {
+    "tool": "rewrite_branch_identity",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "branch": "feature",
+      "expected_head_sha": "old",
+      "base_sha": "base"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/branches/feature",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "protected": false
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/ref/heads/feature",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "object": {
+              "sha": "old"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/commits/old",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "old",
+            "tree": {
+              "sha": "tree"
+            },
+            "message": "commit tree",
+            "parents": [
+              {
+                "sha": "base"
+              }
+            ],
+            "author": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/user",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 17,
+            "login": "fixture",
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "type": "User",
+            "username": "fixture",
+            "state": "active"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/git/commits",
+        "query": "",
+        "payload": {
+          "message": "commit tree",
+          "tree": "tree",
+          "parents": [
+            "base"
+          ],
+          "author": {
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "date": "2026-01-01T00:00:00Z"
+          },
+          "committer": {
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "date": "2026-01-01T00:00:00Z"
+          }
+        },
+        "response": {
+          "body": {
+            "sha": "new",
+            "tree": {
+              "sha": "tree"
+            },
+            "message": "commit tree",
+            "parents": [
+              {
+                "sha": "base"
+              }
+            ],
+            "author": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/commits/new",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "new",
+            "tree": {
+              "sha": "tree"
+            },
+            "message": "commit tree",
+            "parents": [
+              {
+                "sha": "base"
+              }
+            ],
+            "author": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "branch": "feature",
+      "dry_run": true,
+      "dry_run_creates_unreferenced_commit_objects": true,
+      "identity_source": "current_agent_app",
+      "identity": {
+        "source": "github_token",
+        "display_name": "Fixture",
+        "login": "fixture",
+        "id": 17,
+        "type": "User",
+        "name": "Fixture",
+        "email": "fixture@example.test"
+      },
+      "old_head_sha": "old",
+      "new_head_sha": "new",
+      "base_sha": "base",
+      "commit_count": 1,
+      "preserve_messages": true,
+      "preserve_trees": true,
+      "preserve_author_dates": true,
+      "final_tree_sha": "tree",
+      "mapping": {
+        "old": "new"
+      },
+      "plan": [
+        {
+          "old_sha": "old",
+          "new_sha": "new",
+          "tree_sha": "tree",
+          "message": "commit tree",
+          "old_author_date": "2026-01-01T00:00:00Z",
+          "old_committer_date": "2026-01-01T00:00:00Z",
+          "new_parent_sha": "base"
+        }
+      ],
+      "old_shas_reachable_from_new_head": false,
+      "ref_updated": false
+    }
+  },
+  {
+    "tool": "rewrite_branch_identity_graph",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "branch": "feature",
+      "expected_head_sha": "old"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/branches/feature",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "protected": false
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/ref/heads/feature",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "object": {
+              "sha": "old"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/commits/old",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "old",
+            "tree": {
+              "sha": "tree"
+            },
+            "message": "commit tree",
+            "parents": [
+              {
+                "sha": "left"
+              },
+              {
+                "sha": "right"
+              }
+            ],
+            "author": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/commits/left",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "left",
+            "tree": {
+              "sha": "left-tree"
+            },
+            "message": "commit left-tree",
+            "parents": [
+              {
+                "sha": "base"
+              }
+            ],
+            "author": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/commits/base",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "base",
+            "tree": {
+              "sha": "root"
+            },
+            "message": "commit root",
+            "parents": [],
+            "author": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/commits/right",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "right",
+            "tree": {
+              "sha": "right-tree"
+            },
+            "message": "commit right-tree",
+            "parents": [
+              {
+                "sha": "base"
+              }
+            ],
+            "author": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/user",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 17,
+            "login": "fixture",
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "type": "User",
+            "username": "fixture",
+            "state": "active"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/git/commits",
+        "query": "",
+        "payload": {
+          "message": "commit left-tree",
+          "tree": "left-tree",
+          "parents": [
+            "base"
+          ],
+          "author": {
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "date": "2026-01-01T00:00:00Z"
+          },
+          "committer": {
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "date": "2026-01-01T00:00:00Z"
+          }
+        },
+        "response": {
+          "body": {
+            "sha": "new-left",
+            "tree": {
+              "sha": "left-tree"
+            },
+            "message": "commit left-tree",
+            "parents": [
+              {
+                "sha": "base"
+              }
+            ],
+            "author": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/git/commits",
+        "query": "",
+        "payload": {
+          "message": "commit right-tree",
+          "tree": "right-tree",
+          "parents": [
+            "base"
+          ],
+          "author": {
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "date": "2026-01-01T00:00:00Z"
+          },
+          "committer": {
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "date": "2026-01-01T00:00:00Z"
+          }
+        },
+        "response": {
+          "body": {
+            "sha": "new-right",
+            "tree": {
+              "sha": "right-tree"
+            },
+            "message": "commit right-tree",
+            "parents": [
+              {
+                "sha": "base"
+              }
+            ],
+            "author": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/repos/team/repo/git/commits",
+        "query": "",
+        "payload": {
+          "message": "commit tree",
+          "tree": "tree",
+          "parents": [
+            "new-left",
+            "new-right"
+          ],
+          "author": {
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "date": "2026-01-01T00:00:00Z"
+          },
+          "committer": {
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "date": "2026-01-01T00:00:00Z"
+          }
+        },
+        "response": {
+          "body": {
+            "sha": "new",
+            "tree": {
+              "sha": "tree"
+            },
+            "message": "commit tree",
+            "parents": [
+              {
+                "sha": "new-left"
+              },
+              {
+                "sha": "new-right"
+              }
+            ],
+            "author": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 201,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/commits/new",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "new",
+            "tree": {
+              "sha": "tree"
+            },
+            "message": "commit tree",
+            "parents": [
+              {
+                "sha": "new-left"
+              },
+              {
+                "sha": "new-right"
+              }
+            ],
+            "author": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "branch": "feature",
+      "dry_run": true,
+      "dry_run_creates_unreferenced_commit_objects": true,
+      "identity_source": "current_agent_app",
+      "identity": {
+        "source": "github_token",
+        "display_name": "Fixture",
+        "login": "fixture",
+        "id": 17,
+        "type": "User",
+        "name": "Fixture",
+        "email": "fixture@example.test"
+      },
+      "old_head_sha": "old",
+      "new_head_sha": "new",
+      "commit_count": 4,
+      "merge_commit_count": 1,
+      "rewritten_commit_count": 3,
+      "reused_commit_count": 1,
+      "preserve_messages": true,
+      "preserve_trees": true,
+      "preserve_author_dates": true,
+      "final_tree_sha": "tree",
+      "mapping": {
+        "base": "base",
+        "left": "new-left",
+        "right": "new-right",
+        "old": "new"
+      },
+      "plan": [
+        {
+          "old_sha": "base",
+          "new_sha": "base",
+          "tree_sha": "root",
+          "message": "commit root",
+          "old_parent_shas": [],
+          "new_parent_shas": [],
+          "reused": true
+        },
+        {
+          "old_sha": "left",
+          "new_sha": "new-left",
+          "tree_sha": "left-tree",
+          "message": "commit left-tree",
+          "old_parent_shas": [
+            "base"
+          ],
+          "new_parent_shas": [
+            "base"
+          ],
+          "reused": false
+        },
+        {
+          "old_sha": "right",
+          "new_sha": "new-right",
+          "tree_sha": "right-tree",
+          "message": "commit right-tree",
+          "old_parent_shas": [
+            "base"
+          ],
+          "new_parent_shas": [
+            "base"
+          ],
+          "reused": false
+        },
+        {
+          "old_sha": "old",
+          "new_sha": "new",
+          "tree_sha": "tree",
+          "message": "commit tree",
+          "old_parent_shas": [
+            "left",
+            "right"
+          ],
+          "new_parent_shas": [
+            "new-left",
+            "new-right"
+          ],
+          "reused": false
+        }
+      ],
+      "history_changed": true,
+      "old_shas_reachable_from_new_head": true,
+      "ref_updated": false
+    }
+  },
+  {
+    "tool": "repoint_reserved_branch",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "branch": "release",
+      "expected_head_sha": "old",
+      "target_sha": "new"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 7,
+            "full_name": "team/repo",
+            "private": false,
+            "default_branch": "main",
+            "fork": false,
+            "archived": false,
+            "permissions": {
+              "push": true
+            },
+            "path_with_namespace": "team/repo",
+            "visibility": "private"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/branches/release",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "protected": false
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/ref/heads/release",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "object": {
+              "sha": "old"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/commits/old",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "old",
+            "tree": {
+              "sha": "tree"
+            },
+            "message": "commit tree",
+            "parents": [
+              {
+                "sha": "base"
+              }
+            ],
+            "author": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Old",
+              "email": "old@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/git/commits/new",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "sha": "new",
+            "tree": {
+              "sha": "tree"
+            },
+            "message": "commit tree",
+            "parents": [
+              {
+                "sha": "base"
+              }
+            ],
+            "author": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            },
+            "committer": {
+              "name": "Fixture",
+              "email": "fixture@example.test",
+              "date": "2026-01-01T00:00:00Z"
+            }
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/user",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 17,
+            "login": "fixture",
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "type": "User",
+            "username": "fixture",
+            "state": "active"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "branch": "release",
+      "old_head_sha": "old",
+      "new_head_sha": "new",
+      "tree_sha": "tree",
+      "content_changed": false,
+      "bridge_reserved": true,
+      "github_protected": false,
+      "agent_identity": {
+        "source": "github_token",
+        "display_name": "Fixture",
+        "login": "fixture",
+        "id": 17,
+        "type": "User",
+        "name": "Fixture",
+        "email": "fixture@example.test"
+      },
+      "dry_run": true,
+      "ref_updated": false,
+      "status": "ready"
+    }
+  },
+  {
+    "tool": "list_repositories",
+    "arguments": {
+      "account_id": "fixture"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/user/repos",
+        "query": "affiliation=owner,collaborator,organization_member&per_page=100&page=1",
+        "payload": null,
+        "response": {
+          "body": [
+            {
+              "id": 7,
+              "full_name": "team/repo",
+              "private": false,
+              "default_branch": "main",
+              "fork": false,
+              "archived": false,
+              "permissions": {
+                "push": true
+              },
+              "path_with_namespace": "team/repo",
+              "visibility": "private"
+            }
+          ],
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/user",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 17,
+            "login": "fixture",
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "type": "User",
+            "username": "fixture",
+            "state": "active"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "auth_type": "github_token",
+      "count": 1,
+      "repositories": [
+        {
+          "full_name": "team/repo",
+          "private": false,
+          "default_branch": "main",
+          "archived": false,
+          "fork": false,
+          "permissions": {
+            "push": true
+          }
+        }
+      ],
+      "app_identity": {
+        "source": "github_token",
+        "display_name": "Fixture",
+        "login": "fixture",
+        "id": 17,
+        "type": "User",
+        "name": "Fixture",
+        "email": "fixture@example.test"
+      }
+    }
+  },
+  {
+    "tool": "status",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 7,
+            "full_name": "team/repo",
+            "private": false,
+            "default_branch": "main",
+            "fork": false,
+            "archived": false,
+            "permissions": {
+              "push": true
+            },
+            "path_with_namespace": "team/repo",
+            "visibility": "private"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/user",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "id": 17,
+            "login": "fixture",
+            "name": "Fixture",
+            "email": "fixture@example.test",
+            "type": "User",
+            "username": "fixture",
+            "state": "active"
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "default_branch": "main",
+      "private": false,
+      "auth_type": "github_token",
+      "status": "ok",
+      "access_mode": "user_token",
+      "rate_limits": {
+        "auth_type": "github_token",
+        "public_only": false,
+        "public_reader_account": "",
+        "entries": []
+      },
+      "app_identity": {
+        "source": "github_token",
+        "display_name": "Fixture",
+        "login": "fixture",
+        "id": 17,
+        "type": "User",
+        "name": "Fixture",
+        "email": "fixture@example.test"
+      }
+    }
+  },
+  {
+    "tool": "get_file",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "path": "src/file.txt",
+      "ref": "main"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/contents/src/file.txt",
+        "query": "ref=main",
+        "payload": null,
+        "response": {
+          "body": {
+            "type": "file",
+            "sha": "blob",
+            "path": "src/file.txt",
+            "size": 1,
+            "encoding": "base64",
+            "content": "YQ=="
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "path": "src/file.txt",
+      "sha": "blob",
+      "size": 1,
+      "content": "a"
+    }
+  },
+  {
+    "tool": "list_directory",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "path": "src",
+      "ref": "main"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/contents/src",
+        "query": "ref=main",
+        "payload": null,
+        "response": {
+          "body": [
+            {
+              "name": "file.txt",
+              "path": "src/file.txt",
+              "type": "file",
+              "size": 1,
+              "sha": "blob"
+            }
+          ],
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "path": "src",
+      "ref": "main",
+      "entries": [
+        {
+          "name": "file.txt",
+          "path": "src/file.txt",
+          "type": "file",
+          "size": 1,
+          "sha": "blob"
+        }
+      ]
+    }
+  },
+  {
+    "tool": "list_tags",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/tags",
+        "query": "per_page=100&page=1",
+        "payload": null,
+        "response": {
+          "body": [
+            {
+              "name": "v1",
+              "commit": {
+                "id": "abc",
+                "sha": "abc"
+              }
+            }
+          ],
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "tags": [
+        {
+          "name": "v1",
+          "sha": "abc"
+        }
+      ],
+      "page": 1
+    }
+  },
+  {
+    "tool": "list_branches",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/branches",
+        "query": "per_page=100",
+        "payload": null,
+        "response": {
+          "body": [
+            {
+              "name": "main",
+              "protected": true,
+              "commit": {
+                "sha": "abc"
+              }
+            },
+            {
+              "name": "release",
+              "protected": false,
+              "commit": {
+                "sha": "def"
+              }
+            }
+          ],
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "branches": [
+        {
+          "name": "main",
+          "sha": "abc",
+          "protected": true,
+          "github_protected": true,
+          "bridge_reserved": false,
+          "mutation_allowed": true,
+          "provider_authorization": "enforced_by_github",
+          "mutation_denial_reason": null
+        },
+        {
+          "name": "release",
+          "sha": "def",
+          "protected": false,
+          "github_protected": false,
+          "bridge_reserved": true,
+          "mutation_allowed": false,
+          "provider_authorization": "enforced_by_github",
+          "mutation_denial_reason": "branch is reserved by bridge mutation policy"
+        }
+      ]
+    }
+  },
+  {
+    "tool": "compare",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "base": "main",
+      "head": "feature"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/repos/team/repo/compare/main...feature",
+        "query": "",
+        "payload": null,
+        "response": {
+          "body": {
+            "status": "ahead",
+            "ahead_by": 1,
+            "behind_by": 0,
+            "total_commits": 1,
+            "files": [
+              {
+                "filename": "file.txt",
+                "status": "added",
+                "additions": 1,
+                "deletions": 0
+              }
+            ]
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "base": "main",
+      "head": "feature",
+      "status": "ahead",
+      "ahead_by": 1,
+      "behind_by": 0,
+      "total_commits": 1,
+      "files": [
+        {
+          "filename": "file.txt",
+          "status": "added",
+          "additions": 1,
+          "deletions": 0
+        }
+      ]
+    }
+  },
+  {
+    "tool": "search_code",
+    "arguments": {
+      "account_id": "fixture",
+      "repository": "team/repo",
+      "query": "needle"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/search/code",
+        "query": "q=needle+repo%3Ateam%2Frepo&per_page=30&page=1",
+        "payload": null,
+        "response": {
+          "body": {
+            "total_count": 1,
+            "items": [
+              {
+                "name": "file.txt",
+                "path": "src/file.txt",
+                "sha": "blob"
+              }
+            ]
+          },
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "repository": "team/repo",
+      "total_count": 1,
+      "items": [
+        {
+          "name": "file.txt",
+          "path": "src/file.txt",
+          "sha": "blob"
+        }
+      ],
+      "page": 1
+    }
+  }
+]

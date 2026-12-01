@@ -3,14 +3,28 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod accounts;
+mod ci;
+mod collaboration;
+mod history;
+mod identity;
+mod local_git;
+mod mutation;
 mod provision;
 mod read;
+mod review;
 
 use briareus_git::{
+    accounts::AccountOperation,
     application::SourceControlProvider,
+    ci::CiOperation,
+    collaboration::Collaboration,
     domain::{AcceptedFork, ForkResult, ForkTarget, Provider},
+    local_git::LocalOperation,
+    mutation::MutationOperation,
     provision::CreateOperation,
     read::{GITHUB_READS, ReadOperation},
+    review::ReviewOperation,
 };
 use briareus_hand_core::{
     AccountDirectory, HandError, JsonHttp, ResolvedAccount, http::ApiSegment::Literal,
@@ -30,6 +44,12 @@ pub struct GitHub {
     public_reader_account: String,
     public_allow_anonymous_fallback: bool,
     protected_branches: BTreeSet<String>,
+    workspace_root: std::path::PathBuf,
+    rates: accounts::RateState,
+    http_cache: briareus_hand_core::ProviderHttpCache,
+    installation_tokens: tokio::sync::Mutex<std::collections::VecDeque<CachedInstallation>>,
+    required_checks: Vec<String>,
+    required_reviewers: Vec<String>,
 }
 
 impl Default for GitHub {
@@ -39,6 +59,12 @@ impl Default for GitHub {
             public_reader_account: String::new(),
             public_allow_anonymous_fallback: true,
             protected_branches: BTreeSet::new(),
+            workspace_root: std::path::PathBuf::from("/workspace"),
+            rates: accounts::RateState::default(),
+            http_cache: Default::default(),
+            installation_tokens: Default::default(),
+            required_checks: vec!["test".into(), "docker".into()],
+            required_reviewers: Vec::new(),
         }
     }
 }
@@ -64,10 +90,32 @@ struct Installation {
     repository_selection: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct AccessToken {
     token: String,
     expires_at: String,
+    #[serde(default)]
+    permissions: serde_json::Map<String, Value>,
+}
+
+struct CachedInstallation {
+    account: ResolvedAccount,
+    installation_id: u64,
+    token: AccessToken,
+    expires_at: time::OffsetDateTime,
+}
+impl CachedInstallation {
+    fn account_matches(&self, a: &ResolvedAccount) -> bool {
+        self.account.id == a.id
+            && self.account.provider == a.provider
+            && self.account.auth_type == a.auth_type
+            && self.account.external_id == a.external_id
+            && self.account.updated_at == a.updated_at
+            && self.account.credential == a.credential
+            && self.account.base_url == a.base_url
+            && self.account.verify_tls == a.verify_tls
+            && self.account.ca_cert_pem == a.ca_cert_pem
+    }
 }
 
 #[derive(Deserialize)]
@@ -132,6 +180,28 @@ impl Installation {
 }
 
 impl GitHub {
+    /// Local provider fixture only; the production GitHub origin remains fixed.
+    pub fn with_fixture_origin(mut self, origin: &str) -> Result<Self, HandError> {
+        let parsed = reqwest::Url::parse(origin).map_err(|_| HandError::Configuration)?;
+        if parsed.scheme() != "http"
+            || !matches!(parsed.host_str(), Some("127.0.0.1" | "[::1]"))
+            || parsed.path() != "/"
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(HandError::Configuration);
+        }
+        self.origin = origin.to_owned();
+        Ok(self)
+    }
+
+    pub fn with_workspace_root(mut self, root: std::path::PathBuf) -> Self {
+        self.workspace_root = root;
+        self
+    }
+
     pub fn with_read_settings(
         mut self,
         public_reader_account: String,
@@ -141,6 +211,12 @@ impl GitHub {
         self.public_reader_account = public_reader_account;
         self.public_allow_anonymous_fallback = public_allow_anonymous_fallback;
         self.protected_branches = protected_branches;
+        self
+    }
+
+    pub fn with_review_settings(mut self, checks: Vec<String>, reviewers: Vec<String>) -> Self {
+        self.required_checks = checks;
+        self.required_reviewers = reviewers.into_iter().map(|x| x.to_lowercase()).collect();
         self
     }
 
@@ -163,15 +239,39 @@ impl GitHub {
             None,
             Self::headers(),
         )
+        .map(|http| http.with_provider_scope("github"))
     }
 
-    async fn installation_client(
+    async fn installation_token(
         &self,
+        account: &ResolvedAccount,
         jwt: &JsonHttp,
         installation_id: u64,
-    ) -> Result<JsonHttp, HandError> {
+        force_refresh: bool,
+    ) -> Result<AccessToken, HandError> {
         if installation_id == 0 {
             return Err(HandError::InvalidResponse);
+        }
+        if !account.enabled || account.credential.trim().is_empty() {
+            return Err(HandError::AccountUnavailable);
+        }
+        // Serialize bounded token issuance, not repository/API requests. Every
+        // caller resolves current account authority before this method.
+        let mut cache = self.installation_tokens.lock().await;
+        let now = time::OffsetDateTime::now_utc() + time::Duration::seconds(60);
+        cache.retain(|entry| {
+            entry.expires_at > now
+                && (entry.account.id != account.id || entry.account_matches(account))
+        });
+        if let Some(index) = cache.iter().position(|entry| {
+            entry.account_matches(account) && entry.installation_id == installation_id
+        }) {
+            let entry = cache.remove(index).ok_or(HandError::Configuration)?;
+            if !force_refresh {
+                let token = entry.token.clone();
+                cache.push_back(entry);
+                return Ok(token);
+            }
         }
         let id = installation_id.to_string();
         let token: AccessToken = decode(
@@ -183,10 +283,36 @@ impl GitHub {
             )
             .await?,
         )?;
-        if token.token.is_empty() || token.expires_at.is_empty() {
+        let expires_at = time::OffsetDateTime::parse(
+            &token.expires_at,
+            &time::format_description::well_known::Rfc3339,
+        )
+        .map_err(|_| HandError::InvalidResponse)?;
+        if token.token.is_empty() || expires_at <= time::OffsetDateTime::now_utc() {
             return Err(HandError::InvalidResponse);
         }
-        self.client(&token.token)
+        if expires_at > now {
+            if cache.len() >= 64 {
+                cache.pop_front();
+            }
+            cache.push_back(CachedInstallation {
+                account: account.clone(),
+                installation_id,
+                token: token.clone(),
+                expires_at,
+            });
+        }
+        Ok(token)
+    }
+
+    async fn installation_client(
+        &self,
+        account: &ResolvedAccount,
+        jwt: &JsonHttp,
+        id: u64,
+    ) -> Result<JsonHttp, HandError> {
+        let token = self.installation_token(account, jwt, id, false).await?;
+        self.scoped_client(account, "installation", &token.token)
     }
 
     async fn owner_installation(
@@ -211,7 +337,7 @@ impl GitHub {
         account: &ResolvedAccount,
         owner: &str,
     ) -> Result<(JsonHttp, OwnerKind), HandError> {
-        let http = self.client(account.credential.trim())?;
+        let http = self.scoped_client(account, "user_token", account.credential.trim())?;
         let user: Identity = decode(http.json(Method::GET, &["user"], &[], None).await?)?;
         if user.login.is_empty() || user.kind != OwnerKind::User {
             return Err(HandError::InvalidResponse);
@@ -234,7 +360,7 @@ impl GitHub {
         match account.auth_type.as_str() {
             "github_token" => self.user_authority(account, target.namespace()).await,
             "github_app" => {
-                let jwt = self.client(&app_jwt(account)?)?;
+                let jwt = self.jwt_client(account)?;
                 let source = decode::<Installation>(
                     jwt.json(
                         Method::GET,
@@ -252,7 +378,7 @@ impl GitHub {
                     ));
                 }
                 Ok((
-                    self.installation_client(&jwt, source.id).await?,
+                    self.installation_client(account, &jwt, source.id).await?,
                     destination.account.kind,
                 ))
             }
@@ -264,6 +390,13 @@ impl GitHub {
 }
 
 impl SourceControlProvider for GitHub {
+    fn workflow_skill(&self) -> &'static str {
+        include_str!("briareus_github/skills/github-repository-workflow/SKILL.md")
+    }
+    fn source_fingerprint(&self) -> &'static str {
+        env!("BRIAREUS_SOURCE_VERSION")
+    }
+
     fn provider(&self) -> Provider {
         Provider::GitHub
     }
@@ -278,6 +411,54 @@ impl SourceControlProvider for GitHub {
         operation: ReadOperation,
     ) -> Result<Value, HandError> {
         self.read_repository(directory, operation).await
+    }
+
+    async fn collaborate<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: Collaboration,
+    ) -> Result<Value, HandError> {
+        self.collaborate_repository(directory, operation).await
+    }
+
+    async fn ci<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: CiOperation,
+    ) -> Result<Value, HandError> {
+        self.ci_repository(directory, operation).await
+    }
+
+    async fn review<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: ReviewOperation,
+    ) -> Result<Value, HandError> {
+        self.review_repository(directory, operation).await
+    }
+
+    async fn account<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: AccountOperation,
+    ) -> Result<Value, HandError> {
+        self.account_operation(directory, operation).await
+    }
+
+    async fn mutate<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: MutationOperation,
+    ) -> Result<Value, HandError> {
+        self.mutate_repository(directory, operation).await
+    }
+
+    async fn local_git<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: LocalOperation,
+    ) -> Result<Value, HandError> {
+        self.local_repository(directory, operation).await
     }
 
     async fn create(
@@ -595,4 +776,106 @@ mod tests {
         );
         server.abort();
     }
+}
+
+#[cfg(test)]
+#[path = "../../../../../shared/git/tests/support/replay.rs"]
+mod parity_support;
+
+#[cfg(test)]
+#[tokio::test]
+async fn python_behavioral_parity() {
+    parity_support::replay(
+        Provider::GitHub,
+        |origin| GitHub {
+            origin: origin.to_owned(),
+            protected_branches: BTreeSet::from(["release".into()]),
+            ..GitHub::default()
+        },
+        include_str!("../../../../../shared/git/tests/reference/github.json"),
+    )
+    .await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn installation_token_cache_reuses_only_current_unexpired_authority() {
+    use axum::{Json, Router, routing::post};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    let router=Router::new().route("/app/installations/42/access_tokens",post(move||{
+        let calls=calls.clone();
+        async move {
+            let n=calls.fetch_add(1,Ordering::SeqCst)+1;
+            Json(json!({"token":format!("synthetic-installation-{n}"),"expires_at":"2030-01-01T00:00:00Z","permissions":{"contents":"write"}}))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let provider = GitHub {
+        origin,
+        ..GitHub::default()
+    };
+    let jwt = provider.client("synthetic-jwt").unwrap();
+    let mut account:ResolvedAccount=serde_json::from_value(json!({"id":"fixture","alias":"fixture","provider":"github",
+        "auth_type":"github_app","base_url":"https://api.github.com","external_id":"123","credential":"synthetic-key",
+        "enabled":true,"updated_at":"revision-1","verify_tls":true})).unwrap();
+    let first = provider
+        .installation_token(&account, &jwt, 42, false)
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(
+        provider.installation_token(&account, &jwt, 42, false),
+        provider.installation_token(&account, &jwt, 42, false)
+    );
+    assert_eq!(a.unwrap().token, first.token);
+    assert_eq!(b.unwrap().token, first.token);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    let refreshed = provider
+        .installation_token(&account, &jwt, 42, true)
+        .await
+        .unwrap();
+    assert_ne!(refreshed.token, first.token);
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    account.updated_at = "revision-2".into();
+    let changed = provider
+        .installation_token(&account, &jwt, 42, false)
+        .await
+        .unwrap();
+    assert_ne!(changed.token, refreshed.token);
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    account.external_id = Some("124".into());
+    provider
+        .installation_token(&account, &jwt, 42, false)
+        .await
+        .unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 4);
+    account.credential = "rotated-synthetic-key".into();
+    provider
+        .installation_token(&account, &jwt, 42, false)
+        .await
+        .unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 5);
+    {
+        let mut cache = provider.installation_tokens.lock().await;
+        assert_eq!(cache.len(), 1);
+        cache[0].expires_at = time::OffsetDateTime::now_utc() + time::Duration::seconds(15);
+    }
+    provider
+        .installation_token(&account, &jwt, 42, false)
+        .await
+        .unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 6);
+    account.enabled = false;
+    assert!(matches!(
+        provider.installation_token(&account, &jwt, 42, false).await,
+        Err(HandError::AccountUnavailable)
+    ));
+    assert_eq!(count.load(Ordering::SeqCst), 6);
+    server.abort();
 }

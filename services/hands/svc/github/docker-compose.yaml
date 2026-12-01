@@ -7,10 +7,17 @@ services:
     build:
       context: ../../../..
       dockerfile: services/hands/svc/github/Dockerfile
+    init: true
+    stop_grace_period: 35s
     environment:
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
       SOURCE_COMMIT: ${SOURCE_COMMIT:-}
       OTEL_SERVICE_NAME: briareus-github
+      GITHUB_PUBLIC_READER_ACCOUNT: ${GITHUB_PUBLIC_READER_ACCOUNT:-}
+      GITHUB_PUBLIC_ALLOW_ANONYMOUS_FALLBACK: ${GITHUB_PUBLIC_ALLOW_ANONYMOUS_FALLBACK:-true}
+      GITHUB_AGENT_PROTECTED_BRANCHES: ${GITHUB_AGENT_PROTECTED_BRANCHES:-}
+      GITHUB_AGENT_REQUIRED_CHECKS: ${GITHUB_AGENT_REQUIRED_CHECKS:-test,docker}
+      GITHUB_AGENT_REQUIRED_REVIEWERS: ${GITHUB_AGENT_REQUIRED_REVIEWERS:-}
     volumes:
     - type: volume
       source: workspace

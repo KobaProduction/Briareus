@@ -1,5 +1,415 @@
 [
   {
+    "name": "account_capabilities",
+    "title": "GitLab account capabilities",
+    "description": "Inspect account permissions and optionally effective repository/project rights.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "account_status",
+    "title": "GitLab account status",
+    "description": "Verify one explicit GitLab account and report the authenticated user.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "accounts",
+    "title": "GitLab accounts",
+    "description": "List configured accounts and potential capabilities without credentials.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "add_note",
+    "title": "GitLab add note",
+    "description": "Add a conversation note to an issue or merge request.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "target": {
+          "enum": [
+            "issue",
+            "merge_request"
+          ],
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "body": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "target",
+        "iid",
+        "body"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "authorize_local_git",
+    "title": "Authorize Server terminal Git fetch/pull/push",
+    "description": "Connect the selected provider account to an existing local Git checkout.\n\nUse after missing/expired Terminal Git credentials. Inspect accounts and\nselect the authorized identity; repository identifies the provider resource,\ndestination is the exact mount-relative checkout path, never a workspace ID\nor absolute cwd. Configure credentials and reserved-branch guard without\nfetching, pushing or resetting. Never disclose credentials or switch accounts.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "remote": {
+          "default": "origin",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "destination"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "cancel_pipeline",
+    "title": "GitLab cancel CI run",
+    "description": "Cancel the explicit in-progress CI run/pipeline.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "run_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "checkout_repository",
+    "title": "GitLab checkout repository",
+    "description": "Checkout into the shared workspace.\n\nmode='snapshot' creates a shallow working tree without .git; mode='git'\nkeeps Git metadata and history. Reuse an existing canonical checkout\nafter verifying its remote. destination MUST be relative to SERVER_MOUNT_PATH,\ne.g. projects/heating-station, not /workspace/projects/heating-station.\nFor Terminal Git authentication use authorize_local_git with the same\naccount, repository and returned path. Checkout alone does not persist auth.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "mode": {
+          "default": "snapshot",
+          "type": "string"
+        },
+        "ref": {
+          "default": "",
+          "type": "string"
+        },
+        "overwrite": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "destination"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "commit_actions",
+    "title": "GitLab atomic commit",
+    "description": "Create one atomic multi-file commit using GitLab repository commit actions.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "commit_message": {
+          "type": "string"
+        },
+        "actions": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "enum": [
+                  "create",
+                  "update",
+                  "delete",
+                  "move",
+                  "chmod"
+                ],
+                "type": "string"
+              },
+              "file_path": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "content": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "previous_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "encoding": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "text",
+                      "base64"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "execute_filemode": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "last_commit_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "action",
+              "file_path"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "start_branch": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "branch",
+        "commit_message",
+        "actions"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
     "name": "compare",
     "title": "GitLab compare refs",
     "description": "Compare two repository refs.",
@@ -37,6 +447,287 @@
     },
     "annotations": {
       "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "control_job",
+    "title": "GitLab control job",
+    "description": "Retry, cancel, or start a manual CI/CD job.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "integer"
+        },
+        "action": {
+          "enum": [
+            "retry",
+            "cancel",
+            "play"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "job_id",
+        "action"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "create_branch",
+    "title": "GitLab create branch",
+    "description": "Create a non-protected working branch from an existing branch or ref.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "from_branch": {
+          "default": "main",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "branch"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "create_issue",
+    "title": "GitLab create issue",
+    "description": "Create an issue with an optional body and labels.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "body": {
+          "default": "",
+          "type": "string"
+        },
+        "labels": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "title"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "create_merge_request",
+    "title": "GitLab create merge request",
+    "description": "Create a merge request inside one GitLab project.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "source_branch": {
+          "type": "string"
+        },
+        "target_branch": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "remove_source_branch": {
+          "default": false,
+          "type": "boolean"
+        },
+        "squash": {
+          "default": false,
+          "type": "boolean"
+        },
+        "draft": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "source_branch",
+        "target_branch",
+        "title"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "create_pipeline",
+    "title": "GitLab create pipeline",
+    "description": "Start a pipeline on an explicit branch/tag with optional variables or inputs.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "variables": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "inputs": {
+          "anyOf": [
+            {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "ref"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
       "openWorldHint": true
     },
     "_meta": {
@@ -93,6 +784,405 @@
       "readOnlyHint": false,
       "destructiveHint": false,
       "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "create_review_thread",
+    "title": "GitLab create review thread",
+    "description": "Create a general or inline review thread.\n\nInline coordinates must match current diff_refs.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "body": {
+          "type": "string"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "description": "GitLab native text diff coordinates pinned to a specific diff version.",
+              "properties": {
+                "base_sha": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "start_sha": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "head_sha": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "old_path": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "new_path": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "old_line": {
+                  "anyOf": [
+                    {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "new_line": {
+                  "anyOf": [
+                    {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                }
+              },
+              "required": [
+                "base_sha",
+                "start_sha",
+                "head_sha",
+                "old_path",
+                "new_path"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid",
+        "body"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "create_tag",
+    "title": "GitLab create tag",
+    "description": "Create a lightweight or annotated tag at a commit/ref.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "target_ref": {
+          "type": "string"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "tag",
+        "target_ref"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "delete_branch",
+    "title": "GitLab delete branch",
+    "description": "Delete a non-protected branch.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "branch"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "delete_file",
+    "title": "GitLab delete file",
+    "description": "Delete a file if permitted by GitLab.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "commit_message": {
+          "type": "string"
+        },
+        "last_commit_id": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "path",
+        "branch",
+        "commit_message"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "delete_note",
+    "title": "GitLab delete note",
+    "description": "Delete an issue or merge request note only with explicit confirmation.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "target": {
+          "enum": [
+            "issue",
+            "merge_request"
+          ],
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "note_id": {
+          "type": "integer"
+        },
+        "confirm": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "target",
+        "iid",
+        "note_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "delete_tag",
+    "title": "GitLab delete tag",
+    "description": "Delete one repository tag ref.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "tag"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "download_job_artifacts",
+    "title": "GitLab download job artifacts",
+    "description": "Download a small artifact archive or one relative file as base64 with SHA-256.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "integer"
+        },
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "max_bytes": {
+          "default": 8388608,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "job_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
       "openWorldHint": true
     },
     "_meta": {
@@ -241,6 +1331,242 @@
     }
   },
   {
+    "name": "get_issue",
+    "title": "GitLab get issue",
+    "description": "Read one issue by its repository/project-local number.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "number"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "get_job",
+    "title": "GitLab get job",
+    "description": "Read one CI/CD job, including available artifact metadata.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "job_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "get_merge_request",
+    "title": "GitLab get merge request",
+    "description": "Read MR details, including diff refs, rebase state and provider merge requirements.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "get_merge_request_approvals",
+    "title": "GitLab merge request approvals",
+    "description": "Read approvals and optionally effective approval rules (tier-dependent).",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "include_rules": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "get_pipeline",
+    "title": "GitLab get pipeline",
+    "description": "Read one pipeline and its current status.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "pipeline_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "pipeline_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "job_trace",
+    "title": "GitLab job log",
+    "description": "Return the bounded tail of a CI job log.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "integer"
+        },
+        "max_chars": {
+          "default": 100000,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "job_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
     "name": "list_branches",
     "title": "GitLab list branches",
     "description": "List repository branches.",
@@ -287,6 +1613,52 @@
     }
   },
   {
+    "name": "list_commit_statuses",
+    "title": "GitLab list commit statuses",
+    "description": "Read commit statuses; paginate and consult MR merge status for actual requirements.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "sha": {
+          "type": "string"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "sha"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
     "name": "list_commits",
     "title": "GitLab list commits",
     "description": "List repository commit history, optionally filtered by ref and path.",
@@ -305,6 +1677,306 @@
           "type": "string"
         },
         "path": {
+          "default": "",
+          "type": "string"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_issues",
+    "title": "GitLab list issues",
+    "description": "List project issues.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "state": {
+          "default": "opened",
+          "type": "string"
+        },
+        "search": {
+          "default": "",
+          "type": "string"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_merge_request_diffs",
+    "title": "GitLab merge request diffs",
+    "description": "List changed-file diffs for one merge request.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_merge_requests",
+    "title": "GitLab list merge requests",
+    "description": "List merge requests for one project.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "state": {
+          "default": "opened",
+          "type": "string"
+        },
+        "source_branch": {
+          "default": "",
+          "type": "string"
+        },
+        "target_branch": {
+          "default": "",
+          "type": "string"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_notes",
+    "title": "GitLab list notes",
+    "description": "List paginated issue or merge request notes.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "target": {
+          "enum": [
+            "issue",
+            "merge_request"
+          ],
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "target",
+        "iid"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_pipeline_jobs",
+    "title": "GitLab pipeline jobs",
+    "description": "List jobs for one pipeline.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "pipeline_id": {
+          "type": "integer"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "pipeline_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_pipelines",
+    "title": "GitLab list pipelines",
+    "description": "List project pipelines.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "ref": {
+          "default": "",
+          "type": "string"
+        },
+        "status": {
           "default": "",
           "type": "string"
         },
@@ -374,6 +2046,97 @@
       },
       "required": [
         "account_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_review_threads",
+    "title": "GitLab list review threads",
+    "description": "List one page of review discussions. Pass next_cursor to continue.\n\nThe thread and comment details retain provider-native fields.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "number"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_reviewers",
+    "title": "GitLab list reviewers",
+    "description": "Read assigned reviewers and their review state.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid"
       ]
     },
     "outputSchema": {
@@ -487,6 +2250,84 @@
     }
   },
   {
+    "name": "merge_merge_request",
+    "title": "GitLab merge merge request",
+    "description": "Merge a merge request, optionally pinning the expected source SHA.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "sha": {
+          "default": "",
+          "type": "string"
+        },
+        "squash": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "should_remove_source_branch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "merge_when_pipeline_succeeds": {
+          "default": false,
+          "type": "boolean"
+        },
+        "merge_commit_message": {
+          "default": "",
+          "type": "string"
+        },
+        "squash_commit_message": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
     "name": "project_status",
     "title": "GitLab project status",
     "description": "Read project metadata using a numeric project id or path_with_namespace.",
@@ -512,6 +2353,302 @@
     },
     "annotations": {
       "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "push_local_git",
+    "title": "Push local Git workspace",
+    "description": "Push local Git HEAD, optionally using CAS-safe force-with-lease.\n\ndestination is mount-relative, not an absolute terminal cwd; reuse 'path'\nreturned by checkout_repository(mode='git'). A stale stored credential\ntriggers at most one refresh with the SAME account and project.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "branch": {
+          "default": "",
+          "type": "string"
+        },
+        "remote": {
+          "default": "origin",
+          "type": "string"
+        },
+        "set_upstream": {
+          "default": true,
+          "type": "boolean"
+        },
+        "expected_remote_sha": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "destination"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "put_file",
+    "title": "GitLab put file",
+    "description": "Create or update text or base64 bytes if permitted by GitLab.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "commit_message": {
+          "type": "string"
+        },
+        "last_commit_id": {
+          "default": "",
+          "type": "string"
+        },
+        "encoding": {
+          "default": "utf-8",
+          "enum": [
+            "utf-8",
+            "base64"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "path",
+        "content",
+        "branch",
+        "commit_message"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "rebase_merge_request",
+    "title": "GitLab rebase merge request",
+    "description": "Queue a same-project rebase after a HEAD precheck (not atomic CAS).\n\nPoll get_merge_request for completion.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "expected_head_sha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid",
+        "expected_head_sha"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "reply_to_review_thread",
+    "title": "GitLab reply to review thread",
+    "description": "Reply to a discussion by its GitLab thread ID.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "thread_id": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid",
+        "thread_id",
+        "body"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "request_review_changes",
+    "title": "GitLab request review changes",
+    "description": "Request changes after a HEAD precheck; provider GraphQL support is required.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "expected_head_sha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid",
+        "expected_head_sha"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "retry_pipeline",
+    "title": "GitLab retry incomplete jobs",
+    "description": "Retry failed jobs in a run (including canceled jobs where supported by the provider).",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "run_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
       "openWorldHint": true
     },
     "_meta": {
@@ -562,6 +2699,494 @@
     },
     "annotations": {
       "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "set_merge_request_approval",
+    "title": "GitLab set approval",
+    "description": "Approve the exact expected HEAD or withdraw the selected account's approval.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "approved": {
+          "type": "boolean"
+        },
+        "expected_head_sha": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid",
+        "approved"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "set_merge_request_draft",
+    "title": "GitLab set merge request draft",
+    "description": "Mark a merge request as draft or ready for review.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "draft": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid",
+        "draft"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "set_review_thread_resolved",
+    "title": "GitLab set review thread resolved",
+    "description": "Resolve or reopen a discussion belonging to the explicit PR/MR.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "thread_id": {
+          "type": "string"
+        },
+        "resolved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "number",
+        "thread_id",
+        "resolved"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "set_reviewers",
+    "title": "GitLab set reviewers",
+    "description": "Replace reviewer assignments with explicit user IDs; [] removes all.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "reviewer_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid",
+        "reviewer_ids"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "update_issue",
+    "title": "GitLab update issue",
+    "description": "Update an issue; state is open or closed.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "body": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "labels": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "number"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "update_merge_request",
+    "title": "GitLab update merge request",
+    "description": "Update merge request metadata or state.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "state_event": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "target_branch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "remove_source_branch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "squash": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "update_note",
+    "title": "GitLab update note",
+    "description": "Edit an issue or merge request note.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "target": {
+          "enum": [
+            "issue",
+            "merge_request"
+          ],
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "note_id": {
+          "type": "integer"
+        },
+        "body": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "target",
+        "iid",
+        "note_id",
+        "body"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "update_review_comment",
+    "title": "GitLab update review comment",
+    "description": "Edit a discussion comment using the selected account's provider rights.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "iid": {
+          "type": "integer"
+        },
+        "thread_id": {
+          "type": "string"
+        },
+        "comment_id": {
+          "type": "integer"
+        },
+        "body": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "iid",
+        "thread_id",
+        "comment_id",
+        "body"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
       "openWorldHint": true
     },
     "_meta": {

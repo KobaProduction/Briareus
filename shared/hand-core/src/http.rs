@@ -29,11 +29,25 @@ pub struct JsonResponse {
     pub total_pages: Option<i64>,
 }
 
+/// Allowlisted response metadata; never exposes authentication headers or bodies.
+pub struct HttpObservation {
+    pub status: u16,
+    pub resource: String,
+    pub limit: Option<i64>,
+    pub remaining: Option<i64>,
+    pub used: Option<i64>,
+    pub reset_epoch: Option<i64>,
+    pub retry_after: Option<i64>,
+    pub request_id: Option<String>,
+}
+type Observer = std::sync::Arc<dyn Fn(HttpObservation) + Send + Sync>;
 #[derive(Clone)]
 pub struct JsonHttp {
     client: Client,
     origin: Url,
     auth: Option<(HeaderName, HeaderValue)>,
+    observer: Option<Observer>,
+    provider_scope: Option<&'static str>,
 }
 
 impl JsonHttp {
@@ -122,7 +136,95 @@ impl JsonHttp {
             client: builder.build().map_err(|_| HandError::Configuration)?,
             origin,
             auth,
+            observer: None,
+            provider_scope: None,
         })
+    }
+
+    /// Associate only provider-owned HTTP clients with provider telemetry.
+    /// Control Panel, audit and policy requests keep their own boundaries.
+    pub fn with_provider_scope(mut self, scope: &'static str) -> Self {
+        self.provider_scope = Some(scope);
+        self
+    }
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, HandError> {
+        use opentelemetry::{
+            KeyValue,
+            trace::{Span, Status},
+        };
+        let request = request.build().map_err(|_| HandError::Transport)?;
+        let mut span = self
+            .provider_scope
+            .and_then(|scope| crate::telemetry::provider_span(scope, request.method().as_str()));
+        let result = self.client.execute(request).await;
+        if let Some(span) = span.as_mut() {
+            match &result {
+                Ok(response) => {
+                    let status = response.status().as_u16();
+                    span.set_attribute(KeyValue::new(
+                        "http.response.status_code",
+                        i64::from(status),
+                    ));
+                    if status >= 400 {
+                        span.set_attribute(KeyValue::new("error.type", status.to_string()));
+                        span.set_status(Status::error("provider HTTP error"));
+                    }
+                }
+                Err(_) => {
+                    span.set_attribute(KeyValue::new("error.type", "transport"));
+                    span.set_status(Status::error("provider HTTP transport failure"));
+                }
+            }
+            span.end();
+        }
+        let response = result.map_err(|_| HandError::Transport)?;
+        self.observe(&response);
+        Ok(response)
+    }
+
+    /// Rebind request-local authorization while retaining the validated
+    /// client's connection pool. Auth never resides in the pool's default headers.
+    pub fn with_auth(mut self, header: &str, secret: &str) -> Result<Self, HandError> {
+        let name =
+            HeaderName::from_bytes(header.as_bytes()).map_err(|_| HandError::Configuration)?;
+        let mut value = HeaderValue::from_str(secret).map_err(|_| HandError::Configuration)?;
+        value.set_sensitive(true);
+        self.auth = Some((name, value));
+        Ok(self)
+    }
+
+    pub fn with_observer(mut self, observer: Observer) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+    fn observe(&self, response: &reqwest::Response) {
+        let Some(observer) = &self.observer else {
+            return;
+        };
+        let headers = response.headers();
+        let text = |key: &str| headers.get(key).and_then(|v| v.to_str().ok());
+        let safe = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b":-_".contains(&b))
+        };
+        let number = |key: &str| text(key).and_then(|v| v.trim().parse::<i64>().ok());
+        observer(HttpObservation {
+            status: response.status().as_u16(),
+            resource: text("x-ratelimit-resource")
+                .filter(|s| safe(s))
+                .unwrap_or("core")
+                .into(),
+            limit: number("x-ratelimit-limit"),
+            remaining: number("x-ratelimit-remaining"),
+            used: number("x-ratelimit-used"),
+            reset_epoch: number("x-ratelimit-reset"),
+            retry_after: number("retry-after"),
+            request_id: text("x-github-request-id")
+                .filter(|s| safe(s))
+                .map(str::to_owned),
+        });
     }
 
     fn target(&self, segments: &[&str], query: &[(&str, &str)]) -> Result<Url, HandError> {
@@ -183,13 +285,8 @@ impl JsonHttp {
             HeaderValue::from_static("application/json"),
         );
         let response = self
-            .client
-            .post(url)
-            .headers(headers)
-            .json(payload)
-            .send()
-            .await
-            .map_err(|_| HandError::Transport)?;
+            .send(self.client.post(url).headers(headers).json(payload))
+            .await?;
         let status = response.status();
         if status.as_u16() == 401 {
             return Err(HandError::Unauthorized);
@@ -223,7 +320,7 @@ impl JsonHttp {
         if let Some((name, value)) = &self.auth {
             request = request.header(name, value.clone());
         }
-        let response = request.send().await.map_err(|_| HandError::Transport)?;
+        let response = self.send(request).await?;
         let status = response.status().as_u16();
         match status {
             200 => bounded_bytes(response, max_bytes).await,
@@ -234,6 +331,29 @@ impl JsonHttp {
         }
     }
 
+    /// Text response at the selected provider origin; do not follow redirects
+    /// or silently switch identity for logs.
+    pub async fn read_text(
+        &self,
+        segments: &[ApiSegment<'_>],
+        query: &[(&str, &str)],
+        max_bytes: usize,
+    ) -> Result<String, HandError> {
+        let mut request = self.client.get(self.typed_target(segments, query)?);
+        if let Some((name, value)) = &self.auth {
+            request = request.header(name, value.clone());
+        }
+        let response = self.send(request).await?;
+        let status = response.status().as_u16();
+        match status {
+            401 => return Err(HandError::Unauthorized),
+            403 => return Err(HandError::Forbidden),
+            400..=599 => return Err(HandError::UpstreamStatus(status)),
+            _ => {}
+        }
+        let bytes = crate::download::bounded_bytes(response, max_bytes).await?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
     pub async fn json(
         &self,
         method: Method,
@@ -274,7 +394,7 @@ impl JsonHttp {
         if let Some(payload) = payload {
             request = request.json(payload);
         }
-        let response = request.send().await.map_err(|_| HandError::Transport)?;
+        let response = self.send(request).await?;
         let status = response.status();
         if status.as_u16() == 401 {
             return Err(HandError::Unauthorized);
@@ -297,7 +417,11 @@ impl JsonHttp {
         let total = pagination("x-total").trim().parse().ok();
         let total_pages = pagination("x-total-pages").trim().parse().ok();
         let bytes = crate::download::bounded_bytes(response, MAX_RESPONSE_BYTES).await?;
-        let body = serde_json::from_slice(&bytes).map_err(|_| HandError::InvalidResponse)?;
+        let body = if bytes.is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_slice(&bytes).map_err(|_| HandError::InvalidResponse)?
+        };
         Ok(JsonResponse {
             status: status.as_u16(),
             body,

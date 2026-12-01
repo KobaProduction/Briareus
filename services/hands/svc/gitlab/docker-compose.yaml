@@ -7,10 +7,13 @@ services:
     build:
       context: ../../../..
       dockerfile: services/hands/svc/gitlab/Dockerfile
+    init: true
+    stop_grace_period: 35s
     environment:
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
       SOURCE_COMMIT: ${SOURCE_COMMIT:-}
       OTEL_SERVICE_NAME: briareus-gitlab
+      GITLAB_PROTECTED_BRANCHES: ${GITLAB_PROTECTED_BRANCHES:-}
     volumes:
     - type: volume
       source: workspace
