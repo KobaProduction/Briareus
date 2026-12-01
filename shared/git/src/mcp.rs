@@ -58,6 +58,9 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
     }
 
     async fn dispatch(&self, name: &str, arguments: Value) -> Result<Value, HandError> {
+        if name == self.application.provider().create_tool() {
+            return self.application.create(arguments).await;
+        }
         if name != FORK {
             return self.application.read(name, arguments).await;
         }
@@ -85,7 +88,9 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
         let tools = catalog(self.application.provider())
             .into_iter()
             .filter(|tool| {
-                tool.name == FORK || self.application.read_tools().contains(&tool.name.as_ref())
+                tool.name == FORK
+                    || tool.name == self.application.provider().create_tool()
+                    || self.application.read_tools().contains(&tool.name.as_ref())
             })
             .collect();
         Ok(ListToolsResult::with_all_items(tools))
@@ -99,6 +104,8 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
         let started = Instant::now();
         let name = if request.name == FORK {
             FORK
+        } else if request.name == self.application.provider().create_tool() {
+            self.application.provider().create_tool()
         } else {
             self.application
                 .read_tools()
@@ -127,7 +134,7 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
             }
             Err(error) => {
                 let mut message = error.to_string();
-                if name == FORK
+                if (name == FORK || name == self.application.provider().create_tool())
                     && matches!(
                         error,
                         HandError::Transport
@@ -135,7 +142,7 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
                             | HandError::UpstreamStatus(500..=599)
                     )
                 {
-                    message.push_str("; inspect the exact fork destination before retrying");
+                    message.push_str("; inspect the exact destination before retrying");
                 }
                 CallToolResult::error(vec![ContentBlock::text(message)])
             }

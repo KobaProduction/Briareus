@@ -14,6 +14,12 @@ impl Provider {
             Self::GitLab => "gitlab",
         }
     }
+    pub const fn create_tool(self) -> &'static str {
+        match self {
+            Self::GitHub => "create_repository",
+            Self::GitLab => "create_project",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -37,7 +43,7 @@ fn invalid(message: &str) -> HandError {
     HandError::Invalid(message.to_owned())
 }
 
-fn slug(value: &str, underscore_first: bool) -> bool {
+pub(crate) fn slug(value: &str, underscore_first: bool) -> bool {
     value
         .as_bytes()
         .first()
@@ -47,7 +53,7 @@ fn slug(value: &str, underscore_first: bool) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
 }
 
-fn github_owner(value: &str) -> bool {
+pub(crate) fn github_owner(value: &str) -> bool {
     value.len() <= 39
         && value
             .as_bytes()
@@ -62,7 +68,7 @@ fn github_owner(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
 
-fn github_name(value: &str) -> bool {
+pub(crate) fn github_name(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 100
         && !matches!(value, "." | "..")

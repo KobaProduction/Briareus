@@ -80,6 +80,14 @@ impl SourceControlProvider for ProviderFixture {
         Ok(json!({"account_id":account.id,"repository":operation.repository()}))
     }
 
+    async fn create(
+        &self,
+        account: ResolvedAccount,
+        _operation: briareus_git::provision::CreateOperation,
+    ) -> Result<Value, HandError> {
+        Ok(json!({"created":true,"account_id":account.id}))
+    }
+
     async fn fork(
         &self,
         account: ResolvedAccount,
@@ -154,7 +162,7 @@ async fn shared_runtime_preserves_wire_shape_and_rechecks_selected_account() {
         );
         let client = ().serve(transport).await.unwrap();
         let tools = client.list_all_tools().await.unwrap();
-        let count = if provider == Provider::GitHub { 9 } else { 11 };
+        let count = if provider == Provider::GitHub { 10 } else { 12 };
         assert_eq!(tools.len(), count);
         let baseline = match provider {
             Provider::GitHub => {
@@ -257,6 +265,33 @@ async fn shared_runtime_preserves_wire_shape_and_rechecks_selected_account() {
         assert!(reply.is_error.unwrap_or(false));
         assert_eq!(resolves.load(Ordering::Relaxed), 4);
 
+        enabled.store(true, Ordering::Relaxed);
+        let args = match provider {
+            Provider::GitHub => json!({"account_id":"fixture","owner":"team","name":"copy"}),
+            Provider::GitLab => json!({"account_id":"fixture","name":"copy"}),
+        };
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new(provider.create_tool())
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.structured_content.unwrap(),
+            json!({"created":true,"account_id":"fixture"})
+        );
+        let mut public = args;
+        public["account_id"] = json!("anonymous");
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new(provider.create_tool())
+                    .with_arguments(public.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert!(result.is_error.unwrap_or(false));
+        assert_eq!(resolves.load(Ordering::Relaxed), 5);
         client.cancel().await.unwrap();
         server.abort();
     }

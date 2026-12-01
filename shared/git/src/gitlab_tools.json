@@ -46,6 +46,62 @@
     }
   },
   {
+    "name": "create_project",
+    "title": "GitLab create project",
+    "description": "Create a GitLab project (private by default) for the user or namespace.\n\nAn explicit namespace must resolve to an exact GitLab group/user path.\nThe provider enforces project creation rights and token scopes.\nCheck remote state before retrying a failed or interrupted creation.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "namespace": {
+          "default": "",
+          "type": "string"
+        },
+        "visibility": {
+          "default": "private",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "initialize_with_readme": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "account_id",
+        "name"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
     "name": "fork_repository",
     "title": "GitLab fork repository",
     "description": "Request a native fork under an explicit destination namespace and name.\n\nGitHub inherits provider fork visibility; GitLab requests private visibility.\nProvider permissions and fork restrictions remain authoritative.\nForking is asynchronous. Verify the destination and import readiness before\ncheckout. After an uncertain failure, inspect the destination before retrying.",

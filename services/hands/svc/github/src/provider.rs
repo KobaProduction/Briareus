@@ -3,11 +3,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod provision;
 mod read;
 
 use briareus_git::{
     application::SourceControlProvider,
     domain::{AcceptedFork, ForkResult, ForkTarget, Provider},
+    provision::CreateOperation,
     read::{GITHUB_READS, ReadOperation},
 };
 use briareus_hand_core::{
@@ -58,6 +60,7 @@ enum OwnerKind {
 struct Installation {
     id: u64,
     account: Identity,
+    #[serde(default)]
     repository_selection: String,
 }
 
@@ -186,9 +189,10 @@ impl GitHub {
         self.client(&token.token)
     }
 
-    async fn destination_installation(
+    async fn owner_installation(
         http: &JsonHttp,
         owner: &str,
+        require_all: bool,
     ) -> Result<Installation, HandError> {
         for route in ["users", "orgs"] {
             match http
@@ -196,10 +200,28 @@ impl GitHub {
                 .await
             {
                 Err(HandError::UpstreamStatus(404)) => continue,
-                result => return decode::<Installation>(result?)?.validate(owner, true),
+                result => return decode::<Installation>(result?)?.validate(owner, require_all),
             }
         }
         Err(HandError::AccountUnavailable)
+    }
+
+    async fn user_authority(
+        &self,
+        account: &ResolvedAccount,
+        owner: &str,
+    ) -> Result<(JsonHttp, OwnerKind), HandError> {
+        let http = self.client(account.credential.trim())?;
+        let user: Identity = decode(http.json(Method::GET, &["user"], &[], None).await?)?;
+        if user.login.is_empty() || user.kind != OwnerKind::User {
+            return Err(HandError::InvalidResponse);
+        }
+        let kind = if user.login.eq_ignore_ascii_case(owner) {
+            OwnerKind::User
+        } else {
+            OwnerKind::Organization
+        };
+        Ok((http, kind))
     }
 
     async fn fork_authority(
@@ -210,19 +232,7 @@ impl GitHub {
         repository: &str,
     ) -> Result<(JsonHttp, OwnerKind), HandError> {
         match account.auth_type.as_str() {
-            "github_token" => {
-                let http = self.client(account.credential.trim())?;
-                let user: Identity = decode(http.json(Method::GET, &["user"], &[], None).await?)?;
-                if user.login.is_empty() || user.kind != OwnerKind::User {
-                    return Err(HandError::InvalidResponse);
-                }
-                let kind = if user.login.eq_ignore_ascii_case(target.namespace()) {
-                    OwnerKind::User
-                } else {
-                    OwnerKind::Organization
-                };
-                Ok((http, kind))
-            }
+            "github_token" => self.user_authority(account, target.namespace()).await,
             "github_app" => {
                 let jwt = self.client(&app_jwt(account)?)?;
                 let source = decode::<Installation>(
@@ -235,7 +245,7 @@ impl GitHub {
                     .await?,
                 )?
                 .validate(owner, false)?;
-                let destination = Self::destination_installation(&jwt, target.namespace()).await?;
+                let destination = Self::owner_installation(&jwt, target.namespace(), true).await?;
                 if destination.account.kind == OwnerKind::User && source.id != destination.id {
                     return Err(HandError::Invalid(
                         "fork into a different personal installation requires a user token for that destination".into(),
@@ -268,6 +278,17 @@ impl SourceControlProvider for GitHub {
         operation: ReadOperation,
     ) -> Result<Value, HandError> {
         self.read_repository(directory, operation).await
+    }
+
+    async fn create(
+        &self,
+        account: ResolvedAccount,
+        operation: CreateOperation,
+    ) -> Result<Value, HandError> {
+        let CreateOperation::GitHub(input) = operation else {
+            return Err(HandError::Configuration);
+        };
+        self.create_repository(account, input).await
     }
 
     async fn fork(
@@ -363,11 +384,34 @@ mod tests {
     async fn user_token_fork_uses_real_bounded_http_and_exact_destination() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let requests = seen.clone();
+        let creates = Arc::new(Mutex::new(Vec::new()));
+        let personal = creates.clone();
+        let organization = creates.clone();
         let router = Router::new()
             .route(
                 "/user",
                 get(|| async { Json(json!({"login":"me","type":"User"})) }),
             )
+            .route("/user/repos",post(move|headers:HeaderMap,Json(body):Json<Value>|{
+                let personal=personal.clone();
+                async move {
+                    assert_eq!(headers["authorization"],"Bearer synthetic-token");
+                    personal.lock().unwrap().push(body);
+                    (StatusCode::CREATED,Json(json!({"id":8,"name":"repo","full_name":"me/repo",
+                        "owner":{"login":"me"},"private":true,"default_branch":"main"})))
+                }
+            }))
+            .route("/orgs/team/repos",post(move|headers:HeaderMap,Json(body):Json<Value>|{
+                let organization=organization.clone();
+                async move {
+                    assert_eq!(headers["authorization"],"Bearer synthetic-token");
+                    let name=body["name"].as_str().unwrap().to_owned();
+                    let private=body["private"].as_bool().unwrap();
+                    organization.lock().unwrap().push(body);
+                    (StatusCode::CREATED,Json(json!({"id":9,"name":name,"full_name":format!("team/{name}"),
+                        "owner":{"login":if name=="wrong-owner"{"other"}else{"team"}},"private":private,"default_branch":"main"})))
+                }
+            }))
             .route(
                 "/repos/upstream/repo/forks",
                 post(move |Json(body): Json<Value>| {
@@ -400,13 +444,11 @@ mod tests {
             },
         )
         .unwrap();
-        let result = GitHub {
+        let provider = GitHub {
             origin,
             ..GitHub::default()
-        }
-        .fork(account, target)
-        .await
-        .unwrap();
+        };
+        let result = provider.fork(account.clone(), target).await.unwrap();
         let value = serde_json::to_value(result).unwrap();
         assert_eq!(value["repository"], "team/copy");
         assert_eq!(value["accepted"], true);
@@ -414,6 +456,37 @@ mod tests {
         assert_eq!(
             *seen.lock().unwrap(),
             vec![json!({"name":"copy","default_branch_only":false,"organization":"team"})]
+        );
+        let personal = CreateOperation::parse(
+            Provider::GitHub,
+            json!({"account_id":"fixture","owner":"me","name":"repo"}),
+        )
+        .unwrap();
+        let data = provider.create(account.clone(), personal).await.unwrap();
+        assert_eq!(
+            data,
+            json!({"created":true,"account_id":"fixture","full_name":"me/repo","url":null,"private":true,"default_branch":"main","id":8})
+        );
+        let org=CreateOperation::parse(Provider::GitHub,json!({"account_id":"fixture","owner":"team","name":"copy","private":false,"auto_init":true,"description":"fixture"})).unwrap();
+        let data = provider.create(account.clone(), org).await.unwrap();
+        assert_eq!(data["full_name"], "team/copy");
+        assert_eq!(data["private"], false);
+        let wrong = CreateOperation::parse(
+            Provider::GitHub,
+            json!({"account_id":"fixture","owner":"team","name":"wrong-owner"}),
+        )
+        .unwrap();
+        assert!(matches!(
+            provider.create(account, wrong).await,
+            Err(HandError::InvalidResponse)
+        ));
+        assert_eq!(
+            *creates.lock().unwrap(),
+            vec![
+                json!({"name":"repo","private":true,"description":"","auto_init":false}),
+                json!({"name":"copy","private":false,"description":"fixture","auto_init":true}),
+                json!({"name":"wrong-owner","private":true,"description":"","auto_init":false})
+            ]
         );
         server.abort();
     }
@@ -445,6 +518,8 @@ mod tests {
             assert!(claims["exp"].as_u64().unwrap() > claims["iat"].as_u64().unwrap());
         };
         let source_jwt = check_jwt.clone();
+        let create_jwt = check_jwt.clone();
+        let create_token_jwt = check_jwt.clone();
         let dest_jwt = check_jwt.clone();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let requests = seen.clone();
@@ -460,6 +535,19 @@ mod tests {
             .route("/app/installations/42/access_tokens",post(move|headers:HeaderMap|{
                 check_jwt(&headers);
                 async { (StatusCode::CREATED,Json(json!({"token":"synthetic-installation","expires_at":"2030-01-01T00:00:00Z"}))) }
+            }))
+            .route("/users/other-team/installation",get(move|headers:HeaderMap|{
+                create_jwt(&headers);
+                async { Json(json!({"id":100,"repository_selection":"selected","account":{"login":"other-team","type":"Organization"}})) }
+            }))
+            .route("/app/installations/100/access_tokens",post(move|headers:HeaderMap|{
+                create_token_jwt(&headers);
+                async { (StatusCode::CREATED,Json(json!({"token":"destination-token","expires_at":"2030-01-01T00:00:00Z"}))) }
+            }))
+            .route("/orgs/other-team/repos",post(|headers:HeaderMap,Json(body):Json<Value>|async move{
+                assert_eq!(headers["authorization"],"Bearer destination-token");
+                assert_eq!(body,json!({"name":"new","private":true,"description":"","auto_init":false}));
+                (StatusCode::CREATED,Json(json!({"id":12,"name":"new","full_name":"other-team/new","owner":{"login":"other-team"},"private":true,"default_branch":"main"})))
             }))
             .route("/repos/upstream/repo/forks",post(move|headers:HeaderMap,Json(body):Json<Value>|{
                 let requests=requests.clone();
@@ -486,15 +574,21 @@ mod tests {
             },
         )
         .unwrap();
+        let provider = GitHub {
+            origin,
+            ..GitHub::default()
+        };
         assert!(matches!(
-            GitHub {
-                origin,
-                ..GitHub::default()
-            }
-            .fork(account, target)
-            .await,
+            provider.fork(account.clone(), target).await,
             Err(HandError::Forbidden)
         ));
+        let operation = CreateOperation::parse(
+            Provider::GitHub,
+            json!({"account_id":"fixture","owner":"other-team","name":"new"}),
+        )
+        .unwrap();
+        let result = provider.create(account, operation).await.unwrap();
+        assert_eq!(result["full_name"], "other-team/new");
         assert_eq!(
             *seen.lock().unwrap(),
             vec![json!({"name":"copy","default_branch_only":false,"organization":"team"})]

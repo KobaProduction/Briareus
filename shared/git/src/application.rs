@@ -6,7 +6,8 @@ use briareus_hand_core::{AccountDirectory, HandError, ResolvedAccount};
 
 use crate::{
     domain::{ForkInput, ForkResult, ForkTarget, Provider},
-    read::{ReadOperation, public_selector},
+    provision::CreateOperation,
+    read::{ReadOperation, public_selector, selected_account},
 };
 use serde_json::Value;
 
@@ -17,6 +18,11 @@ pub trait SourceControlProvider: Send + Sync {
         &self,
         directory: &D,
         operation: ReadOperation,
+    ) -> impl Future<Output = Result<Value, HandError>> + Send;
+    fn create(
+        &self,
+        account: ResolvedAccount,
+        operation: CreateOperation,
     ) -> impl Future<Output = Result<Value, HandError>> + Send;
     fn fork(
         &self,
@@ -55,6 +61,14 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControl<D, P> {
         }
         let operation = ReadOperation::parse(self.provider(), name, args)?;
         self.provider.read(&self.directory, operation).await
+    }
+
+    pub async fn create(&self, args: Value) -> Result<Value, HandError> {
+        let operation = CreateOperation::parse(self.provider(), args)?;
+        let account = selected_account(&self.directory, operation.account_id())
+            .await?
+            .ok_or_else(|| HandError::Invalid("public access cannot create repositories".into()))?;
+        self.provider.create(account, operation).await
     }
 
     pub async fn fork_repository(&self, input: ForkInput) -> Result<ForkResult, HandError> {

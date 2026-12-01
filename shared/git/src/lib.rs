@@ -5,4 +5,5 @@ pub mod domain;
 pub mod files;
 pub mod mcp;
 pub mod policy;
+pub mod provision;
 pub mod read;

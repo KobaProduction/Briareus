@@ -42,7 +42,8 @@ for both providers. They reuse `shared/hand-core` account resolution, HTTP,
 audit and telemetry, and `shared/mcp-runtime` for private Streamable HTTP.
 The native dispatch implements fork, branch/tag/commit reads, file reads,
 comparison, directory/tree and code-search operations, plus GitLab project
-listing/status (9 GitHub and 11 GitLab tools). The active provider Hands still
+listing/status and explicit repository/project creation (10 GitHub and 12
+GitLab tools). The active provider Hands still
 run the complete Python catalog. Do not deploy the
 partial native surface or route it through a second service alias.
 
@@ -57,7 +58,9 @@ provider fixtures exercise the existing Control Panel resolve route, exact
 metadata projections, pagination, public read restrictions and byte-preserving
 file reads. GitLab raw binary reads are pinned to metadata commit IDs and
 check size. Public download redirects use the shared bounded downloader;
-private-address redirects are rejected. Live redirected downloads remain a
+private-address redirects are rejected. Creation fixtures verify the existing
+private defaults, provider-specific owner/namespace routing, no blind POST
+replay, and rejection of mismatched responses. Live redirected downloads remain a
 cutover acceptance item.
 
 Before cutover, implement and test the remaining operations, workflow Skill

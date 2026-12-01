@@ -42,6 +42,58 @@
     }
   },
   {
+    "name": "create_repository",
+    "title": "GitHub create repository",
+    "description": "Create a repository under an explicit GitHub owner; private by default.\n\nRequires owner installation permissions (repository_creation:write or\nadministration:write) or a user token with adequate rights.\nA new repository may not be accessible to a selected-repositories-only\nApp installation until the installation's repository selection is updated.\nDo not retry creation on ambiguous network failures; check whether it exists.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "private": {
+          "default": true,
+          "type": "boolean"
+        },
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "auto_init": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "account_id",
+        "owner",
+        "name"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
     "name": "fork_repository",
     "title": "GitHub fork repository",
     "description": "Request a native fork under an explicit destination namespace and name.\n\nGitHub inherits provider fork visibility; GitLab requests private visibility.\nProvider permissions and fork restrictions remain authoritative.\nForking is asynchronous. Verify the destination and import readiness before\ncheckout. After an uncertain failure, inspect the destination before retrying.",

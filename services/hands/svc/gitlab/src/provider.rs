@@ -1,8 +1,10 @@
+mod provision;
 mod read;
 
 use briareus_git::{
     application::SourceControlProvider,
     domain::{AcceptedFork, ForkResult, ForkTarget, Provider},
+    provision::CreateOperation,
     read::{GITLAB_READS, ReadOperation},
 };
 use briareus_hand_core::{
@@ -59,6 +61,22 @@ impl GitLab {
             account.ca_cert_pem.as_deref(),
         )
     }
+    async fn namespace_id(http: &JsonHttp, namespace: &str) -> Result<u64, HandError> {
+        let response = http
+            .json_response(
+                Method::GET,
+                &[Literal("namespaces"), Opaque(namespace)],
+                &[],
+                None,
+            )
+            .await?;
+        let value: Namespace =
+            serde_json::from_value(response.body).map_err(|_| HandError::InvalidResponse)?;
+        if value.id == 0 || !value.full_path.eq_ignore_ascii_case(namespace) {
+            return Err(HandError::InvalidResponse);
+        }
+        Ok(value.id)
+    }
 }
 
 impl SourceControlProvider for GitLab {
@@ -78,6 +96,17 @@ impl SourceControlProvider for GitLab {
         self.read_repository(directory, operation).await
     }
 
+    async fn create(
+        &self,
+        account: ResolvedAccount,
+        operation: CreateOperation,
+    ) -> Result<Value, HandError> {
+        let CreateOperation::GitLab(input) = operation else {
+            return Err(HandError::Configuration);
+        };
+        self.create_project(account, input).await
+    }
+
     async fn fork(
         &self,
         account: ResolvedAccount,
@@ -89,23 +118,10 @@ impl SourceControlProvider for GitLab {
             ));
         }
         let http = Self::client(&account)?;
-        let namespace: Namespace = serde_json::from_value(
-            http.json_response(
-                Method::GET,
-                &[Literal("namespaces"), Opaque(target.namespace())],
-                &[],
-                None,
-            )
-            .await?
-            .body,
-        )
-        .map_err(|_| HandError::InvalidResponse)?;
-        if namespace.id == 0 || !namespace.full_path.eq_ignore_ascii_case(target.namespace()) {
-            return Err(HandError::InvalidResponse);
-        }
+        let namespace_id = Self::namespace_id(&http, target.namespace()).await?;
         let response=http.json_response(Method::POST,
             &[Literal("projects"),Opaque(target.source()),Literal("fork")],&[],
-            Some(&json!({"namespace_id":namespace.id,"name":target.name(),"path":target.name(),"visibility":"private"}))).await?;
+            Some(&json!({"namespace_id":namespace_id,"name":target.name(),"path":target.name(),"visibility":"private"}))).await?;
         let result: ForkReply =
             serde_json::from_value(response.body).map_err(|_| HandError::InvalidResponse)?;
         if !matches!(response.status, 201 | 202) || result.visibility != "private" {
@@ -146,6 +162,8 @@ mod tests {
     async fn nested_namespace_fork_preserves_exact_encoding_and_private_visibility() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let requests = seen.clone();
+        let creates = Arc::new(Mutex::new(Vec::new()));
+        let create_requests = creates.clone();
         let router = Router::new()
             .route(
                 "/api/v4/namespaces/{namespace}",
@@ -155,6 +173,18 @@ mod tests {
                     Json(json!({"id":8,"full_path":"team/sub"}))
                 }),
             )
+            .route("/api/v4/projects",post(move|headers:HeaderMap,Json(body):Json<Value>|{
+                let create_requests=create_requests.clone();
+                async move{
+                    assert_eq!(headers["private-token"],"fixture-token");
+                    let path=body["path"].as_str().unwrap().to_owned();
+                    let visibility=body["visibility"].as_str().unwrap().to_owned();
+                    let ns=if body.get("namespace_id").is_some(){"team/sub"}else{"me"};
+                    create_requests.lock().unwrap().push(body);
+                    (StatusCode::CREATED,Json(json!({"id":11,"path":path,"path_with_namespace":format!("{ns}/{path}"),
+                        "visibility":if path=="wrong-visibility"{"public"}else{visibility.as_str()},"default_branch":"main"})))
+                }
+            }))
             .route(
                 "/api/v4/projects/{project}/fork",
                 post(move |uri: OriginalUri, Json(body): Json<Value>| {
@@ -188,7 +218,7 @@ mod tests {
             },
         )
         .unwrap();
-        let result = GitLab.fork(account, target).await.unwrap();
+        let result = GitLab.fork(account.clone(), target).await.unwrap();
         let value = serde_json::to_value(result).unwrap();
         assert_eq!(value["repository"], "team/sub/copy");
         assert_eq!(value["accepted"], true);
@@ -196,6 +226,48 @@ mod tests {
         assert_eq!(
             *seen.lock().unwrap(),
             vec![json!({"namespace_id":8,"name":"copy","path":"copy","visibility":"private"})]
+        );
+        let operation=CreateOperation::parse(Provider::GitLab,json!({"account_id":"fixture","name":"copy","namespace":"team/sub","initialize_with_readme":true})).unwrap();
+        let result = GitLab.create(account.clone(), operation).await.unwrap();
+        assert_eq!(
+            result,
+            json!({"created":true,"account_id":"fixture","id":11,"path_with_namespace":"team/sub/copy",
+            "url":null,"visibility":"private","default_branch":"main"})
+        );
+        let personal = CreateOperation::parse(
+            Provider::GitLab,
+            json!({"account_id":"fixture","name":"personal","visibility":"internal"}),
+        )
+        .unwrap();
+        let result = GitLab.create(account.clone(), personal).await.unwrap();
+        assert_eq!(result["path_with_namespace"], "me/personal");
+        let wrong = CreateOperation::parse(
+            Provider::GitLab,
+            json!({"account_id":"fixture","name":"wrong-visibility"}),
+        )
+        .unwrap();
+        assert!(matches!(
+            GitLab.create(account.clone(), wrong).await,
+            Err(HandError::InvalidResponse)
+        ));
+        let mut job = account;
+        job.auth_type = "job_token".into();
+        let operation = CreateOperation::parse(
+            Provider::GitLab,
+            json!({"account_id":"fixture","name":"copy"}),
+        )
+        .unwrap();
+        assert!(matches!(
+            GitLab.create(job, operation).await,
+            Err(HandError::Invalid(_))
+        ));
+        assert_eq!(
+            *creates.lock().unwrap(),
+            vec![
+                json!({"name":"copy","path":"copy","visibility":"private","description":"","initialize_with_readme":true,"namespace_id":8}),
+                json!({"name":"personal","path":"personal","visibility":"internal","description":"","initialize_with_readme":false}),
+                json!({"name":"wrong-visibility","path":"wrong-visibility","visibility":"private","description":"","initialize_with_readme":false})
+            ]
         );
         server.abort();
     }
