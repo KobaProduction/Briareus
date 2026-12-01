@@ -35,6 +35,8 @@ backend retains its own runtime and tests.
 The native audit uses the shared bounded, payload-omitting Rust reporter,
 rather than copying analyzer arguments/results into audit history. This
 transition does not implement new analysis operations, per-project state,
-a C decompiler, or migration of Ghidra databases. Keep the independent
+a decompiler implementation in the proxy, or migration of Ghidra databases.
+The [radare2 owner](../radare2/README.md) packages the native C++ decompiler;
+select it through the existing `use_decompiler` method. Keep the independent
 radare2 backend and its data intact during Analyzer-R deployment; verify
 runtime and authenticated consumer behavior separately.

@@ -23,7 +23,9 @@ project's actual artifact location; do not guess a path from a UI label.
 3. Use `analyze(level, timeout_seconds)` within a bounded analysis scope,
    then `list_functions` and available symbol/xref queries.
 4. Discover available decompiler backends using `list_decompilers`
-   before `use_decompiler`. `decompile_function(address)` supports
+   before `use_decompiler`. Select `name="ghidra"` for the installed
+   native C++ decompiler when available; the upstream default remains `pdc`.
+   `decompile_function(address)` supports
    cursor pagination; preserve cursors on large outputs. Use targeted
    `disassemble_function`/`xrefs_to` for disputed control/data evidence.
 5. Rename a function, change prototype or set comments **only** with
