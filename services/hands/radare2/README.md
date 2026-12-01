@@ -18,14 +18,29 @@ The image also builds r2dec 6.2.0 with QuickJS-NG 0.8.0 statically embedded
 in its native plugin. The JavaScript modules are compiled into bytecode at
 build time. It does not need Node.js, a browser or another runtime service.
 
-The owner Dockerfile pins radare2, r2mcp, r2ghidra, ghidra-native 0.7.2,
-zlib 1.3.1, r2dec and QuickJS-NG to exact commits. The upstream native patch
-stack is applied by its owned build; the upstream default SLEIGH processor
-set is compiled. Meson 1.10.0 is a commit-pinned build-only tool. License
-texts and source revisions are installed under
-`/usr/local/share/licenses/r2ghidra` and `/usr/local/share/licenses/r2dec`.
-The corresponding source and build instructions remain available at the
-pinned upstream repositories and this owner Dockerfile.
+The owner Dockerfile installs the pinned radare2 engine and uses the
+official `r2pm` source packages for r2mcp, r2ghidra and r2dec. The package
+database and source checkouts are fixed to tested Git revisions. The
+build stages those checkouts in an isolated package cache and uses
+`R2PM_OFFLINE=1` to prevent r2pm from updating them. Upstream subproject
+pins are retained at their resolved commits. Meson 1.10.0 is a pinned
+build-only tool.
+
+The pinned database's r2ghidra-sleigh dependency refers to older 6.1.4
+processor data. The build adjusts that recipe to compile and install the
+matching SLEIGH data with r2ghidra instead. The r2dec recipe builds in
+release mode with no wrap downloads. The r2mcp user-install recipe is
+used for the existing executables without exposing its extra core plugin.
+The temporary package cache is removed after installation. No package
+updates occur at service startup.
+
+Linux release binaries for these decompilers require a newer glibc
+than the current Bookworm base, so the packages are built against the
+installed engine and system libraries rather than changing the base
+image. License texts are installed under
+`/usr/local/share/licenses/r2ghidra` and `/usr/local/share/licenses/r2dec`;
+the package source revisions are recorded in
+`/usr/local/share/licenses/radare2-package-revisions.txt`.
 
 The existing tool catalog and arguments are unchanged. Open and analyze a
 file, then discover installed backends with `list_decompilers`.

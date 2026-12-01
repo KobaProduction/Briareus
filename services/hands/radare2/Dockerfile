@@ -13,75 +13,73 @@ EXPOSE 8000
 ENTRYPOINT ["/usr/sbin/gosu", "1000:1000"]
 CMD ["/app/.venv/bin/python", "-m", "briareus_service_runtime.asgi"]
 # END BRIAREUS PYTHON RUNTIME
-# Native engine versions are pinned independently of Briareus source changes.
+# Install the pinned engine independently of package changes.
 ARG RADARE2_COMMIT=133aeff15cc6a1f679b8c93bcdc9206f9a411fe3
+RUN git init /tmp/radare2 && git -C /tmp/radare2 remote add origin https://github.com/radareorg/radare2.git && git -C /tmp/radare2 fetch --depth 1 origin "$RADARE2_COMMIT" && git -C /tmp/radare2 checkout --detach FETCH_HEAD && cd /tmp/radare2 && ./configure --prefix=/usr/local && make -j2 && make install && ldconfig && rm -rf /tmp/radare2
+
+# Install packages through the official r2pm recipes, pinned and offline.
+# Build matching SLEIGH data instead of the database's older 6.1.4 data.
+# r2mcp uses its user-install recipe; publish only its existing executables.
+ARG R2PM_DB_COMMIT=bb206e34d261c8041e0b92c25cd62b300973a32e
 ARG R2MCP_COMMIT=562c0cf23c42b65b3052f0b294d8778c20facbde
-RUN git init /tmp/radare2 && git -C /tmp/radare2 remote add origin https://github.com/radareorg/radare2.git && git -C /tmp/radare2 fetch --depth 1 origin "$RADARE2_COMMIT" && git -C /tmp/radare2 checkout FETCH_HEAD && cd /tmp/radare2 && ./configure --prefix=/usr/local && make -j2 && make install && ldconfig && rm -rf /tmp/radare2
-RUN git init /tmp/r2mcp && git -C /tmp/r2mcp remote add origin https://github.com/radareorg/radare2-mcp.git && git -C /tmp/r2mcp fetch --depth 1 origin "$R2MCP_COMMIT" && git -C /tmp/r2mcp checkout FETCH_HEAD && cd /tmp/r2mcp && ./configure --prefix=/usr/local && make -j2 && make install && ldconfig && rm -rf /tmp/r2mcp
-# Build the native C++ decompiler against the exact radare2 ABI above.
-# No JVM, r2pm update, or user-home plugin installation is needed.
 ARG R2GHIDRA_COMMIT=5f5e607bb9cfc8aefbb7a0f21735263716379fec
 ARG GHIDRA_NATIVE_COMMIT=c958826f04a63f76c1e2eb517c3a1bbca9045656
 ARG R2GHIDRA_ZLIB_COMMIT=51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf
-RUN set -eu; \
-    fetch_pinned() { \
-        git init -q "$1"; \
-        git -C "$1" remote add origin "$2"; \
-        git -C "$1" fetch --depth 1 origin "$3"; \
-        git -C "$1" checkout --detach FETCH_HEAD; \
-        test "$(git -C "$1" rev-parse HEAD)" = "$3"; \
-    }; \
-    fetch_pinned /tmp/r2ghidra https://github.com/radareorg/r2ghidra.git "$R2GHIDRA_COMMIT"; \
-    cd /tmp/r2ghidra; \
-    fetch_pinned subprojects/ghidra-native https://github.com/radareorg/ghidra-native.git "$GHIDRA_NATIVE_COMMIT"; \
-    fetch_pinned subprojects/zlib https://github.com/madler/zlib.git "$R2GHIDRA_ZLIB_COMMIT"; \
-    sed -i "s/^revision = 0\.7\.2$/revision = ${GHIDRA_NATIVE_COMMIT}/" subprojects/ghidra-native.wrap; \
-    grep -Fx "revision = ${GHIDRA_NATIVE_COMMIT}" subprojects/ghidra-native.wrap; \
-    grep -Fx "revision = ${R2GHIDRA_ZLIB_COMMIT}" subprojects/zlib.wrap; \
-    ./configure --prefix=/usr/local; \
-    LDFLAGS="-Wl,-rpath-link,/usr/local/lib" make -j2; \
-    make install; \
-    ldconfig; \
-    licenses=/usr/local/share/licenses/r2ghidra; \
-    install -d "$licenses"; \
-    install -m 0644 LICENSE.md LESSER.md COPYING "$licenses/"; \
-    install -m 0644 subprojects/ghidra-native/LICENSE "$licenses/ghidra-native.LICENSE"; \
-    install -m 0644 subprojects/zlib/LICENSE "$licenses/zlib.LICENSE"; \
-    printf 'r2ghidra %s\nghidra-native %s\nzlib %s\n' "$R2GHIDRA_COMMIT" "$GHIDRA_NATIVE_COMMIT" "$R2GHIDRA_ZLIB_COMMIT" > "$licenses/source-revisions.txt"; \
-    cd /; \
-    rm -rf /tmp/r2ghidra
-# Build the alternative r2dec plugin with statically embedded QuickJS-NG.
-# Use the same radare2 ABI; the existing MCP backend selector needs no changes.
 ARG R2DEC_COMMIT=32ada0dc8bffd1e3ec55d6134531eaae244502ed
 ARG R2DEC_QUICKJS_COMMIT=482291286b9960c255ff8765d18a618cc87d89a2
 ARG R2DEC_MESON_COMMIT=415917b7c0d4759f73d0fe6564cbdda7fbf1eb9a
 RUN set -eu; \
+    work=$(mktemp -d); \
+    trap 'rm -rf "$work"' EXIT; \
     fetch_pinned() { \
         git init -q "$1"; \
-        git -C "$1" remote add origin "$2"; \
+        git -C "$1" remote add origin "https://github.com/$2.git"; \
         git -C "$1" fetch --depth 1 origin "$3"; \
         git -C "$1" checkout --detach FETCH_HEAD; \
         test "$(git -C "$1" rev-parse HEAD)" = "$3"; \
     }; \
-    fetch_pinned /tmp/r2dec https://github.com/radareorg/r2dec-js.git "$R2DEC_COMMIT"; \
-    cd /tmp/r2dec; \
-    fetch_pinned subprojects/libquickjs https://github.com/quickjs-ng/quickjs.git "$R2DEC_QUICKJS_COMMIT"; \
-    cp subprojects/packagefiles/libquickjs/meson.build subprojects/libquickjs/meson.build; \
-    sed -i "s/^revision = v0\.8\.0$/revision = ${R2DEC_QUICKJS_COMMIT}/" subprojects/libquickjs.wrap; \
-    grep -Fx "revision = ${R2DEC_QUICKJS_COMMIT}" subprojects/libquickjs.wrap; \
-    fetch_pinned /tmp/r2dec-build-tools https://github.com/mesonbuild/meson.git "$R2DEC_MESON_COMMIT"; \
-    export PYTHONPATH=/tmp/r2dec-build-tools; \
-    python3 -m mesonbuild.mesonmain setup build --buildtype=release --wrap-mode=nodownload; \
-    python3 -m mesonbuild.mesonmain compile -C build -j2; \
-    python3 -m mesonbuild.mesonmain install -C build --no-rebuild; \
+    prefix=$(r2 -H R2_PREFIX); \
+    export HOME="$work/home" XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache"; \
+    export R2PM_GITDIR="$work/git" R2PM_DBDIR="$work/git/radare2-pm/db" R2PM_OFFLINE=1; \
+    export SUDO=env MAKEFLAGS=-j2 LDFLAGS="-Wl,-rpath-link,$prefix/lib"; \
+    mkdir -p "$HOME" "$R2PM_GITDIR" "$work/bin"; \
+    cd "$R2PM_GITDIR"; \
+    fetch_pinned radare2-pm radareorg/radare2-pm "$R2PM_DB_COMMIT"; \
+    fetch_pinned r2mcp radareorg/radare2-mcp "$R2MCP_COMMIT"; \
+    fetch_pinned r2ghidra radareorg/r2ghidra "$R2GHIDRA_COMMIT"; \
+    fetch_pinned r2dec radareorg/r2dec-js "$R2DEC_COMMIT"; \
+    fetch_pinned r2ghidra/subprojects/ghidra-native radareorg/ghidra-native "$GHIDRA_NATIVE_COMMIT"; \
+    fetch_pinned r2ghidra/subprojects/zlib madler/zlib "$R2GHIDRA_ZLIB_COMMIT"; \
+    fetch_pinned r2dec/subprojects/libquickjs quickjs-ng/quickjs "$R2DEC_QUICKJS_COMMIT"; \
+    fetch_pinned "$work/meson" mesonbuild/meson "$R2DEC_MESON_COMMIT"; \
+    sed -i "s/^revision = 0\.7\.2$/revision = ${GHIDRA_NATIVE_COMMIT}/" r2ghidra/subprojects/ghidra-native.wrap; \
+    grep -Fx "revision = ${GHIDRA_NATIVE_COMMIT}" r2ghidra/subprojects/ghidra-native.wrap; \
+    grep -Fx "revision = ${R2GHIDRA_ZLIB_COMMIT}" r2ghidra/subprojects/zlib.wrap; \
+    cp r2dec/subprojects/packagefiles/libquickjs/meson.build r2dec/subprojects/libquickjs/meson.build; \
+    sed -i "s/^revision = v0\.8\.0$/revision = ${R2DEC_QUICKJS_COMMIT}/" r2dec/subprojects/libquickjs.wrap; \
+    grep -Fx "revision = ${R2DEC_QUICKJS_COMMIT}" r2dec/subprojects/libquickjs.wrap; \
+    ln -s "$work/meson/meson.py" "$work/bin/meson"; \
+    export PATH="$work/bin:$PATH"; \
+    grep -Fx 'R2PM_DEPS r2ghidra-sleigh' "$R2PM_DBDIR/r2ghidra"; \
+    sed -i -e '/^R2PM_DEPS r2ghidra-sleigh$/d' -e 's/ -C src -j4/ -j2/' -e 's/ -C src install/ install/' "$R2PM_DBDIR/r2ghidra"; \
+    sed -i 's/--backend=ninja --wipe/--backend=ninja --wipe --buildtype=release --wrap-mode=nodownload/; s/ninja -C b/ninja -j2 -C b/g' "$R2PM_DBDIR/r2dec"; \
+    sed -i '/^R2PM_INSTALL() {$/a\    set -e' "$R2PM_DBDIR/r2mcp"; \
+    r2pm -i r2mcp; \
+    install -m 0755 "$(r2pm -H R2PM_BINDIR)/r2mcp" "$(r2pm -H R2PM_BINDIR)/r2mcp-svc" "$prefix/bin/"; \
+    r2pm -gi r2ghidra r2dec; \
+    r2pm -l; \
+    licenses="$prefix/share/licenses"; \
+    install -d "$licenses/r2ghidra" "$licenses/r2dec"; \
+    install -m 0644 r2ghidra/LICENSE.md r2ghidra/LESSER.md r2ghidra/COPYING "$licenses/r2ghidra/"; \
+    install -m 0644 r2ghidra/subprojects/ghidra-native/LICENSE "$licenses/r2ghidra/ghidra-native.LICENSE"; \
+    install -m 0644 r2ghidra/subprojects/zlib/LICENSE "$licenses/r2ghidra/zlib.LICENSE"; \
+    install -m 0644 r2dec/LICENSES/BSD-3-Clause.txt r2dec/LICENSES/MIT.txt "$licenses/r2dec/"; \
+    install -m 0644 r2dec/subprojects/libquickjs/LICENSE "$licenses/r2dec/quickjs-ng.LICENSE"; \
+    printf 'r2pm-db %s\nr2mcp %s\nr2ghidra %s\nghidra-native %s\nzlib %s\nr2dec %s\nquickjs-ng %s\nmeson %s\n' \
+        "$R2PM_DB_COMMIT" "$R2MCP_COMMIT" "$R2GHIDRA_COMMIT" "$GHIDRA_NATIVE_COMMIT" "$R2GHIDRA_ZLIB_COMMIT" \
+        "$R2DEC_COMMIT" "$R2DEC_QUICKJS_COMMIT" "$R2DEC_MESON_COMMIT" > "$licenses/radare2-package-revisions.txt"; \
     ldconfig; \
-    licenses=/usr/local/share/licenses/r2dec; \
-    install -d "$licenses"; \
-    install -m 0644 LICENSES/BSD-3-Clause.txt LICENSES/MIT.txt "$licenses/"; \
-    install -m 0644 subprojects/libquickjs/LICENSE "$licenses/quickjs-ng.LICENSE"; \
-    printf 'r2dec %s\nquickjs-ng %s\nmeson %s\n' "$R2DEC_COMMIT" "$R2DEC_QUICKJS_COMMIT" "$R2DEC_MESON_COMMIT" > "$licenses/source-revisions.txt"; \
-    cd /; \
-    rm -rf /tmp/r2dec /tmp/r2dec-build-tools
+    cd /
 # Verify native decompilation as the actual runtime user before publishing the image.
 RUN set -eu; \
     probe=$(mktemp -d); \
