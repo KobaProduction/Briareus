@@ -4,10 +4,20 @@ use std::future::Future;
 
 use briareus_hand_core::{AccountDirectory, HandError, ResolvedAccount};
 
-use crate::domain::{ForkInput, ForkResult, ForkTarget, Provider};
+use crate::{
+    domain::{ForkInput, ForkResult, ForkTarget, Provider},
+    read::{ReadOperation, public_selector},
+};
+use serde_json::Value;
 
-pub trait ForkProvider: Send + Sync {
+pub trait SourceControlProvider: Send + Sync {
     fn provider(&self) -> Provider;
+    fn read_tools(&self) -> &'static [&'static str];
+    fn read<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: ReadOperation,
+    ) -> impl Future<Output = Result<Value, HandError>> + Send;
     fn fork(
         &self,
         account: ResolvedAccount,
@@ -20,7 +30,7 @@ pub struct SourceControl<D, P> {
     provider: P,
 }
 
-impl<D: AccountDirectory, P: ForkProvider> SourceControl<D, P> {
+impl<D: AccountDirectory, P: SourceControlProvider> SourceControl<D, P> {
     pub fn new(directory: D, provider: P) -> Result<Self, HandError> {
         if directory.provider() != provider.provider().id() {
             return Err(HandError::Configuration);
@@ -35,9 +45,21 @@ impl<D: AccountDirectory, P: ForkProvider> SourceControl<D, P> {
         self.provider.provider()
     }
 
+    pub fn read_tools(&self) -> &'static [&'static str] {
+        self.provider.read_tools()
+    }
+
+    pub async fn read(&self, name: &str, args: Value) -> Result<Value, HandError> {
+        if !self.read_tools().contains(&name) {
+            return Err(HandError::Invalid("unknown tool".into()));
+        }
+        let operation = ReadOperation::parse(self.provider(), name, args)?;
+        self.provider.read(&self.directory, operation).await
+    }
+
     pub async fn fork_repository(&self, input: ForkInput) -> Result<ForkResult, HandError> {
         let target = ForkTarget::parse(self.provider.provider(), &input)?;
-        if input.account_id == "public" {
+        if public_selector(&input.account_id) {
             return Err(HandError::Invalid(
                 "anonymous access cannot create forks".into(),
             ));

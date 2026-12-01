@@ -1,10 +1,18 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    collections::BTreeSet,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+mod read;
 
 use briareus_git::{
-    application::ForkProvider,
+    application::SourceControlProvider,
     domain::{AcceptedFork, ForkResult, ForkTarget, Provider},
+    read::{GITHUB_READS, ReadOperation},
 };
-use briareus_hand_core::{HandError, JsonHttp, ResolvedAccount, http::ApiSegment::Literal};
+use briareus_hand_core::{
+    AccountDirectory, HandError, JsonHttp, ResolvedAccount, http::ApiSegment::Literal,
+};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use reqwest::{
     Method,
@@ -17,12 +25,18 @@ const API_VERSION: &str = "2026-03-10";
 
 pub struct GitHub {
     origin: String,
+    public_reader_account: String,
+    public_allow_anonymous_fallback: bool,
+    protected_branches: BTreeSet<String>,
 }
 
 impl Default for GitHub {
     fn default() -> Self {
         Self {
             origin: "https://api.github.com".into(),
+            public_reader_account: String::new(),
+            public_allow_anonymous_fallback: true,
+            protected_branches: BTreeSet::new(),
         }
     }
 }
@@ -115,21 +129,61 @@ impl Installation {
 }
 
 impl GitHub {
-    fn client(&self, token: &str) -> Result<JsonHttp, HandError> {
+    pub fn with_read_settings(
+        mut self,
+        public_reader_account: String,
+        public_allow_anonymous_fallback: bool,
+        protected_branches: BTreeSet<String>,
+    ) -> Self {
+        self.public_reader_account = public_reader_account;
+        self.public_allow_anonymous_fallback = public_allow_anonymous_fallback;
+        self.protected_branches = protected_branches;
+        self
+    }
+
+    fn headers() -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert("user-agent", HeaderValue::from_static("Briareus"));
         headers.insert(
             "x-github-api-version",
             HeaderValue::from_static(API_VERSION),
         );
+        headers
+    }
+
+    fn client(&self, token: &str) -> Result<JsonHttp, HandError> {
         JsonHttp::with_headers(
             &self.origin,
             "Authorization",
             &format!("Bearer {token}"),
             true,
             None,
-            headers,
+            Self::headers(),
         )
+    }
+
+    async fn installation_client(
+        &self,
+        jwt: &JsonHttp,
+        installation_id: u64,
+    ) -> Result<JsonHttp, HandError> {
+        if installation_id == 0 {
+            return Err(HandError::InvalidResponse);
+        }
+        let id = installation_id.to_string();
+        let token: AccessToken = decode(
+            jwt.json(
+                Method::POST,
+                &["app", "installations", &id, "access_tokens"],
+                &[],
+                None,
+            )
+            .await?,
+        )?;
+        if token.token.is_empty() || token.expires_at.is_empty() {
+            return Err(HandError::InvalidResponse);
+        }
+        self.client(&token.token)
     }
 
     async fn destination_installation(
@@ -187,20 +241,10 @@ impl GitHub {
                         "fork into a different personal installation requires a user token for that destination".into(),
                     ));
                 }
-                let id = source.id.to_string();
-                let token: AccessToken = decode(
-                    jwt.json(
-                        Method::POST,
-                        &["app", "installations", &id, "access_tokens"],
-                        &[],
-                        None,
-                    )
-                    .await?,
-                )?;
-                if token.token.is_empty() || token.expires_at.is_empty() {
-                    return Err(HandError::InvalidResponse);
-                }
-                Ok((self.client(&token.token)?, destination.account.kind))
+                Ok((
+                    self.installation_client(&jwt, source.id).await?,
+                    destination.account.kind,
+                ))
             }
             _ => Err(HandError::Invalid(
                 "unsupported GitHub authentication for fork".into(),
@@ -209,9 +253,21 @@ impl GitHub {
     }
 }
 
-impl ForkProvider for GitHub {
+impl SourceControlProvider for GitHub {
     fn provider(&self) -> Provider {
         Provider::GitHub
+    }
+
+    fn read_tools(&self) -> &'static [&'static str] {
+        GITHUB_READS
+    }
+
+    async fn read<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: ReadOperation,
+    ) -> Result<Value, HandError> {
+        self.read_repository(directory, operation).await
     }
 
     async fn fork(
@@ -344,7 +400,13 @@ mod tests {
             },
         )
         .unwrap();
-        let result = GitHub { origin }.fork(account, target).await.unwrap();
+        let result = GitHub {
+            origin,
+            ..GitHub::default()
+        }
+        .fork(account, target)
+        .await
+        .unwrap();
         let value = serde_json::to_value(result).unwrap();
         assert_eq!(value["repository"], "team/copy");
         assert_eq!(value["accepted"], true);
@@ -425,7 +487,12 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            GitHub { origin }.fork(account, target).await,
+            GitHub {
+                origin,
+                ..GitHub::default()
+            }
+            .fork(account, target)
+            .await,
             Err(HandError::Forbidden)
         ));
         assert_eq!(

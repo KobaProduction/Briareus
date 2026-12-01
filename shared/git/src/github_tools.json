@@ -1,0 +1,418 @@
+[
+  {
+    "name": "compare",
+    "title": "GitHub compare refs",
+    "description": "Compare two refs and return commit/file differences.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "base": {
+          "type": "string"
+        },
+        "head": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "base",
+        "head"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "fork_repository",
+    "title": "GitHub fork repository",
+    "description": "Request a native fork under an explicit destination namespace and name.\n\nGitHub inherits provider fork visibility; GitLab requests private visibility.\nProvider permissions and fork restrictions remain authoritative.\nForking is asynchronous. Verify the destination and import readiness before\ncheckout. After an uncertain failure, inspect the destination before retrying.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "namespace",
+        "name"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "get_commit",
+    "title": "GitHub get commit",
+    "description": "Read one commit including changed-file information when available.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "ref"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "get_file",
+    "title": "GitHub get file",
+    "description": "Read a file at an optional ref (default: the provider's default branch).\n\nUTF-8 returns content (invalid bytes are replaced); base64 returns\ncontent_base64 without losing binary data.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "encoding": {
+          "default": "utf-8",
+          "enum": [
+            "utf-8",
+            "base64"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "path"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_branches",
+    "title": "GitHub list branches",
+    "description": "List repository branches visible to the selected account.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_commits",
+    "title": "GitHub list commits",
+    "description": "List commit history, optionally filtered by ref and path.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "per_page": {
+          "default": 50,
+          "type": "integer"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_directory",
+    "title": "GitHub list directory",
+    "description": "List one repository directory at an optional ref.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "account_id",
+        "repository"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_tags",
+    "title": "GitHub list tags",
+    "description": "List repository tags.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "search_code",
+    "title": "GitHub search code",
+    "description": "Search code only inside one allowlisted repository.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "per_page": {
+          "default": 30,
+          "type": "integer"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "query"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  }
+]

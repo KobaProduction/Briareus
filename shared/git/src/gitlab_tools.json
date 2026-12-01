@@ -1,0 +1,517 @@
+[
+  {
+    "name": "compare",
+    "title": "GitLab compare refs",
+    "description": "Compare two repository refs.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "from_ref": {
+          "type": "string"
+        },
+        "to_ref": {
+          "type": "string"
+        },
+        "straight": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "from_ref",
+        "to_ref"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "fork_repository",
+    "title": "GitLab fork repository",
+    "description": "Request a native fork under an explicit destination namespace and name.\n\nGitHub inherits provider fork visibility; GitLab requests private visibility.\nProvider permissions and fork restrictions remain authoritative.\nForking is asynchronous. Verify the destination and import readiness before\ncheckout. After an uncertain failure, inspect the destination before retrying.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "namespace",
+        "name"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "get_commit",
+    "title": "GitLab get commit",
+    "description": "Read one commit including changed-file information when available.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "ref"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "get_file",
+    "title": "GitLab get file",
+    "description": "Read a file at an optional ref (default: the provider's default branch).\n\nUTF-8 returns content (invalid bytes are replaced); base64 returns\ncontent_base64 without losing binary data.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "encoding": {
+          "default": "utf-8",
+          "enum": [
+            "utf-8",
+            "base64"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository",
+        "path"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_branches",
+    "title": "GitLab list branches",
+    "description": "List repository branches.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "search": {
+          "default": "",
+          "type": "string"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_commits",
+    "title": "GitLab list commits",
+    "description": "List repository commit history, optionally filtered by ref and path.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "ref": {
+          "default": "",
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_projects",
+    "title": "GitLab list projects",
+    "description": "List projects visible to the selected GitLab account.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "search": {
+          "default": "",
+          "type": "string"
+        },
+        "membership": {
+          "default": true,
+          "type": "boolean"
+        },
+        "owned": {
+          "default": false,
+          "type": "boolean"
+        },
+        "min_access_level": {
+          "default": 0,
+          "type": "integer"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_tags",
+    "title": "GitLab list tags",
+    "description": "List repository tags.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "repository"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "list_tree",
+    "title": "GitLab repository tree",
+    "description": "List repository tree entries.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "ref": {
+          "default": "main",
+          "type": "string"
+        },
+        "recursive": {
+          "default": false,
+          "type": "boolean"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "project_status",
+    "title": "GitLab project status",
+    "description": "Read project metadata using a numeric project id or path_with_namespace.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "project"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "search_code",
+    "title": "GitLab code search",
+    "description": "Search repository blobs inside one project.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "search": {
+          "type": "string"
+        },
+        "ref": {
+          "default": "",
+          "type": "string"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer"
+        },
+        "per_page": {
+          "default": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "project",
+        "search"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  }
+]

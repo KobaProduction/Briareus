@@ -90,8 +90,8 @@ Hand. The native provider adapter uses the shared `briareus-git` application
 and MCP contracts and the common `briareus-hand-core` transport.
 
 `tests/mcp_catalog.json` is the frozen business-tool reference from the Python
-MCP transport; the shared native MCP tests enforce exact fork metadata and
-wire shape. The complete catalog, workflow resources, local Git transport,
+MCP transport; the shared native MCP tests enforce exact metadata and wire shape for
+implemented operations. The complete catalog, workflow resources, local Git transport,
 effective permissions, diagnostics, discovery and live acceptance are cutover
 gates. Do not advertise missing operations or deploy a reduced tool surface.
 

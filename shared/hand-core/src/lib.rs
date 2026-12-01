@@ -3,6 +3,7 @@
 pub mod accounts;
 pub mod audit;
 
+mod download;
 pub mod errors;
 pub mod http;
 pub mod provider_http_cache;

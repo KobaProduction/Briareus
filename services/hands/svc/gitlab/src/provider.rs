@@ -1,14 +1,17 @@
+mod read;
+
 use briareus_git::{
-    application::ForkProvider,
+    application::SourceControlProvider,
     domain::{AcceptedFork, ForkResult, ForkTarget, Provider},
+    read::{GITLAB_READS, ReadOperation},
 };
 use briareus_hand_core::{
-    HandError, JsonHttp, ResolvedAccount,
+    AccountDirectory, HandError, JsonHttp, ResolvedAccount,
     http::ApiSegment::{Literal, Opaque},
 };
 use reqwest::Method;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[derive(Default)]
 pub struct GitLab;
@@ -40,9 +43,10 @@ impl GitLab {
                 "Authorization",
                 format!("Bearer {}", account.credential.trim()),
             ),
+            "job_token" => ("JOB-TOKEN", account.credential.trim().to_owned()),
             _ => {
                 return Err(HandError::Invalid(
-                    "fork requires an authorized GitLab user token".into(),
+                    "unsupported GitLab authentication".into(),
                 ));
             }
         };
@@ -57,9 +61,21 @@ impl GitLab {
     }
 }
 
-impl ForkProvider for GitLab {
+impl SourceControlProvider for GitLab {
     fn provider(&self) -> Provider {
         Provider::GitLab
+    }
+
+    fn read_tools(&self) -> &'static [&'static str] {
+        GITLAB_READS
+    }
+
+    async fn read<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: ReadOperation,
+    ) -> Result<Value, HandError> {
+        self.read_repository(directory, operation).await
     }
 
     async fn fork(
@@ -67,6 +83,11 @@ impl ForkProvider for GitLab {
         account: ResolvedAccount,
         target: ForkTarget,
     ) -> Result<ForkResult, HandError> {
+        if account.auth_type == "job_token" {
+            return Err(HandError::Invalid(
+                "fork requires an authorized GitLab user token".into(),
+            ));
+        }
         let http = Self::client(&account)?;
         let namespace: Namespace = serde_json::from_value(
             http.json_response(

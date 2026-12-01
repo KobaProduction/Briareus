@@ -5,7 +5,8 @@ Python module `briareus_git` and its in-place replacement crate `briareus-git`.
 
 Consumers: github, gitlab.
 
-Its deployment watch is `shared/git/**`. Category directories are not
+The service-owner directories alone define Coolify Watch Paths; CI checks
+this shared dependency for both consumers. Category directories are not
 source packages or broad deployment watches. Service configuration fields live
 with their service/capability; dependencies contain no imports from this module.
 
@@ -39,17 +40,25 @@ The common layer never substitutes its own permission for provider permission.
 The native domain, application and MCP boundaries share one implementation
 for both providers. They reuse `shared/hand-core` account resolution, HTTP,
 audit and telemetry, and `shared/mcp-runtime` for private Streamable HTTP.
-Currently the native dispatch implements only `fork_repository`; the active
-provider Hands still run the complete Python catalog. Do not deploy the
+The native dispatch implements fork, branch/tag/commit reads, file reads,
+comparison, directory/tree and code-search operations, plus GitLab project
+listing/status (9 GitHub and 11 GitLab tools). The active provider Hands still
+run the complete Python catalog. Do not deploy the
 partial native surface or route it through a second service alias.
 
 The provider owner crates live in the existing github/gitlab directories.
 Their frozen MCP catalogs in `tests/mcp_catalog.json` capture the 72/62
 business tools from the existing Python MCP transport, including descriptions,
 input/output schemas and annotations. The shared loopback MCP regression
-compares the native fork tool to the exact baseline, checks selected-account
+compares every implemented tool to the exact baseline, checks selected-account
 resolution and fail-closed handling of revoked accounts and malformed input.
-The policy implementation has tests for all three-switch combinations.
+The policy implementation has tests for all three-switch combinations. Native
+provider fixtures exercise the existing Control Panel resolve route, exact
+metadata projections, pagination, public read restrictions and byte-preserving
+file reads. GitLab raw binary reads are pinned to metadata commit IDs and
+check size. Public download redirects use the shared bounded downloader;
+private-address redirects are rejected. Live redirected downloads remain a
+cutover acceptance item.
 
 Before cutover, implement and test the remaining operations, workflow Skill
 resources/prompt, policy fetching/invalidation, native token caching and local

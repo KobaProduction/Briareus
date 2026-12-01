@@ -52,3 +52,12 @@ provider headers reuse the same client builder and TLS policy. Automatic
 transport retries are disabled, including protocol-level retries; callers
 must explicitly decide whether an operation can safely be retried.
 Existing JSON and 204 interfaces retain their response contracts.
+
+JSON responses also expose the pagination headers used by GitLab. Anonymous
+clients omit credentials and reject non-read requests. Raw file reads use
+the same authenticated route builder and bounded body reader; a provider
+redirect is fetched by a fresh credential-free HTTPS client, with no proxy,
+TLS hostname verification, DNS resolution pinned to a checked public address,
+and a bounded redirect count. The conservative public-unicast check rejects
+special-use addresses. Local fixtures verify rejection of private redirects;
+live external redirected-download acceptance remains separate.

@@ -24,14 +24,16 @@ pub enum ApiSegment<'a> {
 pub struct JsonResponse {
     pub status: u16,
     pub body: Value,
+    pub next_page: String,
+    pub total: Option<i64>,
+    pub total_pages: Option<i64>,
 }
 
 #[derive(Clone)]
 pub struct JsonHttp {
     client: Client,
     origin: Url,
-    auth_name: HeaderName,
-    auth_value: HeaderValue,
+    auth: Option<(HeaderName, HeaderValue)>,
 }
 
 impl JsonHttp {
@@ -62,6 +64,36 @@ impl JsonHttp {
         ca_cert_pem: Option<&str>,
         headers: HeaderMap,
     ) -> Result<Self, HandError> {
+        let name =
+            HeaderName::from_bytes(header.as_bytes()).map_err(|_| HandError::Configuration)?;
+        let mut value = HeaderValue::from_str(secret).map_err(|_| HandError::Configuration)?;
+        value.set_sensitive(true);
+        Self::build(
+            origin,
+            Some((name, value)),
+            verify_tls,
+            ca_cert_pem,
+            headers,
+        )
+    }
+
+    /// Explicit anonymous, read-only client. No credential header is attached.
+    pub fn anonymous(
+        origin: &str,
+        verify_tls: bool,
+        ca_cert_pem: Option<&str>,
+        headers: HeaderMap,
+    ) -> Result<Self, HandError> {
+        Self::build(origin, None, verify_tls, ca_cert_pem, headers)
+    }
+
+    fn build(
+        origin: &str,
+        auth: Option<(HeaderName, HeaderValue)>,
+        verify_tls: bool,
+        ca_cert_pem: Option<&str>,
+        headers: HeaderMap,
+    ) -> Result<Self, HandError> {
         let origin = Url::parse(origin).map_err(|_| HandError::Configuration)?;
         if !matches!(origin.scheme(), "http" | "https")
             || origin.host_str().is_none()
@@ -72,9 +104,6 @@ impl JsonHttp {
         {
             return Err(HandError::Configuration);
         }
-        let auth_name =
-            HeaderName::from_bytes(header.as_bytes()).map_err(|_| HandError::Configuration)?;
-        let auth_value = HeaderValue::from_str(secret).map_err(|_| HandError::Configuration)?;
         let mut builder = Client::builder()
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(8))
@@ -92,8 +121,7 @@ impl JsonHttp {
         Ok(Self {
             client: builder.build().map_err(|_| HandError::Configuration)?,
             origin,
-            auth_name,
-            auth_value,
+            auth,
         })
     }
 
@@ -148,7 +176,8 @@ impl JsonHttp {
     ) -> Result<(), HandError> {
         let url = self.target(segments, &[])?;
         let mut headers = HeaderMap::new();
-        headers.insert(self.auth_name.clone(), self.auth_value.clone());
+        let (name, value) = self.auth.as_ref().ok_or(HandError::Forbidden)?;
+        headers.insert(name.clone(), value.clone());
         headers.insert(
             reqwest::header::ACCEPT,
             HeaderValue::from_static("application/json"),
@@ -172,6 +201,37 @@ impl JsonHttp {
             return Err(HandError::UpstreamStatus(status.as_u16()));
         }
         Ok(())
+    }
+
+    /// Raw read pinned to the provider API route. A provider-issued redirect
+    /// leaves the authenticated client and is handled by the shared public
+    /// HTTPS downloader with fresh DNS validation and no provider credentials.
+    pub async fn read_bytes(
+        &self,
+        segments: &[ApiSegment<'_>],
+        query: &[(&str, &str)],
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, HandError> {
+        use crate::download::{
+            MAX_DOWNLOAD_BYTES, bounded_bytes, location, public_https, redirect,
+        };
+        if !(1..=MAX_DOWNLOAD_BYTES).contains(&max_bytes) {
+            return Err(HandError::Invalid("invalid download size limit".into()));
+        }
+        let url = self.typed_target(segments, query)?;
+        let mut request = self.client.get(url);
+        if let Some((name, value)) = &self.auth {
+            request = request.header(name, value.clone());
+        }
+        let response = request.send().await.map_err(|_| HandError::Transport)?;
+        let status = response.status().as_u16();
+        match status {
+            200 => bounded_bytes(response, max_bytes).await,
+            401 => Err(HandError::Unauthorized),
+            403 => Err(HandError::Forbidden),
+            status if redirect(status) => public_https(location(&response)?, max_bytes).await,
+            status => Err(HandError::UpstreamStatus(status)),
+        }
     }
 
     pub async fn json(
@@ -201,7 +261,11 @@ impl JsonHttp {
     ) -> Result<JsonResponse, HandError> {
         let url = self.typed_target(segments, query)?;
         let mut headers = HeaderMap::new();
-        headers.insert(self.auth_name.clone(), self.auth_value.clone());
+        if let Some((name, value)) = &self.auth {
+            headers.insert(name.clone(), value.clone());
+        } else if !matches!(method, Method::GET | Method::HEAD) {
+            return Err(HandError::Forbidden);
+        }
         headers.insert(
             reqwest::header::ACCEPT,
             HeaderValue::from_static("application/json"),
@@ -210,7 +274,7 @@ impl JsonHttp {
         if let Some(payload) = payload {
             request = request.json(payload);
         }
-        let mut response = request.send().await.map_err(|_| HandError::Transport)?;
+        let response = request.send().await.map_err(|_| HandError::Transport)?;
         let status = response.status();
         if status.as_u16() == 401 {
             return Err(HandError::Unauthorized);
@@ -221,17 +285,25 @@ impl JsonHttp {
         if !status.is_success() {
             return Err(HandError::UpstreamStatus(status.as_u16()));
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| HandError::Transport)? {
-            if chunk.len() > MAX_RESPONSE_BYTES.saturating_sub(bytes.len()) {
-                return Err(HandError::InvalidResponse);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let pagination = |name| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let next_page = pagination("x-next-page");
+        let total = pagination("x-total").trim().parse().ok();
+        let total_pages = pagination("x-total-pages").trim().parse().ok();
+        let bytes = crate::download::bounded_bytes(response, MAX_RESPONSE_BYTES).await?;
         let body = serde_json::from_slice(&bytes).map_err(|_| HandError::InvalidResponse)?;
         Ok(JsonResponse {
             status: status.as_u16(),
             body,
+            next_page,
+            total,
+            total_pages,
         })
     }
 }

@@ -8,7 +8,7 @@ use std::{
 };
 
 use briareus_git::{
-    application::{ForkProvider, SourceControl},
+    application::{SourceControl, SourceControlProvider},
     domain::{AcceptedFork, ForkResult, ForkTarget, Provider},
     mcp::SourceControlMcp,
 };
@@ -58,10 +58,28 @@ struct ProviderFixture {
     calls: Arc<AtomicUsize>,
 }
 
-impl ForkProvider for ProviderFixture {
+impl SourceControlProvider for ProviderFixture {
     fn provider(&self) -> Provider {
         self.provider
     }
+    fn read_tools(&self) -> &'static [&'static str] {
+        match self.provider {
+            Provider::GitHub => briareus_git::read::GITHUB_READS,
+            Provider::GitLab => briareus_git::read::GITLAB_READS,
+        }
+    }
+
+    async fn read<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: briareus_git::read::ReadOperation,
+    ) -> Result<Value, HandError> {
+        let account = briareus_git::read::selected_account(directory, operation.account_id())
+            .await?
+            .ok_or(HandError::AccountUnavailable)?;
+        Ok(json!({"account_id":account.id,"repository":operation.repository()}))
+    }
+
     async fn fork(
         &self,
         account: ResolvedAccount,
@@ -136,8 +154,8 @@ async fn shared_runtime_preserves_wire_shape_and_rechecks_selected_account() {
         );
         let client = ().serve(transport).await.unwrap();
         let tools = client.list_all_tools().await.unwrap();
-        assert_eq!(tools.len(), 1);
-        let tool = serde_json::to_value(&tools[0]).unwrap();
+        let count = if provider == Provider::GitHub { 9 } else { 11 };
+        assert_eq!(tools.len(), count);
         let baseline = match provider {
             Provider::GitHub => {
                 include_str!("../../../services/hands/svc/github/tests/mcp_catalog.json")
@@ -147,14 +165,23 @@ async fn shared_runtime_preserves_wire_shape_and_rechecks_selected_account() {
             }
         };
         let baseline: Value = serde_json::from_str(baseline).unwrap();
-        let expected = baseline["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|tool| tool["name"] == "fork_repository")
-            .unwrap();
-        assert_eq!(&tool, expected, "native wire catalog drift");
-
+        for entry in &tools {
+            let actual = serde_json::to_value(entry).unwrap();
+            let expected = baseline["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == actual["name"])
+                .unwrap();
+            assert_eq!(
+                &actual, expected,
+                "native wire catalog drift: {}",
+                entry.name
+            );
+        }
+        let tool =
+            serde_json::to_value(tools.iter().find(|t| t.name == "fork_repository").unwrap())
+                .unwrap();
         assert_eq!(tool["name"], "fork_repository");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert_eq!(
@@ -196,6 +223,40 @@ async fn shared_runtime_preserves_wire_shape_and_rechecks_selected_account() {
         }
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(resolves.load(Ordering::Relaxed), 2);
+        enabled.store(true, Ordering::Relaxed);
+        let args = json!({"account_id":"fixture","repository":"source/repo","ref":"main"});
+        let reply = client
+            .call_tool(
+                CallToolRequestParams::new("get_commit")
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            reply.structured_content.unwrap(),
+            json!({"account_id":"fixture","repository":"source/repo"})
+        );
+        enabled.store(false, Ordering::Relaxed);
+        let reply = client
+            .call_tool(
+                CallToolRequestParams::new("get_commit")
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert!(reply.is_error.unwrap_or(false));
+        let bad =
+            json!({"account_id":"fixture","repository":"source/repo","ref":"main","unknown":true});
+        let reply = client
+            .call_tool(
+                CallToolRequestParams::new("get_commit")
+                    .with_arguments(bad.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert!(reply.is_error.unwrap_or(false));
+        assert_eq!(resolves.load(Ordering::Relaxed), 4);
+
         client.cancel().await.unwrap();
         server.abort();
     }

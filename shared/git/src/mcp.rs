@@ -11,40 +11,21 @@ use rmcp::{
     },
     service::{RequestContext, RoleServer},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
-    application::{ForkProvider, SourceControl},
+    application::{SourceControl, SourceControlProvider},
     domain::{ForkInput, Provider},
 };
 
 const FORK: &str = "fork_repository";
 
-fn fork_tool(provider: Provider) -> Tool {
-    let name = match provider {
-        Provider::GitHub => "GitHub",
-        Provider::GitLab => "GitLab",
+fn catalog(provider: Provider) -> Vec<Tool> {
+    let source = match provider {
+        Provider::GitHub => include_str!("github_tools.json"),
+        Provider::GitLab => include_str!("gitlab_tools.json"),
     };
-    // Freeze the existing FastMCP wire schema rather than advertise different
-    // generated property titles or nullable fields during implementation migration.
-    serde_json::from_value(json!({
-        "name": FORK,
-        "title": format!("{name} fork repository"),
-        "description": "Request a native fork under an explicit destination namespace and name.\n\nGitHub inherits provider fork visibility; GitLab requests private visibility.\nProvider permissions and fork restrictions remain authoritative.\nForking is asynchronous. Verify the destination and import readiness before\ncheckout. After an uncertain failure, inspect the destination before retrying.",
-        "inputSchema": {
-            "type": "object", "additionalProperties": false,
-            "properties": {
-                "account_id": {"type":"string"}, "repository": {"type":"string"},
-                "namespace": {"type":"string"}, "name": {"type":"string"},
-            },
-            "required": ["account_id","repository","namespace","name"],
-        },
-        "outputSchema": {"additionalProperties": {}, "type":"object"},
-        "annotations": {
-            "readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true
-        },
-        "_meta": {"fastmcp":{"tags":[]}},
-    })).expect("static fork schema is valid")
+    serde_json::from_str(source).expect("static source-control catalog is valid")
 }
 
 pub struct SourceControlMcp<D, P> {
@@ -63,7 +44,7 @@ impl<D, P> Clone for SourceControlMcp<D, P> {
     }
 }
 
-impl<D: AccountDirectory, P: ForkProvider> SourceControlMcp<D, P> {
+impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
     pub fn new(
         application: SourceControl<D, P>,
         audit: AuditReporter,
@@ -78,7 +59,7 @@ impl<D: AccountDirectory, P: ForkProvider> SourceControlMcp<D, P> {
 
     async fn dispatch(&self, name: &str, arguments: Value) -> Result<Value, HandError> {
         if name != FORK {
-            return Err(HandError::Invalid("unknown tool".into()));
+            return self.application.read(name, arguments).await;
         }
         let input: ForkInput = serde_json::from_value(arguments)
             .map_err(|_| HandError::Invalid("invalid fork arguments".into()))?;
@@ -87,7 +68,7 @@ impl<D: AccountDirectory, P: ForkProvider> SourceControlMcp<D, P> {
     }
 }
 
-impl<D: AccountDirectory + 'static, P: ForkProvider + 'static> ServerHandler
+impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHandler
     for SourceControlMcp<D, P>
 {
     fn get_info(&self) -> ServerConfig {
@@ -101,9 +82,13 @@ impl<D: AccountDirectory + 'static, P: ForkProvider + 'static> ServerHandler
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(vec![fork_tool(
-            self.application.provider(),
-        )]))
+        let tools = catalog(self.application.provider())
+            .into_iter()
+            .filter(|tool| {
+                tool.name == FORK || self.application.read_tools().contains(&tool.name.as_ref())
+            })
+            .collect();
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(
@@ -115,7 +100,12 @@ impl<D: AccountDirectory + 'static, P: ForkProvider + 'static> ServerHandler
         let name = if request.name == FORK {
             FORK
         } else {
-            "unknown_tool"
+            self.application
+                .read_tools()
+                .iter()
+                .copied()
+                .find(|name| *name == request.name)
+                .unwrap_or("unknown_tool")
         };
         let arguments = Value::Object(request.arguments.unwrap_or_default());
         let account_id = arguments
@@ -137,12 +127,14 @@ impl<D: AccountDirectory + 'static, P: ForkProvider + 'static> ServerHandler
             }
             Err(error) => {
                 let mut message = error.to_string();
-                if matches!(
-                    error,
-                    HandError::Transport
-                        | HandError::InvalidResponse
-                        | HandError::UpstreamStatus(500..=599)
-                ) {
+                if name == FORK
+                    && matches!(
+                        error,
+                        HandError::Transport
+                            | HandError::InvalidResponse
+                            | HandError::UpstreamStatus(500..=599)
+                    )
+                {
                     message.push_str("; inspect the exact fork destination before retrying");
                 }
                 CallToolResult::error(vec![ContentBlock::text(message)])

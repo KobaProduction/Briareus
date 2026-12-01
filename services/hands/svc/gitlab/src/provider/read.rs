@@ -1,0 +1,680 @@
+use briareus_git::{
+    files::{content_fields, decode_content},
+    read::{FileEncoding, FileInput, ReadOperation, selected_account},
+};
+use briareus_hand_core::{
+    AccountDirectory, HandError, JsonHttp, ResolvedAccount,
+    http::{
+        ApiSegment::{self, Literal, Opaque},
+        JsonResponse,
+    },
+};
+use reqwest::{Method, header::HeaderMap};
+use serde_json::{Value, json};
+
+use super::GitLab;
+
+struct ReadClient {
+    account_id: String,
+    authenticated: Option<JsonHttp>,
+    anonymous: JsonHttp,
+}
+impl ReadClient {
+    fn new(account: Option<ResolvedAccount>) -> Result<Self, HandError> {
+        let (account_id, origin, tls, ca) = match &account {
+            Some(a) => (
+                a.id.clone(),
+                a.base_url.as_str(),
+                a.verify_tls,
+                a.ca_cert_pem.as_deref(),
+            ),
+            None => ("public".into(), "https://gitlab.com", true, None),
+        };
+        let base = format!("{}/api/v4", origin.trim_end_matches('/'));
+        let anonymous = JsonHttp::anonymous(&base, tls, ca, HeaderMap::new())?;
+        let authenticated = account.as_ref().map(GitLab::client).transpose()?;
+        Ok(Self {
+            account_id,
+            authenticated,
+            anonymous,
+        })
+    }
+
+    async fn get(
+        &self,
+        segments: &[ApiSegment<'_>],
+        query: &[(&str, &str)],
+    ) -> Result<JsonResponse, HandError> {
+        if let Some(http) = &self.authenticated {
+            match http.json_response(Method::GET, segments, query, None).await {
+                Err(
+                    error @ (HandError::Unauthorized
+                    | HandError::Forbidden
+                    | HandError::UpstreamStatus(404)),
+                ) => {
+                    // Existing GitLab GET/HEAD behavior: use only an anonymous public response.
+                    return self
+                        .anonymous
+                        .json_response(Method::GET, segments, query, None)
+                        .await
+                        .or(Err(error));
+                }
+                result => return result,
+            }
+        }
+        self.anonymous
+            .json_response(Method::GET, segments, query, None)
+            .await
+    }
+    async fn file(&self, v: FileInput) -> Result<Value, HandError> {
+        let reference = v
+            .ref_name
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or("HEAD");
+        let path = v.path.trim_matches('/');
+        let response = self
+            .repository(
+                &v.repository,
+                &[Literal("files"), Opaque(path)],
+                &[("ref", reference)],
+            )
+            .await?;
+        let data = response.body;
+        if !data.is_object() || data["encoding"] != "base64" {
+            return Err(HandError::InvalidResponse);
+        }
+        let raw = match v.encoding {
+            FileEncoding::Utf8 => {
+                decode_content(data["content"].as_str().ok_or(HandError::InvalidResponse)?)?
+            }
+            FileEncoding::Base64 => {
+                let commit = data["commit_id"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .ok_or(HandError::InvalidResponse)?;
+                let http = self.authenticated.as_ref().unwrap_or(&self.anonymous);
+                let bytes = http
+                    .read_bytes(
+                        &[
+                            Literal("projects"),
+                            Opaque(v.repository.trim()),
+                            Literal("repository"),
+                            Literal("files"),
+                            Opaque(path),
+                            Literal("raw"),
+                        ],
+                        &[("ref", commit)],
+                        8 * 1024 * 1024,
+                    )
+                    .await?;
+                if data["size"]
+                    .as_u64()
+                    .is_some_and(|size| size != bytes.len() as u64)
+                {
+                    return Err(HandError::InvalidResponse);
+                }
+                bytes
+            }
+        };
+        let mut result = json!({"profile_id":self.account_id,"project":v.repository,
+            "path":data.get("file_path").cloned().unwrap_or(json!(v.path)),"ref":reference,
+            "blob_id":data["blob_id"],"commit_id":data["commit_id"],"last_commit_id":data["last_commit_id"],"size":data["size"]});
+        result.as_object_mut().unwrap().extend(
+            content_fields(&raw, v.encoding)
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        Ok(result)
+    }
+    async fn repository(
+        &self,
+        project: &str,
+        path: &[ApiSegment<'_>],
+        query: &[(&str, &str)],
+    ) -> Result<JsonResponse, HandError> {
+        if project.trim().is_empty() {
+            return Err(HandError::Invalid(
+                "project must be a numeric id or path_with_namespace".into(),
+            ));
+        }
+        let mut segments = vec![
+            Literal("projects"),
+            Opaque(project.trim()),
+            Literal("repository"),
+        ];
+        segments.extend_from_slice(path);
+        self.get(&segments, query).await
+    }
+}
+
+impl GitLab {
+    pub(super) async fn read_repository<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        operation: ReadOperation,
+    ) -> Result<Value, HandError> {
+        let account = selected_account(directory, operation.account_id()).await?;
+        let client = ReadClient::new(account)?;
+        match operation {
+            ReadOperation::File(v) => client.file(v).await,
+            ReadOperation::GitLabCompare(v) => {
+                let response = client
+                    .repository(
+                        &v.project,
+                        &[Literal("compare")],
+                        &[
+                            ("from", &v.from_ref),
+                            ("to", &v.to_ref),
+                            ("straight", if v.straight { "true" } else { "false" }),
+                        ],
+                    )
+                    .await?;
+                Ok(
+                    json!({"profile_id":client.account_id,"project":v.project,"comparison":response.body}),
+                )
+            }
+            ReadOperation::Tree(v) => {
+                let page = v.page.to_string();
+                let per_page = v.per_page.to_string();
+                let mut query = vec![
+                    ("ref", v.ref_name.as_str()),
+                    ("recursive", if v.recursive { "true" } else { "false" }),
+                    ("page", &page),
+                    ("per_page", &per_page),
+                ];
+                if !v.path.is_empty() {
+                    query.insert(0, ("path", &v.path));
+                }
+                let data = client
+                    .repository(&v.project, &[Literal("tree")], &query)
+                    .await?;
+                Ok(
+                    json!({"profile_id":client.account_id,"project":v.project,"items":array(&data.body)?,"page":v.page,"per_page":v.per_page,"next_page":data.next_page}),
+                )
+            }
+            ReadOperation::GitLabSearch(v) => {
+                let page = v.page.to_string();
+                let per_page = v.per_page.to_string();
+                let mut query = vec![
+                    ("scope", "blobs"),
+                    ("search", v.search.as_str()),
+                    ("page", &page),
+                    ("per_page", &per_page),
+                ];
+                if !v.ref_name.is_empty() {
+                    query.push(("ref", &v.ref_name));
+                }
+                let data = client
+                    .get(
+                        &[
+                            Literal("projects"),
+                            Opaque(v.project.trim()),
+                            Literal("search"),
+                        ],
+                        &query,
+                    )
+                    .await?;
+                Ok(
+                    json!({"profile_id":client.account_id,"project":v.project,"results":array(&data.body)?,"page":v.page,"per_page":v.per_page,"next_page":data.next_page}),
+                )
+            }
+            ReadOperation::Commit(v) => {
+                let data = client
+                    .repository(
+                        &v.repository,
+                        &[Literal("commits"), Opaque(&v.ref_name)],
+                        &[],
+                    )
+                    .await?;
+                let diff = client
+                    .repository(
+                        &v.repository,
+                        &[Literal("commits"), Opaque(&v.ref_name), Literal("diff")],
+                        &[],
+                    )
+                    .await?;
+                Ok(
+                    json!({"profile_id":client.account_id,"project":v.repository,"commit":data.body,"diff":array(&diff.body)?}),
+                )
+            }
+            ReadOperation::Tags(v) => {
+                let page = v.page.to_string();
+                let per_page = v.per_page.to_string();
+                let data = client
+                    .repository(
+                        &v.repository,
+                        &[Literal("tags")],
+                        &[("per_page", &per_page), ("page", &page)],
+                    )
+                    .await?;
+                let tags = array(&data.body)?
+                    .iter()
+                    .map(tag_summary)
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(
+                    json!({"repository":v.repository,"tags":tags,"page":v.page,"next_page":data.next_page}),
+                )
+            }
+            ReadOperation::GitLabCommits(v) => {
+                let page = v.page.to_string();
+                let per_page = v.per_page.to_string();
+                let mut query = vec![("page", page.as_str()), ("per_page", per_page.as_str())];
+                if !v.ref_name.is_empty() {
+                    query.push(("ref_name", &v.ref_name));
+                }
+                if !v.path.is_empty() {
+                    query.push(("path", &v.path));
+                }
+                let data = client
+                    .repository(&v.project, &[Literal("commits")], &query)
+                    .await?;
+                Ok(
+                    json!({"profile_id":client.account_id,"project":v.project,"commits":array(&data.body)?,"next_page":data.next_page}),
+                )
+            }
+            ReadOperation::GitLabBranches(v) => {
+                let page = v.page.to_string();
+                let per_page = v.per_page.to_string();
+                let mut query = vec![("page", page.as_str()), ("per_page", per_page.as_str())];
+                if !v.search.is_empty() {
+                    query.push(("search", &v.search));
+                }
+                let data = client
+                    .repository(&v.project, &[Literal("branches")], &query)
+                    .await?;
+                Ok(
+                    json!({"profile_id":client.account_id,"project":v.project,"branches":array(&data.body)?,"next_page":data.next_page}),
+                )
+            }
+            ReadOperation::ProjectStatus(v) => {
+                let data = client
+                    .get(&[Literal("projects"), Opaque(v.project.trim())], &[])
+                    .await?;
+                if !data.body.is_object() {
+                    return Err(HandError::InvalidResponse);
+                }
+                Ok(json!({"account_id":client.account_id,"project":data.body}))
+            }
+            ReadOperation::Projects(v) => {
+                if v.page <= 0 || !(1..=100).contains(&v.per_page) {
+                    return Err(HandError::Invalid(
+                        "page must be > 0 and per_page must be between 1 and 100".into(),
+                    ));
+                }
+                let page = v.page.to_string();
+                let per_page = v.per_page.to_string();
+                let min = v.min_access_level.to_string();
+                let mut query = vec![
+                    ("membership", if v.membership { "true" } else { "false" }),
+                    ("owned", if v.owned { "true" } else { "false" }),
+                    ("simple", "true"),
+                    ("page", &page),
+                    ("per_page", &per_page),
+                    ("order_by", "path"),
+                    ("sort", "asc"),
+                ];
+                if !v.search.trim().is_empty() {
+                    query.push(("search", v.search.trim()));
+                }
+                if v.min_access_level != 0 {
+                    query.push(("min_access_level", &min));
+                }
+                let data = client.get(&[Literal("projects")], &query).await?;
+                Ok(
+                    json!({"account_id":client.account_id,"projects":array(&data.body)?,"page":v.page,"per_page":v.per_page,
+                    "next_page":data.next_page,"total":data.total,"total_pages":data.total_pages}),
+                )
+            }
+            _ => Err(HandError::Invalid("unknown GitLab read operation".into())),
+        }
+    }
+}
+
+fn array(value: &Value) -> Result<&Vec<Value>, HandError> {
+    value.as_array().ok_or(HandError::InvalidResponse)
+}
+fn tag_summary(tag: &Value) -> Result<Value, HandError> {
+    let name = tag["name"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or(HandError::InvalidResponse)?;
+    let sha = tag["commit"]["id"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or(HandError::InvalidResponse)?;
+    Ok(json!({"name":name,"sha":sha}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Json, Router,
+        extract::{OriginalUri, State},
+        http::{HeaderMap, StatusCode},
+        response::{IntoResponse, Response},
+        routing::get,
+    };
+    use briareus_git::application::SourceControl;
+    use briareus_hand_core::PanelAccountDirectory;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Default)]
+    struct Fixture {
+        origin: String,
+        resolves: AtomicUsize,
+        anonymous_reads: AtomicUsize,
+    }
+    async fn fixture(
+        State(state): State<Arc<Fixture>>,
+        uri: OriginalUri,
+        headers: HeaderMap,
+    ) -> Response {
+        let path = uri.0.path();
+        if path == "/internal/accounts/fixture/resolve" {
+            assert_eq!(headers["authorization"], "Bearer panel-fixture");
+            assert_eq!(uri.0.query(), Some("provider=gitlab"));
+            state.resolves.fetch_add(1, Ordering::Relaxed);
+            return Json(json!({"id":"fixture-id","alias":"fixture","provider":"gitlab","auth_type":"private_token",
+                "base_url":state.origin,"credential":"fixture-token","enabled":true,"verify_tls":true})).into_response();
+        }
+        let auth = headers.get("private-token").and_then(|v| v.to_str().ok());
+        if auth.is_none() {
+            state.anonymous_reads.fetch_add(1, Ordering::Relaxed);
+        } else {
+            assert_eq!(auth, Some("fixture-token"));
+        }
+        match path {
+            "/api/v4/projects" => {
+                assert_eq!(
+                    uri.0.query(),
+                    Some(
+                        "membership=true&owned=false&simple=true&page=1&per_page=100&order_by=path&sort=asc&search=repo"
+                    )
+                );
+                (
+                    [
+                        ("x-next-page", "2"),
+                        ("x-total", "101"),
+                        ("x-total-pages", "2"),
+                    ],
+                    Json(json!([{"id":7,"path_with_namespace":"team/sub/repo"}])),
+                )
+                    .into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo" => {
+                Json(json!({"id":7,"path_with_namespace":"team/sub/repo","visibility":"private"}))
+                    .into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/commits/feature%2Fbranch" => {
+                Json(json!({"id":"abc","message":"subject"})).into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/commits/feature%2Fbranch/diff" => {
+                Json(json!([{"new_path":"src/lib.rs","diff":"fixture"}])).into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/commits" => {
+                assert_eq!(
+                    uri.0.query(),
+                    Some("page=1&per_page=100&ref_name=main&path=src%2Flib.rs")
+                );
+                ([("x-next-page", "2")], Json(json!([{"id":"abc"}]))).into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/branches" => {
+                assert_eq!(uri.0.query(), Some("page=1&per_page=100&search=main"));
+                (
+                    [("x-next-page", "")],
+                    Json(json!([{"name":"main","protected":true}])),
+                )
+                    .into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/tags" => {
+                assert_eq!(uri.0.query(), Some("per_page=100&page=1"));
+                (
+                    [("x-next-page", "2")],
+                    Json(json!([{"name":"v1","commit":{"id":"abc"}}])),
+                )
+                    .into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/compare" => {
+                assert_eq!(
+                    uri.0.query(),
+                    Some("from=main&to=feature%2Fbranch&straight=true")
+                );
+                Json(json!({"compare_same_ref":false,"commits":[{"id":"abc"}],"diffs":[]}))
+                    .into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/tree" => {
+                assert_eq!(
+                    uri.0.query(),
+                    Some("path=src&ref=main&recursive=true&page=1&per_page=100")
+                );
+                (
+                    [("x-next-page", "2")],
+                    Json(json!([{"path":"src/fixture.bin","id":"blob","type":"blob"}])),
+                )
+                    .into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo/search" => {
+                assert_eq!(
+                    uri.0.query(),
+                    Some("scope=blobs&search=needle&page=1&per_page=100&ref=main")
+                );
+                (
+                    [("x-next-page", "2")],
+                    Json(json!([{"path":"src/fixture.bin","data":"needle"}])),
+                )
+                    .into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/files/src%2Ffixture.bin" => {
+                assert_eq!(uri.0.query(), Some("ref=HEAD"));
+                // Metadata may contain transformed text; only raw is the exact original bytes.
+                Json(
+                    json!({"encoding":"base64","content":"YQ==","file_path":"src/fixture.bin",
+                    "blob_id":"blob","commit_id":"pinned","last_commit_id":"last","size":4}),
+                )
+                .into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/files/src%2Ffixture.bin/raw" => {
+                assert_eq!(auth, Some("fixture-token"));
+                assert_eq!(uri.0.query(), Some("ref=pinned"));
+                (StatusCode::OK, vec![97u8, 255, 0, 98]).into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/files/mismatch" => Json(json!({
+                "encoding":"base64","content":"YQ==","commit_id":"pinned","size":99}))
+            .into_response(),
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/files/mismatch/raw" => {
+                assert_eq!(uri.0.query(), Some("ref=pinned"));
+                (StatusCode::OK, vec![97u8]).into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/files/redirect" => Json(json!({
+                "encoding":"base64","content":"YQ==","commit_id":"pinned","size":1}))
+            .into_response(),
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/files/redirect/raw" => {
+                assert_eq!(uri.0.query(), Some("ref=pinned"));
+                (
+                    StatusCode::FOUND,
+                    [("location", "https://127.0.0.1/private")],
+                )
+                    .into_response()
+            }
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/files/missing-commit" => Json(json!({
+                "encoding":"base64","content":"YQ==","size":1}))
+            .into_response(),
+            "/api/v4/projects/team%2Fsub%2Frepo/repository/files/missing-commit/raw" => {
+                panic!("unpinned raw read")
+            }
+            "/api/v4/projects/public%2Frepo" => {
+                if auth.is_some() {
+                    (StatusCode::FORBIDDEN, Json(json!({"message":"denied"}))).into_response()
+                } else {
+                    Json(json!({"id":8,"visibility":"public"})).into_response()
+                }
+            }
+            _ => (StatusCode::NOT_FOUND, Json(json!({"message":"missing"}))).into_response(),
+        }
+    }
+
+    #[tokio::test]
+    async fn existing_panel_identity_and_native_reads_preserve_pagination_and_public_fallback() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let state = Arc::new(Fixture {
+            origin: origin.clone(),
+            ..Fixture::default()
+        });
+        let router = Router::new()
+            .fallback(get(fixture))
+            .with_state(state.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let directory = PanelAccountDirectory::new(&origin, "panel-fixture", "gitlab").unwrap();
+        let app = SourceControl::new(directory, GitLab).unwrap();
+        let p = "team/sub/repo";
+        let projects = app
+            .read(
+                "list_projects",
+                json!({"account_id":"fixture","search":" repo "}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            projects,
+            json!({"account_id":"fixture-id","projects":[{"id":7,"path_with_namespace":p}],
+            "page":1,"per_page":100,"next_page":"2","total":101,"total_pages":2})
+        );
+        let status = app
+            .read(
+                "project_status",
+                json!({"account_id":"fixture","project":p}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            json!({"account_id":"fixture-id","project":{"id":7,"path_with_namespace":p,"visibility":"private"}})
+        );
+        let commit = app
+            .read(
+                "get_commit",
+                json!({"account_id":"fixture","repository":p,"ref":"feature/branch"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            commit,
+            json!({"profile_id":"fixture-id","project":p,"commit":{"id":"abc","message":"subject"},"diff":[{"new_path":"src/lib.rs","diff":"fixture"}]})
+        );
+        let commits = app
+            .read(
+                "list_commits",
+                json!({"account_id":"fixture","project":p,"ref":"main","path":"src/lib.rs"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            commits,
+            json!({"profile_id":"fixture-id","project":p,"commits":[{"id":"abc"}],"next_page":"2"})
+        );
+        let branches = app
+            .read(
+                "list_branches",
+                json!({"account_id":"fixture","project":p,"search":"main"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            branches,
+            json!({"profile_id":"fixture-id","project":p,"branches":[{"name":"main","protected":true}],"next_page":""})
+        );
+        let tags = app
+            .read("list_tags", json!({"account_id":"fixture","repository":p}))
+            .await
+            .unwrap();
+        assert_eq!(
+            tags,
+            json!({"repository":p,"tags":[{"name":"v1","sha":"abc"}],"page":1,"next_page":"2"})
+        );
+        assert_eq!(state.resolves.load(Ordering::Relaxed), 6);
+        assert_eq!(state.anonymous_reads.load(Ordering::Relaxed), 0);
+        let public = app
+            .read(
+                "project_status",
+                json!({"account_id":"fixture","project":"public/repo"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            public,
+            json!({"account_id":"fixture-id","project":{"id":8,"visibility":"public"}})
+        );
+        assert_eq!(state.anonymous_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(state.resolves.load(Ordering::Relaxed), 7);
+        let comparison=app.read("compare",json!({"account_id":"fixture","project":p,"from_ref":"main","to_ref":"feature/branch","straight":true})).await.unwrap();
+        assert_eq!(
+            comparison,
+            json!({"profile_id":"fixture-id","project":p,"comparison":{"compare_same_ref":false,"commits":[{"id":"abc"}],"diffs":[]}})
+        );
+        let tree = app
+            .read(
+                "list_tree",
+                json!({"account_id":"fixture","project":p,"path":"src","recursive":true}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            tree,
+            json!({"profile_id":"fixture-id","project":p,"items":[{"path":"src/fixture.bin","id":"blob","type":"blob"}],
+            "page":1,"per_page":100,"next_page":"2"})
+        );
+        let search = app
+            .read(
+                "search_code",
+                json!({"account_id":"fixture","project":p,"search":"needle","ref":"main"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            search,
+            json!({"profile_id":"fixture-id","project":p,"results":[{"path":"src/fixture.bin","data":"needle"}],
+            "page":1,"per_page":100,"next_page":"2"})
+        );
+        let file=app.read("get_file",json!({"account_id":"fixture","repository":p,"path":"src/fixture.bin","encoding":"base64"})).await.unwrap();
+        assert_eq!(
+            file,
+            json!({"profile_id":"fixture-id","project":p,"path":"src/fixture.bin","ref":"HEAD","blob_id":"blob",
+            "commit_id":"pinned","last_commit_id":"last","size":4,"content_base64":"Yf8AYg=="})
+        );
+        let text = app
+            .read(
+                "get_file",
+                json!({"account_id":"fixture","repository":p,"path":"src/fixture.bin"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(text["content"], "a");
+        assert!(text.get("content_base64").is_none());
+        for path in ["mismatch", "missing-commit"] {
+            assert!(matches!(
+                app.read(
+                    "get_file",
+                    json!({"account_id":"fixture","repository":p,"path":path,"encoding":"base64"})
+                )
+                .await,
+                Err(HandError::InvalidResponse)
+            ));
+        }
+        assert!(matches!(
+            app.read(
+                "get_file",
+                json!({"account_id":"fixture","repository":p,"path":"redirect","encoding":"base64"})
+            )
+            .await,
+            Err(HandError::Forbidden)
+        ));
+        server.abort();
+    }
+}
