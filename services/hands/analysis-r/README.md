@@ -33,9 +33,14 @@ The former Python forwarding implementation and its obsolete reference tests
 are retired. Rust is the sole Analyzer-R implementation; the separate radare2
 backend retains its own runtime and tests.
 The native audit uses the shared bounded, payload-omitting Rust reporter,
-rather than copying analyzer arguments/results into audit history. This
-transition does not implement new analysis operations, per-project state,
-a decompiler implementation in the proxy, or migration of Ghidra databases.
+rather than copying analyzer arguments/results into audit history. The Rust project registry is available through the operator-only
+`briareus-analyzer project import|inspect|graph|annotations` CLI.
+It imports a verified extracted-firmware workspace into an explicit immutable
+revision of a private local store, independently of native analysis checkpoints.
+It models program identity, address spaces and dispatch evidence without adding
+public MCP methods. Per-client project selection, automatic publication/call
+resolution and live registry-to-engine integration remain tracked in #567.
+The proxy does not implement its own decompiler or Ghidra database migration.
 The [radare2 owner](../radare2/README.md) packages both r2ghidra and r2dec;
 use the existing `list_decompilers`, `use_decompiler(name=...)` and
 `decompile_function` methods to select and compare them. Keep the independent
