@@ -38,6 +38,320 @@ index 7e035e6..add6e35 100644
  		RAnalFunctionSignature *signature = r_anal_function_get_signature (f);
  		if (signature) {
  			function_signature_sync (f, signature);
+diff --git a/libr/bin/p/bin_pe.c b/libr/bin/p/bin_pe.c
+index 036ee19..f127df5 100644
+--- a/libr/bin/p/bin_pe.c
++++ b/libr/bin/p/bin_pe.c
+@@ -398,6 +398,7 @@ RBinPlugin r_bin_plugin_pe = {
+ 	.strings = &strings,
+ 	.libs = &libs,
+ 	.relocs = relocs,
++	.patch_relocs = &patch_relocs,
+ 	.trycatch = &pe_trycatch,
+ 	.minstrlen = 4,
+ 	.create = &create,
+diff --git a/libr/bin/p/bin_pe.inc.c b/libr/bin/p/bin_pe.inc.c
+index c8a33f5..99fe1b0 100644
+--- a/libr/bin/p/bin_pe.inc.c
++++ b/libr/bin/p/bin_pe.inc.c
+@@ -1057,18 +1057,282 @@ static bool imports_vec(RBinFile *bf) {
+ 	return true;
+ }
+ 
++/* PE base fixups describe sites in the image, independently of IAT imports.
++ * Accept only unambiguous file-backed ranges. A virtual zero-fill tail or an
++ * overlapping section cannot be treated as bytes from the original file. */
++static bool base_reloc_file_range(RBinPEObj *pe, ut64 file_size, ut64 rva, ut64 size, ut64 *offset) {
++	if (!size || rva > UT32_MAX || size - 1 > UT32_MAX - rva) {
++		return false;
++	}
++	bool found = false;
++	struct r_bin_pe_section_t *section;
++	R_VEC_FOREACH (&pe->sections, section) {
++		const ut64 virtual_size = R_MAX (section->vsize, section->size);
++		/* Reject even a partial overlap with another mapped section. */
++		if (!virtual_size || section->vaddr >= rva + size
++			|| (rva >= section->vaddr && rva - section->vaddr >= virtual_size)) {
++			continue;
++		}
++		if (found || rva < section->vaddr) {
++			return false;
++		}
++		const ut64 delta = rva - section->vaddr;
++		if (size > virtual_size - delta || delta >= section->size || size > section->size - delta
++			|| section->paddr > file_size || delta > file_size - section->paddr
++			|| size > file_size - section->paddr - delta) {
++			return false;
++		}
++		*offset = section->paddr + delta;
++		found = true;
++	}
++	return found;
++}
++
++static int base_reloc_cmp(const RBinReloc *a, const RBinReloc *b) {
++	return (a->vaddr > b->vaddr) - (a->vaddr < b->vaddr);
++}
++
++/* Parse the complete supported directory before permitting any overlay writes.
++ * HIGHLOW and DIR64 are the native x86/x64 PE fixups; ABSOLUTE is padding.
++ * Other architectures/types are intentionally not interpreted as x86. */
++static RVecRBinReloc *base_relocs(RBinFile *bf) {
++	RBinPEObj *pe = PE_(get) (bf);
++	if (!pe || !pe->nt_headers || !pe->optional_header || !pe->data_directory
++		|| pe->optional_header->NumberOfRvaAndSizes <= PE_IMAGE_DIRECTORY_ENTRY_BASERELOC) {
++		return NULL;
++	}
++	const PE_(image_data_directory) *dir = &pe->data_directory[PE_IMAGE_DIRECTORY_ENTRY_BASERELOC];
++	if (!dir->Size) {
++		return NULL;
++	}
++	const ut16 machine = pe->nt_headers->file_header.Machine;
++#ifdef R_BIN_PE64
++	const ut8 width = 8;
++	const ut16 expected_machine = PE_IMAGE_FILE_MACHINE_AMD64;
++	const ut16 expected_type = IMAGE_REL_BASED_DIR64;
++#else
++	const ut8 width = 4;
++	const ut16 expected_machine = PE_IMAGE_FILE_MACHINE_I386;
++	const ut16 expected_type = IMAGE_REL_BASED_HIGHLOW;
++#endif
++	if (machine != expected_machine) {
++		R_LOG_WARN ("Unsupported PE base relocation machine 0x%x", machine);
++		return NULL;
++	}
++	const ut64 file_size = pe_file_size_bound (bf, pe);
++	const ut64 image_size = pe->optional_header->SizeOfImage;
++	const ut64 preferred = pe->optional_header->ImageBase;
++	const ut64 mapped_default = baddr (bf);
++	ut64 offset = 0;
++	/* Bound parser work independently of the untrusted PE header. */
++	if ((width == 4 && (mapped_default > UT32_MAX || image_size > (ut64)UT32_MAX + 1 - mapped_default))
++		|| dir->Size > 16 * 1024 * 1024 || dir->VirtualAddress >= image_size
++		|| dir->Size > image_size - dir->VirtualAddress
++		|| !base_reloc_file_range (pe, file_size, dir->VirtualAddress, dir->Size, &offset)) {
++		R_LOG_WARN ("Invalid or oversized PE base relocation directory");
++		return NULL;
++	}
++	RVecRBinReloc *ret = RVecRBinReloc_new ();
++	if (!ret) {
++		return NULL;
++	}
++	const ut64 end = offset + dir->Size;
++	const int limit = bf->rbin->options.limit;
++	while (offset < end) {
++		ut8 header[8];
++		if (end - offset < sizeof (header)
++			|| r_buf_read_at (pe->b, offset, header, sizeof (header)) != sizeof (header)) {
++			goto invalid;
++		}
++		const ut64 page = r_read_le32 (header);
++		const ut32 block = r_read_le32 (header + 4);
++		if (block < sizeof (header) || (block & 1) || block > end - offset || (page & 0xfff)) {
++			goto invalid;
++		}
++		for (ut64 pos = offset + sizeof (header); pos < offset + block; pos += 2) {
++			ut8 entry[2];
++			if (r_buf_read_at (pe->b, pos, entry, sizeof (entry)) != sizeof (entry)) {
++				goto invalid;
++			}
++			const ut16 raw = r_read_le16 (entry);
++			const ut16 type = raw >> 12;
++			if (type == IMAGE_REL_BASED_ABSOLUTE) {
++				continue;
++			}
++			if (type != expected_type) {
++				R_LOG_WARN ("Unsupported PE base relocation type %u", type);
++				RVecRBinReloc_free (ret);
++				return NULL;
++			}
++			const ut64 rva = page + (raw & 0xfff);
++			ut64 paddr = 0;
++			ut8 bytes[8];
++			if (rva >= image_size || width > image_size - rva || rva > UT64_MAX - mapped_default
++				|| !base_reloc_file_range (pe, file_size, rva, width, &paddr)
++				|| r_buf_read_at (pe->b, paddr, bytes, width) != width) {
++				goto invalid;
++			}
++			const size_t count = RVecRBinReloc_length (ret);
++			if (count >= 1000000 || (limit > 0 && count >= (size_t)limit)) {
++				R_LOG_WARN ("PE base relocation inventory exceeds limit; not applying partial fixups");
++				RVecRBinReloc_free (ret);
++				return NULL;
++			}
++			RBinReloc *rel = RVecRBinReloc_emplace_back (ret);
++			if (!rel) {
++				RVecRBinReloc_free (ret);
++				return NULL;
++			}
++			rel->type = width == 8? R_BIN_RELOC_64: R_BIN_RELOC_32;
++			rel->ntype = type;
++			rel->additive = true;
++			rel->paddr = paddr;
++			rel->vaddr = mapped_default + rva;
++			/* The core subsequently adds baddr_shift when displaying targets. */
++			const ut64 value = width == 8? r_read_le64 (bytes): r_read_le32 (bytes);
++			const ut64 target = value + mapped_default - preferred;
++			rel->addend = width == 8? (st64)target: (st64)(ut32)target;
++		}
++		offset += block;
++	}
++	RVecRBinReloc_sort (ret, base_reloc_cmp);
++	RBinReloc *prev = NULL, *rel;
++	R_VEC_FOREACH (ret, rel) {
++		if (prev && rel->vaddr - prev->vaddr < width) {
++			goto invalid;
++		}
++		prev = rel;
++	}
++	return ret;
++invalid:
++	R_LOG_WARN ("Malformed or ambiguous PE base relocation directory");
++	RVecRBinReloc_free (ret);
++	return NULL;
++}
++
+ static RVecRBinReloc *relocs(RBinFile *bf) {
+ 	RBinPEObj *pe = PE_(get) (bf);
+-	if (!pe || RVecRBinReloc_empty (&pe->relocs)) {
++	if (!pe) {
+ 		return NULL;
+ 	}
+ 	RVecRBinReloc *ret = RVecRBinReloc_new ();
+-	if (ret) {
+-		RVecRBinReloc_swap (ret, &pe->relocs);
++	if (!ret) {
++		return NULL;
++	}
++	RVecRBinReloc_swap (ret, &pe->relocs);
++	RVecRBinReloc *base = base_relocs (bf);
++	if (base) {
++		const size_t count = RVecRBinReloc_length (ret) + RVecRBinReloc_length (base);
++		if (RVecRBinReloc_reserve (ret, count)) {
++			RBinReloc *rel;
++			R_VEC_FOREACH (base, rel) {
++				RVecRBinReloc_push_back (ret, rel);
++			}
++		} else {
++			R_LOG_WARN ("Cannot allocate PE base relocation inventory");
++		}
++		RVecRBinReloc_free (base);
++	}
++	if (RVecRBinReloc_empty (ret)) {
++		RVecRBinReloc_free (ret);
++		return NULL;
+ 	}
+ 	return ret;
+ }
+ 
++static RVecRBinReloc *patch_relocs(RBinFile *bf) {
++	R_RETURN_VAL_IF_FAIL (bf && bf->bo && bf->rbin, NULL);
++	RVecRBinReloc *base = base_relocs (bf);
++	if (!base) {
++		return NULL;
++	}
++	RBinPEObj *pe = PE_(get) (bf);
++	RBinObject *bo = bf->bo;
++	RIOBind *iob = &bf->rbin->iob;
++	const ut64 original_base = pe->optional_header->ImageBase;
++	const ut64 mapped_default = baddr (bf);
++	const ut64 delta = bo->baddr - original_base;
++	const ut64 width = pe->nt_headers->file_header.Machine == PE_IMAGE_FILE_MACHINE_AMD64? 8: 4;
++	if (!iob->io || !iob->overlay_write_at
++		|| (width == 4 && (bo->baddr > UT32_MAX
++		|| pe->optional_header->SizeOfImage > (ut64)UT32_MAX + 1 - bo->baddr))) {
++		goto fail;
++	}
++	const size_t fixups = RVecRBinReloc_length (base);
++	RBinReloc *rel;
++	/* Preserve all existing import relocations. The new vector owns its clones. */
++	if (bo->relocs) {
++		R_VEC_FOREACH (bo->relocs, rel) {
++			if (!rel->import) {
++				continue;
++			}
++			if (rel->paddr < bo->loadaddr) {
++				goto fail;
++			}
++			RBinReloc *copy = RVecRBinReloc_emplace_back (base);
++			if (!copy) {
++				goto fail;
++			}
++			*copy = *rel;
++			copy->import = r_bin_import_clone (rel->import);
++			if (!copy->import) {
++				goto fail;
++			}
++			copy->paddr -= bo->loadaddr;
++		}
++	}
++	const int limit = bf->rbin->options.limit;
++	if (limit > 0 && RVecRBinReloc_length (base) > (size_t)limit) {
++		goto fail;
++	}
++	/* Validate every address before writing anything. Base fixups are read
++	 * from the original file buffer and written to the analysis IO overlay,
++	 * never to the source file. */
++	for (size_t i = 0; i < fixups; i++) {
++		rel = RVecRBinReloc_at (base, i);
++		const ut64 rva = rel->vaddr - mapped_default;
++		if (rva > UT64_MAX - bo->baddr || width - 1 > UT64_MAX - bo->baddr - rva) {
++			goto fail;
++		}
++	}
++	if (delta) {
++		for (size_t i = 0; i < fixups; i++) {
++			rel = RVecRBinReloc_at (base, i);
++			const ut64 addr = bo->baddr + rel->vaddr - mapped_default;
++			ut8 bytes[8];
++			/* addend is normalized to the loader default in base_relocs. */
++			const ut64 value = (ut64)rel->addend + original_base - mapped_default + delta;
++			if (width == 8) {
++				r_write_le64 (bytes, value);
++			} else {
++				r_write_le32 (bytes, (ut32)value);
++			}
++			if (!iob->overlay_write_at (iob->io, addr, bytes, width)) {
++				R_LOG_ERROR ("PE base relocation overlay write failed at 0x%" PFMT64x, addr);
++				/* Do not claim a partially patched image is complete. */
++				for (size_t j = 0; j < i; j++) {
++					RBinReloc *prior = RVecRBinReloc_at (base, j);
++					const ut64 raw = (ut64)prior->addend + original_base - mapped_default;
++					if (width == 8) {
++						r_write_le64 (bytes, raw);
++					} else {
++						r_write_le32 (bytes, (ut32)raw);
++					}
++					if (!iob->overlay_write_at (iob->io, bo->baddr + prior->vaddr - mapped_default, bytes, width)) {
++						R_LOG_ERROR ("PE base relocation overlay rollback failed");
++					}
++				}
++				goto fail;
++			}
++		}
++	}
++	return base;
++fail:
++	R_LOG_WARN ("PE base relocations were not fully applied");
++	RVecRBinReloc_free (base);
++	return NULL;
++}
++
+ static RList* libs(RBinFile *bf) {
+ 	RVecPELib *libs = NULL;
+ 	RList *ret = NULL;
+diff --git a/libr/bin/p/bin_pe64.c b/libr/bin/p/bin_pe64.c
+index 84b62c6..a2bb0cc 100644
+--- a/libr/bin/p/bin_pe64.c
++++ b/libr/bin/p/bin_pe64.c
+@@ -756,6 +756,7 @@ RBinPlugin r_bin_plugin_pe64 = {
+ 	.strings = &strings,
+ 	.libs = &libs,
+ 	.relocs = &relocs,
++	.patch_relocs = &patch_relocs,
+ 	.get_vaddr = &get_vaddr,
+ 	.trycatch = &trycatch,
+ 	.create = &create,
 diff --git a/libr/core/cbin.c b/libr/core/cbin.c
 index f6a63a3..3cbbff5 100644
 --- a/libr/core/cbin.c

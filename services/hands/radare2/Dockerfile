@@ -18,6 +18,9 @@ ARG RADARE2_COMMIT=133aeff15cc6a1f679b8c93bcdc9206f9a411fe3
 COPY services/hands/radare2/native-patches/radare2.patch /tmp/radare2.patch
 RUN git init /tmp/radare2 && git -C /tmp/radare2 remote add origin https://github.com/radareorg/radare2.git && git -C /tmp/radare2 fetch --depth 1 origin "$RADARE2_COMMIT" && git -C /tmp/radare2 checkout --detach FETCH_HEAD && cd /tmp/radare2 && git apply --check /tmp/radare2.patch && git apply /tmp/radare2.patch && ./configure --prefix=/usr/local && make -j2 && make install && ldconfig && rm -rf /tmp/radare2 /tmp/radare2.patch
 
+COPY services/hands/radare2/native-patches/test_pe_relocations.py /tmp/test_pe_relocations.py
+RUN gosu 1000:1000 python3 /tmp/test_pe_relocations.py -v && rm /tmp/test_pe_relocations.py
+
 # Install packages through the official r2pm recipes, pinned and offline.
 # Build matching SLEIGH data instead of the database's older 6.1.4 data.
 # r2mcp uses its user-install recipe; publish only its existing executables.

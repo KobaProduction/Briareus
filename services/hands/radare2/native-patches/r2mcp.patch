@@ -45,7 +45,7 @@ index e815f7b..726bb44 100644
  char *jsonrpc_tool_response(const char *text, const char *structured_json, R2McpContentMode mode);
  char *jsonrpc_tool_response_paginated(const char *text, const char *structured_json, R2McpContentMode mode, bool has_more, const char *next_cursor);
 diff --git a/src/tools.c b/src/tools.c
-index 1887cfc..6448615 100644
+index 1887cfc..597b46e 100644
 --- a/src/tools.c
 +++ b/src/tools.c
 @@ -891,8 +891,19 @@ static char *tool_decompile_function(ServerState *ss, RJson *tool_args) {
@@ -70,3 +70,12 @@ index 1887cfc..6448615 100644
  }
  
  static char *tool_get_pid(ServerState *ss, RJson *tool_args) {
+@@ -1093,7 +1104,7 @@ static char *tool_sql(ServerState *ss, RJson *tool_args) {
+ 	free (cmd);
+ 	if (!handled) {
+ 		free (res);
+-		return jsonrpc_error_response (-32603, "No SQL core plugin is loaded; install or load r2xsql", NULL, NULL);
++		return jsonrpc_toolerror_response ("No SQL core plugin is loaded; install or load r2xsql");
+ 	}
+ 	return tool_cmd_response (res);
+ }
