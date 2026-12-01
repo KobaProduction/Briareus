@@ -6,6 +6,7 @@ from briareus_git.files import FileEncoding, RepositoryFileProvider
 from briareus_git.provider_tools import (
     register_checkout_tools,
     register_file_read,
+    register_fork_tool,
     register_ref_tools,
 )
 from briareus_github_policy import GitHubRuntimePolicy
@@ -37,6 +38,7 @@ def register_github_core_tools(
     )
     _register_repository_reads(mcp, client_factory, read_annotations)
     _register_repository_creation(mcp, client_factory, write_annotations)
+    register_fork_tool(mcp, client_factory, write_annotations, "GitHub")
     _register_content_mutations(mcp, client_factory, write_annotations, destructive_annotations)
     _register_local_git(mcp, client_factory, write_annotations, runtime_policy)
     _register_ref_updates(mcp, client_factory, read_annotations, write_annotations)

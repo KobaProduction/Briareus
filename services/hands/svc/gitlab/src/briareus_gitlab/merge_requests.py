@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from briareus_json_values import JsonObject
+from briareus_git.collaboration import branch_cleanup_reminder
+from briareus_json_values import JsonObject, json_str
 
 from .api import GitLabApiClient
 from .errors import GitLabError
@@ -44,11 +45,17 @@ class GitLabMergeRequestClient(GitLabApiClient):
             f"/projects/{selector}/merge_requests/{iid}",
             query={"include_diverged_commits_count": True, "include_rebase_in_progress": True},
         ).data
-        return {
+        result: JsonObject = {
             "profile_id": self.profile.profile_id,
             "project": str(project),
             "merge_request": data,
         }
+        if isinstance(data, dict) and data.get("state") == "merged":
+            result["branch_cleanup_reminder"] = branch_cleanup_reminder(
+                json_str(data.get("source_branch")), json_str(data.get("target_branch")),
+                merged=True,
+            )
+        return result
 
     def create_merge_request(
         self,
@@ -82,6 +89,7 @@ class GitLabMergeRequestClient(GitLabApiClient):
             "profile_id": self.profile.profile_id,
             "project": str(project),
             "merge_request": data,
+            "branch_cleanup_reminder": branch_cleanup_reminder(source_branch, target_branch),
         }
 
     def update_merge_request(
@@ -173,8 +181,12 @@ class GitLabMergeRequestClient(GitLabApiClient):
             f"/projects/{selector}/merge_requests/{iid}/merge",
             payload=payload,
         ).data
+        merged = isinstance(data, dict) and data.get("state") == "merged"
+        source = json_str(data.get("source_branch")) if isinstance(data, dict) else ""
+        target = json_str(data.get("target_branch")) if isinstance(data, dict) else ""
         return {
             "profile_id": self.profile.profile_id,
             "project": str(project),
             "merge_request": data,
+            "branch_cleanup_reminder": branch_cleanup_reminder(source, target, merged=merged),
         }

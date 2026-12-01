@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import urllib.parse
 
+from briareus_git.collaboration import branch_cleanup_reminder
 from briareus_json_values import (
     JsonObject,
     json_array,
@@ -86,7 +87,12 @@ class GitHubPullClient(GitHubRepositoryClientBase):
         compact["body"] = json_str(result.get("body"))
         compact["mergeable"] = result.get("mergeable")
         compact["mergeable_state"] = json_str(result.get("mergeable_state"))
-        return {"repository": repository, "pull_request": compact}
+        response: JsonObject = {"repository": repository, "pull_request": compact}
+        if compact.get("merged") is True:
+            response["branch_cleanup_reminder"] = branch_cleanup_reminder(
+                json_str(compact.get("head")), json_str(compact.get("base")), merged=True
+            )
+        return response
 
     def create_pull_request(
         self,
@@ -116,7 +122,10 @@ class GitHubPullClient(GitHubRepositoryClientBase):
         )
         if not isinstance(result, dict):
             raise GitHubAgentError("unexpected pull request create response")
-        return {"repository": repository, "pull_request": self._compact_pull(result)}
+        return {
+            "repository": repository, "pull_request": self._compact_pull(result),
+            "branch_cleanup_reminder": branch_cleanup_reminder(head, base),
+        }
 
     def update_pull_request(
         self,
@@ -380,7 +389,7 @@ class GitHubPullClient(GitHubRepositoryClientBase):
             )
         self.assert_required_checks(repository, head_sha)
 
-        payload: JsonObject = {"merge_method": merge_method}
+        payload: JsonObject = {"merge_method": merge_method, "sha": head_sha}
         if commit_title:
             payload["commit_title"] = commit_title
         if commit_message:
@@ -396,8 +405,15 @@ class GitHubPullClient(GitHubRepositoryClientBase):
         return {
             "repository": repository,
             "number": number,
-            "merged": bool(result.get("merged", False)),
+            "merged": result.get("merged") is True,
             "sha": json_str(result.get("sha")),
             "message": json_str(result.get("message")),
             "merge_method": merge_method,
+            "source_branch": json_str(head.get("ref")),
+            "source_head_sha": head_sha,
+            "target_branch": json_str(base.get("ref")),
+            "branch_cleanup_reminder": branch_cleanup_reminder(
+                json_str(head.get("ref")), json_str(base.get("ref")),
+                merged=result.get("merged") is True,
+            ),
         }

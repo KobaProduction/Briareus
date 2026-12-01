@@ -51,6 +51,7 @@ class GitHubRefsClient(GitHubRepositoryClientBase):
             "github_protected": github_protected,
             "bridge_reserved": bridge_reserved,
             "mutation_allowed": denial_reason is None,
+            "provider_authorization": "enforced_by_github",
             "mutation_denial_reason": denial_reason,
         }
 
@@ -92,6 +93,7 @@ class GitHubRefsClient(GitHubRepositoryClientBase):
                     "github_protected": github_protected,
                     "bridge_reserved": bridge_reserved,
                     "mutation_allowed": denial_reason is None,
+                    "provider_authorization": "enforced_by_github",
                     "mutation_denial_reason": denial_reason,
                 }
             )

@@ -109,7 +109,12 @@ class GitHubCollabClient(GitHubReviewClient, GitHubPullClient):
         commit_message: str | None = None,
         expected_head_sha: str | None = None,
     ) -> JsonObject:
-        self.assert_required_reviews(repository, number)
+        reviewed = self.assert_required_reviews(repository, number)
+        reviewed_head = json_str(reviewed.get("head_sha"))
+        if reviewed_head:
+            if expected_head_sha and expected_head_sha != reviewed_head:
+                raise GitHubAgentError("expected pull request head differs from reviewed head")
+            expected_head_sha = reviewed_head
         return super().merge_pull_request(
             repository,
             number,

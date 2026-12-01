@@ -22,6 +22,7 @@
     "delete_note": "3e75a908ce05ae85b2a0616e2a5336f42af952d7c6aabb6bed6cc85f2d007bb4",
     "delete_tag": "1bb0fb3f00a0ce1abaa44e67a3c1e2433b9cef3e1508bb4d4eeb8da87932897e",
     "download_job_artifacts": "20e18aac778f3b7a9e7ebd0bdaeab88628f7fac639e97953462d30819a6fe17c",
+    "fork_repository": "e621991ba7fe51659618fd94e840c0aeeab301d77797a5171e2eb64613b909c0",
     "get_commit": "bde60a882115c3cd673b586206484d3b2e5baf04c04683a72cffd3e4a08f3217",
     "get_file": "da9fcebf5c5980e60028b35e3cb297165bc3454b68c09a308ac00125ed01e395",
     "get_issue": "c4686b67f6489d82ccb1a5ddc3a48b83d14a45595b25047dcedfc51cd9fe4c02",

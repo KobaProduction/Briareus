@@ -14,11 +14,11 @@ Both source-control Hands consume the same capability layer:
 
 - `accounts.py`: revision-aware client caching and public-account projection.
 - `provider_tools.py`: shared MCP registrations and structural interfaces for
-  account, checkout, issue and repository operations.
+  account, checkout, issue, fork and repository operations.
 - `local_transport.py`: one local Git authorization and publication engine,
   including credential storage, remote/account binding and one bounded refresh.
 - `collaboration.py`: shared issue payloads, comment validation and review-thread
-  pagination/mutation contracts.
+  pagination/mutation contracts and advisory post-merge branch cleanup.
 - `ci.py`: shared job-log, incomplete-run retry and cancellation contracts.
 - `files.py`: structural repository-file interface, text/base64 encoding,
   binary results with byte length and SHA-256.

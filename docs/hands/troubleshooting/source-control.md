@@ -38,14 +38,15 @@ requirements are tracked in
 ## Unexpected PR/MR or deletion of the source branch
 
 [Issue #428](https://github.com/KobaProduction/Briareus/issues/428)
-documents a requirement for an explicit source-branch retention choice in
-PR/MR workflows, and gaps in some older provider APIs. Before creating
-or merging a PR/MR, obtain the operator's exact **keep/delete** choice;
-do not rely on an omitted flag or repository default. If current tooling
-cannot guarantee the choice, stop the affected merge/cleanup and report it.
-Only consider deleting an actually merged and correctly identified source
-branch; verify head ref/SHA and guard against recreation, forks, protected
-branches and races. Ordinary push does not request branch deletion.
+records the owner decision to remind the agent to inspect source-branch
+retention after a confirmed merge, rather than require a new mandatory
+keep/delete parameter. PR/MR creation and merge results carry advisory guidance.
+An asynchronously queued merge is not a completed merge; check its actual state.
+Respect explicit retention requests, provider auto-delete settings, permissions,
+other open reviews and worktrees. Before deleting an obsolete merged branch,
+verify the repository and unchanged merged head SHA, and exclude protected,
+default or recreated branches. Never delete a fork's branch implicitly.
+The reminder does not authorize or perform deletion.
 
 For an authorized unprotected integration branch, a validated non-force,
 fast-forward direct push may be appropriate. Review requirements and

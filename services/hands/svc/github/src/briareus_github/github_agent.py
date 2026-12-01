@@ -252,6 +252,28 @@ class GitHubAppClient:
             pieces.append(f"retry_after_seconds={retry_after}")
         return ", ".join(pieces)
 
+    @staticmethod
+    def _rate_limit_category(rate: JsonObject, detail: str) -> str:
+        if rate.get("remaining") == 0:
+            return "primary rate limit exhausted"
+        if rate.get("retry_after_seconds") is not None:
+            return "rate-limit response with Retry-After"
+        if "rate limit" in detail.casefold():
+            return "provider-reported rate limit (exact cause unconfirmed)"
+        return ""
+
+    @staticmethod
+    def _request_id_suffix(headers: dict[str, str]) -> str:
+        request_id = next(
+            (value for key, value in headers.items()
+             if key.casefold() == "x-github-request-id"), ""
+        )
+        if request_id and len(request_id) <= 128 and all(
+            char.isascii() and (char.isalnum() or char in ":-_") for char in request_id
+        ):
+            return f" [request_id={request_id}]"
+        return ""
+
     @classmethod
     def _github_error_message(
         cls,
@@ -264,7 +286,6 @@ class GitHubAppClient:
         path = urllib.parse.urlsplit(url).path
         rate = rate_limit or {}
         rate_text = cls._rate_limit_error_message(rate) if rate else ""
-        detail_casefold = detail.casefold()
         if status == 401:
             if (
                 path == "/app"
@@ -279,17 +300,16 @@ class GitHubAppClient:
                 "GitHub installation authentication failed (HTTP 401); the installation "
                 "token may be expired/revoked or the App installation may have changed"
             )
-        if status in {403, 429} and (
-            rate.get("remaining") == 0
-            or rate.get("retry_after_seconds") is not None
-            or "rate limit" in detail_casefold
-        ):
+        category = cls._rate_limit_category(rate, detail) if status in {403, 429} else ""
+        if category:
             suffix = f" ({rate_text})" if rate_text else ""
-            return f"GitHub API rate limit exceeded (HTTP {status}) for {path}{suffix}: {detail}"
+            return f"GitHub API {category} (HTTP {status}) for {path}{suffix}: {detail}"
         if status == 403:
             return (
                 "GitHub API denied the operation (HTTP 403); check GitHub App repository "
-                f"permissions for {path}: {detail}"
+                f"permissions for {path}"
+                + (f" ({rate_text})" if rate_text else "")
+                + f": {detail}"
             )
         return f"GitHub API HTTP {status}: {detail}"
 
@@ -329,7 +349,8 @@ class GitHubAppClient:
                 target,
                 body=body,
                 headers=headers,
-                reconnect_retries=6 if normalized_method in {"GET", "HEAD"} else 1,
+                reconnect_retries=6 if normalized_method in {"GET", "HEAD"} else 0,
+                fresh_connection=normalized_method not in {"GET", "HEAD"},
                 retry_backoff_seconds=0.25 if normalized_method in {"GET", "HEAD"} else 0.0,
             )
         except HttpTransportError as exc:
@@ -350,7 +371,8 @@ class GitHubAppClient:
                 except Exception:
                     parsed = {"message": data.decode("utf-8", "replace")}
                 return status, parsed
-            raise GitHubAgentError(self._github_error_message(status, url, data, rate_limit))
+            message = self._github_error_message(status, url, data, rate_limit)
+            raise GitHubAgentError(message + self._request_id_suffix(response.headers))
 
         return status, self._decode_json(data)
 

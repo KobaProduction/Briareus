@@ -70,3 +70,14 @@ in `shared/git`.
 
 Former separate tool names are removed, not retained as aliases. Refresh
 the MCP tool catalog and use the consolidated operations.
+
+## Forks and source-branch retention
+
+Use `fork_repository(account_id, repository, namespace, name)` with an explicit
+destination. GitHub enforces source and destination permissions and native visibility.
+App installations must cover the source and all destination repositories.
+An accepted fork is not proof of Git object readiness. Non-read HTTP requests
+use a fresh connection without transport replay. Merge pins the checked head
+SHA and, when configured, the reviewed head.
+PR/MR creation and merge return advisory cleanup guidance; no implicit branch
+deletion is performed by that guidance. Check actual merged state before cleanup.

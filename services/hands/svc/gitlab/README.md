@@ -72,3 +72,11 @@ rename, fast-forward, reset, history rewrite and cross-ref file copies.
 GitLab push supports an explicit expected remote SHA for force-with-lease.
 The Hand does not emulate GitHub-specific ref APIs using unsafe multi-step
 remote mutations.
+
+## Forks and source-branch retention
+
+Use `fork_repository(account_id, repository, namespace, name)` with an explicit
+destination. GitLab resolves the exact namespace and requests private visibility.
+Check import status before checkout; acceptance does not imply completion.
+PR/MR creation and merge return advisory cleanup guidance; no implicit branch
+deletion is performed by that guidance. Check actual merged state before cleanup.

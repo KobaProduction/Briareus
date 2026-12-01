@@ -211,6 +211,48 @@ class GitLabProjectClient(GitLabApiClient):
             response.status, response.data, path, namespace, visibility
         )
 
+    def fork_repository(self, repository: str, namespace: str, name: str) -> JsonObject:
+        namespace, name = namespace.strip(), name.strip()
+        if (
+            not namespace or any(
+                not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part)
+                or part in {".", ".."} for part in namespace.split("/")
+            )
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)
+            or name.endswith((".", "-"))
+        ):
+            raise GitLabError("fork requires an explicit namespace path and project slug")
+        if self.anonymous_only or self.profile.auth_type == "job_token":
+            raise GitLabError("fork requires an authorized GitLab user token")
+        destination = f"{namespace}/{name}"
+        if destination.casefold() == repository.strip().casefold():
+            raise GitLabError("fork destination must differ from source")
+        selector = self.project_selector(repository)
+        namespace_id = self._creation_namespace_id(namespace)
+        response = self.request(
+            "POST", f"/projects/{selector}/fork",
+            payload={"namespace_id": namespace_id, "name": name, "path": name,
+                     "visibility": "private"},
+        )
+        data = response.data
+        if (
+            response.status not in {201, 202} or not isinstance(data, dict)
+            or str(data.get("path_with_namespace", "")).casefold() != destination.casefold()
+            or data.get("visibility") != "private"
+        ):
+            raise GitLabError(
+                "GitLab fork response did not confirm the requested private destination; "
+                "inspect remote state before retrying"
+            )
+        return {
+            "accepted": True, "ready": data.get("import_status") == "finished",
+            "account_id": self.profile.account_id, "source": repository,
+            "repository": data.get("path_with_namespace"), "id": data.get("id"),
+            "url": data.get("web_url"), "visibility": data.get("visibility"),
+            "import_status": data.get("import_status"),
+            "message": "Check the destination import status before checkout.",
+        }
+
     def list_projects(
         self,
         search: str = "",

@@ -170,7 +170,7 @@ class UnifiedMcpSurfaceContracts(unittest.IsolatedAsyncioTestCase):
         mcp, provider = github_server()
         async with Client(mcp) as client:
             response = await client.list_tools()
-            self.assertEqual(len(response), 71)
+            self.assertEqual(len(response), 72)
             for name, args, method in (
                 ("status", {"account_id": "reviewer", "repository": "owner/repo"}, "status"),
                 (
@@ -285,7 +285,7 @@ class UnifiedMcpSurfaceContracts(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(name=name), self.assertRaises(ToolError):
                     await client.call_tool(name, args)
 
-    async def test_all_71_github_commands_dispatch_via_mcp(self) -> None:
+    async def test_all_github_commands_dispatch_via_mcp(self) -> None:
         mcp, provider = github_server()
         mock_all_provider_methods(provider, GitHubPrettyIdentityClient)
         with (
@@ -311,7 +311,7 @@ class UnifiedMcpSurfaceContracts(unittest.IsolatedAsyncioTestCase):
                     with self.subTest(tool=tool.name):
                         result = await client.call_tool(tool.name, args)
                         self.assertFalse(result.is_error, f"{tool.name} failed")
-        self.assertEqual(len(tools), 71)
+        self.assertEqual(len(tools), 72)
 
     async def test_all_gitlab_commands_dispatch_via_mcp(self) -> None:
         mcp, provider = gitlab_server()
@@ -328,7 +328,7 @@ class UnifiedMcpSurfaceContracts(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(tool=tool.name):
                     result = await client.call_tool(tool.name, args)
                     self.assertFalse(result.is_error, f"{tool.name} failed")
-        self.assertEqual(len(tools), 61)
+        self.assertEqual(len(tools), 62)
 
     async def test_source_mutation_protection_applies_to_all_renamed_tools(self) -> None:
         mcp, provider = github_server(middleware=True)
@@ -431,6 +431,7 @@ class UnifiedMcpSurfaceContracts(unittest.IsolatedAsyncioTestCase):
         for name in (
             "accounts",
             "account_capabilities",
+            "fork_repository",
             "get_file",
             "get_commit",
             "create_branch",
@@ -501,7 +502,7 @@ class UnifiedMcpSurfaceContracts(unittest.IsolatedAsyncioTestCase):
         names = [tool.name for tool in tools]
         self.assertEqual(len(names), len(set(names)))
         # The two workflow-reading tools are registered separately by the real runtime.
-        self.assertEqual(len(names), 61)
+        self.assertEqual(len(names), 62)
         self.assertFalse(any(name.startswith(("agent_", "reviewer_", "gitlab_")) for name in names))
         self.assertIn("create_project", names)
         self.assertIn("add_note", names)

@@ -39,6 +39,28 @@ class IssueProvider(Protocol):
     ) -> JsonObject: ...
 
 
+class ForkProvider(Protocol):
+    def fork_repository(self, repository: str, namespace: str, name: str, /) -> JsonObject: ...
+
+
+def register_fork_tool(
+    mcp: FastMCP[None],
+    client_factory: Callable[[str], ForkProvider],
+    write_annotations: ToolAnnotations,
+    provider: str,
+) -> None:
+    @mcp.tool(title=f"{provider} fork repository", annotations=write_annotations)
+    def fork_repository(account_id: str, repository: str, namespace: str, name: str) -> JsonObject:
+        """Request a native fork under an explicit destination namespace and name.
+
+        GitHub inherits provider fork visibility; GitLab requests private visibility.
+        Provider permissions and fork restrictions remain authoritative.
+        Forking is asynchronous. Verify the destination and import readiness before
+        checkout. After an uncertain failure, inspect the destination before retrying.
+        """
+        return client_factory(account_id).fork_repository(repository, namespace, name)
+
+
 class CheckoutProvider(Protocol):
     def checkout_repository(
         self,

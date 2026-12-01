@@ -19,6 +19,24 @@ class IssueFields:
     encode_labels: Callable[[list[str]], JsonValue]
 
 
+def branch_cleanup_reminder(
+    source: str = "", target: str = "", *, merged: bool = False
+) -> str:
+    """Advisory only; the provider never deletes a branch through this helper."""
+    if not merged:
+        return (
+            "After a confirmed merge, review whether the source branch is still needed. "
+            "Do not delete an unmerged or merely queued branch."
+        )
+    detail = f"Source {source!r}, target {target!r}. " if source and target else ""
+    return (
+        detail + "Merge confirmed. Check whether the source branch still exists and is needed. "
+        "If no longer needed, verify the exact repository and unchanged merged head SHA, "
+        "check other open requests, worktrees and protected/default branches, then remove "
+        "only an authorized obsolete source branch. Never delete a fork's branch implicitly."
+    )
+
+
 def issue_payload(
     fields: IssueFields,
     *,

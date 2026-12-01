@@ -25,6 +25,20 @@ visibility, and inspect remote state before retrying ambiguous creation failures
 GitHub installations restricted to selected repositories may need the newly
 created repository added to their installation selection before further writes.
 
+Both Hands expose `fork_repository(account_id, repository, namespace, name)`
+for an explicit destination. GitHub retains native fork visibility and requires
+an authorized user token or compatible App installations on source and destination
+(all repositories on the destination). A different personal destination is not
+silently selected by an installation token. GitLab resolves the exact namespace
+and requests private visibility. Fork results distinguish acceptance from
+readiness; inspect remote state before checkout or retrying an uncertain response.
+
+PR/MR creation and merge results include advisory source-branch cleanup
+guidance. Read a queued MR again to verify completion. Only a confirmed merge
+can be considered for cleanup. Neither the reminder nor an ordinary push
+automatically deletes a branch. Explicit provider removal parameters and
+repository auto-delete settings retain their native semantics.
+
 Provider-specific behavior and tests live with each Hand. [GitHub history and branch-operation contracts](../github-history-surface.md), [GitHub Actions](../github-actions.md), and [workspace policy](../operations/git-and-worktrees.md) provide related procedures. Runtime Git authentication must not be stored in documentation or logs.
 
 ## Shared contracts and provider parity

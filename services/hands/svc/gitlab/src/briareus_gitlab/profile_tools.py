@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from briareus_git.provider_tools import register_account_tools
+from briareus_git.provider_tools import register_account_tools, register_fork_tool
 from briareus_json_values import JsonObject
 from fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -21,6 +21,8 @@ def register_gitlab_profile_tools(
     register_account_tools(
         mcp, accounts_factory, account_capabilities_factory, read_annotations, "GitLab"
     )
+
+    register_fork_tool(mcp, client_factory, write_annotations, "GitLab")
 
     @mcp.tool(title="GitLab account status", annotations=read_annotations)
     def account_status(account_id: str) -> JsonObject:

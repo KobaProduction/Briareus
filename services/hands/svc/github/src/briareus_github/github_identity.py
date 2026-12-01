@@ -316,7 +316,9 @@ class GitHubPrettyIdentityClient(GitHubActionsClient):
             allowed_errors=allowed_errors,
         )
 
-    def _creation_owner_installation(self, owner: str) -> tuple[str, int]:
+    def _creation_owner_installation(
+        self, owner: str, *, require_all_repositories: bool = False
+    ) -> tuple[str, int]:
         for account_type, route in (("User", "users"), ("Organization", "orgs")):
             status, raw = self._request(
                 "GET",
@@ -334,6 +336,11 @@ class GitHubPrettyIdentityClient(GitHubActionsClient):
                 or json_str(account.get("type")) != account_type
             ):
                 raise GitHubAgentError("GitHub installation owner does not match selected owner")
+            if require_all_repositories and installation.get("repository_selection") != "all":
+                raise GitHubRequestError(
+                    "GitHub fork requires an App installation with access to all repositories "
+                    "on the destination account; no fork was submitted"
+                )
             installation_id = json_int(installation.get("id"))
             if installation_id <= 0:
                 raise GitHubAgentError("GitHub returned invalid owner installation id")
@@ -412,6 +419,74 @@ class GitHubPrettyIdentityClient(GitHubActionsClient):
             "private": created["private"],
             "default_branch": created.get("default_branch"),
             "id": created.get("id"),
+        }
+
+    def fork_repository(self, repository: str, namespace: str, name: str) -> JsonObject:
+        repository = self._assert_allowed(repository)
+        namespace, name = namespace.strip(), name.strip()
+        source_owner, source_name = repository.split("/")
+        owner_pattern = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?"
+        name_pattern = r"[A-Za-z0-9._-]{1,100}"
+        if (
+            not re.fullmatch(owner_pattern, namespace)
+            or not re.fullmatch(owner_pattern, source_owner)
+            or not re.fullmatch(name_pattern, source_name)
+            or not re.fullmatch(name_pattern, name)
+            or source_name in {".", ".."}
+            or name in {".", ".."}
+        ):
+            raise GitHubRequestError("fork requires valid owner/name and destination owner/name")
+        destination = f"{namespace}/{name}"
+        if destination.casefold() == repository.casefold():
+            raise GitHubRequestError("fork destination must differ from source")
+        if self.public_only:
+            raise GitHubRequestError("public GitHub access cannot create forks")
+        if self.token:
+            identity = self._token_identity()
+            owner_type = (
+                "User" if json_str(identity.get("login")).casefold() == namespace.casefold()
+                else "Organization"
+            )
+            token, auth_mode = self.token, "user_token"
+        else:
+            # GitHub requires the same App to have access to the source and an
+            # installation on the destination. Never fall back to another account.
+            source_installation = self._installation_id(repository)
+            owner_type, destination_installation = self._creation_owner_installation(
+                namespace, require_all_repositories=True
+            )
+            if owner_type == "User" and source_installation != destination_installation:
+                # The API has no arbitrary personal-user destination parameter.
+                raise GitHubRequestError(
+                    "fork into a different personal installation requires a user token "
+                    "for that destination; no fork was submitted"
+                )
+            token = self._installation_token_for_id(source_installation)
+            auth_mode = "installation"
+        payload: JsonObject = {"name": name, "default_branch_only": False}
+        if owner_type == "Organization":
+            payload["organization"] = namespace
+        status, raw = self._request(
+            "POST", f"{_GITHUB_API}/repos/{repository}/forks",
+            token=token, payload=payload, auth_mode=auth_mode,
+        )
+        result = json_object(raw, context="GitHub fork response")
+        if (
+            status != 202 or result.get("fork") is not True
+            or json_str(result.get("full_name")).casefold() != destination.casefold()
+        ):
+            raise GitHubAgentError(
+                "GitHub fork response did not confirm the requested destination; "
+                "inspect remote state before retrying"
+            )
+        return {
+            "accepted": True, "ready": False, "account_id": self.account_id,
+            "source": repository, "repository": result.get("full_name"),
+            "id": result.get("id"), "url": result.get("html_url"),
+            "private": result.get("private"),
+            "message": (
+                "Fork accepted; verify destination and Git object readiness before checkout."
+            ),
         }
 
     def account_capabilities(self) -> JsonObject:
