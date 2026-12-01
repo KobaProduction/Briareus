@@ -45,7 +45,8 @@ jobs:
 
       - name: Verify the project Skill and its references
         run: |
-          uv run --frozen --no-env-file --no-install-project python scripts/check_docs.py
+          uv sync --frozen --python 3.13 --no-install-project
+          .venv/bin/python scripts/check_docs.py
           python3 -m unittest discover -s tests/integration/contracts -p test_briareus_marketplace.py -v
           git diff --check
 

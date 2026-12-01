@@ -39,10 +39,10 @@ concurrency:
 jobs:
   native-contracts:
     runs-on: ubuntu-latest
-    env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/briareus-source-control-target
     steps:
       - uses: actions/checkout@v4
+      - name: Set shared target directory
+        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/briareus-source-control-target" >> "$GITHUB_ENV"
       - name: Install pinned toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -63,3 +63,14 @@ jobs:
             cargo clippy --locked --all-targets --manifest-path "$owner/Cargo.toml" -- -D warnings
             cargo build --locked --manifest-path "$owner/Cargo.toml"
           done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.9.30'
+          enable-cache: true
+      - name: Install frozen Python contract dependencies
+        run: uv sync --frozen --python 3.13 --group web --group quality --no-install-project
+      - name: Verify native MCP catalog and runtime parity
+        run: .venv/bin/python shared/git/tests/runtime_acceptance.py
