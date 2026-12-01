@@ -10,10 +10,14 @@ services:
     environment:
       OTEL_SERVICE_NAME: briareus-radare2
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
+      BRIAREUS_RADARE2_STATE_DIR: /var/lib/briareus/analysis-state/.checkpoints
     volumes:
     - type: volume
       source: workspace
       target: ${SERVER_MOUNT_PATH:-/workspace}
+    - type: volume
+      source: analysis-state
+      target: /var/lib/briareus/analysis-state
 networks:
   briareus-private:
     external: true
@@ -21,3 +25,5 @@ networks:
 volumes:
   workspace:
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-workspace
+  analysis-state:
+    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-radare2-state

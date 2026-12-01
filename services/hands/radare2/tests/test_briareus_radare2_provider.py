@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import logging
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 from briareus_hand_runtime.tool_observability import management_audit_enabled
 from briareus_radare2.provider import Radare2Provider
 from fastmcp import Client, FastMCP
+from fastmcp.client.client import CallToolResult
 from fastmcp.exceptions import ToolError
 from mcp import MCPError
+from mcp.types import TextContent
 from mcp.types import Tool as McpTool
 
 
@@ -70,3 +72,49 @@ class Radare2ErrorClassificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(response.is_error)
         self.assertIn("Use the open_file method", str(response.content))
         self.assertEqual([entry.levelno for entry in logged.records], [logging.WARNING])
+
+    async def test_checkpoint_handoff_replays_only_unexecuted_open(self) -> None:
+        self.provider._checkpoint_enabled = True
+        self.provider._decompiler = "ghidra"
+        opened = CallToolResult(
+            content=[TextContent(type="text", text="File opened successfully.")],
+            structured_content=None,
+            meta=None,
+        )
+        selected = CallToolResult(
+            content=[TextContent(type="text", text="ok")], structured_content=None, meta=None
+        )
+        handoff = MCPError(-32071, "Verified checkpoint handoff; open not executed")
+        self.provider.pool.call_tool = AsyncMock(side_effect=[handoff, opened, selected])
+        arguments = {"file_path": "/workspace/test.bin"}
+        result = await self.provider._call_engine_tool("open_file", arguments)
+        self.assertIs(result, opened)
+        self.assertEqual(
+            self.provider.pool.call_tool.await_args_list,
+            [
+                call("open_file", arguments),
+                call("open_file", arguments),
+                call("use_decompiler", {"name": "ghidra"}),
+            ],
+        )
+
+    async def test_checkpoint_handoff_never_replays_other_failures(self) -> None:
+        self.provider._checkpoint_enabled = True
+        for name, error in (
+            ("open_file", MCPError(-32071, "Unexpected handoff")),
+            ("open_file", TimeoutError("engine timed out")),
+            ("set_comment", MCPError(-32071, "Verified checkpoint handoff; open not executed")),
+        ):
+            with self.subTest(tool=name, error=error):
+                self.provider.pool.call_tool = AsyncMock(side_effect=error)
+                with self.assertRaises(type(error)):
+                    await self.provider._call_engine_tool(name, {})
+                self.provider.pool.call_tool.assert_awaited_once_with(name, {})
+
+    async def test_checkpoint_handoff_has_one_attempt_after_rotation(self) -> None:
+        self.provider._checkpoint_enabled = True
+        handoff = MCPError(-32071, "Verified checkpoint handoff; open not executed")
+        self.provider.pool.call_tool = AsyncMock(side_effect=[handoff, handoff])
+        with self.assertRaises(MCPError):
+            await self.provider._call_engine_tool("open_file", {})
+        self.assertEqual(self.provider.pool.call_tool.await_count, 2)

@@ -19,6 +19,7 @@ services:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:?}
       VALKEY_URL: redis://valkey:6379/0
       VALKEY_USERNAME: ${VALKEY_USERNAME:-default}
+      BRIAREUS_RADARE2_STATE_DIR: /var/lib/briareus/analysis-state/.checkpoints
       OTEL_SERVICE_NAME: briareus-radare2
       SERVER_MOUNT_PATH: /workspace
     healthcheck:
@@ -42,7 +43,12 @@ services:
     - source: workspace
       target: /workspace
       type: volume
+    - source: analysis-state
+      target: /var/lib/briareus/analysis-state
+      type: volume
 volumes:
+  analysis-state:
+    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT}-radare2-state
   workspace:
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT}-workspace
     external: true

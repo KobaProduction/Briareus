@@ -1,3 +1,5 @@
 volumes:
   workspace:
     name: ${BRIAREUS_LOCAL_WORKSPACE_VOLUME:-briareus-v1-local-workspace}
+  analysis-state:
+    name: briareus-v1-local-radare2-state

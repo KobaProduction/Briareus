@@ -61,9 +61,23 @@ selector is rejected; it does not change the previous backend. No automatic
 fallback is introduced. Use `ghidra` for the primary high-level view and
 `r2dec` for an independent comparison, checking results against machine code.
 
+Managed static analysis uses the private, environment-specific
+`analysis-state` volume. The runtime user owns its checkpoint directory
+(mode 0700); it is not part of the shared Server workspace. Managed
+`open_file` accepts regular files inside that workspace, and saves analysis
+data by canonical path, SHA-256, requested loader profile and actual mapping.
+After switching files or restarting the backend, open the same file with the
+same loader parameters to recover saved functions and annotations. Explicit
+analysis and supported metadata mutations commit a checkpoint before
+acknowledging success. Checkpoint restore does not execute project scripts.
+Different file bytes or loader parameters select separate checkpoints.
+Non-file IO URIs and live debugger state are not part of managed static
+persistence. The legacy native catalog remains serialized with one selected
+file; independent concurrent logical projects are not yet exposed.
+
 A backend restart replaces the engine process and its transient selected-file
-state. Do not restart the engine while another authorized analysis session
-requires that state. Validate the installed plugin and actual decompilation
+state. Do not restart an older, non-persistent backend while another authorized
+analysis session requires that state. Validate the installed plugin and actual decompilation
 independently of container health; a listed backend alone is not functional
 acceptance. Decompilation is not Ghidra project migration or proof of
 semantic equivalence for all processor models.

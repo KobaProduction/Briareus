@@ -13,6 +13,7 @@ EXPOSE 8000
 ENTRYPOINT ["/usr/sbin/gosu", "1000:1000"]
 CMD ["/app/.venv/bin/python", "-m", "briareus_service_runtime.asgi"]
 # END BRIAREUS PYTHON RUNTIME
+RUN install -d -o 1000 -g 1000 -m 0700 /var/lib/briareus/analysis-state /var/lib/briareus/analysis-state/.checkpoints
 # Install the pinned engine independently of package changes.
 ARG RADARE2_COMMIT=133aeff15cc6a1f679b8c93bcdc9206f9a411fe3
 COPY services/hands/radare2/native-patches/radare2.patch /tmp/radare2.patch
@@ -123,6 +124,9 @@ RUN set -eu; \
     grep -Eq 'for \(|while \(' "$probe/r2dec"; \
     grep -q 'if (' "$probe/r2dec"; \
     echo 'Both native decompiler build smokes passed'
+# Verify persistent static contexts using the installed native worker and plugins.
+COPY services/hands/radare2/native-patches/test_pe_relocations.py services/hands/radare2/native-patches/test_checkpoints.py /tmp/checkpoint-tests/
+RUN gosu 1000:1000 python3 /tmp/checkpoint-tests/test_checkpoints.py -v && rm -rf /tmp/checkpoint-tests
 # BEGIN BRIAREUS SOURCE PACKAGES
 COPY services/hands/radare2/src/briareus_radare2 /app/src/briareus_radare2
 COPY shared/cache/src/briareus_cache /app/src/briareus_cache
