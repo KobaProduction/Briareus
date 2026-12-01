@@ -41,3 +41,14 @@ The new provider HTTP pool reacts to account revisions, but is not a shared
 account-authority cache. These require dedicated tests before replacing an existing Hand.
 
 See the [parallel SigNoz pilot](../../services/hands/observability/signoz-rust/README.md) for the first consumer. The reusable crate has no independently deployed container.
+
+## Source-control consumers
+
+`JsonHttp::json_response` returns the exact successful HTTP status alongside
+bounded JSON. Its typed API segments distinguish ordinary route components
+from opaque namespace/project selectors; the latter are percent-encoded as
+one component without changing the configured origin or API prefix. Static
+provider headers reuse the same client builder and TLS policy. Automatic
+transport retries are disabled, including protocol-level retries; callers
+must explicitly decide whether an operation can safely be retried.
+Existing JSON and 204 interfaces retain their response contracts.

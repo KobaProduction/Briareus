@@ -1,6 +1,7 @@
 # Briareus git
 
-This leaf owns the `briareus_git` module.
+This leaf owns the common source-control capabilities: the currently deployed
+Python module `briareus_git` and its in-place replacement crate `briareus-git`.
 
 Consumers: github, gitlab.
 
@@ -32,3 +33,28 @@ Both source-control Hands consume the same capability layer:
 REST/GraphQL endpoints, account resolution, provider-native review and CI
 models, and provider-side authorization stay in their respective Hands.
 The common layer never substitutes its own permission for provider permission.
+
+## Native migration checkpoint
+
+The native domain, application and MCP boundaries share one implementation
+for both providers. They reuse `shared/hand-core` account resolution, HTTP,
+audit and telemetry, and `shared/mcp-runtime` for private Streamable HTTP.
+Currently the native dispatch implements only `fork_repository`; the active
+provider Hands still run the complete Python catalog. Do not deploy the
+partial native surface or route it through a second service alias.
+
+The provider owner crates live in the existing github/gitlab directories.
+Their frozen MCP catalogs in `tests/mcp_catalog.json` capture the 72/62
+business tools from the existing Python MCP transport, including descriptions,
+input/output schemas and annotations. The shared loopback MCP regression
+compares the native fork tool to the exact baseline, checks selected-account
+resolution and fail-closed handling of revoked accounts and malformed input.
+The policy implementation has tests for all three-switch combinations.
+
+Before cutover, implement and test the remaining operations, workflow Skill
+resources/prompt, policy fetching/invalidation, native token caching and local
+Git transport; retain branch/review protections, safe provider request-ID and
+rate-limit diagnostics, HTTP error spans and audit parity. The final images,
+private DNS aliases, service IDs and public paths replace their existing
+owners without a second implementation-specific directory/resource name.
+Remove the superseded Python implementation only after full acceptance.

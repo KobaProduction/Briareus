@@ -12,6 +12,20 @@ use crate::errors::HandError;
 
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
+/// A route is assembled from path segments, never a caller-provided absolute URL.
+/// Opaque selectors (GitLab namespace/project paths) are percent-encoded as
+/// one segment; they cannot change the configured origin or API prefix.
+#[derive(Clone, Copy)]
+pub enum ApiSegment<'a> {
+    Literal(&'a str),
+    Opaque(&'a str),
+}
+
+pub struct JsonResponse {
+    pub status: u16,
+    pub body: Value,
+}
+
 #[derive(Clone)]
 pub struct JsonHttp {
     client: Client,
@@ -27,6 +41,26 @@ impl JsonHttp {
         secret: &str,
         verify_tls: bool,
         ca_cert_pem: Option<&str>,
+    ) -> Result<Self, HandError> {
+        Self::with_headers(
+            origin,
+            header,
+            secret,
+            verify_tls,
+            ca_cert_pem,
+            HeaderMap::new(),
+        )
+    }
+
+    /// Provider-specific static headers (API version, user agent) share the same
+    /// TLS, deadlines, response limit and redirect policy as ordinary clients.
+    pub fn with_headers(
+        origin: &str,
+        header: &str,
+        secret: &str,
+        verify_tls: bool,
+        ca_cert_pem: Option<&str>,
+        headers: HeaderMap,
     ) -> Result<Self, HandError> {
         let origin = Url::parse(origin).map_err(|_| HandError::Configuration)?;
         if !matches!(origin.scheme(), "http" | "https")
@@ -45,15 +79,15 @@ impl JsonHttp {
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(8))
             .pool_max_idle_per_host(4)
+            .default_headers(headers)
+            .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
             .danger_accept_invalid_certs(!verify_tls);
-        if let Some(pem) = ca_cert_pem {
-            if !pem.is_empty() {
-                let pem = pem.replace("\\n", "\n");
-                let cert = reqwest::Certificate::from_pem(pem.as_bytes())
-                    .map_err(|_| HandError::Configuration)?;
-                builder = builder.add_root_certificate(cert);
-            }
+        if let Some(pem) = ca_cert_pem.filter(|pem| !pem.is_empty()) {
+            let pem = pem.replace("\\n", "\n");
+            let cert = reqwest::Certificate::from_pem(pem.as_bytes())
+                .map_err(|_| HandError::Configuration)?;
+            builder = builder.add_root_certificate(cert);
         }
         Ok(Self {
             client: builder.build().map_err(|_| HandError::Configuration)?,
@@ -64,6 +98,18 @@ impl JsonHttp {
     }
 
     fn target(&self, segments: &[&str], query: &[(&str, &str)]) -> Result<Url, HandError> {
+        let segments: Vec<_> = segments
+            .iter()
+            .map(|value| ApiSegment::Literal(value))
+            .collect();
+        self.typed_target(&segments, query)
+    }
+
+    fn typed_target(
+        &self,
+        segments: &[ApiSegment<'_>],
+        query: &[(&str, &str)],
+    ) -> Result<Url, HandError> {
         let mut url = self.origin.clone();
         {
             let mut path = url
@@ -71,14 +117,18 @@ impl JsonHttp {
                 .map_err(|_| HandError::Configuration)?;
             path.pop_if_empty();
             for segment in segments {
-                if segment.is_empty()
-                    || matches!(*segment, "." | "..")
-                    || segment.contains('/')
-                    || segment.contains('\\')
+                let value = match segment {
+                    ApiSegment::Literal(value) if !value.contains('/') => *value,
+                    ApiSegment::Opaque(value) => *value,
+                    _ => return Err(HandError::Invalid("invalid API route segment".into())),
+                };
+                if value.contains('\\')
+                    || value.chars().any(char::is_control)
+                    || value.split('/').any(|part| matches!(part, "" | "." | ".."))
                 {
                     return Err(HandError::Invalid("invalid API route segment".into()));
                 }
-                path.push(segment);
+                path.push(value);
             }
         }
         if !query.is_empty() {
@@ -131,7 +181,25 @@ impl JsonHttp {
         query: &[(&str, &str)],
         payload: Option<&Value>,
     ) -> Result<Value, HandError> {
-        let url = self.target(segments, query)?;
+        let segments: Vec<_> = segments
+            .iter()
+            .map(|value| ApiSegment::Literal(value))
+            .collect();
+        Ok(self
+            .json_response(method, &segments, query, payload)
+            .await?
+            .body)
+    }
+
+    /// Same bounded transport, with exact success status and opaque selectors.
+    pub async fn json_response(
+        &self,
+        method: Method,
+        segments: &[ApiSegment<'_>],
+        query: &[(&str, &str)],
+        payload: Option<&Value>,
+    ) -> Result<JsonResponse, HandError> {
+        let url = self.typed_target(segments, query)?;
         let mut headers = HeaderMap::new();
         headers.insert(self.auth_name.clone(), self.auth_value.clone());
         headers.insert(
@@ -160,13 +228,17 @@ impl JsonHttp {
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes).map_err(|_| HandError::InvalidResponse)
+        let body = serde_json::from_slice(&bytes).map_err(|_| HandError::InvalidResponse)?;
+        Ok(JsonResponse {
+            status: status.as_u16(),
+            body,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::JsonHttp;
+    use super::{ApiSegment, JsonHttp};
 
     #[test]
     fn rejects_credentials_in_origin_and_paths_that_escape_api() {
@@ -193,5 +265,39 @@ mod tests {
         );
         assert!(http.target(&["api", "../internal"], &[]).is_err());
         assert!(http.target(&["api", "foo/bar"], &[]).is_err());
+    }
+    #[test]
+    fn opaque_project_selector_stays_one_percent_encoded_segment() {
+        let http = JsonHttp::new(
+            "https://example.test/api/v4",
+            "PRIVATE-TOKEN",
+            "fixture",
+            true,
+            None,
+        )
+        .unwrap();
+        let target = http
+            .typed_target(
+                &[
+                    ApiSegment::Literal("projects"),
+                    ApiSegment::Opaque("team/sub/project"),
+                    ApiSegment::Literal("fork"),
+                ],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            target.as_str(),
+            "https://example.test/api/v4/projects/team%2Fsub%2Fproject/fork"
+        );
+        for bad in [
+            "../other",
+            "team/../other",
+            "/other",
+            "team//other",
+            "team/./other",
+        ] {
+            assert!(http.typed_target(&[ApiSegment::Opaque(bad)], &[]).is_err());
+        }
     }
 }

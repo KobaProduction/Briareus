@@ -80,3 +80,24 @@ destination. GitLab resolves the exact namespace and requests private visibility
 Check import status before checkout; acceptance does not imply completion.
 PR/MR creation and merge return advisory cleanup guidance; no implicit branch
 deletion is performed by that guidance. Check actual merged state before cleanup.
+
+## Native migration
+
+The in-place Cargo crate is an implementation checkpoint, not a deployed
+replacement. The existing Dockerfile/Compose still run the complete Python
+Hand. The native provider adapter uses the shared `briareus-git` application
+and MCP contracts and the common `briareus-hand-core` transport.
+
+`tests/mcp_catalog.json` is the frozen business-tool reference from the Python
+MCP transport; the shared native MCP tests enforce exact fork metadata and
+wire shape. The complete catalog, workflow resources, local Git transport,
+effective permissions, diagnostics, discovery and live acceptance are cutover
+gates. Do not advertise missing operations or deploy a reduced tool surface.
+
+Run native owner tests with the tracked lockfile:
+
+```sh
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+```

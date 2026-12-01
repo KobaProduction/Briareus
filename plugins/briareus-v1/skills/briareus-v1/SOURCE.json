@@ -65,8 +65,8 @@
     "services/hands/radare2/README.md": "7c916c7e299e42cd2b5debd595f2b38fe4f1c3ca26ae91c92f1a565b822dd58d",
     "services/hands/serena/README.md": "0b0803e86bf8f64650c5068094917ea29cc8f018f647dd32cbecd4acbb1c2345",
     "services/hands/server/README.md": "ea27e675eb0f1a14093f690839b00a81e2066e5fd0829da048c89927d124db50",
-    "services/hands/svc/github/README.md": "0f6995b6400dfc90f04ce4e3ce4bb52be642e01e8ec54ba7375496df54c321df",
-    "services/hands/svc/gitlab/README.md": "a03f924457804a1cb688298d77b78c123b3adeba758c7660d9287a5bec12ed66",
+    "services/hands/svc/github/README.md": "6d830367b9a0d6e1655ff7b32a99a2b14e3b2d6bcf4c95f78e7d9f41d2ef9ee9",
+    "services/hands/svc/gitlab/README.md": "c2df002f0375fd3f9cd7bfb2c49ca32943a0c9dbca2812285f3f73e86a26001d",
     "services/hands/web/playwright/README.md": "6fda9b969b3f564191e3a550dfcbc7f511939a51ef0c311f784379ffe54e23cc"
   },
   "original_files": {
@@ -133,8 +133,8 @@
     "services/hands/radare2/README.md": "7c916c7e299e42cd2b5debd595f2b38fe4f1c3ca26ae91c92f1a565b822dd58d",
     "services/hands/serena/README.md": "0b0803e86bf8f64650c5068094917ea29cc8f018f647dd32cbecd4acbb1c2345",
     "services/hands/server/README.md": "ea27e675eb0f1a14093f690839b00a81e2066e5fd0829da048c89927d124db50",
-    "services/hands/svc/github/README.md": "0f6995b6400dfc90f04ce4e3ce4bb52be642e01e8ec54ba7375496df54c321df",
-    "services/hands/svc/gitlab/README.md": "a03f924457804a1cb688298d77b78c123b3adeba758c7660d9287a5bec12ed66",
+    "services/hands/svc/github/README.md": "6d830367b9a0d6e1655ff7b32a99a2b14e3b2d6bcf4c95f78e7d9f41d2ef9ee9",
+    "services/hands/svc/gitlab/README.md": "c2df002f0375fd3f9cd7bfb2c49ca32943a0c9dbca2812285f3f73e86a26001d",
     "services/hands/web/playwright/README.md": "6fda9b969b3f564191e3a550dfcbc7f511939a51ef0c311f784379ffe54e23cc"
   }
 }
