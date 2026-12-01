@@ -6,6 +6,8 @@
 !services/hands/radare2/pyproject.toml
 !services/hands/radare2/uv.lock
 !services/hands/radare2/system-packages.txt
+!services/hands/radare2/native-patches
+!services/hands/radare2/native-patches/**
 !services/hands/radare2/src/
 !services/hands/radare2/src/briareus_radare2
 !services/hands/radare2/src/briareus_radare2/**

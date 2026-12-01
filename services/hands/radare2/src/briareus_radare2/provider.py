@@ -36,7 +36,13 @@ def engine_client() -> Client[StdioTransport]:
 class Radare2Provider(Provider):
     def __init__(self) -> None:
         super().__init__()
-        self.pool = PersistentMcpClientPool(engine_client, name="radare2-engine", size=1)
+        self.pool = PersistentMcpClientPool(
+            engine_client,
+            name="radare2-engine",
+            size=1,
+            preserve_session_error_codes=frozenset({-32602, -32611}),
+            preserve_tool_errors=True,
+        )
         self.catalog: list[Tool] | None = None
 
     async def _call_engine_tool(self, name: str, arguments: JsonObject) -> CallToolResult:

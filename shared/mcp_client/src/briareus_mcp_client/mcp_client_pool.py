@@ -9,6 +9,8 @@ from typing import Protocol, Self
 
 from briareus_json_values import JsonObject
 from fastmcp.client.client import CallToolResult
+from fastmcp.exceptions import ToolError
+from mcp import MCPError
 from mcp.types import Tool
 from opentelemetry import trace
 
@@ -88,10 +90,14 @@ class PersistentMcpClientPool:
         *,
         name: str,
         size: int = 2,
+        preserve_session_error_codes: frozenset[int] = frozenset(),
+        preserve_tool_errors: bool = False,
     ) -> None:
         if size < 1:
             raise ValueError("MCP client pool size must be >= 1")
         self.name = name
+        self._preserve_session_error_codes = preserve_session_error_codes
+        self._preserve_tool_errors = preserve_tool_errors
         self._queue: asyncio.Queue[_PersistentClient] = asyncio.Queue(maxsize=size)
         self._clients = tuple(
             _PersistentClient(factory, name=f"{name}-{index + 1}") for index in range(size)
@@ -133,8 +139,10 @@ class PersistentMcpClientPool:
         if timeout_seconds is not None and timeout_seconds < 0:
             raise ValueError("MCP call timeout must be nonnegative")
         lease = await self._acquire()
+        connected = False
         try:
             client = await lease.ensure_connected()
+            connected = True
             if timeout_seconds is None:
                 return await client.call_tool(name, arguments or {})
             # FastMCP normalizes zero to None, which otherwise inherits the client's
@@ -145,6 +153,18 @@ class PersistentMcpClientPool:
                     arguments or {},
                     timeout=timeout_seconds if timeout_seconds > 0 else float("inf"),
                 )
+        except ToolError:
+            # FastMCP raises ToolError for a completed isError tool response.
+            if not connected or not self._preserve_tool_errors:
+                await lease.reset()
+            raise
+        except MCPError as exc:
+            # Only an explicitly permitted, completed remote rejection may
+            # preserve a stateful consumer's lease. Never preserve a failed
+            # connection, timeout, cancellation or unclassified error.
+            if not connected or exc.error.code not in self._preserve_session_error_codes:
+                await lease.reset()
+            raise
         except BaseException:
             await lease.reset()
             raise

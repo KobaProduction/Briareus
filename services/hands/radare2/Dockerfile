@@ -15,7 +15,8 @@ CMD ["/app/.venv/bin/python", "-m", "briareus_service_runtime.asgi"]
 # END BRIAREUS PYTHON RUNTIME
 # Install the pinned engine independently of package changes.
 ARG RADARE2_COMMIT=133aeff15cc6a1f679b8c93bcdc9206f9a411fe3
-RUN git init /tmp/radare2 && git -C /tmp/radare2 remote add origin https://github.com/radareorg/radare2.git && git -C /tmp/radare2 fetch --depth 1 origin "$RADARE2_COMMIT" && git -C /tmp/radare2 checkout --detach FETCH_HEAD && cd /tmp/radare2 && ./configure --prefix=/usr/local && make -j2 && make install && ldconfig && rm -rf /tmp/radare2
+COPY services/hands/radare2/native-patches/radare2.patch /tmp/radare2.patch
+RUN git init /tmp/radare2 && git -C /tmp/radare2 remote add origin https://github.com/radareorg/radare2.git && git -C /tmp/radare2 fetch --depth 1 origin "$RADARE2_COMMIT" && git -C /tmp/radare2 checkout --detach FETCH_HEAD && cd /tmp/radare2 && git apply --check /tmp/radare2.patch && git apply /tmp/radare2.patch && ./configure --prefix=/usr/local && make -j2 && make install && ldconfig && rm -rf /tmp/radare2 /tmp/radare2.patch
 
 # Install packages through the official r2pm recipes, pinned and offline.
 # Build matching SLEIGH data instead of the database's older 6.1.4 data.
@@ -28,6 +29,7 @@ ARG R2GHIDRA_ZLIB_COMMIT=51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf
 ARG R2DEC_COMMIT=32ada0dc8bffd1e3ec55d6134531eaae244502ed
 ARG R2DEC_QUICKJS_COMMIT=482291286b9960c255ff8765d18a618cc87d89a2
 ARG R2DEC_MESON_COMMIT=415917b7c0d4759f73d0fe6564cbdda7fbf1eb9a
+COPY services/hands/radare2/native-patches/r2mcp.patch /tmp/r2mcp.patch
 RUN set -eu; \
     work=$(mktemp -d); \
     trap 'rm -rf "$work"' EXIT; \
@@ -46,6 +48,9 @@ RUN set -eu; \
     cd "$R2PM_GITDIR"; \
     fetch_pinned radare2-pm radareorg/radare2-pm "$R2PM_DB_COMMIT"; \
     fetch_pinned r2mcp radareorg/radare2-mcp "$R2MCP_COMMIT"; \
+    git -C r2mcp apply --check /tmp/r2mcp.patch; \
+    git -C r2mcp apply /tmp/r2mcp.patch; \
+    rm /tmp/r2mcp.patch; \
     fetch_pinned r2ghidra radareorg/r2ghidra "$R2GHIDRA_COMMIT"; \
     fetch_pinned r2dec radareorg/r2dec-js "$R2DEC_COMMIT"; \
     fetch_pinned r2ghidra/subprojects/ghidra-native radareorg/ghidra-native "$GHIDRA_NATIVE_COMMIT"; \

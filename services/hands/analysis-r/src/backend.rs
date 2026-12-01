@@ -151,14 +151,26 @@ impl Backend {
         let session = self.acquire(&mut slot).await?;
         let params = CallToolRequestParams::new(request.name)
             .with_arguments(request.arguments.unwrap_or_default());
-        let result = tokio::time::timeout(CALL_TIMEOUT, session.peer().call_tool(params))
+        match tokio::time::timeout(CALL_TIMEOUT, session.peer().call_tool(params))
             .await
             .map_err(|_| Failure::Unavailable)?
-            .map_err(Failure::from)?;
-        if result.is_error != Some(true) {
-            *slot = Some(session);
+        {
+            // A completed tool response, including isError, is not a broken
+            // transport. The engine adapter owns recovery of its native worker.
+            Ok(result) => {
+                *slot = Some(session);
+                Ok(result)
+            }
+            Err(error) => {
+                let failure = Failure::from(error);
+                if matches!(&failure, Failure::Protocol(error) if matches!(error.code.0, -32602 | -32611))
+                    && !session.is_closed()
+                {
+                    *slot = Some(session);
+                }
+                Err(failure)
+            }
         }
-        Ok(result)
     }
 
     pub async fn close(&self) {

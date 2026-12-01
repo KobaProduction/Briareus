@@ -75,6 +75,10 @@ def context_inputs(source: str, owner: str) -> list[str]:
         for manifest in ("system-packages.txt", "upstream-build-wheels.txt")
         if (ROOT / owner / manifest).is_file()
     )
+    # Native fixes are explicit, service-owned image build inputs.
+    patches = ROOT / owner / "native-patches"
+    if patches.is_dir():
+        inputs.append(f"{owner}/native-patches")
     inside = False
     for line in source.splitlines():
         if line == SOURCE_BEGIN:

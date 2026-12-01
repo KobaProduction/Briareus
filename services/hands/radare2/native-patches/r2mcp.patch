@@ -1,0 +1,72 @@
+diff --git a/src/jsonrpc.c b/src/jsonrpc.c
+index 03d521f..745cdea 100644
+--- a/src/jsonrpc.c
++++ b/src/jsonrpc.c
+@@ -2,10 +2,13 @@
+ 
+ #include "jsonrpc.h"
+ 
+-char *jsonrpc_tooltext_response(const char *text) {
++static char *jsonrpc_tooltext_response_impl(const char *text, bool is_error) {
+ 	R_RETURN_VAL_IF_FAIL (text, NULL);
+ 	PJ *pj = pj_new ();
+ 	pj_o (pj);
++	if (is_error) {
++		pj_kb (pj, "isError", true);
++	}
+ 	pj_k (pj, "content");
+ 	pj_a (pj);
+ 	pj_o (pj);
+@@ -17,6 +20,14 @@ char *jsonrpc_tooltext_response(const char *text) {
+ 	return pj_drain (pj);
+ }
+ 
++char *jsonrpc_tooltext_response(const char *text) {
++	return jsonrpc_tooltext_response_impl (text, false);
++}
++
++char *jsonrpc_toolerror_response(const char *text) {
++	return jsonrpc_tooltext_response_impl (text, true);
++}
++
+ static void emit_content(PJ *pj, const char *s) {
+ 	R_RETURN_IF_FAIL (s);
+ 	pj_k (pj, "content");
+diff --git a/src/jsonrpc.h b/src/jsonrpc.h
+index e815f7b..726bb44 100644
+--- a/src/jsonrpc.h
++++ b/src/jsonrpc.h
+@@ -5,6 +5,7 @@
+ #include "r2mcp.h"
+ 
+ char *jsonrpc_tooltext_response(const char *text);
++char *jsonrpc_toolerror_response(const char *text);
+ char *jsonrpc_tooltext_response_paginated(const char *text, bool has_more, const char *next_cursor);
+ char *jsonrpc_tool_response(const char *text, const char *structured_json, R2McpContentMode mode);
+ char *jsonrpc_tool_response_paginated(const char *text, const char *structured_json, R2McpContentMode mode, bool has_more, const char *next_cursor);
+diff --git a/src/tools.c b/src/tools.c
+index 1887cfc..6448615 100644
+--- a/src/tools.c
++++ b/src/tools.c
+@@ -891,8 +891,19 @@ static char *tool_decompile_function(ServerState *ss, RJson *tool_args) {
+ 	}
+ 	// Keep execution delegated to `pdc`: radare2's dispatcher routes it through
+ 	// cmd.pdc and applies asm.addr.relto / asm.addr.base semantics around it.
+-	return tool_cmd_response_paginated (ss,
+-		r2mcp_cmdf (ss, "'@0x%"PFMT64x"'pdc", address), tool_args);
++	char *res = r2mcp_cmdf (ss, "'@0x%"PFMT64x"'pdc", address);
++	const char *body = res? r_str_trim_head_ro (res): "";
++	/* r2dec emits this diagnostic as text even on failure. Classify it
++	 * before pagination so no cursor can turn a failure into C output. */
++	if (R_STR_ISEMPTY (body) || r_str_startswith (body, "<log>\n")
++		|| r_str_startswith (body, "Error: no data available.")
++		|| r_str_startswith (body, "r2dec has crashed (info: ")) {
++		char *error = jsonrpc_toolerror_response (R_STR_ISEMPTY (body)
++			? "Decompiler returned no output": body);
++		free (res);
++		return error;
++	}
++	return tool_cmd_response_paginated (ss, res, tool_args);
+ }
+ 
+ static char *tool_get_pid(ServerState *ss, RJson *tool_args) {

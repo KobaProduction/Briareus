@@ -1,0 +1,170 @@
+diff --git a/libr/anal/anal.c b/libr/anal/anal.c
+index 281cc2b..07c09d0 100644
+--- a/libr/anal/anal.c
++++ b/libr/anal/anal.c
+@@ -545,6 +545,11 @@ R_API void r_anal_purge(RAnal *anal) {
+ 	r_interval_tree_fini (&anal->meta);
+ 	r_interval_tree_init (&anal->meta, r_meta_item_free);
+ 	sdb_reset (anal->sdb_types);
++	/* Purge invalidates the loaded-type selection and all cached type data. */
++	RAnalPriv *priv = R_ANAL_PRIV (anal);
++	priv->types_dirty = true;
++	R_FREE (priv->types_libraries);
++	r_anal_types_bump_dirty_epoch (anal);
+ 	sdb_reset (anal->sdb_zigns);
+ 	sdb_reset (anal->sdb_classes);
+ 	sdb_reset (anal->sdb_classes_attrs);
+diff --git a/libr/anal/fcn.c b/libr/anal/fcn.c
+index 7e035e6..add6e35 100644
+--- a/libr/anal/fcn.c
++++ b/libr/anal/fcn.c
+@@ -3433,6 +3433,19 @@ R_API int r_anal_str_to_fcn(RAnal *a, RAnalFunction *f, const char *sig) {
+ 	char *out = r_anal_cparse (a, sig, &error_msg);
+ 	if (out) {
+ 		r_anal_save_parsed_type (a, out);
++		/* An explicit signature of a renamed function must supersede its
++		 * imported address signature, without erasing the original DWARF type. */
++		char *linked = function_signature_address_type_name (a->sdb_types, f->addr);
++		if (linked && strcmp (linked, f->name)) {
++			Sdb *parsed = sdb_new0 ();
++			if (parsed) {
++				if (sdb_query_lines (parsed, out) && r_type_func_prototype_exist (parsed, f->name)) {
++					r_anal_types_set_link (a, f->name, f->addr);
++				}
++				sdb_free (parsed);
++			}
++		}
++		free (linked);
+ 		RAnalFunctionSignature *signature = r_anal_function_get_signature (f);
+ 		if (signature) {
+ 			function_signature_sync (f, signature);
+diff --git a/libr/core/cbin.c b/libr/core/cbin.c
+index f6a63a3..3cbbff5 100644
+--- a/libr/core/cbin.c
++++ b/libr/core/cbin.c
+@@ -776,7 +776,9 @@ R_API void r_core_anal_cc_init(RCore *core) {
+ 	RCorePriv *priv = core->priv;
+ 	const int bits = core->anal->config->bits;
+ 	r_str_after (anal_arch, '.');
+-	if (priv->old_bits != -1) {
++	/* r_anal_purge can empty the convention database without changing the ISA. */
++	const bool have_cc = R_STR_ISNOTEMPTY (r_anal_cc_default (core->anal));
++	if (have_cc && priv->old_bits != -1) {
+ 		if (priv->old_bits == bits) {
+ 			if (!strcmp (priv->old_arch, anal_arch)) {
+ 				free (anal_arch);
+@@ -809,7 +811,7 @@ R_API void r_core_anal_cc_init(RCore *core) {
+ 	free (fcnsigndir);
+ 	Sdb *cc = core->anal->sdb_cc;
+ 	// Avoid sdb reloading
+-	if (cc->path && (!strcmp (cc->path, dbpath) || !strcmp (cc->path, dbhomepath))) {
++	if (have_cc && cc->path && (!strcmp (cc->path, dbpath) || !strcmp (cc->path, dbhomepath))) {
+ 		free (anal_arch);
+ 		free (dbpath);
+ 		free (dbhomepath);
+diff --git a/libr/debug/debug.c b/libr/debug/debug.c
+index 492cde4..f2a7b3d 100644
+--- a/libr/debug/debug.c
++++ b/libr/debug/debug.c
+@@ -1239,8 +1239,7 @@ R_API int r_debug_step_cnum(RDebug *dbg, int steps) {
+ 	if (steps > dbg->session->maxcnum - dbg->session->cnum) {
+ 		steps = dbg->session->maxcnum - dbg->session->cnum;
+ 	}
+-	r_debug_goto_cnum (dbg, dbg->session->cnum + steps);
+-	return steps;
++	return r_debug_goto_cnum (dbg, dbg->session->cnum + steps)? steps: -1;
+ }
+ 
+ R_API int r_debug_continue_kill(RDebug *dbg, int sig) {
+diff --git a/libr/debug/dsession.c b/libr/debug/dsession.c
+index 98ab3c7..7f81e38 100644
+--- a/libr/debug/dsession.c
++++ b/libr/debug/dsession.c
+@@ -136,7 +136,7 @@ R_API ut64 r_debug_add_checkpoint_branch(RDebug *dbg, ut64 parent_id, const char
+ 	// Save current memory maps
+ 	checkpoint.snaps = r_list_newf ((RListFree)r_debug_snap_free);
+ 	if (!checkpoint.snaps) {
+-		free (checkpoint.label);
++		r_debug_checkpoint_fini_vec (&checkpoint);
+ 		return 0;
+ 	}
+ 	RListIter *iter;
+@@ -144,7 +144,7 @@ R_API ut64 r_debug_add_checkpoint_branch(RDebug *dbg, ut64 parent_id, const char
+ 	r_debug_map_sync (dbg);
+ 	r_list_foreach (dbg->maps, iter, map) {
+ 		if ((map->perm & R_PERM_RW) == R_PERM_RW) {
+-			RDebugSnap *snap = r_debug_snap_map (dbg, map);
++			RDebugSnap *snap = r_debug_snap_capture (dbg, map);
+ 			if (snap) {
+ 				r_list_append (checkpoint.snaps, snap);
+ 			}
+@@ -327,6 +327,9 @@ R_API bool r_debug_session_restore(RDebug *dbg, ut64 checkpoint_id) {
+ 	dbg->session->cur_chkpt = chkpt;
+ 	dbg->session->current_checkpoint_id = checkpoint_id;
+ 	dbg->session->linear_history_valid = false;
++	/* A restored checkpoint starts a live branch, not linear playback.
++	 * Keep the append counter at the end of the recorded history. */
++	dbg->session->cnum = dbg->session->maxcnum;
+ 	restore_checkpoint_snapshot (dbg, chkpt);
+ 	return true;
+ }
+@@ -388,7 +391,7 @@ R_API R_OWNED char *r_debug_session_list_memory(RDebug *dbg) {
+ 	RStrBuf *sb = r_strbuf_new ("");
+ 	r_list_foreach (dbg->maps, iter, map) {
+ 		if ((map->perm & R_PERM_RW) == R_PERM_RW) {
+-			RDebugSnap *snap = r_debug_snap_map (dbg, map);
++			RDebugSnap *snap = r_debug_snap_capture (dbg, map);
+ 			if (!snap) {
+ 				break;
+ 			}
+@@ -402,7 +405,7 @@ R_API R_OWNED char *r_debug_session_list_memory(RDebug *dbg) {
+ 				}
+ 				free (hash);
+ 			}
+-		// 	r_debug_snap_free (snap);
++			r_debug_snap_free (snap);
+ 		}
+ 	}
+ 	return r_strbuf_drain (sb);
+diff --git a/libr/debug/snap.c b/libr/debug/snap.c
+index 2bd4199..339bf9f 100644
+--- a/libr/debug/snap.c
++++ b/libr/debug/snap.c
+@@ -10,7 +10,7 @@ R_API void r_debug_snap_free(RDebugSnap *snap) {
+ 	}
+ }
+ 
+-R_API RDebugSnap *r_debug_snap_map(RDebug *dbg, RDebugMap *map) {
++R_IPI RDebugSnap *r_debug_snap_capture(RDebug *dbg, RDebugMap *map) {
+ 	R_RETURN_VAL_IF_FAIL (dbg && map, NULL);
+ 	if (map->size < 1) {
+ 		R_LOG_ERROR ("Invalid map size");
+@@ -49,7 +49,14 @@ R_API RDebugSnap *r_debug_snap_map(RDebug *dbg, RDebugMap *map) {
+ 		return NULL;
+ 	}
+ 
+-	r_list_append (dbg->snaps, snap);
++	return snap;
++}
++
++R_API RDebugSnap *r_debug_snap_map(RDebug *dbg, RDebugMap *map) {
++	RDebugSnap *snap = r_debug_snap_capture (dbg, map);
++	if (snap) {
++		r_list_append (dbg->snaps, snap);
++	}
+ 	return snap;
+ }
+ 
+diff --git a/libr/include/r_debug.h b/libr/include/r_debug.h
+index 0adc1aa..9eaf929 100644
+--- a/libr/include/r_debug.h
++++ b/libr/include/r_debug.h
+@@ -667,6 +667,8 @@ R_API bool r_debug_trace_ins_after(RDebug *dbg);
+ R_API RDebugSession *r_debug_session_new(void);
+ R_API void r_debug_session_free(RDebugSession *session);
+ 
++/* Capture an owned snapshot without registering it in dbg->snaps. */
++R_IPI RDebugSnap *r_debug_snap_capture(RDebug *dbg, RDebugMap *map);
+ R_API RDebugSnap *r_debug_snap_map(RDebug *dbg, RDebugMap *map);
+ R_API bool r_debug_snap_contains(RDebugSnap *snap, ut64 addr);
+ R_API ut8 *r_debug_snap_get_hash(RDebug *dbg, RDebugSnap *snap, int *size);
