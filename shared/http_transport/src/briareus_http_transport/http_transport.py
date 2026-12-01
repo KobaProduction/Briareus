@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 
 from briareus_json_values import StrictModel
 from opentelemetry import trace
-from opentelemetry.trace import SpanKind
+from opentelemetry.trace import Span, SpanKind, StatusCode
 
 
 class HttpTransportError(RuntimeError):
@@ -23,6 +23,15 @@ class HttpTransportResponse(StrictModel):
 
 
 ConnectionFactory = Callable[[], http.client.HTTPConnection]
+
+
+def _record_response_status(span: Span, status: int) -> None:
+    span.set_attribute("http.response.status_code", status)
+    # This layer observes the HTTP exchange, not the caller's business outcome.
+    # An adapter may handle a 404 successfully without failing the parent span.
+    if status >= 400:
+        span.set_attribute("error.type", str(status))
+        span.set_status(StatusCode.ERROR)
 
 
 class PooledHttpTransport:
@@ -159,7 +168,7 @@ class PooledHttpTransport:
                     self._finish_connection(
                         connection, use_fresh_connection, reusable=not response.will_close
                     )
-                    span.set_attribute("http.response.status_code", response.status)
+                    _record_response_status(span, response.status)
                     span.set_attribute("http.response.body.size", len(raw))
                     span.set_attribute("http.retry.count", attempt)
                     span.set_attribute("http.pool.wait_ms", total_pool_wait_ms)
