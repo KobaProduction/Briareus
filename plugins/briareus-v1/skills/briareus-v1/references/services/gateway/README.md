@@ -17,22 +17,22 @@ parser. Credentials never participate in debug or serialized configuration outpu
   storage, refresh and revocation, and MCP principal/session lifetime. Browser
   authorization and token operations are explicit typed provider ports; application
   outcomes are closed enums, not formatted provider error strings.
-- `infrastructure/`: OIDC SDK and provider provisioning, discovery, MCP backend
+- `infrastructure/`: OIDC SDK and provider provisioning, discovery, private HTTP transport
   connections and private runtime-policy client.
 - `presentation/`: typed HTTP/identity DTOs, cookie and WebSocket admission,
-  HTTP status/redirect mapping, reverse proxy, MCP SDK facade and transport
-  session manager. Browser session transitions are delegated to application;
+  HTTP status/redirect mapping, reverse proxy, streaming HTTP relay and transport
+  session ownership. Browser session transitions are delegated to application;
   the HTTP adapter does not own the provider SDK or session store.
 
 The built-in catalog is consumed directly from the shared service catalog owner,
 not duplicated inside Gateway. Inner layers do not import concrete HTTP/provider adapters. The Gateway and
 Control Panel use explicit typed configuration, domain models, ports and wire
-contracts. Arbitrary external MCP tool schemas and result payloads remain SDK
-values at the provider boundary; they do not justify weakening core contracts.
+contracts. Arbitrary external MCP tool schemas and result payloads remain opaque HTTP
+bytes at the Gateway boundary; they do not justify weakening core contracts.
 The retired Python Gateway is retained solely as an active isolated contract
 fixture, not as deployable code.
 
-## Implemented and locally tested
+## Source implementation (production rollout pending for #571)
 
 - HTTP reverse proxies for `/admin/*` (UI) and `/api/*` (Control Panel API),
   preserving body, query, auth headers, cookies, streaming, redirects and
@@ -44,31 +44,35 @@ fixture, not as deployable code.
   expiry, client identity and node role, including both list and organization
   grants. Optional RFC 7662 opaque-token introspection uses a 5-minute issuer
   metadata cache and bounded SHA-256-keyed 30-second principal cache.
+  Introspection authenticates with an RS256, 60-second, unique RFC 7523
+  client assertion from the protected ZITADEL application key JSON
+  `MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL`. The endpoint must share the issuer
+  origin; no Basic-auth fallback or redirects.
 - Dynamic node-scoped Valkey discovery, private readiness probe with strict
   service/environment match, 5-second snapshot, no stale availability on
   discovery failure. The readiness response is capped at 4096 bytes while
   streaming, including responses without Content-Length. No database or
   local identity issuer inside Gateway.
-- Official `rmcp` per-provider Streamable HTTP facade with separate frontend
-  sessions and **two reusable backend MCP connections per Hand**, including
-  `initialize`, tools, typed JSON schemas, resources and prompts. All MCP
-  requests authenticate the caller before looking up session state. Each
-  session belongs to the verified subject and OAuth client, independently
-  of bearer rotation. The limit is 128 concurrent frontend sessions per
-  Hand; explicit deletion releases capacity. Response delivery and standalone
-  SSE are bounded by the admitting token's expiry. Duplicate credentials or
-  session headers are rejected. The public Bearer never reaches a private
-  Hand. A changed backend identity/URL creates a fresh frontend and backend
-  pool. Only an interrupted backend initialize response permits one bounded
-  retry within the existing connection timeout. Automatic SDK POST replay
-  after an HTTP 404 is disabled: a transport failure invalidates that backend
-  generation, and a later independent request reconnects. A request that may
-  already have executed returns an error, never an automatic business retry.
-  Replacing a failed generation may interrupt its other in-flight requests;
-  those are not replayed either. The existing private Control Panel MCP timeout
-  policy is read with the unchanged service credential and a five-second
-  local cache; zero remains unlimited, and metadata calls retain at least
-  thirty seconds. API policy lookup failure denies the call before dispatch; only an explicit zero policy permits unlimited calls.
+- Streaming HTTP relay for each discovered Hand: POST, GET and DELETE,
+  original request/response body, query and MCP transport headers. No MCP SDK,
+  Gateway-generated initialize, result rewriting or backend MCP session pool.
+  The Hand owns protocol negotiation and sessions. Gateway authenticates each
+  request and binds upstream session IDs to the verified subject and OAuth
+  client independently of bearer rotation. There are at most 128 recorded
+  sessions per Hand (30-minute idle expiry), 1024 Hand records, and 512 active
+  exchanges across Gateway. Successful DELETE releases capacity. Duplicate
+  session headers, foreign session IDs and conflicting upstream IDs are denied.
+  Backend URL/identity changes invalidate bindings; a backend 404 drops its
+  binding, without replay. Public Bearer, cookies, client-supplied identity and
+  Origin are not forwarded; the private request uses the upstream Host.
+  Redirects are rejected, not followed. Streaming honors backpressure and the
+  admitting token's expiry. The private Control Panel timeout policy is cached
+  for five seconds and fails closed on lookup failure. In this candidate,
+  nonzero policy applies uniformly to POST rather than classifying JSON-RPC
+  methods; zero disables that deadline, not the token expiry. GET/DELETE
+  response headers have a 30-second ceiling. The previous metadata-specific
+  timeout floor cannot be retained in Gateway without interpreting MCP;
+  the owner accepted this transport-only timeout policy for #571.
 - Browser realtime, operator and CDP WebSocket relays with exact Origin,
   `briareus.v1` plus a session-bound nonce or external bearer subprotocol,
   private Control Panel forwarding, text/binary messages, bounded payload
@@ -81,7 +85,7 @@ fixture, not as deployable code.
 
 The tests call isolated local Python FastMCP providers and an RSA/JWKS/OIDC
 fixture; the retired Python Gateway under `tests/fixtures/gateway_reference` is used as the reference
-for schema and result parity. No real account tokens or production services
+for historical HTTP/UI contracts; MCP parity compares directly against the Hand. No real account tokens or production services
 are accessed. Rust tests and Clippy run without Docker.
 
 ## Observability
@@ -122,6 +126,8 @@ cargo build --locked --manifest-path services/gateway/Cargo.toml
 .venv/bin/python services/gateway/tests/check_discovery_parity.py -q
 .venv/bin/python services/gateway/tests/check_mcp_parity.py -q
 .venv/bin/python services/gateway/tests/check_python_mcp_parity.py -q
+cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
+.venv/bin/python services/gateway/tests/check_native_hand_relay.py -q
 .venv/bin/python services/gateway/tests/check_websocket_parity.py -q
 .venv/bin/python services/gateway/tests/check_catalog_parity.py -q
 .venv/bin/python services/gateway/tests/check_runtime_packaging.py -q
@@ -151,7 +157,7 @@ No Preview deployment or additional public alias is required.
   Valkey, and a loopback public origin.
 - `--public`: requires HTTPS issuer and public origin, an explicit named
   deployment/discovery namespace, port 8000, canonical private API/UI/Valkey
-  endpoints and existing service authentication. Both local and public modes require the existing public PKCE client ID and provisioning service-account token; Gateway provisions the node role before readiness. Introspection uses the separate existing confidential resource client. No provider registration changes are required. See [configuration](../../docs/oidc.md).
+  endpoints and existing service authentication. Both local and public modes require the existing public PKCE client ID and provisioning service-account token; Gateway provisions the node role before readiness. Introspection uses a separate API application registration with a valid application JWT key. Verify its registration and protected key reference before deployment. See [configuration](../../docs/oidc.md).
 
 Gateway owns the browser callback, refresh and logout, with a bounded process-local session store. API delegates verification through the authenticated internal metadata and verification routes; the matching UI has no OIDC SDK. No new Preview deployment or additional public alias is required. The old Python verifier is a test reference only, outside the API image and Watch Paths.
 

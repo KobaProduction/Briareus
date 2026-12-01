@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 import unittest
@@ -11,7 +12,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 GATEWAY = ROOT / "services/gateway"
-BINARY = ROOT / "services/gateway/target/debug/briareus-gateway"
+BINARY = Path(
+    os.environ.get(
+        "BRIAREUS_TEST_GATEWAY_BINARY", str(ROOT / "services/gateway/target/debug/briareus-gateway")
+    )
+)
 
 
 class GatewayRuntimeContracts(unittest.TestCase):
@@ -130,8 +135,9 @@ class GatewayRuntimeContracts(unittest.TestCase):
             "OIDC_PROVISIONING_TOKEN",
         ):
             self.assertEqual(env[name], "${" + name + ":?}")
-        for name in ("MACHINE_OAUTH_CLIENT_ID", "MACHINE_OAUTH_CLIENT_SECRET"):
-            self.assertEqual(env[name], "${" + name + ":-}")
+        self.assertEqual(
+            env["MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL"], "${MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL:-}"
+        )
         self.assertEqual(env["CONTROL_PANEL_URL"], "http://control-panel-api:8000")
         self.assertEqual(env["CONTROL_PANEL_UI_URL"], "http://control-panel-ui:8080")
         self.assertEqual(env["VALKEY_URL"], "redis://valkey:6379/0")
@@ -141,6 +147,8 @@ class GatewayRuntimeContracts(unittest.TestCase):
             "OIDC_BROWSER_CLIENT_ID",
             "OIDC_INTROSPECTION_CLIENT_ID",
             "OIDC_INTROSPECTION_CLIENT_SECRET",
+            "MACHINE_OAUTH_CLIENT_ID",
+            "MACHINE_OAUTH_CLIENT_SECRET",
             "OIDC_RESOURCE_CLIENT_ID",
             "OIDC_RESOURCE_CLIENT_SECRET",
             "OIDC_SCOPES",

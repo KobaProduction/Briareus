@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import socket
 import sys
 import time
@@ -30,9 +31,15 @@ sys.path.insert(0, str(ROOT / "shared/python/environment-models/src"))
 sys.path.insert(0, str(ROOT / "shared/python/environment-parsing/src"))
 sys.path.insert(0, str(ROOT / "shared/contracts/json-values/src"))
 sys.path.insert(0, str(ROOT / "shared/contracts/identity/src"))
+sys.path.insert(0, str(ROOT / "tests/support"))
 from briareus_oidc import OidcTokenSettings, OidcTokenVerifier, TokenVerificationError  # noqa: E402
+from machine_assertion_fixture import MachineAssertionFixture  # noqa: E402
 
-BINARY = ROOT / "services/gateway/target/debug/briareus-gateway"
+BINARY = Path(
+    os.environ.get(
+        "BRIAREUS_TEST_GATEWAY_BINARY", str(ROOT / "services/gateway/target/debug/briareus-gateway")
+    )
+)
 
 
 def free_port() -> int:
@@ -89,6 +96,7 @@ async def issuer_fixture(
     *,
     algorithm: str = "RS256",
     published_keys: list[dict[str, object]] | None = None,
+    machine: MachineAssertionFixture | None = None,
 ) -> AsyncIterator[tuple[str, bytes]]:
     pem, public = signing_fixture(algorithm)
     port = free_port()
@@ -121,9 +129,12 @@ async def issuer_fixture(
         import base64 as _base64
 
         expected = _base64.b64encode(b"fixture+client:s3cret%2Bwith+space").decode()
-        if request.headers.get("authorization") != "Basic " + expected:
-            return JSONResponse({"error": "bad_fixture_credentials"}, status_code=401)
         data = await request.form()
+        authorization = request.headers.get("authorization")
+        if authorization != "Basic " + expected and not (
+            machine and machine.accept(data, url, authorization)
+        ):
+            return JSONResponse({"error": "bad_fixture_credentials"}, status_code=401)
         if data.get("token_type_hint") != "access_token":
             return JSONResponse({"error": "invalid_fixture_hint"}, status_code=400)
         token = data.get("token", "")
@@ -171,6 +182,7 @@ async def rust_gateway(
     targets: dict[str, str] | None = None,
     panel_url: str = "http://127.0.0.1:1",
     verification_mode: str = "jwt",
+    machine_credential: str | None = None,
     identity_contract: bool = False,
     algorithms: str = "RS256",
 ) -> AsyncIterator[tuple[httpx.AsyncClient, str]]:
@@ -193,10 +205,10 @@ async def rust_gateway(
         "OIDC_ROLES_ORGANIZATION_ID": organization,
         "OIDC_JWT_ALGORITHMS": algorithms,
         "OIDC_TOKEN_VERIFICATION": verification_mode,
-        "MACHINE_OAUTH_CLIENT_ID": "fixture client",
-        "MACHINE_OAUTH_CLIENT_SECRET": "s3cret+with space",
         "GATEWAY_TEST_TARGETS_JSON": json.dumps(targets or {}),
     }
+    if machine_credential is not None:
+        env["MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL"] = machine_credential
     if identity_contract:
         env["BRIAREUS_SERVICE_TOKEN"] = "synthetic-private-service"
         env["OIDC_CLIENT_ID"] = "fixture-panel-client"

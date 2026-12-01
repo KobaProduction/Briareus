@@ -9,14 +9,14 @@ Gateway is the sole server-side OIDC authority in V1. It validates external acce
 | `OIDC_ISSUER_URL` | Exact trusted issuer, including realm/path; HTTPS in production; Team Shared reference if common |
 | `OIDC_AUDIENCE` | Independent protected-resource audience (ZITADEL project ID) |
 | `OIDC_CLIENT_ID` | Existing public PKCE registration; no client secret |
-| `MACHINE_OAUTH_CLIENT_ID`, `MACHINE_OAUTH_CLIENT_SECRET` | Existing independent confidential machine/resource client, required for introspection; same naming contract as Remote Device Commander |
+| `MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL` | Protected ZITADEL API application key JSON, required in introspection mode; same contract as Remote Device Commander |
 | `OIDC_PROVISIONING_TOKEN` | Existing protected service-account token for idempotent node-role provisioning |
 | `OIDC_ROLES_ORGANIZATION_ID` | External organization ID for organization-bound role grants |
 | `OIDC_TOKEN_VERIFICATION` | Existing supported verification strategy: JWT (default) or RFC 7662 introspection |
 | `OIDC_JWT_ALGORITHMS` | Explicit asymmetric verification allowlist; default RS256; preserve the deployed policy when migrating |
 | `BRIAREUS_NODE_ID` | Required node identity and provider role, e.g. tambov or morshansk |
 
-Only Gateway receives these inputs. Scope requests are application-owned. For organization-bound ZITADEL grants the role claim is derived from the audience and the organization identifier; otherwise the generic list claim is `roles`. No operator scope list, role format, claim path or static user access/refresh/ID token is required. Reuse the existing provisioning service-account token through its protected environment-scoped reference. It is not a browser or resource client secret. Preserve independent registration permissions. The private service credential `BRIAREUS_SERVICE_TOKEN` is not an OIDC credential.
+Only Gateway receives these inputs. For Briareus V1, `OIDC_AUDIENCE`, `OIDC_CLIENT_ID`, `OIDC_ROLES_ORGANIZATION_ID`, `OIDC_JWT_ALGORITHMS`, and `OIDC_TOKEN_VERIFICATION` are common project Shared Variables, supplied through runtime-only `{{project.KEY}}` references. The common issuer remains Team-scoped; node identity and public origin remain node-specific. Scope requests are application-owned. For organization-bound ZITADEL grants the role claim is derived from the audience and the organization identifier; otherwise the generic list claim is `roles`. No operator scope list, role format, claim path or static user access/refresh/ID token is required. Reuse the existing provisioning service-account token. Where both nodes use the same project-owned credential, store it once in the project Shared Variable `ZITADEL_PROVISIONING_TOKEN` and supply `OIDC_PROVISIONING_TOKEN` through `{{project.ZITADEL_PROVISIONING_TOKEN}}`. Preserve the existing working references until the new reference is applied and verified. It is not a browser or resource client secret. Preserve independent registration permissions. The private service credential `BRIAREUS_SERVICE_TOKEN` is not an OIDC credential.
 
 ## Node role provisioning adapter
 
@@ -40,15 +40,29 @@ Separately registered external MCP clients retain their standard OAuth code/refr
 
 ## Coordinated production migration
 
-The Rust Gateway identity cutover and canonical ENV migration are complete on both V1 production nodes (Tambov and Morshansk, 2026-11-30). Gateway owns the browser session, access-token verification and node-role provisioning; the matching API and UI are deployed. The two independent client registrations retain their existing permissions and align with [Remote Device Commander](https://github.com/KobaProduction/remote-device-commander/blob/main/README.md).
+The earlier Rust Gateway identity cutover was completed on Tambov and Morshansk
+on 2026-11-30. Its deployed machine authentication used
+`MACHINE_OAUTH_CLIENT_ID` and `MACHINE_OAUTH_CLIENT_SECRET`.
+The #571 source candidate replaces these two inputs with
+`MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL`, following
+[Remote Device Commander](https://github.com/KobaProduction/remote-device-commander/blob/main/README.md).
+This candidate is not yet deployed.
 
-| Retired key | Canonical key |
-| --- | --- |
-| `OIDC_PANEL_CLIENT_ID` | `OIDC_CLIENT_ID` |
-| `OIDC_INTROSPECTION_CLIENT_ID` | `MACHINE_OAUTH_CLIENT_ID` |
-| `OIDC_INTROSPECTION_CLIENT_SECRET` | `MACHINE_OAUTH_CLIENT_SECRET` |
-
-Machine credentials authenticate the existing introspection request; they are not a Client Credentials grant or a replacement for the separate provisioning service-account token. No fallback aliases are supported. Keep the existing registrations, issuer, audience and role semantics. Protect secret values in Shared Variables at the narrowest authorized scope; Resource ENV contains references, not raw secrets. The common issuer is Team Shared. The current deployment uses the project-scoped machine secret, environment-scoped machine client IDs and environment-scoped provisioning token references. API and UI must not receive the provider inputs.
+For introspection, provision or reuse an independently registered ZITADEL API
+application configured for private-key JWT authentication. Its application key
+export contains `type: application`, `clientId`, `appId`, `keyId` and an RSA
+private key. Both Briareus V1 Gateways use the same project-owned API
+application. Store the complete JSON once in the protected project Shared
+Variable; each Gateway references `{{project.MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL}}`
+as runtime-only ENV. Do not duplicate the project credential in node environments. The machine client ID is parsed from the application JSON; do not configure an additional machine client ID. The key signs a fresh RS256 client assertion with `kid`,
+`iss = sub = clientId`, `aud = OIDC_ISSUER_URL`, a 60-second lifetime and
+a unique `jti`. The request uses RFC 7523 assertion fields, not HTTP Basic;
+the discovered endpoint must share the issuer origin. The public PKCE
+registration, project audience, node-role policy, provisioning token and
+private service token are independent and unchanged. JWT access-token
+verification mode does not need this machine key. There is no client-secret
+fallback. Remove old saved machine inputs only after successful coordinated
+cutover; do not revoke keys used by the running deployment prematurely.
 
 For subsequent coordinated updates, validate canonical settings and protected references before publication. Update one node at a time; deploy Dependencies only when needed, then Gateway, API and matching UI as required. Preserve data, encryption keys and existing MCP registrations. Verify public login, reload, refresh, logout, node-role denial, WebSockets and authenticated MCP calls. Remove obsolete saved inputs only after checking consumers and actual Compose; verify the new running environment independently. Browser login, session reload and protected API access were accepted on both nodes, but live refresh-token rotation and the complete negative-authorization matrix are separate acceptance checks. See [deployment](operations/deployment.md), [Gateway](../services/gateway/README.md) and [migration receipts](https://github.com/KobaProduction/Briareus/issues/561).
 

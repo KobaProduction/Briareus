@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -23,6 +24,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 import jwt
 from cryptography.fernet import Fernet
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
+from machine_assertion_fixture import MachineAssertionFixture
 from websockets.sync.client import connect
 from zitadel_test_support import ZitadelTokenFixture
 
@@ -31,7 +35,6 @@ SERVICE_TOKEN = "synthetic-runtime-service-token"
 PROVISIONER = "synthetic-runtime-provisioner"
 PANEL_CLIENT = "registered-public-client"
 RESOURCE_CLIENT = "runtime-resource"
-RESOURCE_SECRET = "synthetic-runtime-resource-secret"
 # Override only the transport origin at the API composition root, using the
 # existing client constructor. All real startup, HTTP and authorization code runs.
 API_ENTRYPOINT = """
@@ -61,6 +64,7 @@ def base_url(port: int) -> str:
 class RuntimeAuthority(ZitadelTokenFixture):
     def __init__(self) -> None:
         super().__init__()
+        self.machine = MachineAssertionFixture(RESOURCE_CLIENT)
         self.role_exists = False
         self.creates = 0
         self.lookups = 0
@@ -120,13 +124,13 @@ class RuntimeAuthority(ZitadelTokenFixture):
                 raw = self.rfile.read(length)
                 if self.path == "/introspect":
                     fixture.introspection_requests += 1
-                    expected = base64.b64encode(
-                        f"{RESOURCE_CLIENT}:{RESOURCE_SECRET}".encode()
-                    ).decode()
-                    if self.headers.get("Authorization") != "Basic " + expected:
+                    data = {k: v[0] for k, v in parse_qs(raw.decode()).items() if len(v) == 1}
+                    if not fixture.machine.accept(
+                        data, fixture.settings.issuer_url, self.headers.get("Authorization")
+                    ):
                         self.reply(401, {})
                         return
-                    token = parse_qs(raw.decode()).get("token", [])
+                    token = [data.get("token", "")]
                     payload = {"active": False}
                     if token == [fixture.opaque_token]:
                         payload = fixture.introspection_payload
@@ -395,8 +399,7 @@ class GatewayRuntimeContracts(unittest.TestCase):
         if mode == "introspection":
             env.update(
                 {
-                    "MACHINE_OAUTH_CLIENT_ID": RESOURCE_CLIENT,
-                    "MACHINE_OAUTH_CLIENT_SECRET": RESOURCE_SECRET,
+                    "MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL": self.provider.machine.credential,
                 }
             )
         binary = os.environ.get("BRIAREUS_TEST_GATEWAY_BINARY") or str(
@@ -483,7 +486,7 @@ class GatewayRuntimeContracts(unittest.TestCase):
         self.assertTrue((self.root / "api.sqlite3").is_file())
         self.assertEqual((self.provider.lookups, self.provider.creates), (2, 1))
 
-    def test_native_introspection_runtime_and_provider_failure(self) -> None:
+    def configure_introspection(self) -> None:
         now = int(time.time())
         source = self.provider.settings
         self.provider.introspection_payload = {
@@ -498,6 +501,9 @@ class GatewayRuntimeContracts(unittest.TestCase):
                 "access": {source.roles_organization_id: "example.test"},
             },
         }
+
+    def test_native_introspection_runtime_and_provider_failure(self) -> None:
+        self.configure_introspection()
         with (
             self.gateway("introspection"),
             self.api(),
@@ -523,6 +529,86 @@ class GatewayRuntimeContracts(unittest.TestCase):
                 ).status_code,
                 503,
             )
+
+    @unittest.skipUnless(
+        os.environ.get("BRIAREUS_TEST_GITLAB_BINARY")
+        or (ROOT / "services/hands/svc/gitlab/target/debug/briareus-gitlab").is_file(),
+        "Native GitLab Hand must be built (mandatory in the Rust Gateway workflow)",
+    )
+    def test_native_hand_relay_records_invocation_in_real_panel(self) -> None:
+        self.configure_introspection()
+        hand_port = free_port()
+        hand_origin = base_url(hand_port)
+        self.gateway_env["GATEWAY_TEST_TARGETS_JSON"] = json.dumps({"gitlab": hand_origin})
+        # Use the isolated test-mode static route; the independent discovery
+        # contract exercises leases, while Panel stays in cache-degraded mode.
+        self.gateway_env.pop("VALKEY_PASSWORD")
+        binary = os.environ.get("BRIAREUS_TEST_GITLAB_BINARY") or str(
+            ROOT / "services/hands/svc/gitlab/target/debug/briareus-gitlab"
+        )
+        hand_env = {
+            **self.common,
+            "BIND_HOST": "127.0.0.1",
+            "PORT": str(hand_port),
+            "CONTROL_PANEL_URL": base_url(self.api_port),
+            "RUST_MCP_DISCOVERY_ENABLED": "false",
+            "RUST_MCP_AUDIT_ENABLED": "true",
+            "WORKSPACE_ROOT": str(self.root / "workspace"),
+        }
+        token = self.provider.opaque_token
+        endpoint = base_url(self.gateway_port) + "/svc/gitlab/mcp"
+
+        async def invoke() -> None:
+            async with Client(
+                StreamableHttpTransport(endpoint, headers={"Authorization": "Bearer " + token}),
+                timeout=10,
+            ) as relay:
+                self.assertEqual(relay.protocol_version, "2026-07-28")
+                tools = await relay.list_tools()
+                self.assertIn("read_project_workflow", {tool.name for tool in tools})
+                result = await relay.call_tool("read_project_workflow", {})
+                self.assertFalse(result.is_error)
+                self.assertTrue(result.content)
+
+        with (
+            self.gateway("introspection"),
+            self.api(),
+            process([binary, "--local"], hand_env, hand_port),
+            httpx.Client(timeout=12, trust_env=False) as http,
+        ):
+            self.assertEqual(http.post(endpoint, json={}).status_code, 401)
+            asyncio.run(invoke())
+            audit_url = base_url(self.api_port) + "/internal/events/recent"
+            self.assertEqual(http.get(audit_url).status_code, 401)
+            deadline = time.monotonic() + 8
+            events = []
+            while time.monotonic() < deadline:
+                response = http.get(audit_url, headers={"Authorization": "Bearer " + SERVICE_TOKEN})
+                self.assertEqual(response.status_code, 200)
+                events = response.json()["events"]
+                if events:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(len(events), 1)
+            event = events[0]
+            self.assertEqual(event["module"], "gitlab")
+            self.assertEqual(event["tool"], "read_project_workflow")
+            self.assertEqual(event["status"], "success")
+            self.assertEqual(
+                json.loads(event["arguments_json"]),
+                {
+                    "detail": "Rust Hand arguments omitted from audit",
+                },
+            )
+            self.assertEqual(
+                json.loads(event["result_json"]),
+                {
+                    "detail": "Rust Hand result omitted from audit",
+                },
+            )
+            self.assertNotIn(token, json.dumps(event))
+            self.assertNotIn(SERVICE_TOKEN, json.dumps(event))
+            self.assertEqual(self.provider.introspection_requests, 1)
 
     def test_browser_session_code_refresh_private_ticket_csrf_and_logout(self) -> None:
         origin = base_url(self.gateway_port)

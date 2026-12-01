@@ -104,7 +104,7 @@ pub async fn run() -> anyhow::Result<()> {
         Some(private) => mcp_policy::McpPolicy::new(&config.runtime.api, &private.service_token)?,
         None => mcp_policy::McpPolicy::default(),
     };
-    let mcp = McpGateway::new(auth.public_host(), auth.public_origin(), policy);
+    let mcp = McpGateway::new(policy)?;
     let telemetry = tokio::task::spawn_blocking(move || {
         crate::infrastructure::telemetry::GatewayTelemetry::start(config.telemetry)
     })

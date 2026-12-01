@@ -1,7 +1,9 @@
 //! Read the existing Control Panel runtime policy with the existing service
 //! credential. No separate operator input or provider registration.
 use serde::Deserialize;
-use std::{future::Future, sync::Arc, time::Duration};
+#[cfg(test)]
+use std::future::Future;
+use std::{sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 
 #[derive(Clone, Default)]
@@ -38,7 +40,9 @@ struct PolicyUnavailable;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PolicyRunError {
     Unavailable,
+    #[cfg(test)]
     Timeout,
+    #[cfg(test)]
     Backend,
 }
 
@@ -88,16 +92,20 @@ impl McpPolicy {
         timeout
     }
 
-    pub async fn run<T, E>(
+    pub async fn transport_timeout_seconds(&self) -> Result<u64, PolicyRunError> {
+        self.timeout()
+            .await
+            .map(CallTimeout::seconds)
+            .map_err(|_| PolicyRunError::Unavailable)
+    }
+
+    #[cfg(test)]
+    async fn run<T, E>(
         &self,
         metadata: bool,
         future: impl Future<Output = Result<T, E>>,
     ) -> Result<T, PolicyRunError> {
-        let seconds = self
-            .timeout()
-            .await
-            .map_err(|_| PolicyRunError::Unavailable)?
-            .seconds();
+        let seconds = self.transport_timeout_seconds().await?;
         let seconds = if metadata { seconds.max(30) } else { seconds };
         if seconds == 0 {
             future.await.map_err(|_| PolicyRunError::Backend)

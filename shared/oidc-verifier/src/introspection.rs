@@ -12,7 +12,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
-use crate::{OidcSettings, TokenError, VerifiedPrincipal, permitted_url, verified_principal};
+use crate::{
+    MachineCredential, OidcSettings, TokenError, VerifiedPrincipal,
+    machine_credential::ASSERTION_TYPE, permitted_url, verified_principal,
+};
 
 const RESPONSE_BYTES: usize = 65536;
 const TOKEN_BYTES: usize = 16384;
@@ -67,26 +70,22 @@ fn unix_now() -> u64 {
 pub struct IntrospectionVerifier {
     settings: Arc<OidcSettings>,
     client: Client,
-    client_id: Arc<str>,
-    client_secret: Arc<str>,
+    credential: Arc<MachineCredential>,
     endpoint: Arc<Mutex<Option<(Instant, String)>>>,
     cache: Arc<Mutex<PrincipalCache>>,
 }
 
 impl IntrospectionVerifier {
-    pub fn new(
-        settings: OidcSettings,
-        client_id: String,
-        client_secret: String,
-    ) -> Result<Self, TokenError> {
+    pub fn new(settings: OidcSettings, credential: MachineCredential) -> Result<Self, TokenError> {
         settings.validate_bootstrap()?;
-        if client_id.trim().is_empty() || client_secret.is_empty() {
+        if credential.client_id() == settings.audience {
             return Err(TokenError {
-                reason: "invalid_claims",
+                reason: "invalid_machine_credential",
             });
         }
         let client = Client::builder()
             .redirect(Policy::none())
+            .no_proxy()
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(5))
             .pool_max_idle_per_host(4)
@@ -97,8 +96,7 @@ impl IntrospectionVerifier {
         Ok(Self {
             settings: Arc::new(settings),
             client,
-            client_id: client_id.into(),
-            client_secret: client_secret.into(),
+            credential: Arc::new(credential),
             endpoint: Arc::new(Mutex::new(None)),
             cache: Arc::new(Mutex::new(PrincipalCache::default())),
         })
@@ -159,6 +157,14 @@ impl IntrospectionVerifier {
         let url = permitted_url(endpoint).map_err(|_| TokenError {
             reason: "provider_unavailable",
         })?;
+        let issuer = permitted_url(&self.settings.issuer).map_err(|_| TokenError {
+            reason: "provider_unavailable",
+        })?;
+        if url.origin() != issuer.origin() {
+            return Err(TokenError {
+                reason: "provider_unavailable",
+            });
+        }
         let target = url.as_str().to_owned();
         *cached = Some((Instant::now() + METADATA_TTL, target.clone()));
         Ok(target)
@@ -175,17 +181,16 @@ impl IntrospectionVerifier {
             return Ok(principal);
         }
         let url = self.introspection_endpoint().await?;
-        // Match Python httpx.BasicAuth(quote_plus(id), quote_plus(secret)).
-        let encoded = |value: &str| {
-            url::form_urlencoded::byte_serialize(value.as_bytes())
-                .collect::<String>()
-                .replace("%20", "+")
-        };
+        let assertion = self.credential.assertion(&self.settings.issuer)?;
         let response = self
             .client
             .post(&url)
-            .basic_auth(encoded(&self.client_id), Some(encoded(&self.client_secret)))
-            .form(&[("token", token), ("token_type_hint", "access_token")])
+            .form(&[
+                ("token", token),
+                ("token_type_hint", "access_token"),
+                ("client_assertion_type", ASSERTION_TYPE),
+                ("client_assertion", assertion.as_str()),
+            ])
             .send()
             .await
             .map_err(|_| TokenError {

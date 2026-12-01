@@ -4,6 +4,10 @@
 
 Gateway is the only public receiver of the node's HTTP/MCP routing. It serves Control Panel UI at `/admin/*`, proxies API at `/api/*` and forwards each available MCP Hand at its independent provider endpoint. It also exposes OAuth protected-resource metadata, validates external access tokens and enforces configured host/origin restrictions.
 
+The #571 source candidate forwards HTTP streams without MCP negotiation or
+message rewriting; the Hand owns protocol and sessions. Gateway retains only
+transport authorization bindings and limits. Production cutover remains pending.
+
 Gateway derives its exact MCP Host and Origin policy from its **single
 validated public URL**, rather than independently maintained allowlists.
 In Coolify, the sole managed route `SERVICE_URL_GATEWAY_8000: /` generates

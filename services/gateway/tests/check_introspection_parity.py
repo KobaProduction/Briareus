@@ -20,13 +20,18 @@ from briareus_oidc import (  # noqa: E402
     OidcTokenVerifier,
     TokenVerificationError,
 )
-from check_oidc_parity import issuer_fixture, rust_gateway  # noqa: E402
+from check_mcp_parity import provider_fixture  # noqa: E402
+from check_oidc_parity import MachineAssertionFixture, issuer_fixture, rust_gateway  # noqa: E402
 
 
 class OpaqueTokenContract(unittest.IsolatedAsyncioTestCase):
     async def test_introspection_issuer_audience_roles_and_expiration(self) -> None:
         replies: dict[str, dict[str, object]] = {}
-        async with issuer_fixture(replies) as (issuer, _):
+        machine = MachineAssertionFixture()
+        async with (
+            issuer_fixture(replies, machine=machine) as (issuer, _),
+            provider_fixture("Introspection Synthetic") as (provider, _),
+        ):
             now = int(time.time())
             role_key = "urn:zitadel:iam:org:project:fixture-project:roles"
             for role_format, role_path, organization in (
@@ -86,6 +91,8 @@ class OpaqueTokenContract(unittest.IsolatedAsyncioTestCase):
                     role_path,
                     organization,
                     verification_mode="introspection",
+                    machine_credential=machine.credential,
+                    targets={"signoz": provider},
                 ) as (client, endpoint):
                     for name, (_, expected) in scenarios.items():
                         token = prefix + name
@@ -137,6 +144,7 @@ class OpaqueTokenContract(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                     self.assertEqual(cached.status_code, 200)
+            self.assertEqual(len(machine.assertions), 20)
 
 
 if __name__ == "__main__":

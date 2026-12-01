@@ -10,7 +10,6 @@ import sys
 import time
 import unittest
 from pathlib import Path
-from typing import Any
 
 import httpx
 import jwt
@@ -90,8 +89,8 @@ class ConcurrentMcpSessions(unittest.IsolatedAsyncioTestCase):
                 )
                 return index, item, response.status_code, rpc(response)
 
-            # Six frontends and 48 interleaved requests with the same two-slot
-            # backend pool. One client's JSON-RPC IDs must never become another's.
+            # Six independent Hand sessions and 48 interleaved requests.
+            # One client's JSON-RPC IDs must never become another's.
             async with asyncio.timeout(30):
                 results = await asyncio.gather(
                     *(call(index, item) for index in range(6) for item in range(8))
@@ -187,31 +186,42 @@ class ConcurrentMcpSessions(unittest.IsolatedAsyncioTestCase):
                 (await client.post(path, headers=renewed, json=request)).status_code, 404
             )
 
-    async def test_only_interrupted_backend_initialization_is_repeated_once(self) -> None:
-        for failures in (1, 2):
-            fault = BackendFault(remaining=failures)
-            async with (
-                issuer_fixture() as (issuer, key),
-                provider_fixture("GitHub Synthetic", fault=fault) as (github, _),
-                rust_gateway(issuer, "list", '["roles"]', "", targets={"github": github}) as (
-                    client,
-                    endpoint,
-                ),
-            ):
-                token = signed_token(issuer, key)
-                path = endpoint.replace("/observability/signoz/mcp", "/svc/github/mcp")
-                headers = await initialized_client(client, path, token)
-                response = await client.post(
-                    path,
-                    headers=headers,
-                    json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-                )
-                self.assertEqual(fault.attempts, 2)
-                result = rpc(response)
-                if failures == 1:
-                    self.assertIn("result", result)
-                else:
-                    self.assertEqual(result["error"]["message"], "MCP backend unavailable")
+    async def test_interrupted_hand_initialization_is_never_replayed(self) -> None:
+        fault = BackendFault(remaining=1)
+        async with (
+            issuer_fixture() as (issuer, key),
+            provider_fixture("GitHub Synthetic", fault=fault) as (github, _),
+            rust_gateway(issuer, "list", '["roles"]', "", targets={"github": github}) as (
+                client,
+                endpoint,
+            ),
+        ):
+            token = signed_token(issuer, key)
+            path = endpoint.replace("/observability/signoz/mcp", "/svc/github/mcp")
+            response = await client.post(
+                path,
+                headers={
+                    "Authorization": "Bearer " + token,
+                    "Accept": "application/json, text/event-stream",
+                },
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "fixture", "version": "1"},
+                    },
+                },
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.content, b"")
+            self.assertNotIn("Mcp-Session-Id", response.headers)
+            self.assertEqual(fault.attempts, 1)
+            headers = await initialized_client(client, path, token)
+            self.assertEqual(fault.attempts, 2)
+            self.assertIn("Mcp-Session-Id", headers)
 
     async def test_ambiguous_backend_404_never_replays_dispatched_business_request(self) -> None:
         fault = BackendFault(remaining=0, fail_after_dispatch=True)
@@ -226,30 +236,35 @@ class ConcurrentMcpSessions(unittest.IsolatedAsyncioTestCase):
             path = endpoint.replace("/observability/signoz/mcp", "/svc/github/mcp")
             headers = await initialized_client(client, path, signed_token(issuer, key))
 
-            async def call(number: int) -> dict[str, Any]:
-                return rpc(await client.post(
-                    path, headers=headers,
+            async def call(number: int) -> httpx.Response:
+                return await client.post(
+                    path,
+                    headers=headers,
                     json={
-                        "jsonrpc": "2.0", "id": number, "method": "tools/call",
+                        "jsonrpc": "2.0",
+                        "id": number,
+                        "method": "tools/call",
                         "params": {
                             "name": "add_numbers",
                             "arguments": {"left": number, "right": 9},
                         },
                     },
-                ))
+                )
 
             failure = await call(2)
             self.assertEqual(fault.simulated_effects, 1)
             self.assertEqual(fault.business_posts, 1, "failed business POST must not be replayed")
-            self.assertTrue(failure.get("error") or failure.get("result", {}).get("isError"))
-            # Round-robin: the next call uses the other slot, the third call
-            # must establish a new session in the invalidated original slot.
+            self.assertEqual(failure.status_code, 404)
+            self.assertEqual((await call(3)).status_code, 404)
+            self.assertEqual(fault.business_posts, 1)
+            # Only an explicit client initialization may establish a new session.
+            headers = await initialized_client(client, path, signed_token(issuer, key))
             for number in (3, 4):
-                result = (await call(number))["result"]
+                result = rpc(await call(number))["result"]
                 self.assertFalse(result.get("isError", False))
                 self.assertEqual(result["structuredContent"]["result"], number + 9)
             self.assertEqual(fault.business_posts, 3)
-            self.assertEqual(fault.attempts, 3)
+            self.assertEqual(fault.attempts, 2)
 
     async def test_standalone_sse_requires_renewal_at_admitting_bearer_expiry(self) -> None:
         async with (
@@ -279,14 +294,17 @@ class ConcurrentMcpSessions(unittest.IsolatedAsyncioTestCase):
     async def test_session_capacity_is_bounded_and_delete_releases_capacity(self) -> None:
         async with (
             issuer_fixture() as (issuer, key),
-            rust_gateway(issuer, "list", '["roles"]', "") as (client, endpoint),
+            provider_fixture("GitHub Synthetic") as (github, _),
+            provider_fixture("SigNoz Synthetic") as (signoz, _),
+            rust_gateway(
+                issuer, "list", '["roles"]', "", targets={"github": github, "signoz": signoz}
+            ) as (client, endpoint),
         ):
             token = signed_token(issuer, key, lifetime=120)
             path = endpoint.replace("/observability/signoz/mcp", "/svc/github/mcp")
             sessions: list[dict[str, str]] = []
             async with asyncio.timeout(30):
-                # Exercise the actual production-bound limit, without any real
-                # provider or backend invocation. Reuse concurrent batches.
+                # Exercise the production-bound limit with actual synthetic Hand sessions.
                 for _ in range(16):
                     sessions.extend(
                         await asyncio.gather(

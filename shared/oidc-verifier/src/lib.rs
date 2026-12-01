@@ -1,6 +1,8 @@
 //! External access-token verifier. This library never issues tokens or owns human sessions.
 mod es512;
 pub use es512::verify_es512;
+mod machine_credential;
+pub use machine_credential::MachineCredential;
 pub mod introspection;
 pub use introspection::IntrospectionVerifier;
 
@@ -528,13 +530,10 @@ mod tests {
         let mut s = settings();
         s.algorithms = ALGORITHMS.iter().map(|name| (*name).to_owned()).collect();
         assert!(JwtTokenVerifier::new(s.clone()).is_ok());
-        assert!(
-            IntrospectionVerifier::new(s.clone(), "fixture".into(), "fixture-secret".into())
-                .is_ok()
-        );
+        assert!(s.validate_bootstrap().is_ok());
         s.algorithms.push("none".into());
         assert!(JwtTokenVerifier::new(s.clone()).is_err());
-        assert!(IntrospectionVerifier::new(s, "fixture".into(), "fixture-secret".into()).is_err());
+        assert!(s.validate_bootstrap().is_err());
     }
 
     #[test]

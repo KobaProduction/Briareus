@@ -6,8 +6,8 @@ This is an **ownership map**, not a copy of real Coolify variable values.
 | --- | --- | --- |
 | Gateway only | `BRIAREUS_NODE_ID`, public origin, `OIDC_ISSUER_URL`, `OIDC_AUDIENCE`, `OIDC_ROLES_ORGANIZATION_ID` | Sole identity authority; derived roles/scopes |
 | Gateway only | `OIDC_CLIENT_ID` | Existing public PKCE client, no secret |
-| Gateway only | `MACHINE_OAUTH_CLIENT_ID`, `MACHINE_OAUTH_CLIENT_SECRET` | Independent protected machine/resource registration; no operation-specific aliases |
-| Gateway only | `OIDC_PROVISIONING_TOKEN` | Existing protected service-account token for role provisioning |
+| Gateway only | `MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL` | Project Shared Variable for the common API application JSON key; runtime-only references; independent of public client and provisioning |
+| Gateway only | `OIDC_PROVISIONING_TOKEN` | Project-scoped protected service-account token when shared by both nodes; preserve node-specific credentials when genuinely distinct |
 | Internal services | `BRIAREUS_SERVICE_TOKEN` | Separate shared private credential; recreate consumers after rotation |
 | Dependencies + API | PostgreSQL connection settings and protected password | Production database; do not silently switch or reset |
 | Dependencies + consumers | Valkey ACL credentials and private URLs | Cache/discovery, not user authority |
@@ -19,7 +19,7 @@ This is an **ownership map**, not a copy of real Coolify variable values.
 For a shared external OIDC provider, put the **non-secret** `OIDC_ISSUER_URL` in
 Team Shared Variables and supply it to each explicitly authorized consuming
 Gateway through its own `${OIDC_ISSUER_URL:?}` application variable
-(reference `{{team.OIDC_ISSUER_URL}}`). Other project/organization/node-scoped OIDC identifiers stay Gateway-specific. Role mappings and scopes are derived; the supported verification strategy and algorithm allowlist preserve the deployed policy.
+(reference `{{team.OIDC_ISSUER_URL}}`). The common `OIDC_AUDIENCE`, `OIDC_CLIENT_ID`, `OIDC_ROLES_ORGANIZATION_ID`, `OIDC_JWT_ALGORITHMS`, and `OIDC_TOKEN_VERIFICATION` belong at project scope, with runtime-only `{{project.KEY}}` references. Environment scope is for node-specific values. Verify actual equality and ownership before consolidating existing credentials. Role mappings and scopes are derived; the supported verification strategy and algorithm allowlist preserve the deployed policy.
 Do not place ZITADEL admin credentials or resource-server introspection
 credentials at Team scope solely because the issuer URL is shared. Team Shared
 values are not inherited automatically; check each reference at cutover.

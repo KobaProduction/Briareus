@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
 import sys
 import unittest
@@ -25,7 +26,11 @@ for module in ROOT.glob("shared/**/src/*/__init__.py"):
 sys.path.insert(0, str(ROOT / "tests/fixtures/gateway_reference/src"))
 from gateway.reverse_proxy import ReverseProxy  # noqa: E402
 
-BINARY = ROOT / "services/gateway/target/debug/briareus-gateway"
+BINARY = Path(
+    os.environ.get(
+        "BRIAREUS_TEST_GATEWAY_BINARY", str(ROOT / "services/gateway/target/debug/briareus-gateway")
+    )
+)
 
 
 def allocated_socket() -> socket.socket:

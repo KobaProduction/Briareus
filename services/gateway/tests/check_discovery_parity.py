@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 import sys
 import unittest
@@ -32,7 +33,11 @@ for directory in (
 from briareus_service_catalog import ServiceDefinition  # noqa: E402
 from briareus_service_discovery import ServiceDiscovery  # noqa: E402
 
-BINARY = ROOT / "services/gateway/target/debug/briareus-gateway"
+BINARY = Path(
+    os.environ.get(
+        "BRIAREUS_TEST_GATEWAY_BINARY", str(ROOT / "services/gateway/target/debug/briareus-gateway")
+    )
+)
 
 GITHUB = ServiceDefinition(id="github", name="GitHub", group="svc")
 CUSTOM = ServiceDefinition(id="custom-provider", name="Custom Provider", group="plugins")

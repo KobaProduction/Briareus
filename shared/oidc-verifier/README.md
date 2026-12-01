@@ -15,3 +15,8 @@ JOSE coordinates and signatures. All access
 token modes share issuer, audience, timestamp, client and node-role checks.
 Synthetic issuers provide independent signatures, key-policy denials and
 JWKS rotation tests. This is a shared library, not a deployment.
+
+Introspection uses the RDC-compatible ZITADEL application key JSON and a fresh
+RS256 RFC 7523 client assertion, valid for 60 seconds. The machine key is
+independent of user access tokens. The introspection endpoint must share the
+issuer origin; redirects and Basic-auth fallback are disabled.

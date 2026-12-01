@@ -20,7 +20,12 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTrace
 from opentelemetry.proto.logs.v1.logs_pb2 import LogRecord
 from opentelemetry.proto.trace.v1.trace_pb2 import Span
 
-BINARY = Path(__file__).resolve().parents[1] / "target/debug/briareus-gateway"
+BINARY = Path(
+    os.environ.get(
+        "BRIAREUS_TEST_GATEWAY_BINARY",
+        str(Path(__file__).resolve().parents[1] / "target/debug/briareus-gateway"),
+    )
+)
 AUTH = "Bearer synthetic-collector-credential"
 MARKER = "synthetic-never-export-user-secret"
 
@@ -230,9 +235,7 @@ class GatewayTelemetryContract(unittest.TestCase):
 
             self.assert_failure_source(records, "proxy_connect")
 
-    def assert_failure_source(
-        self, records: list[tuple[str, bool, bytes]], expected: str
-    ) -> None:
+    def assert_failure_source(self, records: list[tuple[str, bool, bytes]], expected: str) -> None:
         self.assertIn(
             expected,
             {

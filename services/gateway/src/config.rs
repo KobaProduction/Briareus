@@ -1,7 +1,7 @@
 //! Launch admission for the three deployment boundaries. Public release is an
 //! explicit image command, not an operator-controlled authentication switch.
 use crate::domain::PublicOrigin;
-use briareus_oidc_verifier_rs::{OidcSettings, RolesFormat};
+use briareus_oidc_verifier_rs::{MachineCredential, OidcSettings, RolesFormat};
 use briareus_service_discovery_rs::{DiscoveryConfig, ServiceIdentity};
 use std::{collections::BTreeMap, env, net::IpAddr};
 use url::Url;
@@ -143,9 +143,10 @@ impl RuntimeConfig {
             panel_id != audience,
             "Public client and audience must be distinct"
         );
-        if let VerificationStrategy::Introspection { client_id, .. } = &identity.strategy {
+        if let VerificationStrategy::Introspection(credential) = &identity.strategy {
+            let client_id = credential.client_id();
             anyhow::ensure!(
-                client_id != panel_id && client_id != audience,
+                client_id != panel_id.as_str() && client_id != audience.as_str(),
                 "Resource client and public client/audience must be distinct"
             );
         }
@@ -191,10 +192,7 @@ impl RuntimeConfig {
 // Only this module reads process configuration. Credentials are not Debug/Serialize.
 pub(crate) enum VerificationStrategy {
     Jwt,
-    Introspection {
-        client_id: String,
-        client_secret: String,
-    },
+    Introspection(MachineCredential),
 }
 pub(crate) struct IdentityConfig {
     pub settings: OidcSettings,
@@ -259,10 +257,12 @@ impl IdentityConfig {
         )?;
         let strategy = match read("OIDC_TOKEN_VERIFICATION").as_deref().unwrap_or("jwt") {
             "jwt" => VerificationStrategy::Jwt,
-            "introspection" => VerificationStrategy::Introspection {
-                client_id: required_with("MACHINE_OAUTH_CLIENT_ID", read)?,
-                client_secret: required_with("MACHINE_OAUTH_CLIENT_SECRET", read)?,
-            },
+            "introspection" => {
+                VerificationStrategy::Introspection(MachineCredential::from_application_json(
+                    &required_with("MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL", read)?,
+                    &issuer,
+                )?)
+            }
             _ => anyhow::bail!("Unsupported OIDC_TOKEN_VERIFICATION"),
         };
         let algorithms = read("OIDC_JWT_ALGORITHMS")
@@ -623,26 +623,19 @@ mod tests {
         assert!(
             validate(&env)
                 .err()
-                .expect("invalid configuration")
+                .expect("missing key")
                 .to_string()
-                .contains("MACHINE_OAUTH_CLIENT_ID")
+                .contains("MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL")
         );
         env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-machine");
-        assert!(
-            validate(&env)
-                .err()
-                .expect("invalid configuration")
-                .to_string()
-                .contains("MACHINE_OAUTH_CLIENT_SECRET")
-        );
         env.insert("MACHINE_OAUTH_CLIENT_SECRET", "synthetic-machine-secret");
-        assert!(validate(&env).is_ok());
-
-        env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-public");
         assert!(validate(&env).is_err());
-        env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-project");
+        env.insert(
+            "MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL",
+            "not-an-application-key",
+        );
         assert!(validate(&env).is_err());
-        env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-machine");
+        env.insert("OIDC_TOKEN_VERIFICATION", "jwt");
         env.remove("OIDC_CLIENT_ID");
         env.insert("OIDC_PANEL_CLIENT_ID", "synthetic-public");
         assert!(

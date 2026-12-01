@@ -54,14 +54,11 @@ impl GatewayAuth {
             VerificationStrategy::Jwt => {
                 ExternalTokenVerifier::Jwt(JwtTokenVerifier::new(settings)?)
             }
-            VerificationStrategy::Introspection {
-                client_id,
-                client_secret,
-            } => ExternalTokenVerifier::Introspection(IntrospectionVerifier::new(
-                settings,
-                client_id,
-                client_secret,
-            )?),
+            VerificationStrategy::Introspection(credential) => {
+                ExternalTokenVerifier::Introspection(IntrospectionVerifier::new(
+                    settings, credential,
+                )?)
+            }
         };
         Ok(Self {
             verifier: Some(verifier),

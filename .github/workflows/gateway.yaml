@@ -9,6 +9,11 @@ on:
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
       - 'shared/oidc-verifier/**'
+      - 'shared/git/**'
+      - 'shared/mcp-runtime/**'
+      - 'shared/hand-core/**'
+      - 'services/hands/svc/gitlab/**'
+      - 'tests/support/machine_assertion_fixture.py'
       - 'shared/contracts/identity/**'
       - 'services/control-panel/api/**'
       - 'services/control-panel/ui/**'
@@ -23,6 +28,11 @@ on:
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
       - 'shared/oidc-verifier/**'
+      - 'shared/git/**'
+      - 'shared/mcp-runtime/**'
+      - 'shared/hand-core/**'
+      - 'services/hands/svc/gitlab/**'
+      - 'tests/support/machine_assertion_fixture.py'
       - 'shared/contracts/identity/**'
       - 'services/control-panel/api/**'
       - 'services/control-panel/ui/**'
@@ -71,6 +81,7 @@ jobs:
           cargo test --locked --manifest-path services/gateway/Cargo.toml
           cargo clippy --locked --all-targets --manifest-path services/gateway/Cargo.toml -- -D warnings
           cargo build --locked --manifest-path services/gateway/Cargo.toml
+          cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
       - name: Install frozen Python fixture dependencies (no Docker)
         run: uv sync --frozen --python 3.13 --group web --group quality --no-install-project
       - name: Verify Python-versus-Rust local parity
@@ -82,6 +93,7 @@ jobs:
           .venv/bin/python services/gateway/tests/check_discovery_parity.py -q
           .venv/bin/python services/gateway/tests/check_mcp_parity.py -q
           .venv/bin/python services/gateway/tests/check_python_mcp_parity.py -q
+          .venv/bin/python services/gateway/tests/check_native_hand_relay.py -q
           .venv/bin/python services/gateway/tests/check_websocket_parity.py -q
           .venv/bin/python services/gateway/tests/check_catalog_parity.py -q
           .venv/bin/python services/gateway/tests/check_runtime_packaging.py -q
@@ -89,4 +101,6 @@ jobs:
           .venv/bin/python services/gateway/tests/check_telemetry.py -q
       - name: Verify native Gateway and Control Panel identity runtime
         run: |
-          BRIAREUS_TEST_GATEWAY_BINARY="$PWD/services/gateway/target/debug/briareus-gateway" python tests/run_briareus_contracts.py test_briareus_gateway_runtime
+          BRIAREUS_TEST_GATEWAY_BINARY="$PWD/services/gateway/target/debug/briareus-gateway" \
+          BRIAREUS_TEST_GITLAB_BINARY="$PWD/services/hands/svc/gitlab/target/debug/briareus-gitlab" \
+          python tests/run_briareus_contracts.py test_briareus_gateway_runtime

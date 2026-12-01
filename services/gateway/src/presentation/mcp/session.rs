@@ -1,138 +1,161 @@
-//! HTTP session admission and SSE delivery bound to the admitting principal.
-use super::ProviderHttp;
-use crate::application::mcp_session::{SessionOwner, token_deadline};
-use axum::{
-    body::Body,
-    http::{Method, Request, StatusCode, header},
-    response::{IntoResponse, Response},
+//! Transport-only ownership of opaque, upstream-issued session headers. No
+//! Gateway-issued MCP sessions or SDK session manager.
+use crate::application::mcp_session::SessionOwner;
+use axum::http::{HeaderMap, Method, StatusCode};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
 };
-use briareus_oidc_verifier_rs::VerifiedPrincipal;
-use futures_util::StreamExt;
-use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
-use std::{collections::HashMap, sync::Arc};
-use tokio::{sync::Mutex, time::Instant};
-use tower::ServiceExt as TowerServiceExt;
+use tokio::{sync::watch, time::Instant};
 
-const SESSION_HEADER: &str = "mcp-session-id";
-const MAX_FRONTEND_SESSIONS: usize = 128;
+const MAX_SESSIONS: usize = 128;
+const IDLE_TTL: Duration = Duration::from_secs(30 * 60);
 
+pub(super) fn session_id(headers: &HeaderMap) -> Result<Option<String>, StatusCode> {
+    let mut ids = headers.get_all(super::SESSION_HEADER).iter();
+    let Some(value) = ids.next() else {
+        return Ok(None);
+    };
+    let value = value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
+    if value.is_empty()
+        || value.len() > 256
+        || ids.next().is_some()
+        || !value
+            .bytes()
+            .all(|b| (0x21..=0x7e).contains(&b) && b != b',')
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(Some(value.to_owned()))
+}
+
+struct OwnerRecord {
+    owner: SessionOwner,
+    last_used: Instant,
+}
+#[derive(Default)]
+struct State {
+    owners: HashMap<String, OwnerRecord>,
+    pending: usize,
+}
 pub(super) struct SessionBoundary {
-    pub(super) manager: Arc<LocalSessionManager>,
-    owners: Mutex<HashMap<String, SessionOwner>>,
-    initialization: Mutex<()>,
+    state: Mutex<State>,
+    closed: watch::Sender<bool>,
 }
 
 impl SessionBoundary {
     pub(super) fn new() -> Self {
         Self {
-            manager: Arc::new(LocalSessionManager::default()),
-            owners: Mutex::new(HashMap::new()),
-            initialization: Mutex::new(()),
+            state: Mutex::new(State::default()),
+            closed: watch::channel(false).0,
         }
     }
-
-    pub(super) async fn dispatch(
-        &self,
-        http: ProviderHttp,
-        principal: &VerifiedPrincipal,
-        mut request: Request<Body>,
-    ) -> Response {
-        let Some(owner) = SessionOwner::from_principal(principal) else {
-            return StatusCode::UNAUTHORIZED.into_response();
-        };
-        let Some(deadline) = token_deadline(principal.expires_at) else {
-            return StatusCode::UNAUTHORIZED.into_response();
-        };
-        let session = {
-            let mut ids = request.headers().get_all(SESSION_HEADER).iter();
-            match ids.next() {
-                None => None,
-                Some(value) => {
-                    let Ok(id) = value.to_str() else {
-                        return StatusCode::BAD_REQUEST.into_response();
-                    };
-                    if id.is_empty() || id.len() > 256 || ids.next().is_some() {
-                        return StatusCode::BAD_REQUEST.into_response();
-                    }
-                    Some(id.to_owned())
-                }
-            }
-        };
-        // Never expose the verified external bearer or a browser cookie to the
-        // SDK's long-lived request/session state.
-        request
-            .headers_mut()
-            .remove(axum::http::header::AUTHORIZATION);
-        request.headers_mut().remove(axum::http::header::COOKIE);
-        if let Some(id) = session {
-            let owned = self.owners.lock().await.get(&id) == Some(&owner);
-            if !owned {
-                // Do not distinguish a foreign session from an absent session.
-                return StatusCode::NOT_FOUND.into_response();
-            }
-            let deleting = request.method() == Method::DELETE;
-            let response = serve_request(http, request, deadline).await;
-            if deleting && response.status().is_success() {
-                self.owners.lock().await.remove(&id);
-            }
-            return response;
+    pub(super) fn invalidate(&self) {
+        self.closed.send_replace(true);
+    }
+    pub(super) async fn invalidated(&self) {
+        let mut receiver = self.closed.subscribe();
+        let _ = receiver.wait_for(|v| *v).await;
+    }
+    pub(super) fn admit(
+        self: &Arc<Self>,
+        id: Option<&str>,
+        owner: &SessionOwner,
+        method: &Method,
+    ) -> Result<Admission, StatusCode> {
+        if *self.closed.borrow() {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
-        if request.method() != Method::POST {
-            return serve_request(http, request, deadline).await;
-        }
-        // Only a sessionless POST can initialize. Serialize this small
-        // admission path, never ordinary tool requests. The SDK owns idle
-        // eviction; remove corresponding owner records before admitting more.
-        let Ok(_init) = tokio::time::timeout_at(deadline, self.initialization.lock()).await else {
-            return StatusCode::UNAUTHORIZED.into_response();
-        };
-        {
-            let sessions = self.manager.sessions.read().await;
-            let mut owners = self.owners.lock().await;
-            owners.retain(|id, _| sessions.contains_key(id.as_str()));
-            if sessions.len() >= MAX_FRONTEND_SESSIONS {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let now = Instant::now();
+        state
+            .owners
+            .retain(|_, entry| now.duration_since(entry.last_used) < IDLE_TTL);
+        let reserve = id.is_none() && *method == Method::POST;
+        if let Some(id) = id {
+            let record = state
+                .owners
+                .get_mut(id)
+                .filter(|r| &r.owner == owner)
+                .ok_or(StatusCode::NOT_FOUND)?;
+            record.last_used = now;
+        } else if reserve {
+            if state.owners.len() + state.pending >= MAX_SESSIONS {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
             }
+            state.pending += 1;
         }
-        let response = serve_request(http, request, deadline).await;
-        if response.status().is_success()
-            && let Some(id) = response
-                .headers()
-                .get(SESSION_HEADER)
-                .and_then(|v| v.to_str().ok())
-        {
-            self.owners.lock().await.insert(id.to_owned(), owner);
-        }
-        response
+        Ok(Admission {
+            boundary: self.clone(),
+            id: id.map(str::to_owned),
+            owner: owner.clone(),
+            reserved: reserve,
+        })
     }
 }
 
-async fn serve_request(http: ProviderHttp, request: Request<Body>, deadline: Instant) -> Response {
-    if Instant::now() >= deadline {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let deleting = request.method() == Method::DELETE;
-    match tokio::time::timeout_at(deadline, http.oneshot(request)).await {
-        Ok(Ok(response)) => {
-            if Instant::now() >= deadline {
-                return StatusCode::UNAUTHORIZED.into_response();
-            }
-            let (mut parts, body) = response.into_parts();
-            // FastMCP acknowledges successful session termination with 200.
-            if deleting && parts.status == StatusCode::ACCEPTED {
-                parts.status = StatusCode::OK;
-            }
-            // A standalone SSE connection must not keep the authority of an
-            // expired bearer. Bound delivery by the admitting token's expiry,
-            // not by a later request's refreshed token. No dispatched tool
-            // call is retried by this guard.
-            parts.headers.remove(header::CONTENT_LENGTH);
-            let stream = Body::new(body)
-                .into_data_stream()
-                .take_until(tokio::time::sleep_until(deadline));
-            Response::from_parts(parts, Body::from_stream(stream))
+pub(super) struct Admission {
+    boundary: Arc<SessionBoundary>,
+    id: Option<String>,
+    owner: SessionOwner,
+    reserved: bool,
+}
+impl Drop for Admission {
+    fn drop(&mut self) {
+        if self.reserved
+            && let Ok(mut state) = self.boundary.state.lock()
+        {
+            state.pending = state.pending.saturating_sub(1);
         }
-        Ok(Err(never)) => match never {},
-        Err(_) => StatusCode::UNAUTHORIZED.into_response(),
+    }
+}
+impl Admission {
+    pub(super) fn complete(
+        mut self,
+        status: StatusCode,
+        returned: Option<&str>,
+        method: &Method,
+    ) -> Result<(), StatusCode> {
+        let mut state = self
+            .boundary
+            .state
+            .lock()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if self.reserved {
+            state.pending = state.pending.saturating_sub(1);
+            self.reserved = false;
+        }
+        if *self.boundary.closed.borrow() {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        if let Some(id) = self.id.as_deref() {
+            if returned.is_some_and(|returned| returned != id) {
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+            if status == StatusCode::NOT_FOUND || (*method == Method::DELETE && status.is_success())
+            {
+                state.owners.remove(id);
+            }
+        } else if let Some(id) = returned {
+            if *method != Method::POST
+                || !status.is_success()
+                || state.owners.contains_key(id)
+                || state.owners.len() >= MAX_SESSIONS
+            {
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+            state.owners.insert(
+                id.to_owned(),
+                OwnerRecord {
+                    owner: self.owner.clone(),
+                    last_used: Instant::now(),
+                },
+            );
+        }
+        Ok(())
     }
 }
