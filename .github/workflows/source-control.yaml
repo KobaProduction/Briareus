@@ -12,7 +12,6 @@ on:
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
       - 'shared/services/catalog/**'
-      - 'shared/hand_runtime/src/briareus_hand_runtime/skills/source-control-publishing/**'
       - '.github/workflows/source-control.yaml'
   push:
     branches: [v1]
@@ -25,7 +24,6 @@ on:
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
       - 'shared/services/catalog/**'
-      - 'shared/hand_runtime/src/briareus_hand_runtime/skills/source-control-publishing/**'
       - '.github/workflows/source-control.yaml'
   workflow_dispatch:
 
@@ -63,14 +61,3 @@ jobs:
             cargo clippy --locked --all-targets --manifest-path "$owner/Cargo.toml" -- -D warnings
             cargo build --locked --manifest-path "$owner/Cargo.toml"
           done
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: '0.9.30'
-          enable-cache: true
-      - name: Install frozen Python contract dependencies
-        run: uv sync --frozen --python 3.13 --group web --group quality --no-install-project
-      - name: Verify native MCP catalog and runtime parity
-        run: .venv/bin/python shared/git/tests/runtime_acceptance.py

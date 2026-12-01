@@ -64,7 +64,7 @@ GitLab endpoint; rebase's expected-HEAD precheck is not atomic.
 ## MCP-native Briareus guidance
 
 GitHub and GitLab bundle provider-specific Briareus Skills and share a local
-`source-control-publishing` Skill in the Hand runtime. They are available
+`source-control-publishing` Skill in `shared/git/src/skills`. They are available
 through MCP Resources and the experimental `io.modelcontextprotocol/skills`
 extension (`skills/list` and `skills/get`), plus the `read_project_workflow`
 tool and `project_workflow` prompt for clients without Skills support.

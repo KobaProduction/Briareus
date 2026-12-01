@@ -27,52 +27,33 @@ def _source_fingerprint(roots: list[Path]) -> str:
     return "src-" + digest.hexdigest()[:12]
 
 
-def _shared_publishing_root() -> Path:
-    return Path(__file__).resolve().parent / "skills"
-
-
-def _workflow_roots(shared_publishing: bool, skills_root: Path) -> list[Path]:
-    roots = [skills_root]
-    if shared_publishing:
-        roots.append(_shared_publishing_root())
-    return roots
-
-
-def hand_version(source_root: Path, *, shared_publishing: bool = False) -> str:
+def hand_version(source_root: Path) -> str:
     """Expose a verified deployment SHA or a deterministic local-source fingerprint."""
     revision = os.environ.get("SOURCE_COMMIT", "").strip()
     if revision and re.fullmatch(r"[0-9a-fA-F]{7,40}", revision):
         return "git-" + revision.lower()[:12]
-    return _source_fingerprint(_workflow_roots(shared_publishing, source_root))
+    return _source_fingerprint([source_root])
 
 
 def register_hand_workflow(
     mcp: FastMCP[None],
     source_root: Path,
     skill_name: str,
-    *,
-    shared_publishing: bool = False,
 ) -> None:
     """Expose only Briareus-owned Skills and fallback tools for MCP clients."""
     skills_root = source_root / "skills"
     skill_file = skills_root / skill_name / "SKILL.md"
     if not skill_file.is_file():
         raise FileNotFoundError(f"Required Briareus Hand skill not packaged: {skill_file}")
-    shared_skill = _shared_publishing_root() / "source-control-publishing" / "SKILL.md"
-    if shared_publishing and not shared_skill.is_file():
-        raise FileNotFoundError(f"Required local publishing skill not packaged: {shared_skill}")
     provider = SkillsDirectoryProvider(
-        roots=_workflow_roots(shared_publishing, skills_root),
+        roots=[skills_root],
         experimental_skills=True,
     )
     mcp.add_provider(provider)
     mcp.add_extension(SkillsExtension(providers=[provider]))
 
     def guidance() -> str:
-        own = skill_file.read_text(encoding="utf-8")
-        if shared_publishing:
-            return shared_skill.read_text(encoding="utf-8") + "\n---\n\n" + own
-        return own
+        return skill_file.read_text(encoding="utf-8")
 
     @mcp.tool(
         name="read_project_workflow",

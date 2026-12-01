@@ -84,18 +84,9 @@ CONTRACTS: dict[str, tuple[str, ...]] = {
     ),
     "analysis": ("test_briareus_operational_integrity",),
     "analysis-g": ("test_briareus_operational_integrity", "test_briareus_analysis_direct_cleanup"),
-    "github": (
-        "test_briareus_operational_integrity",
-        "test_briareus_git_downloads",
-        "test_briareus_git_transport",
-        "test_briareus_github_common_contracts",
-    ),
-    "gitlab": (
-        "test_briareus_operational_integrity",
-        "test_briareus_git_downloads",
-        "test_briareus_git_transport",
-        "test_briareus_unified_mcp_surface",
-    ),
+    # GitHub/GitLab domain and wire tests are owned by their Rust workflow.
+    "github": (),
+    "gitlab": (),
     **dict.fromkeys(
         ("radare2", "serena", "signoz", "coolify"),
         ("test_briareus_operational_integrity",),

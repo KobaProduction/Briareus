@@ -14,7 +14,6 @@ COPY shared/telemetry/src/ shared/telemetry/src/
 COPY shared/services/catalog/Cargo.toml shared/services/catalog/Cargo.toml
 COPY shared/services/catalog/src/ shared/services/catalog/src/
 COPY shared/git/owner_build.rs shared/git/owner_build.rs
-COPY shared/hand_runtime/src/briareus_hand_runtime/skills/source-control-publishing/SKILL.md shared/hand_runtime/src/briareus_hand_runtime/skills/source-control-publishing/SKILL.md
 COPY services/hands/svc/github/Cargo.toml services/hands/svc/github/Cargo.toml
 COPY services/hands/svc/github/Cargo.lock services/hands/svc/github/Cargo.lock
 COPY services/hands/svc/github/build.rs services/hands/svc/github/build.rs

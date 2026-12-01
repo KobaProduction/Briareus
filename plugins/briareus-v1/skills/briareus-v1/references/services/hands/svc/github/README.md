@@ -11,14 +11,12 @@ Dockerfile-specific ignore file excludes all other repository content.
 
 ## MCP workflow guidance
 
-The GitHub Hand includes
-`src/briareus_github/skills/github-repository-workflow/SKILL.md`, registered
-using FastMCP's experimental Skills extension. Clients supporting
-`io.modelcontextprotocol/skills` can request `skills/list`, `skills/get` and
-`skill://github-repository-workflow/SKILL.md`. Other clients can access the
-same instructions via the `read_project_workflow` tool and `project_workflow`
-prompt. The tool description and MCP server instructions also direct agents to
-inspect existing Server checkouts before cloning.
+The GitHub Hand embeds `src/skills/github-repository-workflow/SKILL.md`
+with the shared publishing skill in `shared/git/src/skills`. The native MCP
+runtime publishes the Skill text and manifest as resources, plus the
+`project_workflow` prompt and `read_project_workflow` read-only tool.
+Clients can read `skill://github-repository-workflow/SKILL.md` without a
+separate Skills extension or external workflow repository.
 
 Current GitHub checkout code still accepts noncanonical destinations: this
 workflow is guidance, **not** a path enforcement boundary. Source policy changes
@@ -26,7 +24,7 @@ need separate validation and tests.
 
 The MCP server version uses `git-<12 hex characters>` from the deployed
 `SOURCE_COMMIT`, or a `src-<hash>` fingerprint in standalone environments.
-This is independent of `pyproject.toml`'s package version.
+This is independent of the Cargo package version.
 
 ## Local publishing guidance
 
@@ -77,28 +75,26 @@ Use `fork_repository(account_id, repository, namespace, name)` with an explicit
 destination. GitHub enforces source and destination permissions and native visibility.
 App installations must cover the source and all destination repositories.
 An accepted fork is not proof of Git object readiness. Non-read HTTP requests
-use a fresh connection without transport replay. Merge pins the checked head
+are not automatically replayed. Merge pins the checked head
 SHA and, when configured, the reviewed head.
 PR/MR creation and merge return advisory cleanup guidance; no implicit branch
 deletion is performed by that guidance. Check actual merged state before cleanup.
 
-## Native migration
+## Native runtime and tests
 
-The owner Dockerfile now builds the native executable with its frozen Cargo
-lock and starts it in explicit `--private` mode. Existing Compose service ID,
-private DNS alias, workspace volume, account IDs and public path are unchanged.
-Python source remains as the comparison baseline until rollout acceptance.
-The native provider uses `briareus-git`, `briareus-hand-core` and
-`briareus-mcp-runtime`; default/`--local` launch is loopback-only.
+The owner Dockerfile builds the Rust executable from the frozen `Cargo.lock`
+and starts it in explicit `--private` mode. Default/`--local` launch is
+loopback-only. The Compose service ID, private DNS alias, workspace volume,
+account IDs and public path remain unchanged. The provider uses the shared
+`briareus-git`, `briareus-hand-core` and `briareus-mcp-runtime` crates.
 
-`tests/mcp_catalog.json` freezes the 72 Python business-tool contracts.
-The native executable implements the full catalog, workflow resources and
-prompt. The shared loopback suite checks metadata, Python-derived HTTP replay
-cases, selected identity, policy changes and telemetry. This is local fixture
-acceptance, not production readiness. See [shared git](https://github.com/KobaProduction/Briareus/blob/v1/shared/git/README.md)
-for the remaining cutover gates and test commands.
+The immutable JSON test fixtures capture the 72 business-tool schemas,
+workflow resources and 57 upstream request/response cases. All provider
+regressions execute the native Rust implementation, including policy changes,
+revoked account rejection, audit acceptance and local Git authority. The
+retired adapter is not needed to run tests. See [shared git](https://github.com/KobaProduction/Briareus/blob/v1/shared/git/README.md).
 
-Run native owner tests with the tracked lockfile:
+Run from this owner directory:
 
 ```sh
 cargo fmt --check

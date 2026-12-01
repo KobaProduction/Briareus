@@ -8,9 +8,7 @@ pub const TOOL: &str = "read_project_workflow";
 pub const PROMPT: &str = "project_workflow";
 pub const PROMPT_DESCRIPTION: &str =
     "Load the locally packaged Briareus workflow, independent of external Git.";
-const SHARED: &str = include_str!(
-    "../../hand_runtime/src/briareus_hand_runtime/skills/source-control-publishing/SKILL.md"
-);
+const SHARED: &str = include_str!("skills/source-control-publishing/SKILL.md");
 fn own(provider: Provider) -> &'static str {
     match provider {
         Provider::GitHub => "github-repository-workflow",

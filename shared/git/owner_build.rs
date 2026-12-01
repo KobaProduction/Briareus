@@ -53,7 +53,6 @@ fn main() {
         "service-discovery/src", "service-discovery/Cargo.toml",
         "telemetry/src", "telemetry/Cargo.toml",
         "services/catalog/src", "services/catalog/Cargo.toml",
-        "hand_runtime/src/briareus_hand_runtime/skills/source-control-publishing/SKILL.md",
     ] {
         digest_root(&mut hash, &shared.join(path));
     }

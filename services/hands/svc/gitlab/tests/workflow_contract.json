@@ -1,0 +1,187 @@
+{
+  "contents": {
+    "skill://gitlab-repository-workflow/SKILL.md": [
+      {
+        "mimeType": "text/markdown",
+        "text": "---\nname: gitlab-repository-workflow\ndescription: Use Briareus GitLab MCP and Server Hand for GitLab account access, canonical workspaces and controlled publication.\n---\n\n# Briareus GitLab Hand\n\nRead skill://source-control-publishing/SKILL.md for Briareus-specific\ncheckout, authentication and publishing rules. Generic Git methods are\nindependently available in the AI Agent Workflow plugin when installed; the\nGitLab MCP does not require it or fetch it when building.\n\n1. Select the GitLab account and verify the target project/namespace and\n   effective permissions. Stop on ambiguous repository name collisions.\n2. Inspect the existing Server checkout and verify its remote before cloning.\n   Use projects/<repository-name-lowercase>, mode=git, overwrite=false\n   only when the canonical destination is free.\n3. For local Git operations authenticate with the authorized\n   authorize_local_git provider helper. Never disclose credentials.\n4. Respect the actual integration branch and branch protection. Use a\n   verified non-force direct push if permitted; open an MR only on a proven\n   review requirement or explicit request.\n5. Follow repository rules and relevant required test/hook checks. Do not\n   assume a network/authentication error means an MR is necessary.\n\nThe server publishes this native Skill and read_project_workflow without\nany dependence on the external AI Agent Workflow Git repository.\n",
+        "uri": "skill://gitlab-repository-workflow/SKILL.md"
+      }
+    ],
+    "skill://gitlab-repository-workflow/_manifest": [
+      {
+        "mimeType": "application/json",
+        "text": "{\n  \"skill\": \"gitlab-repository-workflow\",\n  \"files\": [\n    {\n      \"path\": \"SKILL.md\",\n      \"size\": 1411,\n      \"hash\": \"sha256:96b7b62a574a08cab6187e87b42c7b9d7f36f847e9b2c9abea3606d2121591ff\"\n    }\n  ]\n}",
+        "uri": "skill://gitlab-repository-workflow/_manifest"
+      }
+    ],
+    "skill://source-control-publishing/SKILL.md": [
+      {
+        "mimeType": "text/markdown",
+        "text": "---\nname: source-control-publishing\ndescription: Briareus-specific GitHub and GitLab MCP workflow for canonical checkouts, account permissions and safe publishing.\n---\n\n# Briareus source-control MCP workflow\n\nUse this skill with Briareus GitHub/GitLab Hands and their shared Server Hand.\nIt contains platform-specific operation rules, not universal Git training.\nGeneric Git, commit, review and multi-agent rules belong to the independently\ninstalled AI Agent Workflow plugin; do not require opening its repository.\nIf that plugin is absent, follow the target repository's mandatory sources,\nthe selected provider's tool contracts and the operator's explicit policy.\n\n1. Verify the selected account and its actual repository/project access before\n   using provider tools. Do not confuse a visible tool with authorization.\n2. Reuse the canonical checkout at /workspace/projects/<repository-name-lowercase>.\n   Inspect its remote, worktree state, active branch, and other linked worktrees\n   before cloning. Never create a duplicate /projects/<task>/repo checkout.\n3. Read the target repository's AGENTS.md, or CLAUDE.md, then README.md\n   and owner documents if the higher-priority map is absent. Stop affected work\n   if required sources cannot be read completely.\n4. Resolve the target integration branch from the repository and user policy.\n   It is not necessarily main (Briareus V1 uses v1). Do not silently\n   change it or override branch protections, required reviews or credentials.\n5. For local Git changes, use the shared Server checkout and the corresponding\n   provider's authorized local-Git credential helper. Never print or persist\n   credentials in repository files or tool results.\n6. Prefer a validated non-force, fast-forward direct push when the selected\n   account and branch rules permit it. Use PR/MR only when explicitly requested\n   or a verified protection/review requirement requires one; if the user forbids\n   PR/MR, report a genuine block instead of opening one.\n7. Before publishing, run required repository checks and Git hooks and confirm\n   the remote HEAD has not unexpectedly advanced. Report the actual destination,\n   status and remaining risks. Do not treat a queued action as completion.\n\nThis skill does not grant provider API permissions or override user approval.\n",
+        "uri": "skill://source-control-publishing/SKILL.md"
+      }
+    ],
+    "skill://source-control-publishing/_manifest": [
+      {
+        "mimeType": "application/json",
+        "text": "{\n  \"skill\": \"source-control-publishing\",\n  \"files\": [\n    {\n      \"path\": \"SKILL.md\",\n      \"size\": 2306,\n      \"hash\": \"sha256:f953ea87b5ae475373e5e2c43a3fef66aae16025d87e39bdac533a4503036c24\"\n    }\n  ]\n}",
+        "uri": "skill://source-control-publishing/_manifest"
+      }
+    ]
+  },
+  "prompt": {
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "gitlab",
+        "version": "4.1.2"
+      }
+    },
+    "description": "Load the locally packaged Briareus workflow, independent of external Git.",
+    "messages": [
+      {
+        "content": {
+          "text": "---\nname: source-control-publishing\ndescription: Briareus-specific GitHub and GitLab MCP workflow for canonical checkouts, account permissions and safe publishing.\n---\n\n# Briareus source-control MCP workflow\n\nUse this skill with Briareus GitHub/GitLab Hands and their shared Server Hand.\nIt contains platform-specific operation rules, not universal Git training.\nGeneric Git, commit, review and multi-agent rules belong to the independently\ninstalled AI Agent Workflow plugin; do not require opening its repository.\nIf that plugin is absent, follow the target repository's mandatory sources,\nthe selected provider's tool contracts and the operator's explicit policy.\n\n1. Verify the selected account and its actual repository/project access before\n   using provider tools. Do not confuse a visible tool with authorization.\n2. Reuse the canonical checkout at /workspace/projects/<repository-name-lowercase>.\n   Inspect its remote, worktree state, active branch, and other linked worktrees\n   before cloning. Never create a duplicate /projects/<task>/repo checkout.\n3. Read the target repository's AGENTS.md, or CLAUDE.md, then README.md\n   and owner documents if the higher-priority map is absent. Stop affected work\n   if required sources cannot be read completely.\n4. Resolve the target integration branch from the repository and user policy.\n   It is not necessarily main (Briareus V1 uses v1). Do not silently\n   change it or override branch protections, required reviews or credentials.\n5. For local Git changes, use the shared Server checkout and the corresponding\n   provider's authorized local-Git credential helper. Never print or persist\n   credentials in repository files or tool results.\n6. Prefer a validated non-force, fast-forward direct push when the selected\n   account and branch rules permit it. Use PR/MR only when explicitly requested\n   or a verified protection/review requirement requires one; if the user forbids\n   PR/MR, report a genuine block instead of opening one.\n7. Before publishing, run required repository checks and Git hooks and confirm\n   the remote HEAD has not unexpectedly advanced. Report the actual destination,\n   status and remaining risks. Do not treat a queued action as completion.\n\nThis skill does not grant provider API permissions or override user approval.\n\n---\n\n---\nname: gitlab-repository-workflow\ndescription: Use Briareus GitLab MCP and Server Hand for GitLab account access, canonical workspaces and controlled publication.\n---\n\n# Briareus GitLab Hand\n\nRead skill://source-control-publishing/SKILL.md for Briareus-specific\ncheckout, authentication and publishing rules. Generic Git methods are\nindependently available in the AI Agent Workflow plugin when installed; the\nGitLab MCP does not require it or fetch it when building.\n\n1. Select the GitLab account and verify the target project/namespace and\n   effective permissions. Stop on ambiguous repository name collisions.\n2. Inspect the existing Server checkout and verify its remote before cloning.\n   Use projects/<repository-name-lowercase>, mode=git, overwrite=false\n   only when the canonical destination is free.\n3. For local Git operations authenticate with the authorized\n   authorize_local_git provider helper. Never disclose credentials.\n4. Respect the actual integration branch and branch protection. Use a\n   verified non-force direct push if permitted; open an MR only on a proven\n   review requirement or explicit request.\n5. Follow repository rules and relevant required test/hook checks. Do not\n   assume a network/authentication error means an MR is necessary.\n\nThe server publishes this native Skill and read_project_workflow without\nany dependence on the external AI Agent Workflow Git repository.\n",
+          "type": "text"
+        },
+        "role": "user"
+      }
+    ],
+    "resultType": "complete"
+  },
+  "prompts": [
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "arguments": [],
+      "description": "Load the locally packaged Briareus workflow, independent of external Git.",
+      "name": "project_workflow",
+      "title": "Briareus Hand workflow"
+    }
+  ],
+  "resources": [
+    {
+      "_meta": {
+        "fastmcp": {
+          "skill": {
+            "is_manifest": false,
+            "name": "gitlab-repository-workflow"
+          },
+          "tags": []
+        }
+      },
+      "description": "Skill: gitlab-repository-workflow",
+      "mimeType": "text/markdown",
+      "name": "gitlab-repository-workflow/SKILL.md",
+      "uri": "skill://gitlab-repository-workflow/SKILL.md"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "skill": {
+            "is_manifest": true,
+            "name": "gitlab-repository-workflow"
+          },
+          "tags": []
+        }
+      },
+      "description": "File listing for gitlab-repository-workflow",
+      "mimeType": "application/json",
+      "name": "gitlab-repository-workflow/_manifest",
+      "uri": "skill://gitlab-repository-workflow/_manifest"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "skill": {
+            "is_manifest": false,
+            "name": "source-control-publishing"
+          },
+          "tags": []
+        }
+      },
+      "description": "Skill: source-control-publishing",
+      "mimeType": "text/markdown",
+      "name": "source-control-publishing/SKILL.md",
+      "uri": "skill://source-control-publishing/SKILL.md"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "skill": {
+            "is_manifest": true,
+            "name": "source-control-publishing"
+          },
+          "tags": []
+        }
+      },
+      "description": "File listing for source-control-publishing",
+      "mimeType": "application/json",
+      "name": "source-control-publishing/_manifest",
+      "uri": "skill://source-control-publishing/_manifest"
+    }
+  ],
+  "templates": [
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "description": "Access files within gitlab-repository-workflow",
+      "mimeType": "application/octet-stream",
+      "name": "gitlab-repository-workflow_files",
+      "uriTemplate": "skill://gitlab-repository-workflow/{path*}"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "description": "Access files within source-control-publishing",
+      "mimeType": "application/octet-stream",
+      "name": "source-control-publishing_files",
+      "uriTemplate": "skill://source-control-publishing/{path*}"
+    }
+  ],
+  "text": "---\nname: source-control-publishing\ndescription: Briareus-specific GitHub and GitLab MCP workflow for canonical checkouts, account permissions and safe publishing.\n---\n\n# Briareus source-control MCP workflow\n\nUse this skill with Briareus GitHub/GitLab Hands and their shared Server Hand.\nIt contains platform-specific operation rules, not universal Git training.\nGeneric Git, commit, review and multi-agent rules belong to the independently\ninstalled AI Agent Workflow plugin; do not require opening its repository.\nIf that plugin is absent, follow the target repository's mandatory sources,\nthe selected provider's tool contracts and the operator's explicit policy.\n\n1. Verify the selected account and its actual repository/project access before\n   using provider tools. Do not confuse a visible tool with authorization.\n2. Reuse the canonical checkout at /workspace/projects/<repository-name-lowercase>.\n   Inspect its remote, worktree state, active branch, and other linked worktrees\n   before cloning. Never create a duplicate /projects/<task>/repo checkout.\n3. Read the target repository's AGENTS.md, or CLAUDE.md, then README.md\n   and owner documents if the higher-priority map is absent. Stop affected work\n   if required sources cannot be read completely.\n4. Resolve the target integration branch from the repository and user policy.\n   It is not necessarily main (Briareus V1 uses v1). Do not silently\n   change it or override branch protections, required reviews or credentials.\n5. For local Git changes, use the shared Server checkout and the corresponding\n   provider's authorized local-Git credential helper. Never print or persist\n   credentials in repository files or tool results.\n6. Prefer a validated non-force, fast-forward direct push when the selected\n   account and branch rules permit it. Use PR/MR only when explicitly requested\n   or a verified protection/review requirement requires one; if the user forbids\n   PR/MR, report a genuine block instead of opening one.\n7. Before publishing, run required repository checks and Git hooks and confirm\n   the remote HEAD has not unexpectedly advanced. Report the actual destination,\n   status and remaining risks. Do not treat a queued action as completion.\n\nThis skill does not grant provider API permissions or override user approval.\n\n---\n\n---\nname: gitlab-repository-workflow\ndescription: Use Briareus GitLab MCP and Server Hand for GitLab account access, canonical workspaces and controlled publication.\n---\n\n# Briareus GitLab Hand\n\nRead skill://source-control-publishing/SKILL.md for Briareus-specific\ncheckout, authentication and publishing rules. Generic Git methods are\nindependently available in the AI Agent Workflow plugin when installed; the\nGitLab MCP does not require it or fetch it when building.\n\n1. Select the GitLab account and verify the target project/namespace and\n   effective permissions. Stop on ambiguous repository name collisions.\n2. Inspect the existing Server checkout and verify its remote before cloning.\n   Use projects/<repository-name-lowercase>, mode=git, overwrite=false\n   only when the canonical destination is free.\n3. For local Git operations authenticate with the authorized\n   authorize_local_git provider helper. Never disclose credentials.\n4. Respect the actual integration branch and branch protection. Use a\n   verified non-force direct push if permitted; open an MR only on a proven\n   review requirement or explicit request.\n5. Follow repository rules and relevant required test/hook checks. Do not\n   assume a network/authentication error means an MR is necessary.\n\nThe server publishes this native Skill and read_project_workflow without\nany dependence on the external AI Agent Workflow Git repository.\n",
+  "tools": [
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read the locally packaged Briareus-specific workflow for this MCP Hand.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "read_project_workflow",
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "title": "Read Briareus Hand workflow"
+    }
+  ],
+  "workflow": {
+    "result": "---\nname: source-control-publishing\ndescription: Briareus-specific GitHub and GitLab MCP workflow for canonical checkouts, account permissions and safe publishing.\n---\n\n# Briareus source-control MCP workflow\n\nUse this skill with Briareus GitHub/GitLab Hands and their shared Server Hand.\nIt contains platform-specific operation rules, not universal Git training.\nGeneric Git, commit, review and multi-agent rules belong to the independently\ninstalled AI Agent Workflow plugin; do not require opening its repository.\nIf that plugin is absent, follow the target repository's mandatory sources,\nthe selected provider's tool contracts and the operator's explicit policy.\n\n1. Verify the selected account and its actual repository/project access before\n   using provider tools. Do not confuse a visible tool with authorization.\n2. Reuse the canonical checkout at /workspace/projects/<repository-name-lowercase>.\n   Inspect its remote, worktree state, active branch, and other linked worktrees\n   before cloning. Never create a duplicate /projects/<task>/repo checkout.\n3. Read the target repository's AGENTS.md, or CLAUDE.md, then README.md\n   and owner documents if the higher-priority map is absent. Stop affected work\n   if required sources cannot be read completely.\n4. Resolve the target integration branch from the repository and user policy.\n   It is not necessarily main (Briareus V1 uses v1). Do not silently\n   change it or override branch protections, required reviews or credentials.\n5. For local Git changes, use the shared Server checkout and the corresponding\n   provider's authorized local-Git credential helper. Never print or persist\n   credentials in repository files or tool results.\n6. Prefer a validated non-force, fast-forward direct push when the selected\n   account and branch rules permit it. Use PR/MR only when explicitly requested\n   or a verified protection/review requirement requires one; if the user forbids\n   PR/MR, report a genuine block instead of opening one.\n7. Before publishing, run required repository checks and Git hooks and confirm\n   the remote HEAD has not unexpectedly advanced. Report the actual destination,\n   status and remaining risks. Do not treat a queued action as completion.\n\nThis skill does not grant provider API permissions or override user approval.\n\n---\n\n---\nname: gitlab-repository-workflow\ndescription: Use Briareus GitLab MCP and Server Hand for GitLab account access, canonical workspaces and controlled publication.\n---\n\n# Briareus GitLab Hand\n\nRead skill://source-control-publishing/SKILL.md for Briareus-specific\ncheckout, authentication and publishing rules. Generic Git methods are\nindependently available in the AI Agent Workflow plugin when installed; the\nGitLab MCP does not require it or fetch it when building.\n\n1. Select the GitLab account and verify the target project/namespace and\n   effective permissions. Stop on ambiguous repository name collisions.\n2. Inspect the existing Server checkout and verify its remote before cloning.\n   Use projects/<repository-name-lowercase>, mode=git, overwrite=false\n   only when the canonical destination is free.\n3. For local Git operations authenticate with the authorized\n   authorize_local_git provider helper. Never disclose credentials.\n4. Respect the actual integration branch and branch protection. Use a\n   verified non-force direct push if permitted; open an MR only on a proven\n   review requirement or explicit request.\n5. Follow repository rules and relevant required test/hook checks. Do not\n   assume a network/authentication error means an MR is necessary.\n\nThe server publishes this native Skill and read_project_workflow without\nany dependence on the external AI Agent Workflow Git repository.\n"
+  }
+}

@@ -11,11 +11,12 @@ Dockerfile-specific ignore file excludes all other repository content.
 
 ## MCP workflow guidance
 
-The GitLab Hand bundles
-`src/briareus_gitlab/skills/gitlab-repository-workflow/SKILL.md` and exposes it
-through the experimental MCP Skills extension, the
-`skill://gitlab-repository-workflow/SKILL.md` resource, a `project_workflow`
-prompt and the `read_project_workflow` read-only tool.
+The GitLab Hand embeds `src/skills/gitlab-repository-workflow/SKILL.md`
+with the shared publishing skill in `shared/git/src/skills`. The native MCP
+runtime publishes the Skill text and manifest as resources, plus the
+`project_workflow` prompt and `read_project_workflow` read-only tool.
+Clients can read `skill://gitlab-repository-workflow/SKILL.md` without a
+separate Skills extension or external workflow repository.
 
 The workflow requires inspecting Server's canonical checkout first; nested
 GitLab namespaces can have identical project basenames, so ambiguous collisions
@@ -24,7 +25,7 @@ checkout API does **not** yet enforce this behavior.
 
 The advertised MCP version is `git-<12 hex characters>` derived from the
 deployed `SOURCE_COMMIT`, or a deterministic `src-<hash>` fallback when it is
-not available. The Python package version is independent.
+not available. The Cargo package version is independent.
 
 ## Local publishing guidance
 
@@ -81,23 +82,21 @@ Check import status before checkout; acceptance does not imply completion.
 PR/MR creation and merge return advisory cleanup guidance; no implicit branch
 deletion is performed by that guidance. Check actual merged state before cleanup.
 
-## Native migration
+## Native runtime and tests
 
-The owner Dockerfile now builds the native executable with its frozen Cargo
-lock and starts it in explicit `--private` mode. Existing Compose service ID,
-private DNS alias, workspace volume, account IDs and public path are unchanged.
-Python source remains as the comparison baseline until rollout acceptance.
-The native provider uses `briareus-git`, `briareus-hand-core` and
-`briareus-mcp-runtime`; default/`--local` launch is loopback-only.
+The owner Dockerfile builds the Rust executable from the frozen `Cargo.lock`
+and starts it in explicit `--private` mode. Default/`--local` launch is
+loopback-only. The Compose service ID, private DNS alias, workspace volume,
+account IDs and public path remain unchanged. The provider uses the shared
+`briareus-git`, `briareus-hand-core` and `briareus-mcp-runtime` crates.
 
-`tests/mcp_catalog.json` freezes the 62 Python business-tool contracts.
-The native executable implements the full catalog, workflow resources and
-prompt. The shared loopback suite checks metadata, Python-derived HTTP replay
-cases, selected identity, policy changes and telemetry. This is local fixture
-acceptance, not production readiness. See [shared git](../../../../shared/git/README.md)
-for the remaining cutover gates and test commands.
+The immutable JSON test fixtures capture the 62 business-tool schemas,
+workflow resources and 49 upstream request/response cases. All provider
+regressions execute the native Rust implementation, including policy changes,
+revoked account rejection, audit acceptance and local Git authority. The
+retired adapter is not needed to run tests. See [shared git](../../../../shared/git/README.md).
 
-Run native owner tests with the tracked lockfile:
+Run from this owner directory:
 
 ```sh
 cargo fmt --check

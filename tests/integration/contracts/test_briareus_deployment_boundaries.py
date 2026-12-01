@@ -545,8 +545,8 @@ class DeploymentIsolationContracts(unittest.TestCase):
             "services/hands/web/playwright/src/briareus_playwright/new_browser_action.py": {
                 "playwright"
             },
-            "services/hands/svc/github/src/briareus_github/new_provider_action.py": {"github"},
-            "services/hands/svc/gitlab/src/briareus_gitlab/new_provider_action.py": {"gitlab"},
+            "services/hands/svc/github/src/provider/new_provider_action.rs": {"github"},
+            "services/hands/svc/gitlab/src/provider/new_provider_action.rs": {"gitlab"},
             "services/hands/observability/signoz-rust/src/new_telemetry_action.rs": {"signoz"},
             "services/hands/server/src/briareus_server/files/new_tools.py": {"server"},
             "services/hands/server/src/briareus_server/terminal/new_tools.py": {"server"},
@@ -707,8 +707,8 @@ class DeploymentIsolationContracts(unittest.TestCase):
                 "playwright",
                 "services/hands/web/playwright/src/briareus_playwright/browser_control.py",
             ),
-            ("github", "services/hands/svc/github/src/briareus_github/runtime.py"),
-            ("gitlab", "services/hands/svc/gitlab/src/briareus_gitlab/runtime.py"),
+            ("github", "services/hands/svc/github/src/main.rs"),
+            ("gitlab", "services/hands/svc/gitlab/src/main.rs"),
             ("coolify", "services/hands/infrastructure/coolify/src/briareus_coolify/runtime.py"),
         ):
             with self.subTest(owner=owner):

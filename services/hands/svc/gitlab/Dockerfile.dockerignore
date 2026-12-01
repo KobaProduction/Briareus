@@ -27,12 +27,6 @@
 !shared/services/catalog/src/
 !shared/services/catalog/src/**
 !shared/git/owner_build.rs
-!shared/hand_runtime/
-!shared/hand_runtime/src/
-!shared/hand_runtime/src/briareus_hand_runtime/
-!shared/hand_runtime/src/briareus_hand_runtime/skills/
-!shared/hand_runtime/src/briareus_hand_runtime/skills/source-control-publishing/
-!shared/hand_runtime/src/briareus_hand_runtime/skills/source-control-publishing/SKILL.md
 !services/
 !services/hands/
 !services/hands/svc/

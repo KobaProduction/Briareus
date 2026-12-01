@@ -113,7 +113,7 @@ impl GitLab {
 
 impl SourceControlProvider for GitLab {
     fn workflow_skill(&self) -> &'static str {
-        include_str!("briareus_gitlab/skills/gitlab-repository-workflow/SKILL.md")
+        include_str!("skills/gitlab-repository-workflow/SKILL.md")
     }
     fn source_fingerprint(&self) -> &'static str {
         env!("BRIAREUS_SOURCE_VERSION")
@@ -375,11 +375,23 @@ mod parity_support;
 
 #[cfg(test)]
 #[tokio::test]
-async fn python_behavioral_parity() {
+async fn provider_wire_contracts() {
     parity_support::replay(
         Provider::GitLab,
         |_| GitLab::default(),
         include_str!("../../../../../shared/git/tests/reference/gitlab.json"),
+    )
+    .await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn native_mcp_workflow_policy_and_audit_contract() {
+    parity_support::surface(
+        Provider::GitLab,
+        |_| GitLab::default(),
+        include_str!("../tests/mcp_catalog.json"),
+        include_str!("../tests/workflow_contract.json"),
     )
     .await;
 }

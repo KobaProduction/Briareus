@@ -391,7 +391,7 @@ impl GitHub {
 
 impl SourceControlProvider for GitHub {
     fn workflow_skill(&self) -> &'static str {
-        include_str!("briareus_github/skills/github-repository-workflow/SKILL.md")
+        include_str!("skills/github-repository-workflow/SKILL.md")
     }
     fn source_fingerprint(&self) -> &'static str {
         env!("BRIAREUS_SOURCE_VERSION")
@@ -784,7 +784,7 @@ mod parity_support;
 
 #[cfg(test)]
 #[tokio::test]
-async fn python_behavioral_parity() {
+async fn provider_wire_contracts() {
     parity_support::replay(
         Provider::GitHub,
         |origin| GitHub {
@@ -878,4 +878,19 @@ async fn installation_token_cache_reuses_only_current_unexpired_authority() {
     ));
     assert_eq!(count.load(Ordering::SeqCst), 6);
     server.abort();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn native_mcp_workflow_policy_and_audit_contract() {
+    parity_support::surface(
+        Provider::GitHub,
+        |origin| GitHub {
+            origin: origin.to_owned(),
+            ..GitHub::default()
+        },
+        include_str!("../tests/mcp_catalog.json"),
+        include_str!("../tests/workflow_contract.json"),
+    )
+    .await;
 }
