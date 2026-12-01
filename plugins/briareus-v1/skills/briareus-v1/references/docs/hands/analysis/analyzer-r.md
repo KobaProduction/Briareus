@@ -22,11 +22,14 @@ project's actual artifact location; do not guess a path from a UI label.
    `list_entrypoints` and relevant imports/exports.
 3. Use `analyze(level, timeout_seconds)` within a bounded analysis scope,
    then `list_functions` and available symbol/xref queries.
-4. Discover available decompiler backends using `list_decompilers`
-   before `use_decompiler`. Select `name="ghidra"` for the installed
-   native C++ decompiler when available; the upstream default remains `pdc`.
-   `decompile_function(address)` supports
-   cursor pagination; preserve cursors on large outputs. Use targeted
+4. Discover installed decompilers with `list_decompilers` after opening the
+   file. Select `use_decompiler(name="ghidra")` for the native C++ view,
+   `name="r2dec"` for the alternative QuickJS-backed view, or
+   `name="pdc"` for the upstream default low-level pseudocode. Require
+   the selection result `ok` before calling `decompile_function(address)`.
+   Switching does not require opening or analyzing the same file again.
+   Restart pagination after switching; selection is shared engine-session
+   state, so coordinate calls with other agents. Use targeted
    `disassemble_function`/`xrefs_to` for disputed control/data evidence.
 5. Rename a function, change prototype or set comments **only** with
    sufficient target evidence and readback. Persist/cache state using

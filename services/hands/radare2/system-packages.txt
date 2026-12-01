@@ -2,3 +2,4 @@ build-essential
 git
 pkg-config
 libssl-dev
+ninja-build

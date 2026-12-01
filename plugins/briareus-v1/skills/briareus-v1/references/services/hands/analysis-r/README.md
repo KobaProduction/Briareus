@@ -7,7 +7,7 @@ This migration preserves the existing public Analyzer-R identity and MCP route
 (`analysis`, `/analysis/mcp`) and forwards the existing engine tool catalog
 without renaming or replacing analysis methods. The engine is selected by
 `RADARE2_MCP_URL` (default private radare2 service). The public API redesign,
-native-backend isolation and decompiler changes belong to later stages of
+native-backend isolation and further semantic analysis improvements belong to later stages of
 [#567](https://github.com/KobaProduction/Briareus/issues/567).
 
 - `src/config.rs` validates process configuration and reads identity from the
@@ -36,7 +36,8 @@ The native audit uses the shared bounded, payload-omitting Rust reporter,
 rather than copying analyzer arguments/results into audit history. This
 transition does not implement new analysis operations, per-project state,
 a decompiler implementation in the proxy, or migration of Ghidra databases.
-The [radare2 owner](../radare2/README.md) packages the native C++ decompiler;
-select it through the existing `use_decompiler` method. Keep the independent
+The [radare2 owner](../radare2/README.md) packages both r2ghidra and r2dec;
+use the existing `list_decompilers`, `use_decompiler(name=...)` and
+`decompile_function` methods to select and compare them. Keep the independent
 radare2 backend and its data intact during Analyzer-R deployment; verify
 runtime and authenticated consumer behavior separately.

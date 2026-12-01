@@ -50,6 +50,38 @@ RUN set -eu; \
     printf 'r2ghidra %s\nghidra-native %s\nzlib %s\n' "$R2GHIDRA_COMMIT" "$GHIDRA_NATIVE_COMMIT" "$R2GHIDRA_ZLIB_COMMIT" > "$licenses/source-revisions.txt"; \
     cd /; \
     rm -rf /tmp/r2ghidra
+# Build the alternative r2dec plugin with statically embedded QuickJS-NG.
+# Use the same radare2 ABI; the existing MCP backend selector needs no changes.
+ARG R2DEC_COMMIT=32ada0dc8bffd1e3ec55d6134531eaae244502ed
+ARG R2DEC_QUICKJS_COMMIT=482291286b9960c255ff8765d18a618cc87d89a2
+ARG R2DEC_MESON_COMMIT=415917b7c0d4759f73d0fe6564cbdda7fbf1eb9a
+RUN set -eu; \
+    fetch_pinned() { \
+        git init -q "$1"; \
+        git -C "$1" remote add origin "$2"; \
+        git -C "$1" fetch --depth 1 origin "$3"; \
+        git -C "$1" checkout --detach FETCH_HEAD; \
+        test "$(git -C "$1" rev-parse HEAD)" = "$3"; \
+    }; \
+    fetch_pinned /tmp/r2dec https://github.com/radareorg/r2dec-js.git "$R2DEC_COMMIT"; \
+    cd /tmp/r2dec; \
+    fetch_pinned subprojects/libquickjs https://github.com/quickjs-ng/quickjs.git "$R2DEC_QUICKJS_COMMIT"; \
+    cp subprojects/packagefiles/libquickjs/meson.build subprojects/libquickjs/meson.build; \
+    sed -i "s/^revision = v0\.8\.0$/revision = ${R2DEC_QUICKJS_COMMIT}/" subprojects/libquickjs.wrap; \
+    grep -Fx "revision = ${R2DEC_QUICKJS_COMMIT}" subprojects/libquickjs.wrap; \
+    fetch_pinned /tmp/r2dec-build-tools https://github.com/mesonbuild/meson.git "$R2DEC_MESON_COMMIT"; \
+    export PYTHONPATH=/tmp/r2dec-build-tools; \
+    python3 -m mesonbuild.mesonmain setup build --buildtype=release --wrap-mode=nodownload; \
+    python3 -m mesonbuild.mesonmain compile -C build -j2; \
+    python3 -m mesonbuild.mesonmain install -C build --no-rebuild; \
+    ldconfig; \
+    licenses=/usr/local/share/licenses/r2dec; \
+    install -d "$licenses"; \
+    install -m 0644 LICENSES/BSD-3-Clause.txt LICENSES/MIT.txt "$licenses/"; \
+    install -m 0644 subprojects/libquickjs/LICENSE "$licenses/quickjs-ng.LICENSE"; \
+    printf 'r2dec %s\nquickjs-ng %s\nmeson %s\n' "$R2DEC_COMMIT" "$R2DEC_QUICKJS_COMMIT" "$R2DEC_MESON_COMMIT" > "$licenses/source-revisions.txt"; \
+    cd /; \
+    rm -rf /tmp/r2dec /tmp/r2dec-build-tools
 # Verify native decompilation as the actual runtime user before publishing the image.
 RUN set -eu; \
     probe=$(mktemp -d); \
@@ -69,6 +101,7 @@ RUN set -eu; \
         -Wl,-e,briareus_probe -o "$probe/probe" "$probe/probe.c"; \
     gosu 1000:1000 r2 -q -N -e scr.color=0 -c 'e cmd.pdc=?' -c q "$probe/probe" > "$probe/backends"; \
     grep -Fx pdg "$probe/backends"; \
+    grep -Fx pdd "$probe/backends"; \
     gosu 1000:1000 r2 -q -N -e scr.color=0 -c 'pdgs' -c q "$probe/probe" > "$probe/languages"; \
     grep -Fx 'x86:LE:32:default' "$probe/languages"; \
     grep -Fx 'x86:LE:64:default' "$probe/languages"; \
@@ -78,7 +111,12 @@ RUN set -eu; \
     grep -q 'return ' "$probe/pseudocode"; \
     grep -Eq 'for \(|while \(' "$probe/pseudocode"; \
     grep -q 'if (' "$probe/pseudocode"; \
-    echo 'Native decompiler build smoke passed'
+    timeout 60 gosu 1000:1000 r2 -q -N -e scr.color=0 -c 'aaa;pdd @ entry0' -c q "$probe/probe" > "$probe/r2dec"; \
+    grep -q 'r2dec pseudo code output' "$probe/r2dec"; \
+    grep -q 'return ' "$probe/r2dec"; \
+    grep -Eq 'for \(|while \(' "$probe/r2dec"; \
+    grep -q 'if (' "$probe/r2dec"; \
+    echo 'Both native decompiler build smokes passed'
 # BEGIN BRIAREUS SOURCE PACKAGES
 COPY services/hands/radare2/src/briareus_radare2 /app/src/briareus_radare2
 COPY shared/cache/src/briareus_cache /app/src/briareus_cache
