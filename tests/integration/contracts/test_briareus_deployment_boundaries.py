@@ -476,6 +476,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
             path = Path(directory) / "runtime.env"
             path.write_text(
                 "# retained\nCONTROL_PANEL_SESSION_SECRET=unchanged\n"
+                "CONTROL_PANEL_SERVICE_TOKEN=fixture=exact\n"
                 "OTLP_ENDPOINT=https://collector.example.test\nOTLP_BEARER_TOKEN=keep=exact\n"
             )
             ensure_deployment_environment(path)
@@ -484,12 +485,27 @@ class DeploymentIsolationContracts(unittest.TestCase):
             self.assertEqual(path.read_bytes(), first)
             values = runtime_values(path)
             self.assertEqual(values["CONTROL_PANEL_SESSION_SECRET"], "unchanged")
+            self.assertEqual(values["BRIAREUS_SERVICE_TOKEN"], "fixture=exact")
+            self.assertNotIn("CONTROL_PANEL_SERVICE_TOKEN", values)
             self.assertEqual(values["OTEL_BEARER_TOKEN"], "keep=exact")
             self.assertEqual(values["OTEL_ENDPOINT"], "https://collector.example.test")
             self.assertEqual(values["DEPLOYMENT_ENVIRONMENT"], "development")
             self.assertEqual(values["OTEL_NAMESPACE"], "briareus")
             self.assertNotIn("OTLP_BEARER_TOKEN", values)
             self.assertTrue(path.read_text().startswith("# retained\n"))
+
+    def test_internal_token_alias_removal_preserves_equal_value_and_rejects_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "runtime.env"
+            path.write_text("CONTROL_PANEL_SERVICE_TOKEN=fixture\nBRIAREUS_SERVICE_TOKEN=fixture\n")
+            ensure_deployment_environment(path)
+            self.assertEqual(runtime_values(path)["BRIAREUS_SERVICE_TOKEN"], "fixture")
+            self.assertNotIn("CONTROL_PANEL_SERVICE_TOKEN", runtime_values(path))
+            path.write_text("CONTROL_PANEL_SERVICE_TOKEN=one\nBRIAREUS_SERVICE_TOKEN=another\n")
+            before = path.read_bytes()
+            with self.assertRaisesRegex(ValueError, "Conflicting internal service tokens"):
+                ensure_deployment_environment(path)
+            self.assertEqual(path.read_bytes(), before)
 
     def test_conflicting_telemetry_aliases_do_not_rewrite_local_configuration(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

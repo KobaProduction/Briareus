@@ -186,7 +186,12 @@ def ensure_deployment_environment(runtime: Path) -> None:
     text = re.sub(
         r"^OTEL_NAMESPACE=briareus-v1$", "OTEL_NAMESPACE=briareus", text, flags=re.MULTILINE
     )
-    for key in ("OTEL_ENVIRONMENT", "OTLP_ENDPOINT", "OTLP_BEARER_TOKEN"):
+    for key in (
+        "CONTROL_PANEL_SERVICE_TOKEN",
+        "OTEL_ENVIRONMENT",
+        "OTLP_ENDPOINT",
+        "OTLP_BEARER_TOKEN",
+    ):
         text = re.sub(rf"^{key}=.*\n?", "", text, flags=re.MULTILINE)
     for key in (
         "DEPLOYMENT_ENVIRONMENT",
