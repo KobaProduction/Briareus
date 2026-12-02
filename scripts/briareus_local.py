@@ -369,25 +369,47 @@ def prepare_local_server_home(service: LocalService) -> None:
         compose(service, ["build"])
     script = """
 set -eu
-if [ ! -e /workspace/home ] && [ ! -L /workspace/home ]; then
+if [ -e /workspace/home ] || [ -L /workspace/home ]; then
+    echo 'Migrate the existing home/agent subpath to .state/server before starting Server' >&2
+    exit 1
+fi
+if [ ! -e /workspace/.state/server ] && [ ! -L /workspace/.state/server ]; then
     if [ "$1" = legacy ]; then
         echo 'Migrate the existing terminal-home volume before starting Server' >&2
         exit 1
     fi
     chown 0:0 /workspace
     chmod 1777 /workspace
-    install -d -o 0 -g 0 -m 0700 /workspace/home
-    install -d -o 1000 -g 1000 -m 0700 /workspace/home/agent
+    [ ! -L /workspace/.state ]
+    if [ ! -e /workspace/.state ]; then
+        install -d -o 0 -g 0 -m 0700 /workspace/.state
+    fi
+    [ "$(stat -c '%u:%g:%a' /workspace/.state)" = 0:0:700 ]
+    install -d -o 1000 -g 1000 -m 0700 /workspace/.state/server
 fi
-[ ! -L /workspace/home ] && [ ! -L /workspace/home/agent ]
+[ ! -L /workspace/.state ] && [ ! -L /workspace/.state/server ]
+[ -d /workspace/.state ] && [ -d /workspace/.state/server ]
 [ "$(stat -c '%u:%a' /workspace)" = 0:1777 ]
-[ "$(stat -c '%u:%g:%a' /workspace/home)" = 0:0:700 ]
-[ "$(stat -c '%u:%g:%a' /workspace/home/agent)" = 1000:1000:700 ]
+[ "$(stat -c '%u:%g:%a' /workspace/.state)" = 0:0:700 ]
+[ "$(stat -c '%u:%g:%a' /workspace/.state/server)" = 1000:1000:700 ]
 if [ "$1" = legacy ] &&
-    [ -z "$(find /workspace/home/agent -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+    [ -z "$(find /workspace/.state/server -mindepth 1 -maxdepth 1 -print -quit)" ]; then
     echo 'Existing terminal-home volume requires migration, not an empty home' >&2
     exit 1
 fi
+[ ! -L /workspace/caches ]
+if [ ! -d /workspace/caches ]; then
+    install -d -o 0 -g 0 -m 0755 /workspace/caches
+fi
+[ "$(stat -c '%u:%g:%a' /workspace/caches)" = 0:0:755 ]
+[ ! -L /workspace/caches/server ] && [ ! -L /workspace/caches/server/data ]
+if [ ! -e /workspace/caches/server ]; then
+    install -d -o 0 -g 0 -m 0700 /workspace/caches/server
+    install -d -o 1000 -g 1000 -m 0700 /workspace/caches/server/data
+fi
+[ -d /workspace/caches/server ] && [ -d /workspace/caches/server/data ]
+[ "$(stat -c '%u:%g:%a' /workspace/caches/server)" = 0:0:700 ]
+[ "$(stat -c '%u:%g:%a' /workspace/caches/server/data)" = 1000:1000:700 ]
 """
     run(
         [

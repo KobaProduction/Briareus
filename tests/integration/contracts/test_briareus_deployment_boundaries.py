@@ -392,6 +392,8 @@ class DeploymentIsolationContracts(unittest.TestCase):
         self.assertIn("--network", command)
         self.assertEqual(command[-1], "legacy")
         self.assertIn("Migrate the existing terminal-home volume", command[-3])
+        self.assertIn("Migrate the existing home/agent subpath", command[-3])
+        self.assertIn("/workspace/caches/server/data", command[-3])
 
     def test_server_home_is_a_subpath_of_the_single_workspace_volume(self) -> None:
         owner = ROOT / "services/hands/server"
@@ -405,7 +407,18 @@ class DeploymentIsolationContracts(unittest.TestCase):
                 home = [mapping(m) for m in mounts if mapping(m)["target"] == "/home/agent"]
                 self.assertEqual(len(home), 1)
                 self.assertEqual(home[0]["source"], "workspace")
-                self.assertEqual(home[0]["volume"], {"subpath": "home/agent", "nocopy": True})
+                self.assertEqual(home[0]["volume"], {"subpath": ".state/server", "nocopy": True})
+                caches = [
+                    mapping(m) for m in mounts if mapping(m)["target"] == "/var/cache/briareus"
+                ]
+                self.assertEqual(len(caches), 1)
+                self.assertEqual(caches[0]["source"], "workspace")
+                self.assertEqual(
+                    caches[0]["volume"], {"subpath": "caches/server/data", "nocopy": True}
+                )
+                self.assertEqual(
+                    mapping(service["environment"])["TERMINAL_CACHE_ROOT"], "/var/cache/briareus"
+                )
         self.assertNotIn("terminal-home", (owner / "docker-compose.local.yaml").read_text())
 
     def test_local_projects_have_distinct_lifecycles_and_refuse_live_legacy_writers(self) -> None:

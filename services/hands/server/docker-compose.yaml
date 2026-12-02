@@ -13,6 +13,7 @@ services:
       dockerfile: services/hands/server/Dockerfile
     environment:
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
+      TERMINAL_CACHE_ROOT: /var/cache/briareus
       SOURCE_COMMIT: ${SOURCE_COMMIT:-}
       OTEL_SERVICE_NAME: briareus-server
       TERMINAL_AUTO_CLEANUP_ENABLED: ${TERMINAL_AUTO_CLEANUP_ENABLED:-true}
@@ -23,12 +24,19 @@ services:
     - type: volume
       source: workspace
       target: ${SERVER_MOUNT_PATH:-/workspace}
-    # Preserve absolute home paths without a second physical volume.
+    # Protected service state and caches are subpaths of the same volume.
+    # Keep the container's absolute home path for installed tools and jobs.
     - type: volume
       source: workspace
       target: /home/agent
       volume:
-        subpath: home/agent
+        subpath: .state/server
+        nocopy: true
+    - type: volume
+      source: workspace
+      target: /var/cache/briareus
+      volume:
+        subpath: caches/server/data
         nocopy: true
 networks:
   briareus-private:

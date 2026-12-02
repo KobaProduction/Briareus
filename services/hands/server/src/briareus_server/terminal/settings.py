@@ -11,6 +11,7 @@ class TerminalSettings(ServerMountSettings):
         Path("/home/agent"),
         validation_alias="TERMINAL_HOME",
     )
+    cache_root: Path | None = Field(None, validation_alias="TERMINAL_CACHE_ROOT")
     shell: str = Field("/bin/bash", validation_alias="TERMINAL_SHELL")
     path: str = Field(
         "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -47,9 +48,11 @@ class TerminalSettings(ServerMountSettings):
         1000, ge=1, le=10000, validation_alias="TERMINAL_CLEANUP_BATCH_SIZE"
     )
 
-    @field_validator("home")
+    @field_validator("home", "cache_root")
     @classmethod
-    def _absolute_terminal_path(cls, value: Path) -> Path:
+    def _absolute_terminal_path(cls, value: Path | None) -> Path | None:
+        if value is None:
+            return None
         if not value.is_absolute():
             raise ValueError("terminal paths must be absolute")
         return value.resolve(strict=False)

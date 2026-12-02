@@ -99,6 +99,8 @@ class TerminalManager:
         self.projects_root.mkdir(parents=True, exist_ok=True)
         self.jobs_root.mkdir(parents=True, exist_ok=True)
         self.home.mkdir(parents=True, exist_ok=True)
+        if self.settings.cache_root is not None:
+            self.settings.cache_root.mkdir(parents=True, exist_ok=True)
 
     def _workspace_id(self, value: str) -> str:
         try:
@@ -337,6 +339,32 @@ class TerminalManager:
         except (ControlPanelClientError, ValueError):
             return TerminalRuntimePolicy()
 
+    def _toolchain_environment(self) -> dict[str, str]:
+        env: dict[str, str] = {}
+        # Cache defaults are explicit; do not redirect authentication/configuration
+        # directories (for example XDG_CONFIG_HOME, CARGO_HOME or GRADLE_USER_HOME).
+        cache_root = self.settings.cache_root
+        if cache_root is not None:
+            cache_directories = {
+                "UV_CACHE_DIR": "uv",
+                "PIP_CACHE_DIR": "pip",
+                "BUN_INSTALL_CACHE_DIR": "bun",
+                "npm_config_cache": "npm",
+                "GOCACHE": "go-build",
+                "GOMODCACHE": "go-mod",
+                "PLATFORMIO_CACHE_DIR": "platformio",
+            }
+            env.update({key: str(cache_root / name) for key, name in cache_directories.items()})
+        platformio_root = self.workspace_root / "toolchains" / "platformio"
+        for name, key in (
+            ("packages", "PLATFORMIO_PACKAGES_DIR"),
+            ("platforms", "PLATFORMIO_PLATFORMS_DIR"),
+        ):
+            path = platformio_root / name
+            if path.is_dir():
+                env[key] = str(path)
+        return env
+
     def _environment(self, overrides: dict[str, str] | None) -> dict[str, str]:
         env = {
             "HOME": str(self.home),
@@ -344,6 +372,7 @@ class TerminalManager:
             "LANG": self.settings.lang,
             "TERM": self.settings.term,
         }
+        env.update(self._toolchain_environment())
         if overrides:
             for key, value in overrides.items():
                 if "\x00" in key or "=" in key or not key:

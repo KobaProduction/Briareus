@@ -25,6 +25,39 @@ class ServerMountContracts(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(FileSettings().workspace_root, root)
                 self.assertEqual(TerminalSettings().workspace_root, root)
 
+    async def test_terminal_cache_and_platformio_paths_do_not_replace_home(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / "workspace"
+            home = base / "private-home"
+            cache = base / "private-cache"
+            platformio = root / "toolchains" / "platformio"
+            for name in ("packages", "platforms"):
+                (platformio / name).mkdir(parents=True)
+            manager = TerminalManager(
+                TerminalSettings(workspace_root=root, home=home, cache_root=cache)
+            )
+            manager.workspace_create("example")
+            result = await manager.terminal_exec(
+                "example",
+                'printf "%s\\n" "$HOME" "$UV_CACHE_DIR" "$GOMODCACHE" '
+                '"$PLATFORMIO_PACKAGES_DIR" "$PLATFORMIO_PLATFORMS_DIR"',
+                env={"UV_CACHE_DIR": str(base / "override")},
+            )
+            self.assertEqual(result["exit_code"], 0)
+            self.assertEqual(
+                str(result["stdout"]).splitlines(),
+                [
+                    str(home),
+                    str(base / "override"),
+                    str(cache / "go-mod"),
+                    str(platformio / "packages"),
+                    str(platformio / "platforms"),
+                ],
+            )
+            self.assertTrue((home / ".terminal" / "jobs").is_dir())
+            self.assertTrue(cache.is_dir())
+
     async def test_terminal_files_browser_download_and_git_destination_share_one_tree(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

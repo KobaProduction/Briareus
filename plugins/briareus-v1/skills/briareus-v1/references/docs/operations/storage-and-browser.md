@@ -4,7 +4,7 @@
 
 Several resources use the same explicitly mounted **V1** persistent files; others own private volumes. The node's shared workspace, browser profile and browser-transfer storage have separate purposes:
 
-- Workspace: projects, Git checkouts, Playwright downloads, toolchains and Server terminal home in one physical named volume. Server mounts the existing `home/agent` subpath at `/home/agent`; no independent terminal-home volume remains in the desired model.
+- Workspace: canonical `projects/`, shared `toolchains/`, `caches/`, Playwright downloads and protected `.state/server` in one physical named volume. Server mounts the protected state at `/home/agent` and `caches/server/data` at `/var/cache/briareus`; neither is another project tree or independent volume.
 - Browser profile: authenticated Chromium profile/settings; not a generic Files directory.
 - Browser-transfer storage: transient data-plane transfer between browser and workspace owners.
 - PostgreSQL and Valkey: Dependencies owner; PostgreSQL application state is durable, Valkey is a cache/lease service.
@@ -12,27 +12,52 @@ Several resources use the same explicitly mounted **V1** persistent files; other
 
 Do not attach two independent node environments to the same writable physical data volume merely because their names match. New V1 installations require distinct, reviewed external volume names, node network and Destination. Preserve existing volume identities when changing an application's display name.
 
-## Server home provisioning and migration
+## Server storage provisioning and migration
 
-The shared workspace root must be root-owned with mode `1777`; create its
-`home` parent root-owned mode `0700` and `home/agent` owned by UID/GID 1000
-mode `0700` before the Server container is created. The Docker Engine
-`volume.subpath` mount requires a pre-existing directory. It preserves the
-terminal's absolute home paths without exposing it through the ordinary
-UID 1000 workspace mount. Trusted host administrators still control the volume.
+Keep project source, project-local dependencies and artifacts under
+`projects/<repository-name>`; use `toolchains/` for intentionally shared
+installed runtimes and `caches/` for reproducible caches. Do not create
+parallel project trees under `home`, `agents` or a nested `workspace`.
+The Unix home path remains a compatibility interface inside Server, not a
+project location. Keep private job metadata, local configuration and
+credentials isolated from ordinary workspace-only consumers.
 
-For a fresh local development environment, the local launcher provisions the
-subpath using a one-shot, network-disabled container from the Server image.
-For standalone or Coolify installations, the operator provisions it in the
-actual node's already-created workspace volume. Do not initialize a blank home
-if a previous terminal-home volume contains state. For migration, verify the
-old and new volume identities and free space, stop Server and any other old
-home writers, copy the old home tree into the new subpath preserving metadata
-and hardlinks, and compare the copy before starting the new Server. Retain the
-old volume for rollback until authenticated terminal/job acceptance; remove it
-only after checking there are no remaining consumers and recovery is available.
-Verify the persisted Coolify Compose has two mounts of the same workspace
-volume, including `volume.subpath: home/agent` at `/home/agent`.
+Before creating Server, provision the following paths in its existing
+workspace volume (not in a new physical volume):
+
+| Physical path in volume | Owner | Mode | Container path |
+| --- | --- | --- | --- |
+| `/` | root:root | `1777` | `/workspace` |
+| `.state` | root:root | `0700` | protected parent |
+| `.state/server` | 1000:1000 | `0700` | `/home/agent` |
+| `caches` | root:root | `0755` | shared cache parent |
+| `caches/server` | root:root | `0700` | protected parent |
+| `caches/server/data` | 1000:1000 | `0700` | `/var/cache/briareus` |
+
+Docker Engine `volume.subpath` requires pre-existing real directories.
+The root-owned, non-traversable parents preserve the previous privacy boundary.
+The local launcher provisions a fresh installation and refuses to bypass an
+existing `home/agent` or separate terminal-home volume. Standalone/Coolify
+operators provision the actual node's volume before deploying.
+
+For an existing same-volume `home/agent`, validate the new Compose, exact
+volume, ownership, consumers and absence of active Server jobs/execs. Stop
+Server and other state writers, then rename the old subdirectory to
+`.state/server` on that same filesystem, preserving its inode and metadata.
+Remove only the now-empty `home` parent. Do not create an empty replacement
+or a second copy of mutable state. For a separate legacy terminal-home
+volume, copy with metadata and hardlinks while writers are stopped; compare
+the copy and retain that volume until acceptance. Keep the prior image and
+configuration available for rollback: with writers stopped, restore the old
+subpath if the deployment must be reverted. Do not remove private state,
+credentials or retained job records as part of cache cleanup.
+
+Verify the persisted Coolify Compose has three mounts of the same workspace
+volume: the root, `.state/server`, and `caches/server/data`. Validate the
+actual mount sources, owner/modes and authenticated terminal/job calls;
+ordinary UID 1000 access through `/workspace/.state` and
+`/workspace/caches/server` must remain denied. See the [Server owner](../../services/hands/server/README.md)
+for explicit terminal cache and PlatformIO environment defaults.
 
 ## Browser resource ownership
 

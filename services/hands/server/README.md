@@ -40,16 +40,31 @@ directories or running/cancelling jobs. Operators can set
 manual `job_cleanup` tool remains available for previews and exact control.
 
 The Dockerfile caches the OS toolchain before installing the owned Python lock.
-Durable jobs and installed terminal tools live in `home/agent` inside the same
-physical workspace volume as the projects. Docker mounts that subdirectory at
-`/home/agent`, preserving existing absolute paths. The `home` parent must be
-root-owned mode `0700`, with the workspace root root-owned and sticky; the
-terminal subdirectory is owned by UID/GID 1000. This protects the terminal
-state from ordinary workspace-only consumers. Provision this subpath before
-starting Server. An existing separate terminal-home volume must be migrated
-with Server stopped, preserving file ownership, hardlinks and symlinks. Never
-start a blank replacement over existing terminal state. See
-[storage and recovery](../../../docs/operations/storage-and-browser.md).
+Durable job metadata and private terminal configuration live in `.state/server`
+inside the same physical workspace volume as the projects. The mount at
+`/home/agent` preserves existing absolute paths; it is not a second project
+root. Reproducible terminal caches use the separate protected subpath
+`caches/server/data`, mounted at `/var/cache/briareus`. Both protected parent
+directories are root-owned mode `0700`; the mounted leaf directories are
+UID/GID 1000 mode `0700`. Provision both before starting Server, and migrate
+existing terminal state with writers stopped. Follow the [storage and recovery
+procedure](../../../docs/operations/storage-and-browser.md); never start a
+blank replacement over existing state.
+
+`TERMINAL_CACHE_ROOT` (set to `/var/cache/briareus` in the Compose entrypoints)
+configures terminal defaults for `UV_CACHE_DIR`, `PIP_CACHE_DIR`,
+`BUN_INSTALL_CACHE_DIR`, `npm_config_cache`, `GOCACHE`, `GOMODCACHE` and
+`PLATFORMIO_CACHE_DIR`. Without that setting, existing tool defaults apply.
+Explicit per-command environment overrides take precedence. These caches are
+private to Server, because package caches may contain nonpublic dependencies;
+other authorized Hands still share the normal workspace and common toolchains.
+Do not redirect all of `HOME`, `XDG_CONFIG_HOME`, `CARGO_HOME` or
+`GRADLE_USER_HOME` to a public cache path. Project-local environments remain
+project-owned. If the managed `toolchains/platformio/packages` or `platforms`
+directory exists under the workspace root, terminal defaults select it via
+`PLATFORMIO_PACKAGES_DIR` or `PLATFORMIO_PLATFORMS_DIR`, respectively.
+Existing absolute-path consumers must be migrated before removing any
+compatibility aliases. No new standalone workspace or agent checkout is needed.
 
 ## MCP workflow guidance
 
