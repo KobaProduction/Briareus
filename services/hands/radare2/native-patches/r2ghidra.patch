@@ -1,5 +1,5 @@
 diff --git a/src/R2Scope.cpp b/src/R2Scope.cpp
-index 4442184..70127eb 100644
+index 4442184..5c8b123 100644
 --- a/src/R2Scope.cpp
 +++ b/src/R2Scope.cpp
 @@ -349,9 +349,30 @@ struct FunctionVars {
@@ -52,16 +52,21 @@ index 4442184..70127eb 100644
  			}
  
  			// Array extents do not prove that adjacent stack storage is unaliased.
-@@ -395,7 +414,7 @@ struct FunctionVars {
+@@ -394,8 +413,12 @@ struct FunctionVars {
+ 			}
  			ranges.insertRange (sa.getSpace (), sa.getOffset (), last);
  
++			// Narrow, default-shaped stack locals can alias a full word store.
++			// Keep them as name recommendations; let ScopeLocal recover the extent.
++			const bool narrowHint = defaultStackLocal (var) && tsize < default_size
++				&& R_STR_ISEMPTY (var->comment);
  			Element *symbolElement = emitSymbol (symbollistElement, var->name, type, sa,
 -				typelock ? "true" : "false", var->isarg ? "0" : "-1", index,
-+				"true", var->isarg ? "0" : "-1", index,
++				narrowHint ? "false" : "true", var->isarg ? "0" : "-1", index,
  				var->isarg && var->kind == R_ANAL_VAR_KIND_REG, childRegRange);
  			if (var->isarg) {
  				if (argsByIndex.size () < (size_t)index + 1) {
-@@ -403,6 +422,22 @@ struct FunctionVars {
+@@ -403,6 +426,22 @@ struct FunctionVars {
  				}
  				argsByIndex[index] = symbolElement;
  			}

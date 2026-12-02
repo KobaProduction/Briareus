@@ -164,6 +164,54 @@ class StackVariableImportTests(unittest.TestCase):
         self.check_stack_import(named=True)
 
 
+class NarrowStackAliasTests(unittest.TestCase):
+    # push ecx reserves a word. The high byte is initialized, passed by
+    # address to a helper that increments it, then read as the return value.
+    CODE = "5589e5518a45088845ff8d45ff50e80900000083c4040fb645ffc9c38b442404fe00c3"
+
+    def test_narrow_stack_hint_does_not_lock_extent(self) -> None:
+        prep = [
+            "af",
+            "af @ 0x101c",
+            "afn byte_helper @ 0x101c",
+            "'afs void byte_helper(uint8_t *p) @ 0x101c",
+            "afn probe",
+            "'afs uint32_t probe(uint8_t input)",
+        ]
+        frames = native_frames(self.CODE, [*prep, "afvj", "pdgj", "pdgx", "pdgd", "afvj"])
+        self.assertEqual(frames[-5], frames[-1])
+        variables = {var["name"]: var for var in json.loads(frames[-1])["bp"]}
+        self.assertEqual(variables["var_1h"]["type"], "int8_t")
+        c = json.loads(frames[-4])["code"]
+        self.assertIn("var_1h = input;", c)
+        self.assertIn("byte_helper(&var_1h);", c)
+        self.assertIn("return (uint32_t)var_1h;", c)
+        root = ET.fromstring(frames[-2])
+        symbols = {
+            node.attrib["name"]: node.attrib
+            for node in root.findall(".//localdb/scope/symbollist/mapsym/symbol")
+        }
+        self.assertEqual(symbols["input"]["typelock"], "true")
+        self.assertEqual(symbols["var_1h"]["namelock"], "true")
+        self.assertNotEqual(symbols["var_1h"].get("typelock"), "true")
+        # Confirm actual P-code writes and reads use the same byte of the stack.
+        graph = ET.fromstring(frames[-3])
+        nodes = {node.attrib["ref"]: node.attrib for node in graph.findall(".//varnodes/addr")}
+        stack_sites = {}
+        for op in graph.findall(".//op"):
+            seq = op.find("seqnum")
+            if seq is None:
+                continue
+            address = int(seq.attrib["offset"], 16)
+            if address not in (0x1007, 0x1016):
+                continue
+            for ref in op.findall("addr"):
+                node = nodes[ref.attrib["ref"]]
+                if node["space"] == "stack" and node["offset"] == "0xfffffffb":
+                    stack_sites[address] = node["size"]
+        self.assertEqual(stack_sites, {0x1007: "1", 0x1016: "1"})
+
+
 class CompilerProfileTests(unittest.TestCase):
     def test_auto_compiler_survives_pe_project_restore(self) -> None:
         for bits in (32, 64):

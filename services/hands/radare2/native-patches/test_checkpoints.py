@@ -137,6 +137,40 @@ class ManagedCheckpointTests(unittest.TestCase):
         self.assertIn("Re-analysis skipped", w.text("analyze", level=2))
         return self.snapshot(w)
 
+    def test_unknown_return_is_not_a_void_declaration(self) -> None:
+        original = self.a.read_bytes()
+        with self.worker() as w:
+            self.assertIn("opened successfully", w.text("open_file", file_path=str(self.a)).lower())
+            self.assertIn("Analysis completed", w.text("analyze", level=2))
+            self.assertEqual(
+                w.text("rename_function", address=self.entry, name="return_probe"), "ok"
+            )
+            before = w.text("get_function_prototype", address=self.entry)
+            self.assertTrue(before.strip().startswith("? return_probe ("), before)
+            response = w.tool(
+                "set_function_prototype", address=self.entry, prototype=before.strip()
+            )
+            self.assertTrue(response["result"]["isError"], response)
+            self.assertEqual(w.text("get_function_prototype", address=self.entry), before)
+            self.assertEqual(
+                w.text(
+                    "set_function_prototype",
+                    address=self.entry,
+                    prototype="void return_probe(void)",
+                ),
+                "ok",
+            )
+            declared = w.text("get_function_prototype", address=self.entry)
+            self.assertEqual(declared.strip(), "void return_probe ();")
+            self.assertEqual(w.text("close_file"), "File closed successfully.")
+        with self.worker() as w:
+            self.assertIn(
+                "Restored analysis checkpoint", w.text("open_file", file_path=str(self.a))
+            )
+            self.assertEqual(w.text("get_function_prototype", address=self.entry), declared)
+            self.assertEqual(w.text("close_file"), "File closed successfully.")
+        self.assertEqual(self.a.read_bytes(), original)
+
     def test_isolation_handoff_and_restart(self) -> None:
         original = [p.read_bytes() for p in (self.a, self.b)]
         with self.worker() as a:

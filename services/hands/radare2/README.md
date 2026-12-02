@@ -85,6 +85,19 @@ diagnostic in verbose mode; the original radare2 variables and saved projects
 are unchanged. This is a conservative import rule, not aggregate-type
 inference or proof that the retained type is semantically correct.
 
+Narrow default-shaped scalar stack locals without comments are imported as
+name recommendations rather than locked extents, so the native decompiler
+can recover a wider aliased stack slot or a proven byte access. Named,
+and non-default typed locals retain priority; commented locals retain
+their type lock when imported. The default-shape test is a heuristic; it is not provenance of a user-declared scalar type.
+No saved variables are retyped or deleted by decompilation.
+
+The native signature getter uses `?` for an unknown return type and
+`afsj` uses JSON null. An explicitly declared `void` stays distinct.
+Read-only signature output does not silently persist a guessed return
+type, and incomplete signatures are not exported as concrete zignature
+type declarations. The existing MCP tool schema is unchanged.
+
 The automatic compiler profile (`r2ghidra.compiler=default`) remains
 automatic across project restore. It must not be resolved to a fallback
 compiler in the configuration callback. The native PE regression checks

@@ -537,7 +537,7 @@ index 3c7523a..97e914b 100644
  typedef struct {
  	ServerInfo info;
 diff --git a/src/tools.c b/src/tools.c
-index 1887cfc..6f4da95 100644
+index 1887cfc..9108621 100644
 --- a/src/tools.c
 +++ b/src/tools.c
 @@ -6,8 +6,9 @@
@@ -596,7 +596,19 @@ index 1887cfc..6f4da95 100644
  	return jsonrpc_tooltext_response ("ok");
  }
  
-@@ -729,8 +749,20 @@ static char *tool_get_function_prototype(ServerState *ss, RJson *tool_args) {
+@@ -720,8 +740,11 @@ static char *tool_set_function_prototype(ServerState *ss, RJson *tool_args) {
+ 	if (!validate_address_param (ss, tool_args, "address", &address) ||
+ 		!validate_required_string_param (tool_args, "prototype", &prototype)) {
+ 		return jsonrpc_error_missing_param ("address and prototype");
+ 	}
++	if (*r_str_trim_head_ro (prototype) == '?') {
++		return jsonrpc_toolerror_response ("Specify a return type before setting the function signature");
++	}
+ 	free (r2mcp_cmdf (ss, "'@0x%"PFMT64x"'afs %s", address, prototype));
+ 	return jsonrpc_tooltext_response ("ok");
+ }
+ 
+@@ -729,8 +752,20 @@ static char *tool_get_function_prototype(ServerState *ss, RJson *tool_args) {
  	ut64 address;
  	if (!validate_address_param (ss, tool_args, "address", &address)) {
  		return jsonrpc_error_numeric_param ("address");
@@ -617,7 +629,7 @@ index 1887cfc..6f4da95 100644
  }
  
  static char *tool_list_strings(ServerState *ss, RJson *tool_args) {
-@@ -879,8 +911,19 @@ static char *tool_rename_function(ServerState *ss, RJson *tool_args) {
+@@ -879,8 +914,19 @@ static char *tool_rename_function(ServerState *ss, RJson *tool_args) {
  	if (!validate_address_param (ss, tool_args, "address", &address) ||
  		!validate_required_string_param (tool_args, "name", &name)) {
  		return jsonrpc_error_missing_param ("address and name");
@@ -637,7 +649,7 @@ index 1887cfc..6f4da95 100644
  	return jsonrpc_tooltext_response ("ok");
  }
  
-@@ -890,10 +933,21 @@ static char *tool_decompile_function(ServerState *ss, RJson *tool_args) {
+@@ -890,10 +936,21 @@ static char *tool_decompile_function(ServerState *ss, RJson *tool_args) {
  		return jsonrpc_error_numeric_param ("address");
  	}
  	// Keep execution delegated to `pdc`: radare2's dispatcher routes it through
@@ -661,7 +673,7 @@ index 1887cfc..6f4da95 100644
  
  static char *tool_get_pid(ServerState *ss, RJson *tool_args) {
  	(void)tool_args;
-@@ -1092,9 +1146,9 @@ static char *tool_sql(ServerState *ss, RJson *tool_args) {
+@@ -1092,9 +1149,9 @@ static char *tool_sql(ServerState *ss, RJson *tool_args) {
  	R_CRITICAL_LEAVE (core);
  	free (cmd);
  	if (!handled) {
@@ -672,7 +684,7 @@ index 1887cfc..6f4da95 100644
  	return tool_cmd_response (res);
  }
  
-@@ -1415,8 +1469,14 @@ char *tools_call(ServerState *ss, const char *tool_name, RJson *tool_args) {
+@@ -1415,8 +1472,14 @@ char *tools_call(ServerState *ss, const char *tool_name, RJson *tool_args) {
  	if (!tool_name) {
  		result = jsonrpc_error_missing_param ("name");
  		goto cleanup;
@@ -687,7 +699,7 @@ index 1887cfc..6f4da95 100644
  	ToolSpec *t = tool_spec_by_name (tool_name);
  	// Enforce tool availability per mode unless permissive is enabled
  	if (!t || !tool_available (ss, t, mode)) {
-@@ -1471,8 +1531,63 @@ char *tools_call(ServerState *ss, const char *tool_name, RJson *tool_args) {
+@@ -1471,8 +1534,63 @@ char *tools_call(ServerState *ss, const char *tool_name, RJson *tool_args) {
  		if (r_str_startswith (filteredpath, "file://")) {
  			char *localpath = filteredpath + strlen ("file://");
  			memmove (filteredpath, localpath, strlen (localpath) + 1);
@@ -751,7 +763,7 @@ index 1887cfc..6f4da95 100644
  			int func_count = r2_function_count (ss);
  			int prev_level = ss->rstate->analyze_level;
  			char *text;
-@@ -1498,11 +1613,22 @@ char *tools_call(ServerState *ss, const char *tool_name, RJson *tool_args) {
+@@ -1498,11 +1616,22 @@ char *tools_call(ServerState *ss, const char *tool_name, RJson *tool_args) {
  			R_FREE (previous_file);
  		}
  		if (had_file_opened) {
@@ -774,7 +786,7 @@ index 1887cfc..6f4da95 100644
  		if (success && previous_file) {
  			char *text = r_str_newf ("Closed previously opened file: %s\nFile opened successfully.", previous_file);
  			result = jsonrpc_tooltext_response (text);
-@@ -1550,9 +1676,19 @@ char *tools_call(ServerState *ss, const char *tool_name, RJson *tool_args) {
+@@ -1550,9 +1679,19 @@ char *tools_call(ServerState *ss, const char *tool_name, RJson *tool_args) {
  		}
  	}
  
