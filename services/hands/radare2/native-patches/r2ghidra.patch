@@ -1,3 +1,89 @@
+diff --git a/src/R2Scope.cpp b/src/R2Scope.cpp
+index 4442184..70127eb 100644
+--- a/src/R2Scope.cpp
++++ b/src/R2Scope.cpp
+@@ -349,9 +349,30 @@ struct FunctionVars {
+ 		}
+ 		return symbolElement;
+ 	}
++	// Default-shaped locals are weaker hints than named or explicitly typed symbols.
++	// This is an import priority, not a change to the analysis database.
++	bool defaultStackLocal(const RAnalVar *var) const {
++		if (var->isarg || var->kind == R_ANAL_VAR_KIND_REG || !var->name || !var->type
++				|| !r_str_startswith (var->name, "var_")) {
++			return false;
++		}
++		const char *name = var->name + 4;
++		if (r_str_startswith (name, "bp_") || r_str_startswith (name, "sp_")) {
++			name += 3;
++		}
++		size_t digits = strspn (name, "0123456789abcdef");
++		if (!digits || name[digits] != 'h') {
++			return false;
++		}
++		name += digits + 1;
++		if (*name && (*name != '_' || !name[1] || strspn (name + 1, "0123456789") != strlen (name + 1))) {
++			return false;
++		}
++		return r_str_cmp_list ("int8_t,int16_t,int32_t,int64_t,uint8_t,uint16_t,uint32_t,uint64_t", var->type, ',');
++	}
+ 	void emit(Element *symbollistElement, bool used_sig_args, const std::function<void(Element *)> &childRegRange) {
+ 		std::vector<Element *> argsByIndex;
+-		foreachVar ([&](RAnalVar *var) {
++		auto emitVar = [&](RAnalVar *var) {
+ 			if (used_sig_args && var->isarg) {
+ 				return;
+ 			}
+@@ -379,13 +400,11 @@ struct FunctionVars {
+ 				arch->addWarning ("Variable " + to_string (var->name) + " extends beyond the stackframe. Try changing its type to something smaller.");
+ 				return;
+ 			}
+-			bool typelock = true;
+ 			if (overlaps (sa, last)) {
+-				arch->addWarning ("Detected overlap for variable " + to_string (var->name));
+-				if (var->isarg) {
+-					return;
+-				}
+-				typelock = false;
++				// Unlocking only the type still installs an overlapping named map.
++				// Conflicting maps can prevent native type recovery from converging.
++				arch->addWarning ("Not importing overlapping variable " + to_string (var->name));
++				return;
+ 			}
+ 
+ 			// Array extents do not prove that adjacent stack storage is unaliased.
+@@ -395,7 +414,7 @@ struct FunctionVars {
+ 			ranges.insertRange (sa.getSpace (), sa.getOffset (), last);
+ 
+ 			Element *symbolElement = emitSymbol (symbollistElement, var->name, type, sa,
+-				typelock ? "true" : "false", var->isarg ? "0" : "-1", index,
++				"true", var->isarg ? "0" : "-1", index,
+ 				var->isarg && var->kind == R_ANAL_VAR_KIND_REG, childRegRange);
+ 			if (var->isarg) {
+ 				if (argsByIndex.size () < (size_t)index + 1) {
+@@ -403,6 +422,22 @@ struct FunctionVars {
+ 				}
+ 				argsByIndex[index] = symbolElement;
+ 			}
++		};
++		// Respect parameters and meaningful types/names before automatic scalar hints.
++		foreachVar ([&](RAnalVar *var) {
++			if (var->isarg) {
++				emitVar (var);
++			}
++		});
++		foreachVar ([&](RAnalVar *var) {
++			if (!var->isarg && !defaultStackLocal (var)) {
++				emitVar (var);
++			}
++		});
++		foreachVar ([&](RAnalVar *var) {
++			if (defaultStackLocal (var)) {
++				emitVar (var);
++			}
+ 		});
+ 		emitPlaceholders (symbollistElement, argsByIndex, childRegRange);
+ 	}
 diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
 index 5e7eb22..f74d678 100644
 --- a/src/core_ghidra.cpp

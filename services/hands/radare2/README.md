@@ -77,6 +77,14 @@ argument widths incorporate wider reads of the same slot instead of
 depending on discovery order. Previously saved inferred types are not
 silently rewritten; validate them against instructions before retyping.
 
+Overlapping variable maps must not enter the native Ghidra scope together,
+even when the later type is unlocked. The import prioritizes arguments and
+meaningfully named/typed variables before default-shaped scalar stack locals.
+Conflicting later mappings are omitted from this decompilation, with a
+diagnostic in verbose mode; the original radare2 variables and saved projects
+are unchanged. This is a conservative import rule, not aggregate-type
+inference or proof that the retained type is semantically correct.
+
 Managed static analysis uses the private, environment-specific
 `analysis-state` volume. The runtime user owns its checkpoint directory
 (mode 0700); it is not part of the shared Server workspace. Managed

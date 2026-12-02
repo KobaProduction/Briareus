@@ -1,7 +1,8 @@
-"""Preserve actual x86 memory access widths in native C and P-code."""
+"""Preserve native memory access widths and consistent variable imports."""
 
 from __future__ import annotations
 
+import json
 import subprocess
 import unittest
 import xml.etree.ElementTree as ET
@@ -100,6 +101,63 @@ class ExactMemoryAccessTests(unittest.TestCase):
             "3",
             {0x15: 4, 0x1C: 1, 0x24: 2},
         )
+
+
+class StackVariableImportTests(unittest.TestCase):
+    # LEA of a local buffer, 17 byte stores, and a call reading its second byte.
+    # The initial LEA produces a default dword local overlapping later byte locals.
+    CODE = (
+        "5589e583ec148d45ec50c645ec01c645ed02c645ee03c645ef04"
+        "c645f005c645f106c645f207c645f308c645f409c645f50a"
+        "c645f60bc645f70cc645f80dc645f90ec645fa0fc645fb10"
+        "c645fc11e80500000083c404c9c38b4424040fb64001c3"
+    )
+
+    def check_stack_import(self, *, named: bool) -> None:
+        prep = ["af", "af @ 0x1058"]
+        if named:
+            prep += ["afvn selected_byte var_13h", "afvt selected_byte uint8_t"]
+        frames = native_frames(
+            self.CODE,
+            [
+                *prep,
+                "afvj",
+                "e r2ghidra.verbose=true",
+                "pdgj",
+                "pdgd",
+                "afvj",
+            ],
+        )
+        self.assertEqual(frames[-5], frames[-1])
+        variables = {var["name"]: var for var in json.loads(frames[-1])["bp"]}
+        self.assertEqual(variables["var_14h"]["type"], "int32_t")
+        byte_name = "selected_byte" if named else "var_13h"
+        self.assertEqual(variables[byte_name]["type"], "uint8_t" if named else "int8_t")
+        c = json.loads(frames[-3])["code"]
+        self.assertIn("return;", c)
+        self.assertIn("fcn.00001058(&", c)
+        self.assertIn("var_4h = 0x11;", c)
+        skipped = "var_14h" if named else "var_13h"
+        self.assertIn(f"Not importing overlapping variable {skipped}", c)
+        # Native save_state exposes the actual symbol maps, not just C formatting.
+        root = ET.fromstring(frames[-2])
+        symbols = {
+            node.attrib["name"]: node.attrib
+            for node in root.findall(".//localdb/scope/symbollist/mapsym/symbol")
+        }
+        self.assertNotIn(skipped, symbols)
+        retained = byte_name if named else "var_14h"
+        self.assertEqual(symbols[retained]["typelock"], "true")
+        if named:
+            self.assertIn("selected_byte = 2;", c)
+        else:
+            self.assertIn("var_14h._1_1_ = 2;", c)
+
+    def test_conflicting_automatic_locals(self) -> None:
+        self.check_stack_import(named=False)
+
+    def test_named_local_has_priority(self) -> None:
+        self.check_stack_import(named=True)
 
 
 if __name__ == "__main__":
