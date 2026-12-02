@@ -43,10 +43,10 @@ Separately registered external MCP clients retain their standard OAuth code/refr
 The earlier Rust Gateway identity cutover was completed on Tambov and Morshansk
 on 2026-11-30. Its deployed machine authentication used
 `MACHINE_OAUTH_CLIENT_ID` and `MACHINE_OAUTH_CLIENT_SECRET`.
-The #571 source candidate replaces these two inputs with
+The #571 Gateway replaces these two inputs with
 `MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL`, following
 [Remote Device Commander](https://github.com/KobaProduction/remote-device-commander/blob/main/README.md).
-This candidate is not yet deployed.
+The replacement was deployed on Morshansk and Tambov on 2026-12-02; representative authenticated MCP calls passed. Remaining consumer acceptance and obsolete credential cleanup are tracked in [#571](https://github.com/KobaProduction/Briareus/issues/571).
 
 For introspection, provision or reuse an independently registered ZITADEL API
 application configured for private-key JWT authentication. Its application key

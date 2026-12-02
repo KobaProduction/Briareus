@@ -17,7 +17,7 @@ These are statements about source/contracts; they do not certify every possible 
 
 - Test changes with relevant owner suites and the [aggregate gate](operations/testing.md) at the review boundary.
 - Verify real Coolify saved configuration, node-specific persisted volumes, provider authorization, OIDC browser renewal, CDP health, native analysis backends and authenticated MCP operations.
-- Keep expected stopped services (currently Serena) distinguished from unexpected failures.
+- Distinguish operator-disabled services and idle project processes from unexpected failures; verify actual runtime state.
 - Maintain docs by owner domain and verify links/service counts when catalog or runtime changes.
 - Track active issues through GitHub rather than generating a parallel Markdown backlog.
 

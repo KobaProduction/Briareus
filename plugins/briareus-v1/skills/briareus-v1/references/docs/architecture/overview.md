@@ -18,7 +18,7 @@ Browser / MCP clients --> external OIDC authority
                   | GitHub / GitLab
                   | Analyzer-R / Analyzer-G / radare2 / Ghidra adapter
                   | SigNoz (read) / Coolify (scoped operations)
-                  | Serena (optional, intentionally stopped)
+                  | Serena (semantic navigation/refactoring)
 ```
 
 **Four core resources:** Control Panel UI, API, Gateway, Dependencies. **Eleven possible Hands** have their own [service directories](https://github.com/KobaProduction/Briareus/blob/v1/services/hands). No separate Management, Curl, Files/Terminal, local OAuth or root aggregate MCP Bridge application exists.

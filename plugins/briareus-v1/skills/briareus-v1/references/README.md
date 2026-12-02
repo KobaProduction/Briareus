@@ -27,7 +27,7 @@ The independent [service directories](https://github.com/KobaProduction/Briareus
 - **Dependencies** — private PostgreSQL, Valkey and persistent Chromium.
 - **Hands** — separately deployed file/terminal/jobs, Playwright, provider source control, program analysis, SigNoz observation and authorized Coolify operations and optional semantic tools.
 
-There is **no independent Management container, local OAuth issuer, legacy root MCP Bridge, separate Files/Terminal/Curl MCP, or aggregate Web/Observability MCP**. System `curl` can still be used as a Server terminal command. Serena is optional and currently intentionally stopped.
+There is **no independent Management container, local OAuth issuer, legacy root MCP Bridge, separate Files/Terminal/Curl MCP, or aggregate Web/Observability MCP**. System `curl` can still be used as a Server terminal command. Serena is an optional semantic code-navigation and refactoring Hand; verify its live availability through the [owner contract](docs/hands/semantic.md).
 
 ## Source layout
 

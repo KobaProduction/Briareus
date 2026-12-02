@@ -32,7 +32,7 @@ bytes at the Gateway boundary; they do not justify weakening core contracts.
 The retired Python Gateway is retained solely as an active isolated contract
 fixture, not as deployable code.
 
-## Source implementation (production rollout pending for #571)
+## Runtime implementation
 
 - HTTP reverse proxies for `/admin/*` (UI) and `/api/*` (Control Panel API),
   preserving body, query, auth headers, cookies, streaming, redirects and
@@ -67,7 +67,7 @@ fixture, not as deployable code.
   Origin are not forwarded; the private request uses the upstream Host.
   Redirects are rejected, not followed. Streaming honors backpressure and the
   admitting token's expiry. The private Control Panel timeout policy is cached
-  for five seconds and fails closed on lookup failure. In this candidate,
+  for five seconds and fails closed on lookup failure. A
   nonzero policy applies uniformly to POST rather than classifying JSON-RPC
   methods; zero disables that deadline, not the token expiry. GET/DELETE
   response headers have a 30-second ceiling. The previous metadata-specific
