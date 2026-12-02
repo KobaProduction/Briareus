@@ -81,6 +81,19 @@ Non-file IO URIs and live debugger state are not part of managed static
 persistence. The legacy native catalog remains serialized with one selected
 file; independent concurrent logical projects are not yet exposed.
 
+The native `prj save` / `prj open` format also preserves static file-backed
+PE and ELF loader profiles, descriptor identities (including repeated opens
+of one file), map priorities, applied relocation state and extended function,
+block and variable metadata. ELF replay reuses its saved synthetic GOT slots.
+The project retains SHA-256 identities, not duplicate source binaries.
+Preflight rejects missing or changed sources, malformed record envelopes
+and disallowed IO handlers before discarding the active session. This is not
+a fully transactional restore of arbitrary loader failures. Legacy projects
+remain readable; unsupported container/slice, non-file and live debugger
+loader state is not guaranteed by this static round-trip contract.
+`prj load` retains its existing metadata-merge semantics. The private
+managed checkpoint format and public MCP catalog are unchanged.
+
 A backend restart replaces the engine process and its transient selected-file
 state. Do not restart an older, non-persistent backend while another authorized
 analysis session requires that state. Validate the installed plugin and actual decompilation
