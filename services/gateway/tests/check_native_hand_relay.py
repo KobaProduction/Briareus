@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 from check_concurrent_mcp_sessions import signed_token
-from check_oidc_parity import ROOT, free_port, issuer_fixture, rust_gateway
+from check_oidc_contracts import ROOT, free_port, issuer_fixture, rust_gateway
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 

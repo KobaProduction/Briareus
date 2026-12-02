@@ -207,7 +207,7 @@ revokes the local Gateway session; it does not promise provider-wide SSO logout.
 Legacy OIDC browser storage keys are removed without reading or transferring
 their values. A rollback must restore the matching previous matching UI, API and Rust
 Gateway revisions, not run the new UI against the old browser configuration
-endpoint. See [coordinated production migration](../../../docs/oidc.md#coordinated-production-migration).
+endpoint. See [machine authentication and deployment](../../../docs/oidc.md#machine-authentication-and-deployment).
 
 UI preferences move to `briareus:ui:v1`. On the first read without that key, the UI
 copies valid values from `mcp-bridge:ui:v2`, or the older `mcp-management:ui`

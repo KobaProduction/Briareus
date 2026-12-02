@@ -1,7 +1,7 @@
 # Briareus V1 Gateway
 
 The sole deployable public Gateway for V1 is native Rust.
-Gateway-owned identity and native transport are deployed on both production nodes. Use the matching Control Panel UI/API; the retired transport-only and browser-owned identity contracts are not supported deployment targets. See [coordinated identity migration](../../docs/oidc.md#coordinated-production-migration).
+Gateway-owned identity and native transport are deployed on both production nodes. Use the matching Control Panel UI/API. See [machine authentication](../../docs/oidc.md#machine-authentication-and-deployment).
 
 ## Architecture and typing
 
@@ -29,17 +29,14 @@ not duplicated inside Gateway. Inner layers do not import concrete HTTP/provider
 Control Panel use explicit typed configuration, domain models, ports and wire
 contracts. Arbitrary external MCP tool schemas and result payloads remain opaque HTTP
 bytes at the Gateway boundary; they do not justify weakening core contracts.
-The retired Python Gateway is retained solely as an active isolated contract
-fixture, not as deployable code.
 
 ## Runtime implementation
 
 - HTTP reverse proxies for `/admin/*` (UI) and `/api/*` (Control Panel API),
   preserving body, query, auth headers, cookies, streaming, redirects and
-  forwarded headers. Separate `Set-Cookie` fields are preserved rather than
-  reproducing Python's merged output.
+  forwarded headers. Separate `Set-Cookie` fields are preserved.
 - Exact external OIDC resource metadata for registered/discovered MCP paths;
-  JWT verification for all seven configured Python algorithms via shared Rust
+  JWT verification for all seven supported asymmetric algorithms via shared Rust
   OIDC, signature, issuer, audience,
   expiry, client identity and node role, including both list and organization
   grants. Optional RFC 7662 opaque-token introspection uses a 5-minute issuer
@@ -70,9 +67,7 @@ fixture, not as deployable code.
   for five seconds and fails closed on lookup failure. A
   nonzero policy applies uniformly to POST rather than classifying JSON-RPC
   methods; zero disables that deadline, not the token expiry. GET/DELETE
-  response headers have a 30-second ceiling. The previous metadata-specific
-  timeout floor cannot be retained in Gateway without interpreting MCP;
-  the owner accepted this transport-only timeout policy for #571.
+  response headers have a 30-second ceiling.
 - Browser realtime, operator and CDP WebSocket relays with exact Origin,
   `briareus.v1` plus a session-bound nonce or external bearer subprotocol,
   private Control Panel forwarding, text/binary messages, bounded payload
@@ -83,10 +78,10 @@ fixture, not as deployable code.
   both transports are dropped without retrying or flushing a partial frame;
   a graceful close code is best-effort in that case.
 
-The tests call isolated local Python FastMCP providers and an RSA/JWKS/OIDC
-fixture; the retired Python Gateway under `tests/fixtures/gateway_reference` is used as the reference
-for historical HTTP/UI contracts; MCP parity compares directly against the Hand. No real account tokens or production services
-are accessed. Rust tests and Clippy run without Docker.
+The runtime contracts exercise the native Gateway using isolated Hand, HTTP,
+Valkey and OIDC issuer fixtures. Assertions check the current public/private
+HTTP, identity, MCP and streaming contracts directly. No real account tokens or
+production services are accessed. Rust tests and Clippy run without Docker.
 
 ## Observability
 
@@ -120,16 +115,16 @@ cargo test --locked --manifest-path services/gateway/Cargo.toml
 cargo clippy --locked --all-targets --manifest-path services/gateway/Cargo.toml -- -D warnings
 cargo build --locked --manifest-path services/gateway/Cargo.toml
 .venv/bin/ruff check services/gateway/tests
-.venv/bin/python services/gateway/tests/check_http_parity.py -q
-.venv/bin/python services/gateway/tests/check_oidc_parity.py -q
-.venv/bin/python services/gateway/tests/check_introspection_parity.py -q
-.venv/bin/python services/gateway/tests/check_discovery_parity.py -q
-.venv/bin/python services/gateway/tests/check_mcp_parity.py -q
-.venv/bin/python services/gateway/tests/check_python_mcp_parity.py -q
+.venv/bin/python services/gateway/tests/check_http_contracts.py -q
+.venv/bin/python services/gateway/tests/check_oidc_contracts.py -q
+.venv/bin/python services/gateway/tests/check_introspection_contracts.py -q
+.venv/bin/python services/gateway/tests/check_discovery_contracts.py -q
+.venv/bin/python services/gateway/tests/check_mcp_sessions.py -q
+.venv/bin/python services/gateway/tests/check_mcp_relay.py -q
 cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
 .venv/bin/python services/gateway/tests/check_native_hand_relay.py -q
-.venv/bin/python services/gateway/tests/check_websocket_parity.py -q
-.venv/bin/python services/gateway/tests/check_catalog_parity.py -q
+.venv/bin/python services/gateway/tests/check_websocket_contracts.py -q
+.venv/bin/python services/gateway/tests/check_catalog_contracts.py -q
 .venv/bin/python services/gateway/tests/check_runtime_packaging.py -q
 .venv/bin/python services/gateway/tests/check_concurrent_mcp_sessions.py -q
 .venv/bin/python services/gateway/tests/check_telemetry.py -q
@@ -139,9 +134,6 @@ The Gateway's canonical deployment entrypoint is in `services/gateway/`.
 Coolify watches only `services/gateway/**`. The shared Rust dependencies are
 derived from Cargo manifests for validation; deploy Gateway explicitly when
 an affected shared dependency changes.
-
-The retired Python code is an isolated protocol-test reference; it has no
-deployment, image recipe, lock, Compose entrypoint or production watch.
 
 ## Launch modes and packaging
 
@@ -159,7 +151,7 @@ No Preview deployment or additional public alias is required.
   deployment/discovery namespace, port 8000, canonical private API/UI/Valkey
   endpoints and existing service authentication. Both local and public modes require the existing public PKCE client ID and provisioning service-account token; Gateway provisions the node role before readiness. Introspection uses a separate API application registration with a valid application JWT key. Verify its registration and protected key reference before deployment. See [configuration](../../docs/oidc.md).
 
-Gateway owns the browser callback, refresh and logout, with a bounded process-local session store. API delegates verification through the authenticated internal metadata and verification routes; the matching UI has no OIDC SDK. No new Preview deployment or additional public alias is required. The old Python verifier is a test reference only, outside the API image and Watch Paths.
+Gateway owns the browser callback, refresh and logout, with a bounded process-local session store. API delegates verification through the authenticated internal metadata and verification routes; the matching UI has no OIDC SDK. No new Preview deployment or additional public alias is required.
 
 The deployed modes use a fixed non-root user, read-only filesystem and
 dropped capabilities. SIGTERM/SIGINT stops admission and drains for at most

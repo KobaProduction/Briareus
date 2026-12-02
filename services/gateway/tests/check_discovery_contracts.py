@@ -1,4 +1,4 @@
-"""Compare V1 Python discovery with local Rust Gateway against a synthetic Valkey."""
+"""Gateway discovery contracts against a synthetic Valkey."""
 
 from __future__ import annotations
 
@@ -31,7 +31,6 @@ for directory in (
     sys.path.insert(0, str(ROOT / directory))
 
 from briareus_service_catalog import ServiceDefinition  # noqa: E402
-from briareus_service_discovery import ServiceDiscovery  # noqa: E402
 
 BINARY = Path(
     os.environ.get(
@@ -47,19 +46,6 @@ def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
-
-
-class MockRegistry:
-    environment = "test"
-
-    def inventory(self) -> tuple[ServiceDefinition, ...]:
-        return (GITHUB, CUSTOM)
-
-    def active_services(self) -> frozenset[str]:
-        return frozenset(("github", "custom-provider"))
-
-    def close(self) -> None:
-        pass
 
 
 async def redis_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -151,7 +137,7 @@ async def provider_fixture(service: ServiceDefinition, *, environment: str) -> A
 
 
 class GatewayDiscoveryContracts(unittest.IsolatedAsyncioTestCase):
-    async def test_valkey_lease_and_real_readiness_match_python(self) -> None:
+    async def test_valkey_lease_and_real_readiness(self) -> None:
         redis_server = await asyncio.start_server(redis_connection, "127.0.0.1", 0)
         redis_port = redis_server.sockets[0].getsockname()[1]
         try:
@@ -159,31 +145,6 @@ class GatewayDiscoveryContracts(unittest.IsolatedAsyncioTestCase):
                 provider_fixture(GITHUB, environment="test") as github,
                 provider_fixture(CUSTOM, environment="different") as custom,
             ):
-                # Python can route fake internal hostnames through its HTTP transport.
-                def python_probe(request: httpx.Request) -> httpx.Response:
-                    host = request.url.host
-                    identity = GITHUB if host == "github-mcp-hand" else CUSTOM
-                    environment = "test" if identity == GITHUB else "different"
-                    return httpx.Response(
-                        200,
-                        json={
-                            "service": identity.model_dump(),
-                            "environment": environment,
-                            "ready": True,
-                        },
-                    )
-
-                client = httpx.AsyncClient(
-                    transport=httpx.MockTransport(python_probe),
-                    trust_env=False,
-                )
-                python = ServiceDiscovery(MockRegistry(), client=client)  # type: ignore[arg-type]
-                try:
-                    actual = await python.snapshot()
-                finally:
-                    await python.close()
-                connected = {item.id for item in actual.services if item.connected}
-                self.assertEqual(connected, {"github"})
                 port = free_port()
                 env = {
                     "GATEWAY_TEST_MODE": "true",

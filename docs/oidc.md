@@ -38,15 +38,7 @@ Control Panel API obtains node ID and public origin through `GET /internal/ident
 
 Separately registered external MCP clients retain their standard OAuth code/refresh flows directly with the issuer, and present access tokens to Gateway. Gateway is not a general token-exchange proxy or local issuer. See [MCP authorization](oauth-chatgpt.md).
 
-## Coordinated production migration
-
-The earlier Rust Gateway identity cutover was completed on Tambov and Morshansk
-on 2026-11-30. Its deployed machine authentication used
-`MACHINE_OAUTH_CLIENT_ID` and `MACHINE_OAUTH_CLIENT_SECRET`.
-The #571 Gateway replaces these two inputs with
-`MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL`, following
-[Remote Device Commander](https://github.com/KobaProduction/remote-device-commander/blob/main/README.md).
-The replacement was deployed on Morshansk and Tambov on 2026-12-02; representative authenticated MCP calls passed. Remaining consumer acceptance and obsolete credential cleanup are tracked in [#571](https://github.com/KobaProduction/Briareus/issues/571).
+## Machine authentication and deployment
 
 For introspection, provision or reuse an independently registered ZITADEL API
 application configured for private-key JWT authentication. Its application key
@@ -61,9 +53,8 @@ the discovered endpoint must share the issuer origin. The public PKCE
 registration, project audience, node-role policy, provisioning token and
 private service token are independent and unchanged. JWT access-token
 verification mode does not need this machine key. There is no client-secret
-fallback. Remove old saved machine inputs only after successful coordinated
-cutover; do not revoke keys used by the running deployment prematurely.
+fallback. Do not revoke keys used by a running deployment.
 
-For subsequent coordinated updates, validate canonical settings and protected references before publication. Update one node at a time; deploy Dependencies only when needed, then Gateway, API and matching UI as required. Preserve data, encryption keys and existing MCP registrations. Verify public login, reload, refresh, logout, node-role denial, WebSockets and authenticated MCP calls. Remove obsolete saved inputs only after checking consumers and actual Compose; verify the new running environment independently. Browser login, session reload and protected API access were accepted on both nodes, but live refresh-token rotation and the complete negative-authorization matrix are separate acceptance checks. See [deployment](operations/deployment.md), [Gateway](../services/gateway/README.md) and [migration receipts](https://github.com/KobaProduction/Briareus/issues/561).
+For coordinated updates, validate canonical settings and protected references before publication. Update one node at a time; deploy Dependencies only when needed, then Gateway, API and matching UI as required. Preserve data, encryption keys and existing MCP registrations. Verify public login, reload, refresh, logout, node-role denial, WebSockets and authenticated MCP calls. Remove obsolete saved inputs only after checking consumers and actual Compose; verify the new running environment independently. See [deployment](operations/deployment.md) and [Gateway](../services/gateway/README.md).
 
 Reference: [OIDC discovery](https://openid.net/specs/openid-connect-discovery-1_0.html).

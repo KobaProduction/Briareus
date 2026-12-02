@@ -5,7 +5,6 @@ on:
     branches: [v1]
     paths:
       - 'services/gateway/**'
-      - 'tests/fixtures/gateway_reference/**'
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
       - 'shared/oidc-verifier/**'
@@ -14,6 +13,7 @@ on:
       - 'shared/hand-core/**'
       - 'services/hands/svc/gitlab/**'
       - 'tests/support/machine_assertion_fixture.py'
+      - 'tests/support/zitadel_test_support.py'
       - 'shared/contracts/identity/**'
       - 'services/control-panel/api/**'
       - 'services/control-panel/ui/**'
@@ -24,7 +24,6 @@ on:
     branches: [v1]
     paths:
       - 'services/gateway/**'
-      - 'tests/fixtures/gateway_reference/**'
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
       - 'shared/oidc-verifier/**'
@@ -33,6 +32,7 @@ on:
       - 'shared/hand-core/**'
       - 'services/hands/svc/gitlab/**'
       - 'tests/support/machine_assertion_fixture.py'
+      - 'tests/support/zitadel_test_support.py'
       - 'shared/contracts/identity/**'
       - 'services/control-panel/api/**'
       - 'services/control-panel/ui/**'
@@ -84,18 +84,18 @@ jobs:
           cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
       - name: Install frozen Python fixture dependencies (no Docker)
         run: uv sync --frozen --python 3.13 --group web --group quality --no-install-project
-      - name: Verify Python-versus-Rust local parity
+      - name: Verify Gateway runtime contracts
         run: |
           .venv/bin/ruff check services/gateway/tests
-          .venv/bin/python services/gateway/tests/check_http_parity.py -q
-          .venv/bin/python services/gateway/tests/check_oidc_parity.py -q
-          .venv/bin/python services/gateway/tests/check_introspection_parity.py -q
-          .venv/bin/python services/gateway/tests/check_discovery_parity.py -q
-          .venv/bin/python services/gateway/tests/check_mcp_parity.py -q
-          .venv/bin/python services/gateway/tests/check_python_mcp_parity.py -q
+          .venv/bin/python services/gateway/tests/check_http_contracts.py -q
+          .venv/bin/python services/gateway/tests/check_oidc_contracts.py -q
+          .venv/bin/python services/gateway/tests/check_introspection_contracts.py -q
+          .venv/bin/python services/gateway/tests/check_discovery_contracts.py -q
+          .venv/bin/python services/gateway/tests/check_mcp_sessions.py -q
+          .venv/bin/python services/gateway/tests/check_mcp_relay.py -q
           .venv/bin/python services/gateway/tests/check_native_hand_relay.py -q
-          .venv/bin/python services/gateway/tests/check_websocket_parity.py -q
-          .venv/bin/python services/gateway/tests/check_catalog_parity.py -q
+          .venv/bin/python services/gateway/tests/check_websocket_contracts.py -q
+          .venv/bin/python services/gateway/tests/check_catalog_contracts.py -q
           .venv/bin/python services/gateway/tests/check_runtime_packaging.py -q
           .venv/bin/python services/gateway/tests/check_concurrent_mcp_sessions.py -q
           .venv/bin/python services/gateway/tests/check_telemetry.py -q

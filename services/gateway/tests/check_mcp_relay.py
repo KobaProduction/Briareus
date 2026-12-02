@@ -7,8 +7,8 @@ import unittest
 
 import httpx
 import jwt
-from check_mcp_parity import provider_fixture, rpc
-from check_oidc_parity import issuer_fixture, rust_gateway
+from check_mcp_sessions import provider_fixture, rpc
+from check_oidc_contracts import issuer_fixture, rust_gateway
 
 
 async def initialized_client(
@@ -30,7 +30,7 @@ async def initialized_client(
             "params": {
                 "protocolVersion": protocol,
                 "capabilities": {},
-                "clientInfo": {"name": "rust-python-parity", "version": "1"},
+                "clientInfo": {"name": "gateway-relay-contract", "version": "1"},
             },
         },
     )
@@ -52,7 +52,7 @@ async def initialized_client(
     return headers
 
 
-class PythonRustMcpParity(unittest.IsolatedAsyncioTestCase):
+class McpRelayContracts(unittest.IsolatedAsyncioTestCase):
     async def test_tool_schemas_resources_and_results(self) -> None:
         async with (
             issuer_fixture() as (issuer, pem),

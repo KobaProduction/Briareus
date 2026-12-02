@@ -16,9 +16,9 @@ import jwt
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_mcp_parity import BackendFault, provider_fixture, rpc  # noqa: E402
-from check_oidc_parity import issuer_fixture, rust_gateway  # noqa: E402
-from check_python_mcp_parity import initialized_client  # noqa: E402
+from check_mcp_relay import initialized_client  # noqa: E402
+from check_mcp_sessions import BackendFault, provider_fixture, rpc  # noqa: E402
+from check_oidc_contracts import issuer_fixture, rust_gateway  # noqa: E402
 
 
 def signed_token(

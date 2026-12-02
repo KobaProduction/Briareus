@@ -23,4 +23,4 @@ These are statements about source/contracts; they do not certify every possible 
 
 ## Separate architecture
 
-`v2` has autonomous Nodes, local Projects, Cedar/session approvals and binary control-channel architecture. These requirements belong on the `v2` branch; no V1 documentation authorizes a silent V2 cutover. Old Management/Curl/legacy multi-container topology descriptions belong only in [historical context](history/README.md).
+`v2` has autonomous Nodes, local Projects, Cedar/session approvals and binary control-channel architecture. These requirements belong on the `v2` branch; no V1 documentation authorizes a silent V2 cutover.

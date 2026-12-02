@@ -1,4 +1,4 @@
-"""Cryptographic OIDC JWT and role-contract comparison: isolated issuer, no live credentials."""
+"""Cryptographic OIDC JWT and role contracts: isolated issuer, no live credentials."""
 
 from __future__ import annotations
 
@@ -26,13 +26,11 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "shared/identity/token-verification/src"))
 sys.path.insert(0, str(ROOT / "shared/python/environment-models/src"))
 sys.path.insert(0, str(ROOT / "shared/python/environment-parsing/src"))
 sys.path.insert(0, str(ROOT / "shared/contracts/json-values/src"))
 sys.path.insert(0, str(ROOT / "shared/contracts/identity/src"))
 sys.path.insert(0, str(ROOT / "tests/support"))
-from briareus_oidc import OidcTokenSettings, OidcTokenVerifier, TokenVerificationError  # noqa: E402
 from machine_assertion_fixture import MachineAssertionFixture  # noqa: E402
 
 BINARY = Path(
@@ -117,7 +115,7 @@ async def issuer_fixture(
                 "response_types_supported": ["code"],
                 "subject_types_supported": ["public"],
                 "id_token_signing_alg_values_supported": [algorithm],
-                "token_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
+                "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
                 "code_challenge_methods_supported": ["S256"],
             }
         )
@@ -126,14 +124,8 @@ async def issuer_fixture(
         return JSONResponse({"keys": published_keys})
 
     async def introspect(request: Request) -> JSONResponse:
-        import base64 as _base64
-
-        expected = _base64.b64encode(b"fixture+client:s3cret%2Bwith+space").decode()
         data = await request.form()
-        authorization = request.headers.get("authorization")
-        if authorization != "Basic " + expected and not (
-            machine and machine.accept(data, url, authorization)
-        ):
+        if not machine or not machine.accept(data, url, request.headers.get("authorization")):
             return JSONResponse({"error": "bad_fixture_credentials"}, status_code=401)
         if data.get("token_type_hint") != "access_token":
             return JSONResponse({"error": "invalid_fixture_hint"}, status_code=400)
@@ -232,10 +224,10 @@ async def rust_gateway(
                 except httpx.HTTPError:
                     pass
                 if proc.returncode is not None:
-                    raise RuntimeError("Rust OIDC shadow exited before startup")
+                    raise RuntimeError("Gateway exited before startup")
                 await asyncio.sleep(0.025)
             else:
-                raise RuntimeError("Rust OIDC shadow startup timed out")
+                raise RuntimeError("Gateway startup timed out")
             yield client, f"http://127.0.0.1:{port}/observability/signoz/mcp"
     finally:
         proc.terminate()
@@ -243,17 +235,12 @@ async def rust_gateway(
 
 
 class OidcContract(unittest.IsolatedAsyncioTestCase):
-    async def test_native_gateway_serves_same_private_identity_contract(self) -> None:
+    async def test_gateway_private_identity_contract(self) -> None:
         sys.path.insert(0, str(ROOT / "services/control-panel/api/src"))
         from briareus_identity_contracts.gateway import GatewayIdentityUnavailable
         from control_panel_api.infrastructure.gateway_identity import GatewayIdentityClient
 
         async with issuer_fixture() as (issuer, pem):
-            settings = OidcTokenSettings(
-                issuer_url=issuer,
-                audience="fixture-project",
-                required_role="tambov",
-            )
             now = int(time.time())
             claims = {
                 "iss": issuer,
@@ -269,7 +256,6 @@ class OidcContract(unittest.IsolatedAsyncioTestCase):
                 "private_claim": "must-not-cross-boundary",
             }
             token = jwt.encode(claims, pem, algorithm="RS256", headers={"kid": "fixture-key-1"})
-            python = await asyncio.to_thread(OidcTokenVerifier(settings).verify, token)
             async with rust_gateway(issuer, "list", '["roles"]', "", identity_contract=True) as (
                 client,
                 endpoint,
@@ -281,16 +267,13 @@ class OidcContract(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(metadata.node_id, "tambov")
                     self.assertEqual(metadata.public_origin, "https://briareus.example")
                     native = await remote.verify_async(token)
-                    for field in (
-                        "subject",
-                        "username",
-                        "display_name",
-                        "roles",
-                        "scopes",
-                        "client_id",
-                        "expires_at",
-                    ):
-                        self.assertEqual(getattr(native, field), getattr(python, field), field)
+                    self.assertEqual(native.subject, "fixture-user")
+                    self.assertEqual(native.username, "operator")
+                    self.assertEqual(native.display_name, "Verified operator")
+                    self.assertEqual(native.roles, ("tambov", "viewer"))
+                    self.assertEqual(native.scopes, ("openid", "profile"))
+                    self.assertEqual(native.client_id, "external-client")
+                    self.assertEqual(native.expires_at, now + 120)
                     self.assertEqual(native.claims, {})
                     self.assertEqual(
                         (await client.get(base + "/api/identity/config")).status_code, 404
@@ -362,7 +345,7 @@ class OidcContract(unittest.IsolatedAsyncioTestCase):
                 finally:
                     await remote.close()
 
-    async def test_signed_jwt_matches_python_authority_and_rejects_bad_claims(self) -> None:
+    async def test_signed_jwt_and_invalid_claims(self) -> None:
         async with issuer_fixture() as (issuer, pem):
             now = int(time.time())
             roles_key = "urn:zitadel:iam:org:project:fixture-project:roles"
@@ -375,29 +358,20 @@ class OidcContract(unittest.IsolatedAsyncioTestCase):
                     if mode == "list"
                     else {roles_key: {"tambov": {"fixture-org": "fixture-project"}}}
                 )
-                settings = OidcTokenSettings(
-                    issuer_url=issuer,
-                    audience="fixture-project",
-                    required_role="tambov",
-                    roles_claim_path=("roles",) if mode == "list" else (roles_key,),
-                    roles_format=mode,
-                    roles_organization_id=organization,
-                    authorization_scopes=(
-                        "openid",
-                        "profile",
-                        "email",
-                        "offline_access",
-                        *(
-                            (
-                                "urn:zitadel:iam:org:projects:roles",
-                                "urn:zitadel:iam:org:project:id:fixture-project:aud",
-                            )
-                            if mode == "organization_grants"
-                            else ()
-                        ),
+                scopes = (
+                    "openid",
+                    "profile",
+                    "email",
+                    "offline_access",
+                    *(
+                        (
+                            "urn:zitadel:iam:org:projects:roles",
+                            "urn:zitadel:iam:org:project:id:fixture-project:aud",
+                        )
+                        if organization
+                        else ()
                     ),
                 )
-                python = OidcTokenVerifier(settings)
                 async with rust_gateway(issuer, mode, path, organization) as (client, endpoint):
                     metadata = await client.get(
                         endpoint.replace(
@@ -411,7 +385,7 @@ class OidcContract(unittest.IsolatedAsyncioTestCase):
                         {
                             "resource": "https://briareus.example/observability/signoz/mcp",
                             "authorization_servers": [issuer],
-                            "scopes_supported": list(settings.authorization_scopes),
+                            "scopes_supported": list(scopes),
                             "bearer_methods_supported": ["header"],
                             "resource_name": "Briareus SigNoz",
                         },
@@ -420,7 +394,7 @@ class OidcContract(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(challenge.status_code, 401)
                     self.assertEqual(
                         challenge.headers.get("www-authenticate"),
-                        f'Bearer scope="{" ".join(settings.authorization_scopes)}", '
+                        f'Bearer scope="{" ".join(scopes)}", '
                         'resource_metadata="https://briareus.example/.well-known/'
                         'oauth-protected-resource/observability/signoz/mcp"',
                     )
@@ -458,24 +432,18 @@ class OidcContract(unittest.IsolatedAsyncioTestCase):
                         token = jwt.encode(
                             claims, pem, algorithm="RS256", headers={"kid": "fixture-key-1"}
                         )
-                        try:
-                            await asyncio.to_thread(python.verify, token)
-                            python_pass = True
-                        except TokenVerificationError:
-                            python_pass = False
                         response = await client.post(
                             endpoint, headers={"Authorization": "Bearer " + token}
                         )
                         rust_pass = response.status_code not in (401, 403)
                         with self.subTest(mode=mode, token=label):
-                            self.assertEqual(python_pass, should_pass)
                             self.assertEqual(
-                                rust_pass, python_pass, f"Rust status={response.status_code}"
+                                rust_pass, should_pass, f"Gateway status={response.status_code}"
                             )
                             if not should_pass:
                                 self.assertEqual(response.status_code, 401)
 
-    async def test_all_python_algorithms_with_independent_signatures(self) -> None:
+    async def test_supported_algorithms_with_independent_signatures(self) -> None:
         algorithms = ("RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "EdDSA")
         # Each issuer has one independently generated asymmetric signing key.
         for algorithm in algorithms:
@@ -484,13 +452,6 @@ class OidcContract(unittest.IsolatedAsyncioTestCase):
 
     async def _assert_algorithm(self, algorithm: str) -> None:
         async with issuer_fixture(algorithm=algorithm) as (issuer, pem):
-            settings = OidcTokenSettings(
-                issuer_url=issuer,
-                audience="fixture-project",
-                required_role="tambov",
-                algorithms=(algorithm,),
-            )
-            verifier = OidcTokenVerifier(settings)
             now = int(time.time())
             claims = {
                 "iss": issuer,
@@ -532,11 +493,6 @@ class OidcContract(unittest.IsolatedAsyncioTestCase):
                         algorithm=algorithm,
                         headers={"kid": "fixture-key-1"},
                     )
-                    if expected == 200:
-                        await asyncio.to_thread(verifier.verify, token)
-                    else:
-                        with self.assertRaises(TokenVerificationError):
-                            await asyncio.to_thread(verifier.verify, token)
                     response = await client.post(route, headers=headers, json={"token": token})
                     self.assertEqual(response.status_code, expected, (algorithm, overrides))
                 valid = jwt.encode(

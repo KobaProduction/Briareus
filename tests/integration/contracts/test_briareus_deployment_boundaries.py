@@ -677,10 +677,6 @@ class DeploymentIsolationContracts(unittest.TestCase):
 
     def test_shared_identity_transport_only_selects_actual_identity_consumers(self) -> None:
         self.assertEqual(
-            consumers("shared/identity/token-verification/src/briareus_oidc/verifier.py"),
-            set(),
-        )
-        self.assertEqual(
             consumers("shared/contracts/identity/src/briareus_identity_contracts/gateway.py"),
             {"control-panel-api"},
         )
@@ -772,12 +768,11 @@ class DeploymentIsolationContracts(unittest.TestCase):
         )
 
     def test_ci_shared_changes_select_disjoint_source_roots_without_test_fixtures(self) -> None:
-        owner = "shared/identity/token-verification"
+        owner = "shared/contracts/identity"
         result = plan(
             [
-                owner + "/src/briareus_oidc/verifier.py",
-                owner + "/tests/test_briareus_oidc.py",
-                owner + "/tests/zitadel_test_support.py",
+                owner + "/src/briareus_identity_contracts/gateway.py",
+                "services/control-panel/api/tests/test_briareus_panel_tokens.py",
                 "shared/cache/src/briareus_cache/cache.py",
             ]
         )
@@ -788,7 +783,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
         self.assertTrue(all((ROOT / path).is_dir() for path in paths))
         for path in paths:
             self.assertFalse(any(path.startswith(other + "/") for other in paths if path != other))
-        self.assertIn("test_briareus_oidc", result["contract_modules"])
+        self.assertIn("test_briareus_panel_tokens", result["contract_modules"])
 
     def test_rust_signoz_pilot_does_not_rebuild_python_owners(self) -> None:
         changed = [

@@ -17,7 +17,7 @@ from scripts.deployment_layout import discover_services  # noqa: E402
 
 
 class GatewayCatalogContract(unittest.TestCase):
-    def test_known_rust_services_match_python_identity(self) -> None:
+    def test_shared_catalog_identity_is_canonical(self) -> None:
         source = ROOT / "shared/services/catalog/src/briareus_service_catalog/catalog.json"
         actual = json.loads(source.read_text())
         self.assertFalse((ROOT / "services/gateway/catalog.json").exists())

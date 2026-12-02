@@ -1,27 +1,20 @@
-"""Compare RFC7662 opaque access-token authorization with Python Gateway."""
+"""RFC7662 opaque access-token authorization with private-key JWT client authentication."""
 
 from __future__ import annotations
 
-import asyncio
 import sys
 import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "shared/identity/token-verification/src"))
 sys.path.insert(0, str(ROOT / "shared/python/environment-models/src"))
 sys.path.insert(0, str(ROOT / "shared/python/environment-parsing/src"))
 sys.path.insert(0, str(ROOT / "shared/contracts/json-values/src"))
 sys.path.insert(0, str(ROOT / "shared/contracts/identity/src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from briareus_oidc import (  # noqa: E402
-    OidcTokenSettings,
-    OidcTokenVerifier,
-    TokenVerificationError,
-)
-from check_mcp_parity import provider_fixture  # noqa: E402
-from check_oidc_parity import MachineAssertionFixture, issuer_fixture, rust_gateway  # noqa: E402
+from check_mcp_sessions import provider_fixture  # noqa: E402
+from check_oidc_contracts import MachineAssertionFixture, issuer_fixture, rust_gateway  # noqa: E402
 
 
 class OpaqueTokenContract(unittest.IsolatedAsyncioTestCase):
@@ -72,19 +65,6 @@ class OpaqueTokenContract(unittest.IsolatedAsyncioTestCase):
                 }
                 prefix = f"opaque-{role_format}-"
                 replies.update({prefix + key: value for key, (value, _) in scenarios.items()})
-                python = OidcTokenVerifier(
-                    OidcTokenSettings(
-                        token_verification="introspection",
-                        issuer_url=issuer,
-                        audience="fixture-project",
-                        required_role="tambov",
-                        roles_claim_path=("roles",) if role_format == "list" else (role_key,),
-                        roles_format=role_format,
-                        roles_organization_id=organization,
-                        introspection_client_id="fixture client",
-                        introspection_client_secret="s3cret+with space",
-                    )
-                )
                 async with rust_gateway(
                     issuer,
                     role_format,
@@ -96,11 +76,6 @@ class OpaqueTokenContract(unittest.IsolatedAsyncioTestCase):
                 ) as (client, endpoint):
                     for name, (_, expected) in scenarios.items():
                         token = prefix + name
-                        try:
-                            await asyncio.to_thread(python.verify, token)
-                            python_accepted = True
-                        except TokenVerificationError:
-                            python_accepted = False
                         result = await client.post(
                             endpoint,
                             headers={
@@ -119,10 +94,9 @@ class OpaqueTokenContract(unittest.IsolatedAsyncioTestCase):
                             },
                         )
                         with self.subTest(role_format=role_format, scenario=name):
-                            self.assertEqual(python_accepted, expected)
                             self.assertEqual(
                                 result.status_code == 200,
-                                python_accepted,
+                                expected,
                                 f"status={result.status_code} payload={result.text[:120]}",
                             )
                     token = prefix + "valid"

@@ -10,7 +10,6 @@ This directory contains **procedures**, separate from architectural ownership:
 - [Database migrations and recovery](database-and-recovery.md) — explicit backends and rollback.
 - [Test and acceptance levels](testing.md) — local, CI, integration and runtime proof.
 - [Git, workspace and agent coordination](git-and-worktrees.md) — one canonical repository and temporary linked worktrees.
-- [Historical materials](../history/README.md) — explicitly non-operative legacy documents.
 
 Each owner is discovered from `services/**/docker-compose.yaml`; its generated Coolify entrypoint is in the same directory. There is no central deployment manifest. The historic `deploy/coolify` monolith is **not** a V1 deployment recipe.
 

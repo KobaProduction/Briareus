@@ -63,7 +63,7 @@ state separately.
 
 A failed MCP call may return `401 invalid_token` even while the private Server
 hand is healthy. Gateway records the registered service ID and a **fixed**,
-non-sensitive rejection category after token-verification changes are deployed:
+non-sensitive rejection category:
 `expired`, `not_yet_valid`, `invalid_audience`, `invalid_issuer`,
 `invalid_signature`, `invalid_algorithm`, `invalid_claims`,
 `missing_grant`, `provider_unavailable`, `introspection_failed`,
@@ -78,12 +78,9 @@ a refresh, or the client failed to store the result. An `invalid_audience` or
 `missing_grant` points to resource authorization/configuration, not token
 expiry. Provider errors indicate verification infrastructure problems.
 Reauthorization is a recovery option; do not disable OAuth or expose tokens to
-troubleshoot. Historical `invalid_token` entries written before the change
-cannot be classified retrospectively.
+troubleshoot.
 
-Former Legacy MCP Bridge tokens cannot be relabelled as ZITADEL tokens. Configure
-and authorize each V1 MCP connector directly against the external OIDC provider.
-The retired Legacy source branch is not a supported deployment or rollback path.
+Configure and authorize each V1 MCP connector directly against the external OIDC provider.
 
 References: [ZITADEL scopes](https://zitadel.com/docs/apis/openidoauth/scopes),
 [ZITADEL DCR limitations](https://zitadel.com/docs/guides/integrate/dynamic-client-registration).

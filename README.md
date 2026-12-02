@@ -15,7 +15,6 @@ The active version is maintained on Git branch `v1`; **`v2` is a separate, futur
 | [MCP Hands](docs/hands/README.md) | Server, Playwright, GitHub/GitLab, analyzers, SigNoz/Coolify, Serena |
 | [Operations](docs/operations/README.md) | Coolify, configuration, persistence, tests and Git/worktrees |
 | [Architecture decisions](docs/decisions/README.md) | Accepted/superseded choices |
-| [History](docs/history/README.md) | Non-operative legacy design records |
 
 ## What exists in V1
 

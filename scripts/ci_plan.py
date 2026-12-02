@@ -37,38 +37,21 @@ class Area:
 
 
 def catalog_areas() -> dict[str, Area]:
-    areas = {
-        "auth": Area(
-            ("shared/identity/token-verification/",), ("shared/identity/token-verification/src",)
-        )
-    }
+    areas: dict[str, Area] = {}
     for owner in discover_services(ROOT):
         directory = owner.directory.relative_to(ROOT).as_posix()
         roots = (directory + "/src",) if owner.source_owners else ()
         areas[owner.name] = Area((directory + "/",), roots)
-    # Retired Gateway is a test reference only, never a deployment consumer.
-    areas["gateway-reference"] = Area(
-        ("tests/fixtures/gateway_reference/",),
-        ("tests/fixtures/gateway_reference/src",),
-    )
     return areas
 
 
 AREAS = catalog_areas()
 
 CONTRACTS: dict[str, tuple[str, ...]] = {
-    "auth": (
-        "test_briareus_introspection",
-        "test_briareus_oidc",
-        "test_briareus_zitadel_tokens",
-        "test_briareus_gateway_tokens",
-    ),
-    "gateway": ("test_briareus_gateway_tokens", "test_briareus_proxy_sessions"),
-    "gateway-reference": ("test_briareus_proxy_sessions",),
+    "gateway": ("test_briareus_gateway_runtime",),
     "control-panel-api": (
         "test_briareus_postgres",
         "test_briareus_panel_tokens",
-        "test_briareus_proxy_sessions",
         "test_briareus_websocket_authority",
     ),
     "server": (
@@ -114,7 +97,6 @@ def all_contracts() -> tuple[str, ...]:
 @lru_cache
 def source_roots() -> tuple[str, ...]:
     patterns = (
-        "tests/fixtures/gateway_reference/src/*/__init__.py",
         "shared/*/src/*/__init__.py",
         "shared/*/*/src/*/__init__.py",
         "shared/*/*/*/src/*/__init__.py",

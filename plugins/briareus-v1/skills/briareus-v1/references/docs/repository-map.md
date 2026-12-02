@@ -24,7 +24,6 @@ There is no standalone Management source owner, independent Curl MCP, root `brid
 - `docs/hands/`: one page per MCP Hand family, pointing to service-local READMEs.
 - `docs/operations/`: deployment, persistence, validation and workspace practices.
 - `docs/decisions/`: current decisions and explicitly superseded ADRs.
-- `docs/history/` and `docs/refactoring/`: older context **not** authoritative for current deployment.
 
 ## Workspace policy
 

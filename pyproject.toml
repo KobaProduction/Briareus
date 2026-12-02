@@ -130,7 +130,6 @@ max-statements = 50
 platform = "linux"
 mypy_path = [
   "services/control-panel/api/src",
-  "tests/fixtures/gateway_reference/src",
   "services/hands/analysis-g/src",
   "services/hands/radare2/src",
   "services/hands/serena/src",
@@ -141,7 +140,6 @@ mypy_path = [
   "shared/services/catalog/src",
   "shared/services/discovery/src",
   "shared/cache/src",
-  "shared/identity/token-verification/src",
   "shared/contracts/identity/src",
   "shared/contracts/accounts/src",
   "shared/contracts/http-surface/src",
@@ -225,10 +223,8 @@ module = [
   "briareus_service_discovery.*",
   "briareus_websocket_transport.*",
   "briareus_workspace.*",
-  "briareus_oidc.*",
   "briareus_identity_contracts.*",
   "control_panel_api.*",
-  "gateway.*",
 ]
 ignore_missing_imports = false
 

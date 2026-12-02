@@ -9,7 +9,6 @@ Use these **active, owner-specific entrypoints** instead of reading every Markdo
 | Independent MCP providers | [Hands](hands/README.md) |
 | Deployment, tests, configuration, Git/worktrees | [Operations](operations/README.md) |
 | Architecture decisions | [ADRs](decisions/README.md) |
-| Historical migration/refactoring material | [History](https://github.com/KobaProduction/Briareus/blob/v1/docs/history/README.md) |
 
 Specialized references remain available where relevant: [repository map](repository-map.md), [external OIDC](oidc.md), [MCP OAuth](oauth-chatgpt.md), [MCP connection names/icons](mcp-connections.md), [GitHub history operations](github-history-surface.md), [GitHub Actions](github-actions.md), and [file-transfer contract](file-service.md).
 

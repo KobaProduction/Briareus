@@ -24,4 +24,4 @@ Use one canonical checkout per repository and linked worktrees for concurrent wo
 
 Change only the owning source/docs and necessary consumers. Preserve explicit runtime configuration, data/volumes, permission boundaries and provider behavior. After coherent edits, use affected tests and mandatory Git hooks; the final aggregate check is documented in [testing](docs/operations/testing.md). Do not weaken gates or conflate static checks with live acceptance.
 
-Do not restart services without operational need and authorization, deploy a retired Legacy resource, expose secrets or perform unrelated infrastructure changes. Existing historical documents are indexed under [history](https://github.com/KobaProduction/Briareus/blob/v1/docs/history/README.md) and are not operational authority.
+Do not restart services without operational need and authorization, deploy a retired Legacy resource, expose secrets or perform unrelated infrastructure changes.

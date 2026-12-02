@@ -21,13 +21,11 @@ TARGETED = (
     "test_briareus_external_browser",
     "test_briareus_browser_contracts",
     "test_briareus_websocket_authority",
-    "test_briareus_proxy_sessions",
 )
 
 
 def source_roots() -> tuple[Path, ...]:
     patterns = (
-        "tests/fixtures/gateway_reference/src/*/__init__.py",
         "shared/*/src/*/__init__.py",
         "shared/*/*/src/*/__init__.py",
         "shared/*/*/*/src/*/__init__.py",

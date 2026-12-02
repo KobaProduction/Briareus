@@ -24,7 +24,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "services/gateway/tests"))
-from check_oidc_parity import free_port, issuer_fixture, rust_gateway  # noqa: E402
+from check_oidc_contracts import free_port, issuer_fixture, rust_gateway  # noqa: E402
 
 
 def rpc(response: httpx.Response) -> dict[str, Any]:

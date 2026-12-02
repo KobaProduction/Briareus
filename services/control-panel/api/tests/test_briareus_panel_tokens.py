@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
 from briareus_support import ORIGIN, SUBJECT, TokenAuthorityHarness
 from control_panel_api.presentation.bearer_middleware import PanelBearerMiddleware
@@ -41,14 +41,9 @@ class PanelTokenContracts(unittest.TestCase):
         with TestClient(self.app) as client:
             self.assertEqual(client.get("/admin/api/identity/config").status_code, 404)
 
-    def test_cookie_alone_never_authenticates_and_bearer_uses_cached_jwks(self) -> None:
+    def test_cookie_alone_never_authenticates_and_bearer_uses_identity_port(self) -> None:
         token = self.authority.authenticate()
-        with (
-            patch.object(
-                self.authority.verifier.jwks, "fetch_data", side_effect=AssertionError("network")
-            ),
-            TestClient(self.app) as client,
-        ):
+        with TestClient(self.app) as client:
             client.cookies.set("session", "retired-session-cookie")
             self.assertEqual(client.get("/admin/api/identity").status_code, 401)
             for _ in range(3):
@@ -97,9 +92,7 @@ class PanelTokenContracts(unittest.TestCase):
             self.assertEqual(socket.receive_json(), {"subject": SUBJECT})
 
     def test_panel_requires_this_node_grant_instead_of_global_or_other_node_access(self) -> None:
-        self.authority.verifier.settings = self.authority.settings.model_copy(
-            update={"required_role": "tambov"}
-        )
+        self.authority.required_role = "tambov"
         with TestClient(self.app) as client:
             for role, expected in (("access", 403), ("moscow", 403), ("tambov", 200)):
                 with self.subTest(role=role):

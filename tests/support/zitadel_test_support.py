@@ -1,15 +1,29 @@
+"""Independent synthetic ZITADEL issuer for native Gateway integration tests."""
+
 from __future__ import annotations
 
 import json
 import threading
 import time
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import jwt
 from briareus_json_values import JsonObject, json_object
-from briareus_oidc import OidcTokenSettings
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
+
+
+@dataclass(frozen=True)
+class IssuerFixtureSettings:
+    issuer_url: str
+    audience: str = "briareus-project"
+    node_id: str = "access"
+    roles_organization_id: str = "briareus-organization"
+
+    @property
+    def roles_claim_path(self) -> tuple[str, ...]:
+        return (f"urn:zitadel:iam:org:project:{self.audience}:roles",)
 
 
 class ZitadelTokenFixture:
@@ -24,7 +38,6 @@ class ZitadelTokenFixture:
         self.introspection_requests = 0
         self.introspection_status = 200
         self.introspection_payload: JsonObject = {"active": False}
-        self.introspection_authorization = ""
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -44,7 +57,7 @@ class ZitadelTokenFixture:
                             "id_token_signing_alg_values_supported": ["RS256"],
                             "token_endpoint_auth_methods_supported": [
                                 "none",
-                                "client_secret_basic",
+                                "private_key_jwt",
                             ],
                             "code_challenge_methods_supported": ["S256"],
                         }
@@ -63,33 +76,14 @@ class ZitadelTokenFixture:
                 self.end_headers()
                 self.wfile.write(content)
 
-            def do_POST(self) -> None:
-                if self.path != "/introspect":
-                    self.send_error(404)
-                    return
-                self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                fixture.introspection_requests += 1
-                fixture.introspection_authorization = self.headers.get("Authorization", "")
-                content = json.dumps(fixture.introspection_payload).encode()
-                self.send_response(fixture.introspection_status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(content)))
-                self.end_headers()
-                self.wfile.write(content)
-
             def log_message(self, format_string: str, *args: object) -> None:
                 del format_string, args
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        self.settings = OidcTokenSettings(
-            required_role="access",
+        self.settings = IssuerFixtureSettings(
             issuer_url=f"http://127.0.0.1:{self.server.server_port}",
-            audience="briareus-project",
-            roles_claim_path=("urn:zitadel:iam:org:project:briareus-project:roles",),
-            roles_format="organization_grants",
-            roles_organization_id="briareus-organization",
         )
 
     def token(self, overrides: JsonObject | None = None, *, omit: tuple[str, ...] = ()) -> str:
