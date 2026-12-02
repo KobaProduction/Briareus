@@ -36,6 +36,7 @@ ARG R2DEC_COMMIT=32ada0dc8bffd1e3ec55d6134531eaae244502ed
 ARG R2DEC_QUICKJS_COMMIT=482291286b9960c255ff8765d18a618cc87d89a2
 ARG R2DEC_MESON_COMMIT=415917b7c0d4759f73d0fe6564cbdda7fbf1eb9a
 COPY services/hands/radare2/native-patches/r2mcp.patch /tmp/r2mcp.patch
+COPY services/hands/radare2/native-patches/r2ghidra.patch /tmp/r2ghidra.patch
 RUN set -eu; \
     work=$(mktemp -d); \
     trap 'rm -rf "$work"' EXIT; \
@@ -58,6 +59,9 @@ RUN set -eu; \
     git -C r2mcp apply /tmp/r2mcp.patch; \
     rm /tmp/r2mcp.patch; \
     fetch_pinned r2ghidra radareorg/r2ghidra "$R2GHIDRA_COMMIT"; \
+    git -C r2ghidra apply --check /tmp/r2ghidra.patch; \
+    git -C r2ghidra apply /tmp/r2ghidra.patch; \
+    rm /tmp/r2ghidra.patch; \
     fetch_pinned r2dec radareorg/r2dec-js "$R2DEC_COMMIT"; \
     fetch_pinned r2ghidra/subprojects/ghidra-native radareorg/ghidra-native "$GHIDRA_NATIVE_COMMIT"; \
     fetch_pinned r2ghidra/subprojects/zlib madler/zlib "$R2GHIDRA_ZLIB_COMMIT"; \
@@ -126,6 +130,9 @@ RUN set -eu; \
     grep -Eq 'for \(|while \(' "$probe/r2dec"; \
     grep -q 'if (' "$probe/r2dec"; \
     echo 'Both native decompiler build smokes passed'
+# Preserve exact memory access widths in C and native p-code.
+COPY services/hands/radare2/native-patches/test_decompiler_widths.py /tmp/test_decompiler_widths.py
+RUN gosu 1000:1000 python3 /tmp/test_decompiler_widths.py -v && rm /tmp/test_decompiler_widths.py
 # Verify persistent static contexts using the installed native worker and plugins.
 COPY services/hands/radare2/native-patches/test_pe_relocations.py services/hands/radare2/native-patches/test_checkpoints.py /tmp/checkpoint-tests/
 RUN gosu 1000:1000 python3 /tmp/checkpoint-tests/test_checkpoints.py -v && rm -rf /tmp/checkpoint-tests

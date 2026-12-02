@@ -67,6 +67,16 @@ selector is rejected; it does not change the previous backend. No automatic
 fallback is introduced. Use `ghidra` for the primary high-level view and
 `r2dec` for an independent comparison, checking results against machine code.
 
+The maintained native decompiler profile retains type casts and disables
+Ghidra-native's `expandload` optimization. Narrow machine-code memory
+accesses must not become wider reads merely to match a pointer's type:
+this can change observable MMIO behavior. Build-time regression tests
+compare actual P-code LOAD/STORE varnode widths at known instruction
+addresses (including the dead-code export pass). Inferred scalar stack
+argument widths incorporate wider reads of the same slot instead of
+depending on discovery order. Previously saved inferred types are not
+silently rewritten; validate them against instructions before retyping.
+
 Managed static analysis uses the private, environment-specific
 `analysis-state` volume. The runtime user owns its checkpoint directory
 (mode 0700); it is not part of the shared Server workspace. Managed

@@ -1,0 +1,24 @@
+diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
+index 5e7eb22..f74d678 100644
+--- a/src/core_ghidra.cpp
++++ b/src/core_ghidra.cpp
+@@ -82,7 +82,7 @@ CV cfg_var_linelen    ("linelen",     "120",      "Max line length");
+ CV cfg_var_maximplref ("maximplref",  "2",        "Maximum number of references to an expression before showing an explicit variable.");
+ CV cfg_var_rawptr     ("rawptr",      "true",     "Show unknown globals as raw addresses instead of variables");
+ CV cfg_var_verbose    ("verbose",     "false",    "Show verbose warning messages while decompiling");
+-CV cfg_var_casts      ("casts",       "false",    "Show type casts where needed");
++CV cfg_var_casts      ("casts",       "true",    "Show type casts where needed");
+ CV cfg_var_ccode      ("ccode",       "false",    "Emit clean C identifiers (bare import names, no fcn./sub. prefixes)");
+ CV cfg_var_deadcode   ("deadcode",    "false",    "Include unused code and removed p-code metadata");
+ CV cfg_var_fixups     ("fixups",      "false",    "Apply pcode fixups");
+@@ -252,6 +252,10 @@ struct PcodeSnapshot {
+ 
+ static int PerformWithSnapshot(Action &action, Funcdata &func, PcodeSnapshot *snapshot) {
+ 	action.reset (func);
++	// Expanding a narrow LOAD changes observable memory accesses, notably MMIO.
++	if (!action.disableRule ("expandload")) {
++		throw LowlevelError ("Cannot preserve native memory access widths: expandload rule unavailable");
++	}
+ 	if (!snapshot) {
+ 		return action.perform (func);
+ 	}
