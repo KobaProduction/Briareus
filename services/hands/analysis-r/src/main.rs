@@ -2,7 +2,6 @@
 mod backend;
 mod config;
 mod mcp;
-mod project;
 
 use std::{sync::Arc, time::Duration};
 
@@ -16,12 +15,6 @@ use crate::{backend::Backend, config::Config, mcp::Analyzer};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(command) = arguments.first() {
-        anyhow::ensure!(command == "project", "unsupported command");
-        return project::run(&arguments[1..]);
-    }
-
     let config = Config::from_env()?;
     let backend = Backend::new(config.backend_url)?;
     let audit = AuditReporter::start(&config.panel_url, &config.service_token, config.audit)?;
