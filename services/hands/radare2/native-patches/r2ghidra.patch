@@ -85,7 +85,7 @@ index 4442184..70127eb 100644
  		emitPlaceholders (symbollistElement, argsByIndex, childRegRange);
  	}
 diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
-index 5e7eb22..f74d678 100644
+index 5e7eb22..6078bdb 100644
 --- a/src/core_ghidra.cpp
 +++ b/src/core_ghidra.cpp
 @@ -82,7 +82,7 @@ CV cfg_var_linelen    ("linelen",     "120",      "Max line length");
@@ -108,3 +108,15 @@ index 5e7eb22..f74d678 100644
  	if (!snapshot) {
  		return action.perform (func);
  	}
+@@ -962,6 +966,11 @@ bool ConfigCompiler(void *user, void *data) {
+ 	RCore *core = (RCore *) user;
+ 	std::lock_guard<R2GMutex> lock(decompiler_mutex);
+ 	auto node = reinterpret_cast<RConfigNode *>(data);
++	// Keep automatic compiler selection across config/project restoration.
++	// Resolving "default" here would pin a fallback before the target ABI is used.
++	if (!strcmp (node->value, "default")) {
++		return true;
++	}
+ 	if (!strcmp (node->value, "?")) {
+ 		auto c = findGhidraCompiler (core, node->value);
+ 		// eprintf ("list compilers%c", 10);

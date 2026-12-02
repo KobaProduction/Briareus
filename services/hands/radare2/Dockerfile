@@ -131,8 +131,8 @@ RUN set -eu; \
     grep -q 'if (' "$probe/r2dec"; \
     echo 'Both native decompiler build smokes passed'
 # Preserve exact memory access widths in C and native p-code.
-COPY services/hands/radare2/native-patches/test_decompiler_widths.py /tmp/test_decompiler_widths.py
-RUN gosu 1000:1000 python3 /tmp/test_decompiler_widths.py -v && rm /tmp/test_decompiler_widths.py
+COPY services/hands/radare2/native-patches/test_decompiler_widths.py services/hands/radare2/native-patches/test_pe_relocations.py /tmp/decompiler-tests/
+RUN gosu 1000:1000 python3 /tmp/decompiler-tests/test_decompiler_widths.py -v && rm -rf /tmp/decompiler-tests
 # Verify persistent static contexts using the installed native worker and plugins.
 COPY services/hands/radare2/native-patches/test_pe_relocations.py services/hands/radare2/native-patches/test_checkpoints.py /tmp/checkpoint-tests/
 RUN gosu 1000:1000 python3 /tmp/checkpoint-tests/test_checkpoints.py -v && rm -rf /tmp/checkpoint-tests

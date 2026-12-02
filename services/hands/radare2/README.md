@@ -85,6 +85,11 @@ diagnostic in verbose mode; the original radare2 variables and saved projects
 are unchanged. This is a conservative import rule, not aggregate-type
 inference or proof that the retained type is semantically correct.
 
+The automatic compiler profile (`r2ghidra.compiler=default`) remains
+automatic across project restore. It must not be resolved to a fallback
+compiler in the configuration callback. The native PE regression checks
+both automatic and explicit compiler selections.
+
 Managed static analysis uses the private, environment-specific
 `analysis-state` volume. The runtime user owns its checkpoint directory
 (mode 0700); it is not part of the shared Server workspace. Managed

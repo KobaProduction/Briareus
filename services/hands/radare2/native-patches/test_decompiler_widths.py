@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import test_pe_relocations as pe
 
 BASE = 0x1000
 
@@ -158,6 +162,59 @@ class StackVariableImportTests(unittest.TestCase):
 
     def test_named_local_has_priority(self) -> None:
         self.check_stack_import(named=True)
+
+
+class CompilerProfileTests(unittest.TestCase):
+    def test_auto_compiler_survives_pe_project_restore(self) -> None:
+        for bits in (32, 64):
+            with (
+                self.subTest(bits=bits),
+                tempfile.TemporaryDirectory(prefix="briareus-compiler-profile-") as directory,
+            ):
+                self.check_profile(Path(directory), bits)
+
+    def check_profile(self, root: Path, bits: int) -> None:
+        native = pe.NativeProjectRoundtripTests()
+        binary = root / "probe.exe"
+        project = root / "probe.prj"
+        explicit = root / "explicit.prj"
+        data = pe.make_pe(bits, 0x400000)
+        binary.write_bytes(data)
+        query = ["e r2ghidra.compiler", "pdgss"]
+        auto = ["default", f"x86:LE:{bits}:default:windows"]
+        gcc = ["gcc", f"x86:LE:{bits}:default:gcc"]
+        before, _ = native.run_commands(
+            [*query, f"prj save {project}"],
+            "-B",
+            "0x10000000",
+            str(binary),
+        )
+        self.assertEqual(before[:2], auto)
+        after, diagnostic = native.run_commands(
+            [
+                f"prj open {project}",
+                *query,
+                "e r2ghidra.compiler=gcc",
+                *query,
+                f"prj save {explicit}",
+                "e r2ghidra.compiler=default",
+                *query,
+            ],
+            "-",
+            apply=False,
+        )
+        self.assertNotIn("Cannot restore", diagnostic)
+        self.assertEqual(after[1:3], auto)
+        self.assertEqual(after[4:6], gcc)
+        self.assertEqual(after[8:10], auto)
+        after, diagnostic = native.run_commands(
+            [f"prj open {explicit}", *query],
+            "-",
+            apply=False,
+        )
+        self.assertNotIn("Cannot restore", diagnostic)
+        self.assertEqual(after[1:], gcc)
+        self.assertEqual(binary.read_bytes(), data)
 
 
 if __name__ == "__main__":
