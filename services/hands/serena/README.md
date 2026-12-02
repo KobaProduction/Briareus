@@ -35,10 +35,17 @@ wheel set against upstream requirements and run a clean Python 3.13 sync.
 Do not substitute a mutable mirror or disable checksum/TLS checks.
 
 A monorepo must select its languages and workspace folders in
-`.serena/project.yml`; automatic initial setup may select only Python. Exclude
-dependency directories and nested worktrees from indexing. Restart only that
-project's process after changing its language-server configuration. Project
-state and language-server processes remain isolated by project_id.
+`.serena/project.yml`; automatic initial setup may select only Python. For a
+mixed Rust/Python repository, select `rust` and `python`. Keep the project
+root and add the service Cargo workspace directories with tracked lockfiles
+as `ls_workspace_folders`. Shared crates are resolved through Cargo path
+dependencies; do not register unlocked shared libraries as independent
+workspaces, because rust-analyzer may generate lockfiles and build targets.
+This preserves cross-crate navigation without changing the product's Cargo
+workspace layout. Exclude nested worktrees, local caches, Cargo targets and
+node_modules from indexing. Restart only
+that project's process after changing its language-server configuration.
+Project state and language-server processes remain isolated by project_id.
 
 ## Operator-owned tools
 
@@ -96,7 +103,35 @@ chown -R root:root "$toolchain_dir"
 chmod -R a+rX,go-w "$toolchain_dir"
 ```
 
+### Native Rust language server
+
+Use the existing pinned Server Rust toolchain, including the matching
+`rust-analyzer` and `rust-src` components. Install a missing component from
+the administrative Server terminal, for the already installed toolchain only.
+Do not install a second Rust distribution through Serena. The native
+`rust-analyzer` executable must be on the shared toolchain PATH; the standard
+library sources must match the installed compiler.
+
+Merge the following entry into the existing operator-owned
+`ls_specific_settings` mapping (do not overwrite the other language settings
+or expand the trusted-project list merely to enable Rust):
+
+```yaml
+ls_specific_settings:
+  rust:
+    ls_base_cmd: ["/workspace/toolchains/bin/rust-analyzer"]
+```
+
+Use the actual shared mount path if it differs from `/workspace`.
+Preserve root ownership and agent read-only permissions. Project-level
+language selection and workspace folders do not require enabling arbitrary
+project activation commands.
+
 After changing these tools or this configuration, stop only the affected Serena
-project through `stop_project`; its next call starts a fresh process. New tool
+project through `stop_project`; its next call starts a fresh process.
+Verify a Rust document-symbol query and a cross-crate reference query, and
+verify the previously configured languages still work. A transient LSP
+`content modified` response during indexing is not a successful reference
+query; repeat it after the workspace has loaded. New tool
 requests go to the operator. Do not work around the protected directory by
 changing its permissions or installing a second runtime in a project folder.
