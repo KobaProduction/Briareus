@@ -6,6 +6,15 @@
 
 The configured `SERVER_MOUNT_PATH` defaults to `/workspace`. Server file operations, authorized GitHub/GitLab worktrees, Playwright downloads and Control Panel API file administration share this persistent volume. Paths are validated under this mount. Traversal and symlink escapes must be rejected.
 
+File APIs accept mount-relative paths (`projects/example/file`), virtual-root paths
+(`/projects/example/file`), and absolute paths prefixed by the configured mount
+(`/workspace/projects/example/file` with the default mount). All resolve to the
+same file and return canonical mount-relative paths. The virtual root is not the
+host filesystem root. A repeated mount prefix (`workspace/projects/example` or
+`/workspace/workspace/projects/example`) is rejected, including on writes and
+parent creation. Traversal and symlink escapes remain forbidden. Native Git
+checkout/publication destinations retain their explicit mount-relative contract.
+
 A canonical Git repository belongs in `/workspace/projects/<repository-name>`. Parallel worktrees are inside the checkout's ignored `.worktrees/` rather than new independent project folders; see [workspaces and Git](operations/git-and-worktrees.md). File operations are not an independent Git workflow authority.
 
 ## File transfer

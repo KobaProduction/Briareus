@@ -36,7 +36,10 @@ def register_file_tools(
 
     @mcp.tool(title="File hash", annotations=read_annotations)
     def file_hash(path: str) -> JsonObject:
-        return {"path": path.strip().lstrip("/"), "sha256": workspace.sha256(path)}
+        return {
+            "path": workspace.relative(workspace.target_path(path)),
+            "sha256": workspace.sha256(path),
+        }
 
     @mcp.tool(title="File write text", annotations=write_annotations)
     def file_write_text(

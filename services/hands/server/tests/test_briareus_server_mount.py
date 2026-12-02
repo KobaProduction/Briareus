@@ -9,7 +9,7 @@ from briareus_server.terminal.manager import TerminalError, TerminalManager
 from briareus_server.terminal.settings import TerminalSettings
 from briareus_server_mount import ServerMountError, project_path, resolve_mount_path
 from briareus_workspace.settings import FileSettings
-from briareus_workspace.workspace_store import WorkspaceFileStore
+from briareus_workspace.workspace_store import WorkspaceFileError, WorkspaceFileStore
 
 
 class ServerMountContracts(unittest.IsolatedAsyncioTestCase):
@@ -70,6 +70,51 @@ class ServerMountContracts(unittest.IsolatedAsyncioTestCase):
             (root / "projects").symlink_to(outside, target_is_directory=True)
             with self.assertRaises(ServerMountError):
                 project_path(root, "example")
+
+    def test_workspace_path_forms_share_the_same_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "mount"
+            files = WorkspaceFileStore(root)
+            relative = "projects/example/file.txt"
+            absolute = str(root / relative)
+            files.write_text(absolute, "same file", overwrite=False)
+            for path in (relative, "/" + relative, absolute, "./" + relative):
+                with self.subTest(path=path):
+                    self.assertEqual(resolve_mount_path(root, path), root / relative)
+                    self.assertEqual(files.info(path)["path"], relative)
+                    self.assertEqual(files.sha256(path), files.sha256(relative))
+            self.assertEqual(files.list(str(root))["path"], ".")
+            self.assertEqual(files.delete(absolute)["path"], relative)
+            self.assertFalse((root / relative).exists())
+
+    def test_mount_prefix_cannot_create_a_second_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "workspace"
+            files = WorkspaceFileStore(root)
+            prefix = root.relative_to(root.anchor).as_posix()
+            for path in (prefix + "/projects/example", str(root / prefix / "projects/example")):
+                with self.subTest(path=path):
+                    with self.assertRaisesRegex(ServerMountError, "repeated server mount prefix"):
+                        resolve_mount_path(root, path)
+                    with self.assertRaisesRegex(WorkspaceFileError, "repeated server mount prefix"):
+                        files.mkdir(path)
+                    with self.assertRaises(WorkspaceFileError):
+                        files.write_text(path + "/file.txt", "unexpected")
+            self.assertEqual(list(root.iterdir()), [])
+
+    def test_absolute_mount_paths_cannot_escape_through_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            root = base / "workspace"
+            root.mkdir()
+            (root / "escape").symlink_to(base, target_is_directory=True)
+            files = WorkspaceFileStore(root)
+            for path in (str(root / "escape/file"), str(root / "../file")):
+                with self.assertRaises(ServerMountError):
+                    resolve_mount_path(root, path)
+                with self.assertRaises(WorkspaceFileError):
+                    files.write_text(path, "unexpected")
+            self.assertFalse((base / "file").exists())
 
     def test_project_ids_do_not_escape_the_project_directory(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

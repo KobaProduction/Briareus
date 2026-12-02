@@ -21,15 +21,28 @@ def resolve_mount_root(value: Path) -> Path:
     return value.resolve(strict=False)
 
 
+def _mount_relative_path(root: Path, raw: str) -> Path:
+    path = Path(raw)
+    if path.is_absolute() and path.is_relative_to(root):
+        return path.relative_to(root)
+    return Path(raw.lstrip("/"))
+
+
 def resolve_mount_path(root: Path, value: str, *, allow_root: bool = False) -> Path:
-    """Resolve a mount-relative path, following symlinks before checking containment."""
+    """Accept mount-relative, virtual-root and mount-prefixed absolute paths."""
     root = resolve_mount_root(root)
-    raw = value.strip().replace("\\", "/").lstrip("/")
+    raw = value.strip().replace("\\", "/")
     if not raw and not allow_root:
         raise ServerMountError("path is required")
-    target = (root / raw).resolve(strict=False)
+    relative = _mount_relative_path(root, raw)
+    prefix = root.relative_to(root.anchor)
+    target = (root / relative).resolve(strict=False)
     if not target.is_relative_to(root):
         raise ServerMountError("path escapes server mount")
+    if prefix.parts and (
+        relative.is_relative_to(prefix) or target.is_relative_to(root / prefix)
+    ):
+        raise ServerMountError("repeated server mount prefix; use a mount-relative path")
     if target == root and not allow_root:
         raise ServerMountError("operation on server mount root is not allowed")
     return target

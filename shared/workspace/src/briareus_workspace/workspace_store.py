@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from briareus_json_values import JsonObject, JsonValue
+from briareus_server_mount import ServerMountError, resolve_mount_path
 
 
 class WorkspaceFileError(RuntimeError):
@@ -25,19 +26,10 @@ class WorkspaceFileStore:
 
     def _path(self, value: str, *, allow_root: bool = False) -> Path:
         self.ensure()
-        raw = value.strip().replace("\\", "/")
-        if not raw or raw == ".":
-            if allow_root:
-                return self.root
-            raise WorkspaceFileError("path is required")
-        if raw.startswith("/"):
-            raw = raw.lstrip("/")
-        candidate = (self.root / raw).resolve(strict=False)
-        if not candidate.is_relative_to(self.root):
-            raise WorkspaceFileError("path escapes workspace root")
-        if candidate == self.root and not allow_root:
-            raise WorkspaceFileError("operation on workspace root is not allowed")
-        return candidate
+        try:
+            return resolve_mount_path(self.root, value, allow_root=allow_root)
+        except ServerMountError as exc:
+            raise WorkspaceFileError(str(exc)) from exc
 
     def relative(self, path: Path) -> str:
         resolved = path.resolve(strict=False)
@@ -260,7 +252,7 @@ class WorkspaceFileStore:
                 shutil.rmtree(target)
         else:
             target.unlink()
-        return {"path": path.strip().lstrip("/"), "deleted": True}
+        return {"path": self.relative(target), "deleted": True}
 
     def put_stream(
         self,
