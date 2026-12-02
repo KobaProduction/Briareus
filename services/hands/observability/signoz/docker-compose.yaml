@@ -3,10 +3,17 @@ services:
   signoz-mcp-hand:
     build:
       context: ../../../..
-      dockerfile: services/hands/observability/signoz-rust/Dockerfile
+      dockerfile: services/hands/observability/signoz/Dockerfile
     image: briareus-v1-signoz:local
     init: true
     restart: unless-stopped
+    stop_grace_period: 35s
+    healthcheck:
+      test: ["CMD", "nc", "-z", "-w", "1", "127.0.0.1", "8000"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
     read_only: true
     user: "10001:10001"
     cap_drop:
@@ -15,7 +22,7 @@ services:
       - no-new-privileges:true
     tmpfs:
       - /tmp:size=16m
-    mem_limit: "${RUST_SIGNOZ_PILOT_MEMORY_LIMIT:-256m}"
+    mem_limit: "${SIGNOZ_MEMORY_LIMIT:-256m}"
     environment:
       PORT: "8000"
       BIND_HOST: "0.0.0.0"

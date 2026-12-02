@@ -13,8 +13,8 @@ import httpx
 
 BINARY = Path(
     os.environ.get(
-        "BRIAREUS_RUST_SIGNOZ_BINARY",
-        str(Path(__file__).resolve().parents[1] / "target/debug/briareus-signoz-rust"),
+        "BRIAREUS_TEST_SIGNOZ_BINARY",
+        str(Path(__file__).resolve().parents[1] / "target/debug/briareus-signoz"),
     )
 )
 SECRET = "fixture-valkey-secret"

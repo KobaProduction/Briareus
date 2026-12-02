@@ -563,7 +563,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
             },
             "services/hands/svc/github/src/provider/new_provider_action.rs": {"github"},
             "services/hands/svc/gitlab/src/provider/new_provider_action.rs": {"gitlab"},
-            "services/hands/observability/signoz-rust/src/new_telemetry_action.rs": {"signoz"},
+            "services/hands/observability/signoz/src/new_telemetry_action.rs": {"signoz"},
             "services/hands/server/src/briareus_server/files/new_tools.py": {"server"},
             "services/hands/server/src/briareus_server/terminal/new_tools.py": {"server"},
             "services/dependencies/chromium/new-infrastructure.conf": {"dependencies"},
@@ -785,39 +785,33 @@ class DeploymentIsolationContracts(unittest.TestCase):
             self.assertFalse(any(path.startswith(other + "/") for other in paths if path != other))
         self.assertIn("test_briareus_panel_tokens", result["contract_modules"])
 
-    def test_rust_signoz_pilot_does_not_rebuild_python_owners(self) -> None:
-        changed = [
-            "shared/hand-core/src/accounts.rs",
-            "services/hands/observability/signoz-rust/src/signoz.rs",
-            "services/hands/observability/signoz-rust/tests/check_mcp_parity.py",
-            "services/hands/observability/signoz-rust/Dockerfile.pilot",
-            "services/hands/observability/signoz-rust/docker-compose.pilot.yaml",
-            ".github/workflows/rust-hands-pilot.yaml",
-        ]
-        result = plan(changed)
+    def test_signoz_native_owner_and_deployment_validation(self) -> None:
+        source = "services/hands/observability/signoz/"
+        result = plan(["shared/hand-core/src/accounts.rs", source + "src/signoz.rs"])
         self.assertFalse(result["full"])
+        self.assertEqual(result["areas"], ["signoz"])
         self.assertFalse(result["compose"])
-        self.assertEqual(result["contract_modules"], [])
-        self.assertEqual(result["ruff_paths"], [])
         self.assertEqual(result["mypy_paths"], [])
-        # Dedicated Rust pilot workflow runs Cargo + parity tests on these paths.
+        self.assertTrue(plan([source + "docker-compose.yaml"])["compose"])
+        self.assertTrue(plan([".github/workflows/signoz.yaml"])["full"])
 
-    def test_rust_pilot_compose_has_no_public_port_or_unrelated_copies(self) -> None:
+    def test_signoz_compose_has_no_public_port_or_unrelated_copies(self) -> None:
         import yaml
 
-        pilot = ROOT / "services/hands/observability/signoz-rust"
-        payload = yaml.safe_load((pilot / "docker-compose.pilot.yaml").read_text())
-        unit = payload["services"]["signoz-rust-preview"]
+        owner = ROOT / "services/hands/observability/signoz"
+        payload = yaml.safe_load((owner / "docker-compose.yaml").read_text())
+        unit = payload["services"]["signoz-mcp-hand"]
         self.assertNotIn("ports", unit)
         self.assertTrue(unit["read_only"])
         self.assertEqual(unit["cap_drop"], ["ALL"])
         self.assertIn("briareus-private", unit["networks"])
         self.assertIn("BRIAREUS_SERVICE_TOKEN", unit["environment"])
-        self.assertNotIn(
-            "signoz-rust",
-            [owner.name for owner in discover_services(ROOT)],
+        self.assertIn("healthcheck", unit)
+        self.assertEqual(
+            [x.directory for x in discover_services(ROOT) if x.name == "signoz"],
+            [owner],
         )
-        dockerfile = (pilot / "Dockerfile.pilot").read_text()
+        dockerfile = (owner / "Dockerfile").read_text()
         for line in dockerfile.splitlines():
             if line.startswith("COPY ") and "--from=" not in line:
                 self.assertTrue((ROOT / line.split()[1]).exists(), line)

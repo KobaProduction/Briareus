@@ -1,4 +1,4 @@
-"""Offline MCP parity harness: no live credentials, deployments or Docker.
+"""Offline SigNoz MCP contracts: no live credentials, deployments or Docker.
 
 Build with cargo build --locked, then run this file using the V1 Python interpreter.
 """
@@ -33,7 +33,7 @@ from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (  # noqa: E4
 
 BINARY = Path(
     os.environ.get(
-        "BRIAREUS_RUST_SIGNOZ_BINARY", str(HERE.parents[1] / "target/debug/briareus-signoz-rust")
+        "BRIAREUS_TEST_SIGNOZ_BINARY", str(HERE.parents[1] / "target/debug/briareus-signoz")
     )
 )
 PANEL_TOKEN = "synthetic-panel-token"
@@ -160,11 +160,11 @@ def spare_port() -> int:
         return int(listener.getsockname()[1])
 
 
-class RustSigNozParity(unittest.TestCase):
+class SigNozContracts(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         if not BINARY.exists():
-            raise RuntimeError("Build the Rust pilot binary before MCP parity tests")
+            raise RuntimeError("Build the SigNoz binary before MCP parity tests")
         cls.recorder = Recorder()
         cls.signoz = make_server("signoz", cls.recorder)
         cls.otel = make_otel_collector(cls.recorder)
@@ -184,7 +184,7 @@ class RustSigNozParity(unittest.TestCase):
             "OTEL_ENDPOINT": f"http://127.0.0.1:{cls.otel.server_port}",
             "OTEL_BEARER_TOKEN": "synthetic-otel-token",
             "OTEL_METRIC_EXPORT_INTERVAL_MS": "1000",
-            "OTEL_SERVICE_NAME": "briareus-signoz-rust-test",
+            "OTEL_SERVICE_NAME": "briareus-signoz-test",
             "DEPLOYMENT_ENVIRONMENT": "test",
         }
         cls.process = subprocess.Popen(
@@ -192,7 +192,7 @@ class RustSigNozParity(unittest.TestCase):
         )
         for _ in range(120):
             if cls.process.poll() is not None:
-                raise RuntimeError("Rust MCP pilot stopped before readiness")
+                raise RuntimeError("SigNoz MCP stopped before readiness")
             try:
                 if httpx.get(f"http://127.0.0.1:{cls.port}/health", timeout=0.3).status_code == 200:
                     break
@@ -200,7 +200,7 @@ class RustSigNozParity(unittest.TestCase):
                 pass
             time.sleep(0.05)
         else:
-            raise RuntimeError("Rust MCP pilot readiness timed out")
+            raise RuntimeError("SigNoz MCP readiness timed out")
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -220,7 +220,7 @@ class RustSigNozParity(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
-    def test_mcp_and_wire_parity(self) -> None:
+    def test_mcp_and_wire_contract(self) -> None:
         asyncio.run(self.check_mcp())
 
     async def check_otel_export(self) -> None:
@@ -297,8 +297,7 @@ class RustSigNozParity(unittest.TestCase):
             self.assertTrue(connection.structured_content["credential_configured"])
             self.assertNotIn(SIGNOZ_KEY, str(connection.structured_content))
 
-            # Independent wire fixtures captured from the retired Python provider
-            # before removal, so new code cannot redefine its own parity oracle.
+            # Independent wire fixtures preserve the public provider query contract.
             fixtures = HERE.parent / "fixtures"
             expected_logs = json.loads((fixtures / "logs_query.json").read_text())
             expected_traces = json.loads((fixtures / "traces_query.json").read_text())
@@ -342,7 +341,7 @@ class RustSigNozParity(unittest.TestCase):
                 self.assertEqual(
                     json.loads(response.content[0].text),
                     response.structured_content["result"],
-                    "Python-compatible raw JSON text and wrapped structured result",
+                    "Raw JSON text and wrapped structured result",
                 )
             invalid = await mcp.call_tool(
                 "signoz_search_logs", {**a, "start_ms": 200, "end_ms": 100}, raise_on_error=False
@@ -415,12 +414,12 @@ class RustSigNozParity(unittest.TestCase):
 
         self.assertTrue(
             all(t.annotations and t.annotations.read_only_hint for t in tools),
-            "Rust MCP tools must advertise read-only metadata like the Python Hand",
+            "MCP tools must advertise read-only metadata",
         )
 
         status = await asyncio.to_thread(Path(f"/proc/{self.process.pid}/status").read_text)
         rss = next((x.split()[1] for x in status.splitlines() if x.startswith("VmRSS:")), "unknown")
-        print(f"Rust MCP pilot: 8/8 tools, Python query parity; VmRSS_kib={rss}")
+        print(f"SigNoz MCP: 8/8 tools, query contracts; VmRSS_kib={rss}")
 
 
 if __name__ == "__main__":

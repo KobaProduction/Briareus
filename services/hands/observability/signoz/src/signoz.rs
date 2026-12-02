@@ -1,6 +1,5 @@
 //! Native SigNoz query implementation, deliberately independent of the MCP transport.
-//! Request shapes match the existing V1 Python Hand; use a mock directory/HTTP
-//! endpoint for parity tests before enabling any live rollout.
+//! Request shapes implement the SigNoz provider contract.
 use briareus_hand_core::{AccountDirectory, HandError, ProviderHttpCache};
 use chrono::DateTime;
 use reqwest::Method;
@@ -254,7 +253,7 @@ pub fn traces_payload(
 
 /// Normalizes SigNoz service windows to signed post-epoch nanoseconds.
 /// Recognizes exactly 10/13/16/19-digit Unix timestamps and RFC3339 offsets.
-/// For parity with Python datetime, subsecond precision is microseconds.
+/// The wire contract uses microsecond precision.
 pub fn service_timestamp_ns(value: &str) -> Result<i128, HandError> {
     let text = value.trim();
     let result = if text.bytes().all(|byte| byte.is_ascii_digit()) && !text.is_empty() {
@@ -291,7 +290,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn timestamp_unit_and_offset_parity() {
+    fn timestamp_unit_and_offset_contract() {
         let expected = 1_794_355_200_000_000_000_i128;
         for sample in [
             "2026-11-11T00:00:00Z",

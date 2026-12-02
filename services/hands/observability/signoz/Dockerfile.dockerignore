@@ -1,4 +1,4 @@
-# Only the Rust pilot and its reusable Rust core may enter the image.
+# Only the SigNoz Hand and its shared Rust dependencies may enter the image.
 **
 !shared/
 !shared/telemetry/
@@ -20,11 +20,11 @@
 !services/
 !services/hands/
 !services/hands/observability/
-!services/hands/observability/signoz-rust/
-!services/hands/observability/signoz-rust/Cargo.toml
-!services/hands/observability/signoz-rust/Cargo.lock
-!services/hands/observability/signoz-rust/src/
-!services/hands/observability/signoz-rust/src/**
+!services/hands/observability/signoz/
+!services/hands/observability/signoz/Cargo.toml
+!services/hands/observability/signoz/Cargo.lock
+!services/hands/observability/signoz/src/
+!services/hands/observability/signoz/src/**
 **/.env
 **/.env.*
 **/*.pem

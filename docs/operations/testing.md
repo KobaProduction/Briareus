@@ -19,14 +19,10 @@ See [test README](../../tests/README.md), [API database modes](../../services/co
 **Documentation-only changes** should additionally validate all tracked relative links, owner targets, active terminology and consistency with discovered service-owned Compose entrypoints. Avoid deploying services solely to check a documentation update.
 
 
-### Active SigNoz Rust cutover and remaining acceptance
+### SigNoz validation
 
-The [SigNoz Rust Hand](../../services/hands/observability/signoz-rust/README.md)
-has a frozen Cargo lock, Rust unit tests, offline Python/MCP parity and
-adversarial network/discovery tests. Its private resource now serves the
-existing Gateway route on `tambov`, while the previously built Python image remains stopped as a temporary rollback asset.
-The V1 quality gate and Rust-specific CI are distinct acceptance receipts.
-Live authenticated SigNoz tools, Control Panel audit HTTP acceptance,
-Valkey lease and memory limits were checked at cutover; OTel collector
-delivery, saved Coolify configuration migration, OIDC renewal and full rollback
-drill are not yet proved.
+The [SigNoz Hand](../../services/hands/observability/signoz/README.md)
+has frozen Rust unit tests, direct MCP/provider contracts and adversarial
+network, discovery and OTLP checks. The aggregate gate and dedicated Rust
+workflow validate different boundaries. Live collector delivery, audit
+persistence and authenticated calls require separate deployment acceptance.

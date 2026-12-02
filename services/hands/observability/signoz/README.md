@@ -1,0 +1,74 @@
+# Briareus V1 / SigNoz
+
+The native SigNoz Hand provides eight read-only telemetry tools on
+`/observability/signoz/mcp` through Gateway. Its canonical private service is
+`signoz-mcp-hand`. The Hand resolves the selected provider account through
+Control Panel for every call; it owns neither credentials nor a database.
+
+## Runtime contract
+
+- `shared/hand-core` owns account resolution, bounded HTTP/TLS transport,
+  credential-safe errors, invocation audit and telemetry.
+- The MCP interface exposes two object tools and six JSON-value tools.
+  JSON-value tools retain the wrapped `structuredContent.result` and raw JSON
+  text fallback. Provider envelopes are not silently flattened.
+- The process-local provider HTTP pool is bounded by
+  `RUST_PROVIDER_HTTP_CACHE_ENTRIES` (default 32, range 0–256). Changes to account
+  revision, credentials, URL or TLS settings invalidate pooled clients.
+  Account grants are revalidated on every call.
+- Invocation audit uses `RUST_MCP_AUDIT_ENABLED` and
+  `RUST_MCP_AUDIT_QUEUE_ENTRIES` (default 64, range 1–256); the bounded queue
+  delivers up to 32 events per batch and does not expose arguments or provider
+  responses. Private `/health/observability` reports delivery counters and
+  `otel_enabled`. HTTP acceptance alone does not establish durable persistence.
+- OTLP/HTTP exports use `OTEL_ENDPOINT`, optional runtime-only
+  `OTEL_BEARER_TOKEN`, `OTEL_NAMESPACE` (default briareus),
+  `OTEL_SERVICE_NAME` (briareus-signoz) and
+  `OTEL_METRIC_EXPORT_INTERVAL_MS` (default 30000).
+  Empty endpoint disables exporters. Collector redirects are rejected.
+  Verify real collector delivery independently.
+- The shared discovery runtime uses authenticated Valkey and node-scoped
+  service leases. `RUST_MCP_DISCOVERY_ENABLED=true` requires protected
+  `VALKEY_PASSWORD` and `DEPLOYMENT_ENVIRONMENT`. Readiness must not be claimed
+  before registration. The private health route is `/health/discovery`.
+
+## Deployment
+
+Deploy only the service-owned `docker-compose.coolify.yaml` on branch `v1`
+with base directory `/services/hands/observability/signoz`, private network
+and Watch Paths `services/hands/observability/signoz/**`. The generic Compose
+uses the existing node-scoped external network. No public host port is
+published. The process runs non-root with read-only filesystem, dropped
+capabilities, and `SIGNOZ_MEMORY_LIMIT` (default 256 MiB). Healthcheck checks
+the private listener; verify discovery and a real authenticated MCP call too.
+
+The canonical deployment injects runtime-only `BRIAREUS_SERVICE_TOKEN` and
+`VALKEY_PASSWORD` from existing node Shared Variables. No separate OAuth
+configuration or provider account migration is required. `CONTROL_PANEL_URL`
+defaults to `http://control-panel-api:8000`. The binary defaults to a
+loopback listener (`127.0.0.1:18081`); only isolated private containers may
+bind all interfaces on port 8000. Scope private MCP Hosts and Origins to
+the service alias and loopback. Keep exactly one active service alias.
+
+Verify the saved Coolify source, private network, configuration references,
+revision, readiness, accounts and authenticated calls after deployment.
+Preserve existing data and do not start a competing retired resource.
+
+## Local validation
+
+From the repository root, without Docker or production credentials:
+
+```sh
+cargo fmt --check --manifest-path services/hands/observability/signoz/Cargo.toml
+cargo test --locked --manifest-path services/hands/observability/signoz/Cargo.toml
+cargo clippy --locked --all-targets --manifest-path services/hands/observability/signoz/Cargo.toml -- -D warnings
+cargo build --locked --manifest-path services/hands/observability/signoz/Cargo.toml
+.venv/bin/python services/hands/observability/signoz/tests/check_mcp_contracts.py -v
+.venv/bin/python services/hands/observability/signoz/tests/check_network_safety.py -v
+.venv/bin/python services/hands/observability/signoz/tests/check_otel_safety.py -v
+.venv/bin/python services/hands/observability/signoz/tests/check_discovery.py -v
+```
+
+All external endpoints in these tests are synthetic. The test binary can be
+selected through `BRIAREUS_TEST_SIGNOZ_BINARY`. Passing local contracts does
+not certify live deployment or collector acceptance.

@@ -1,6 +1,6 @@
 # SigNoz and Coolify Hands — observability and controlled operations
 
-**Catalog:** `signoz`, `coolify`. **Sources:** [SigNoz](../../services/hands/observability/signoz-rust/README.md) and [Coolify](../../services/hands/infrastructure/coolify/README.md).
+**Catalog:** `signoz`, `coolify`. **Sources:** [SigNoz](../../services/hands/observability/signoz/README.md) and [Coolify](../../services/hands/infrastructure/coolify/README.md).
 
 SigNoz remains a read-only telemetry provider at `/observability/signoz/mcp`.
 Coolify is a separate infrastructure Hand at `/infrastructure/coolify/mcp`,
@@ -44,16 +44,12 @@ Generic Docker Compose and deployment methodology is distributed by the
 independent AI Agent Workflow marketplace. Neither Coolify MCP startup nor
 its Docker build downloads those universal documents.
 
-## Active Rust SigNoz backend on tambov
+## SigNoz deployment
 
-The [Rust SigNoz Hand](../../services/hands/observability/signoz-rust/README.md)
-serves the existing `/observability/signoz/mcp` Gateway route using the
-same Control Panel provider accounts and private identity boundary.
-The canonical V1 source catalog now selects the Rust SigNoz implementation.
-The stopped historical Python Coolify resource retains its previously built
-image for a controlled rollback, but its Python source has been retired.
-The running Rust Coolify resource still uses its saved pilot Compose location;
-changing its base directory or Compose entrypoint requires a separate live
-configuration migration, not a source-only rename. OpenTelemetry exporter support is implemented
-in Rust, but the current cutover has no configured production OTLP endpoint:
-full collector delivery and propagated spans require separate acceptance.
+Use the [SigNoz Hand](../../services/hands/observability/signoz/README.md)
+and its canonical service-owned Compose entrypoint. It serves the existing
+`/observability/signoz/mcp` route through Gateway using Control Panel accounts.
+Keep only one active resource owning the private `signoz-mcp-hand` alias.
+Verify the saved branch, base directory, Compose path, private network and
+authenticated calls after changing a deployment. Check OTLP delivery and
+audit persistence independently of MCP availability.

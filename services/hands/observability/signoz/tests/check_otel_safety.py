@@ -1,6 +1,6 @@
 """Offline OpenTelemetry egress policy tests: no real collector or secrets.
 
-Build Rust SigNoz pilot first. All endpoints and credentials are synthetic.
+Build SigNoz first. All endpoints and credentials are synthetic.
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ from fastmcp import Client
 
 BINARY = Path(
     os.environ.get(
-        "BRIAREUS_RUST_SIGNOZ_BINARY",
-        str(Path(__file__).resolve().parents[1] / "target/debug/briareus-signoz-rust"),
+        "BRIAREUS_TEST_SIGNOZ_BINARY",
+        str(Path(__file__).resolve().parents[1] / "target/debug/briareus-signoz"),
     )
 )
 AUTH = "Bearer synthetic-otel-bearer-value"
@@ -97,7 +97,7 @@ class OTelTransportSafety(unittest.TestCase):
             "OTEL_ENDPOINT": collector.url,
             "OTEL_BEARER_TOKEN": AUTH.removeprefix("Bearer "),
             "OTEL_METRIC_EXPORT_INTERVAL_MS": "1000",
-            "OTEL_SERVICE_NAME": "briareus-signoz-rust-test",
+            "OTEL_SERVICE_NAME": "briareus-signoz-test",
             "DEPLOYMENT_ENVIRONMENT": "test",
             "PORT": str(chosen_port),
             "PRIVATE_MCP_ALLOWED_HOSTS": "127.0.0.1:*",

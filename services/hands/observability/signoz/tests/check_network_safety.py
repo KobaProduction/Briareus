@@ -1,7 +1,7 @@
 """Isolated adversarial network tests for the parallel Rust SigNoz Hand.
 
 No live credentials, Docker, redis, production providers or public Gateway.
-Build the Rust binary first; override BRIAREUS_RUST_SIGNOZ_BINARY when needed.
+Build the Rust binary first; override BRIAREUS_TEST_SIGNOZ_BINARY when needed.
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ from fastmcp import Client
 
 BINARY = Path(
     os.environ.get(
-        "BRIAREUS_RUST_SIGNOZ_BINARY",
-        str(Path(__file__).resolve().parents[1] / "target/debug/briareus-signoz-rust"),
+        "BRIAREUS_TEST_SIGNOZ_BINARY",
+        str(Path(__file__).resolve().parents[1] / "target/debug/briareus-signoz"),
     )
 )
 PANEL_TOKEN = "synthetic-control-panel-token"
@@ -190,7 +190,7 @@ class RustSigNozNetworkSafety(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         if not BINARY.is_file():
-            raise RuntimeError(f"Rust SigNoz pilot binary is missing: {BINARY}")
+            raise RuntimeError(f"SigNoz binary is missing: {BINARY}")
         cls.fixture = Fixture()
         cls.port = spare_port()
         cls.url = f"http://127.0.0.1:{cls.port}"
@@ -211,7 +211,7 @@ class RustSigNozNetworkSafety(unittest.TestCase):
         )
         for _ in range(80):
             if cls.process.poll() is not None:
-                raise RuntimeError("Rust SigNoz pilot exited before readiness")
+                raise RuntimeError("SigNoz exited before readiness")
             try:
                 if httpx.get(cls.url + "/health", timeout=0.5).status_code == 200:
                     break
@@ -219,7 +219,7 @@ class RustSigNozNetworkSafety(unittest.TestCase):
                 pass
             time.sleep(0.05)
         else:
-            raise RuntimeError("Rust SigNoz pilot health timeout")
+            raise RuntimeError("SigNoz health timeout")
 
     @classmethod
     def tearDownClass(cls) -> None:

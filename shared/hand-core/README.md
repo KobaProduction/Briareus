@@ -1,8 +1,8 @@
-# Shared Rust Hand foundation (pilot)
+# Shared Rust Hand foundation
 
 This directory is a **reusable library**, not a new MCP service or a persistence owner.
 
-The crate `briareus-hand-core` provides the first Rust contracts for:
+The crate `briareus-hand-core` provides Rust contracts for:
 
 - `AccountDirectory`: asynchronous provider-scoped account listing and single-account resolution; clients depend on this interface rather than a Control Panel database.
 - `PanelAccountDirectory`: HTTP adapter for the same private `/internal/accounts` routes already used by the Python Hands, including `BRIAREUS_SERVICE_TOKEN`.
@@ -40,7 +40,7 @@ Control Panel account/Valkey cache parity, and rollout/rollback acceptance.
 The new provider HTTP pool reacts to account revisions, but is not a shared
 account-authority cache. These require dedicated tests before replacing an existing Hand.
 
-See the [parallel SigNoz pilot](../../services/hands/observability/signoz-rust/README.md) for the first consumer. The reusable crate has no independently deployed container.
+See the [SigNoz Hand](../../services/hands/observability/signoz/README.md) and source-control Hands for consumers. The reusable crate has no independently deployed container.
 
 ## Source-control consumers
 

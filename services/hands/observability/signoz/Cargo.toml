@@ -1,5 +1,5 @@
 [package]
-name = "briareus-signoz-rust"
+name = "briareus-signoz"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"

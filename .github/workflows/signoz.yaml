@@ -1,4 +1,4 @@
-name: Rust MCP Hand Pilot
+name: SigNoz Contracts
 
 on:
   pull_request:
@@ -8,8 +8,8 @@ on:
       - 'shared/mcp-runtime/**'
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
-      - 'services/hands/observability/signoz-rust/**'
-      - '.github/workflows/rust-hands-pilot.yaml'
+      - 'services/hands/observability/signoz/**'
+      - '.github/workflows/signoz.yaml'
   push:
     branches: [v1]
     paths:
@@ -17,19 +17,19 @@ on:
       - 'shared/mcp-runtime/**'
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
-      - 'services/hands/observability/signoz-rust/**'
-      - '.github/workflows/rust-hands-pilot.yaml'
+      - 'services/hands/observability/signoz/**'
+      - '.github/workflows/signoz.yaml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: rust-signoz-pilot-${{ github.event.pull_request.number || github.ref }}
+  group: signoz-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  offline-parity:
+  signoz-contracts:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,21 +45,21 @@ jobs:
           version: '0.9.30'
           enable-cache: true
       - name: Check Rust formatting
-        run: cargo fmt --check --manifest-path services/hands/observability/signoz-rust/Cargo.toml
+        run: cargo fmt --check --manifest-path services/hands/observability/signoz/Cargo.toml
       - name: Run frozen Rust unit tests and lints
         run: |
-          cargo test --locked --manifest-path services/hands/observability/signoz-rust/Cargo.toml
+          cargo test --locked --manifest-path services/hands/observability/signoz/Cargo.toml
           cargo test --manifest-path shared/hand-core/Cargo.toml
-          cargo clippy --locked --all-targets --manifest-path services/hands/observability/signoz-rust/Cargo.toml -- -D warnings
-      - name: Build isolated MCP pilot
-        run: cargo build --locked --manifest-path services/hands/observability/signoz-rust/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path services/hands/observability/signoz/Cargo.toml -- -D warnings
+      - name: Build SigNoz
+        run: cargo build --locked --manifest-path services/hands/observability/signoz/Cargo.toml
       - name: Install frozen Python contract dependencies (no Docker)
         run: uv sync --frozen --python 3.13 --group web --group quality --no-install-project
       - name: Verify eight MCP operations against synthetic provider fixtures
-        run: .venv/bin/python services/hands/observability/signoz-rust/tests/check_mcp_parity.py -v
+        run: .venv/bin/python services/hands/observability/signoz/tests/check_mcp_contracts.py -v
       - name: Verify private HTTP and credential safety against adversarial fixtures
-        run: .venv/bin/python services/hands/observability/signoz-rust/tests/check_network_safety.py -v
+        run: .venv/bin/python services/hands/observability/signoz/tests/check_network_safety.py -v
       - name: Verify OTLP bearer never follows HTTP redirects
-        run: .venv/bin/python services/hands/observability/signoz-rust/tests/check_otel_safety.py -v
+        run: .venv/bin/python services/hands/observability/signoz/tests/check_otel_safety.py -v
       - name: Verify Valkey service discovery lifecycle
-        run: .venv/bin/python services/hands/observability/signoz-rust/tests/check_discovery.py -v
+        run: .venv/bin/python services/hands/observability/signoz/tests/check_discovery.py -v

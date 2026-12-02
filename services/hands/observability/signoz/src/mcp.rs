@@ -121,7 +121,7 @@ fn output(result: Result<Value, HandError>) -> Result<Json<Value>, String> {
 }
 
 fn provider_output(result: Result<Value, HandError>) -> Result<CallToolResult, String> {
-    // Python's JsonValue tools expose their payload inside structuredContent.result,
+    // JsonValue tools expose their payload inside structuredContent.result,
     // but return the raw provider JSON in the text fallback. The two views must
     // remain intentionally distinct for existing MCP clients.
     result
@@ -134,7 +134,7 @@ fn provider_output(result: Result<Value, HandError>) -> Result<CallToolResult, S
 }
 
 #[derive(Clone)]
-pub struct RustSigNozHand {
+pub struct SigNozHand {
     api: Arc<SigNozApi<PanelAccountDirectory>>,
     audit: AuditReporter,
     telemetry: Telemetry,
@@ -142,14 +142,14 @@ pub struct RustSigNozHand {
 }
 
 #[tool_router(router = tool_router)]
-impl RustSigNozHand {
+impl SigNozHand {
     fn new(
         api: SigNozApi<PanelAccountDirectory>,
         audit: AuditReporter,
         telemetry: Telemetry,
     ) -> Self {
         let mut tool_router = Self::tool_router();
-        // Python/FastMCP exposes two object tools and six JsonValue tools.
+        // The public contract has two object tools and six JsonValue tools.
         // Match its tools/list output schemas, not only the payload bodies:
         // consumers use x-fastmcp-wrap-result when decoding structuredContent.
         let object_schema = Arc::new(serde_json::Map::from_iter([
@@ -360,18 +360,15 @@ impl RustSigNozHand {
 }
 
 #[tool_handler(router = self.tool_router)]
-impl ServerHandler for RustSigNozHand {
+impl ServerHandler for SigNozHand {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new(
-                "signoz-rust",
-                env!("CARGO_PKG_VERSION"),
-            ))
-            .with_instructions("Parallel read-only SigNoz Hand pilot; use an explicit account_id.")
+            .with_server_info(Implementation::new("signoz", env!("CARGO_PKG_VERSION")))
+            .with_instructions("Read-only SigNoz Hand; use an explicit account_id.")
     }
 }
 
-fn router(server: RustSigNozHand, settings: PrivateMcpSettings, environment: String) -> Router {
+fn router(server: SigNozHand, settings: PrivateMcpSettings, environment: String) -> Router {
     // Provider-specific internal diagnostics are secret-safe. MCP transport and
     // readiness/identity routes belong to the shared runtime.
     let audit = server.audit.clone();
@@ -416,8 +413,7 @@ pub async fn run() -> anyhow::Result<()> {
         endpoint: env::var("OTEL_ENDPOINT").unwrap_or_default(),
         bearer_token: env::var("OTEL_BEARER_TOKEN").unwrap_or_default(),
         environment: env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
-        service_name: env::var("OTEL_SERVICE_NAME")
-            .unwrap_or_else(|_| "briareus-signoz-rust-preview".into()),
+        service_name: env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "briareus-signoz".into()),
         scope: "signoz".into(),
         namespace: env::var("OTEL_NAMESPACE").unwrap_or_else(|_| "briareus".into()),
         metric_interval: std::time::Duration::from_millis(
@@ -432,7 +428,7 @@ pub async fn run() -> anyhow::Result<()> {
     // Initialize it off Tokio worker threads to avoid a blocking-runtime drop panic.
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??;
-    let server = RustSigNozHand::new(api, audit.clone(), telemetry.clone());
+    let server = SigNozHand::new(api, audit.clone(), telemetry.clone());
 
     let port = env::var("PORT")
         .ok()
@@ -561,7 +557,7 @@ mod tests {
             metric_interval: std::time::Duration::from_secs(1),
         })
         .unwrap();
-        let server = RustSigNozHand::new(
+        let server = SigNozHand::new(
             SigNozApi::with_http_cache_capacity(directory, 32),
             audit,
             telemetry,
@@ -609,7 +605,7 @@ mod tests {
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
         let info = sse_json(&initialize.text().await.unwrap());
-        assert_eq!(info["result"]["serverInfo"]["name"], "signoz-rust");
+        assert_eq!(info["result"]["serverInfo"]["name"], "signoz");
 
         let mut tools_request = client
             .post(&url)

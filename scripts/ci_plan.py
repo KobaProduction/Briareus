@@ -12,9 +12,6 @@ else:
     from deployment_layout import discover_services, owner_directories
 
 ROOT = Path(__file__).resolve().parents[1]
-# A separately gated Rust preview is not an existing Python/Coolify consumer.
-RUST_SIGNOZ_PILOT = "services/hands/observability/signoz-rust/"
-RUST_PILOT_WORKFLOW = ".github/workflows/rust-hands-pilot.yaml"
 FULL_TRIGGERS = (
     ".github/workflows/",
     "pyproject.toml",
@@ -152,8 +149,6 @@ def changed_areas(paths: list[str]) -> tuple[list[str], bool]:
     matched: list[str] = []
     unknown_python = False
     for path in paths:
-        if path.startswith(RUST_SIGNOZ_PILOT):
-            continue
         owner = path_owner(path)
         if owner and "/tests/" not in path:
             matched.append(owner)
@@ -173,8 +168,6 @@ def changed_areas(paths: list[str]) -> tuple[list[str], bool]:
 
 
 def deployment_changed(path: str) -> bool:
-    if path.startswith(RUST_SIGNOZ_PILOT):
-        return False
     if path.startswith(("deploy/", "scripts/briareus_")):
         return True
     return path.startswith("services/") and (
@@ -237,7 +230,6 @@ def selected_ruff_paths(paths: list[str]) -> list[str]:
             path
             for path in paths
             if path.endswith(".py")
-            and not path.startswith(RUST_SIGNOZ_PILOT)
             and (ROOT / path).is_file()
         ]
     )
@@ -249,7 +241,6 @@ def plan(changed_paths: list[str], *, force_full: bool = False) -> dict[str, obj
     global_change = any(
         _matches(path, trigger)
         for path in paths
-        if path != RUST_PILOT_WORKFLOW
         for trigger in FULL_TRIGGERS
     )
     full = force_full or not paths or unknown_python or global_change
