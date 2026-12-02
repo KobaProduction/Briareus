@@ -18,15 +18,19 @@ The image also builds r2dec 6.2.0 with QuickJS-NG 0.8.0 statically embedded
 in its native plugin. The JavaScript modules are compiled into bytecode at
 build time. It does not need Node.js, a browser or another runtime service.
 
-The owner Dockerfile builds the pinned revision of the maintained
+The owner Dockerfile builds the current HEAD of the maintained
 [KobaProduction/radare2](https://github.com/KobaProduction/radare2) fork
-(`briareus` branch) directly, without replaying an engine patch. It uses
-the official `r2pm` source packages for r2mcp, r2ghidra and r2dec. The package
-database and source checkouts are fixed to tested Git revisions. The
-build stages those checkouts in an isolated package cache and uses
-`R2PM_OFFLINE=1` to prevent r2pm from updating them. Upstream subproject
-pins are retained at their resolved commits. Meson 1.10.0 is a pinned
-build-only tool.
+(`briareus` branch) directly, without replaying an engine patch or pinning
+an engine commit. Docker BuildKit resolves the Git source on each build;
+branch updates invalidate its source cache. The actual engine revision is
+recorded in the image for diagnosis, not used as a build pin. A fork push
+does not by itself trigger deployment of this separate service.
+
+The official `r2pm` source packages for r2mcp, r2ghidra and r2dec still use
+the tested package database and source revisions. The build stages those
+checkouts in an isolated package cache and uses `R2PM_OFFLINE=1` to prevent
+r2pm from updating them. Upstream subproject pins are retained at their
+resolved commits. Meson 1.10.0 is a pinned build-only tool.
 
 The pinned database's r2ghidra-sleigh dependency refers to older 6.1.4
 processor data. The build adjusts that recipe to compile and install the

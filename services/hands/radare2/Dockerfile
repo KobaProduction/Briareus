@@ -13,10 +13,13 @@ EXPOSE 8000
 ENTRYPOINT ["/usr/sbin/gosu", "1000:1000"]
 CMD ["/app/.venv/bin/python", "-m", "briareus_service_runtime.asgi"]
 # END BRIAREUS PYTHON RUNTIME
+# Resolve the maintained branch on every build, including cache-key changes.
+FROM scratch AS radare2-source
+ADD --keep-git-dir=true https://github.com/KobaProduction/radare2.git#briareus /radare2
+
+FROM python-runtime
 RUN install -d -o 1000 -g 1000 -m 0700 /var/lib/briareus/analysis-state /var/lib/briareus/analysis-state/.checkpoints
-# Build the maintained native fork directly; no downstream engine patch replay.
-ARG RADARE2_COMMIT=f2f9addc44d6cffebd9ae03c2ff1df216d78bdfb
-RUN git init /tmp/radare2 && git -C /tmp/radare2 remote add origin https://github.com/KobaProduction/radare2.git && git -C /tmp/radare2 fetch --depth 1 origin "$RADARE2_COMMIT" && git -C /tmp/radare2 checkout --detach FETCH_HEAD && test "$(git -C /tmp/radare2 rev-parse HEAD)" = "$RADARE2_COMMIT" && cd /tmp/radare2 && ./configure --prefix=/usr/local && make -j2 && make install && ldconfig && rm -rf /tmp/radare2
+RUN --mount=type=bind,from=radare2-source,source=/radare2,target=/tmp/radare2,rw cd /tmp/radare2 && ./configure --prefix=/usr/local && make -j2 && make install && ldconfig && install -d /usr/local/share/licenses && printf 'radare2 KobaProduction/radare2 %s\n' "$(git rev-parse HEAD)" > /usr/local/share/licenses/radare2-package-revisions.txt
 
 COPY services/hands/radare2/native-patches/test_pe_relocations.py /tmp/test_pe_relocations.py
 RUN gosu 1000:1000 python3 /tmp/test_pe_relocations.py -v && rm /tmp/test_pe_relocations.py
@@ -83,9 +86,9 @@ RUN set -eu; \
     install -m 0644 r2ghidra/subprojects/zlib/LICENSE "$licenses/r2ghidra/zlib.LICENSE"; \
     install -m 0644 r2dec/LICENSES/BSD-3-Clause.txt r2dec/LICENSES/MIT.txt "$licenses/r2dec/"; \
     install -m 0644 r2dec/subprojects/libquickjs/LICENSE "$licenses/r2dec/quickjs-ng.LICENSE"; \
-    printf 'radare2 KobaProduction/radare2 %s\nr2pm-db %s\nr2mcp %s\nr2ghidra %s\nghidra-native %s\nzlib %s\nr2dec %s\nquickjs-ng %s\nmeson %s\n' \
-        "$RADARE2_COMMIT" "$R2PM_DB_COMMIT" "$R2MCP_COMMIT" "$R2GHIDRA_COMMIT" "$GHIDRA_NATIVE_COMMIT" "$R2GHIDRA_ZLIB_COMMIT" \
-        "$R2DEC_COMMIT" "$R2DEC_QUICKJS_COMMIT" "$R2DEC_MESON_COMMIT" > "$licenses/radare2-package-revisions.txt"; \
+    printf 'r2pm-db %s\nr2mcp %s\nr2ghidra %s\nghidra-native %s\nzlib %s\nr2dec %s\nquickjs-ng %s\nmeson %s\n' \
+        "$R2PM_DB_COMMIT" "$R2MCP_COMMIT" "$R2GHIDRA_COMMIT" "$GHIDRA_NATIVE_COMMIT" "$R2GHIDRA_ZLIB_COMMIT" \
+        "$R2DEC_COMMIT" "$R2DEC_QUICKJS_COMMIT" "$R2DEC_MESON_COMMIT" >> "$licenses/radare2-package-revisions.txt"; \
     ldconfig; \
     cd /
 # Verify native decompilation as the actual runtime user before publishing the image.
