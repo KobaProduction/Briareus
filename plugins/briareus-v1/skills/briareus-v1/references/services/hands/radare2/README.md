@@ -136,3 +136,28 @@ analysis session requires that state. Validate the installed plugin and actual d
 independently of container health; a listed backend alone is not functional
 acceptance. Decompilation is not Ghidra project migration or proof of
 semantic equivalence for all processor models.
+
+## Native Rust Hand transport
+
+The Hand uses the Rust private MCP runtime, native audit/discovery and one
+persistent stdio r2mcp worker. The worker's state, native checkpoint directory,
+UID/GID 1000, package versions and existing public MCP path are preserved.
+Known completed caller rejections and completed tool errors retain the worker.
+A cancelled or failed dispatched request invalidates the worker; it is reaped
+before another starts. Only the exact native verified-checkpoint handoff for
+an unexecuted open_file may replay once. Selection is restored after a successful
+open, without changing the engine checkpoint format or storing parallel projects.
+Analyzer-R continues to own invocation audit for proxied calls.
+
+Run adapter contracts and lints from the owner directory:
+
+```sh
+cargo test --locked --features test-fixture
+cargo clippy --locked --all-targets --features test-fixture -- -D warnings
+cargo build --locked --bin briareus-radare2
+```
+
+The deployed image contains no Python, uv, FastMCP or Python Hand implementation.
+Python remains build-only for pinned upstream Meson and the existing native
+engine regression scripts; these regression checks are retained rather than
+removed to obtain a smaller image.

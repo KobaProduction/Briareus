@@ -359,8 +359,8 @@ class DeploymentIsolationContracts(unittest.TestCase):
             "serena",
         }
         watched = consumers("shared/server/workspace-mount/src/briareus_server_mount/__init__.py")
-        # Native Git and Serena retain the mount contract without importing the Python package.
-        self.assertEqual(watched, expected - {"github", "gitlab", "serena"})
+        # Native owners retain the mount contract without importing the Python package.
+        self.assertEqual(watched, expected - {"github", "gitlab", "serena", "radare2"})
         self.assertEqual(consumers("shared/git/src/local_git.rs"), {"github", "gitlab"})
         volumes = set()
         for unit in deployments():

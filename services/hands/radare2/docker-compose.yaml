@@ -7,7 +7,12 @@ services:
     build:
       context: ../../..
       dockerfile: services/hands/radare2/Dockerfile
+    init: true
     environment:
+      PORT: "8000"
+      BIND_HOST: "0.0.0.0"
+      RUST_MCP_AUDIT_ENABLED: "true"
+      RUST_MCP_DISCOVERY_ENABLED: "true"
       OTEL_SERVICE_NAME: briareus-radare2
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
       BRIAREUS_RADARE2_STATE_DIR: /var/lib/briareus/analysis-state/.checkpoints
