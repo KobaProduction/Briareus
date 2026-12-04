@@ -12,13 +12,13 @@ records a direct `run_analysis_script_inline` call timing out while
 the analysis worker still had an in-flight operation. No durable
 `job_id` was returned, so repeating the call risked duplicate heavy work.
 
-The **required target contract** is native `start_script_job` with
-status/output/cancel by job identity, but confirm availability in the
-actual deployed tool list: it was not present in the inspected public
-tool surface. Do **not** invent that API or call synchronous methods
-and claim they provided a managed job.
+The native migration candidate implements `start_script_job` (inline Java)
+and `start_behavior_job` with durable UUID-based status/output/cancel.
+Confirm availability in the actual deployed tool list; the old deployed
+surface did not provide these managed tools. Do **not** invent availability or
+claim that synchronous calls returned tracked job identities.
 
-For longer scripts, the documented interim mechanism is an authorized
+For older deployments without native jobs, the documented interim mechanism is an authorized
 **Server Terminal persistent job** that makes one real Analyzer-G MCP
 request. Do not create an ad-hoc local Python wrapper or a second analysis
 database just because an agent needs progress. Only use a project-approved
@@ -27,13 +27,17 @@ If unavailable, stop and report the missing capability.
 
 ## Exact public tools and permissions
 
-Analyzer-G exposes `run_analysis_script_inline(project_id, code, program,
-dry_run, args)` and `run_analysis_script(project_id, script_name, program,
-timeout_seconds, capture_output, dry_run, args)`. Both are project-scoped
-and gated by its analysis scripting setting; **tool presence alone does not
-permit direct execution outside a tracked job**. Follow #388 and the
-operator's script-execution policy. A dry-run flag does not prove that
-client/server transport is asynchronous or that execution can be cancelled.
+In the native migration candidate, `start_script_job(job_id, project_id,
+program, code, args, timeout_seconds)` is available only when both the
+Analyzer and native engine allow scripts. Generate and retain one UUID
+before submission. Reuse it for identical retries; different arguments
+with that UUID are rejected. The script runs only through the durable
+job executor, not an ordinary direct RPC. The code is authorized Java
+execution; there is no dry-run or sandbox guarantee. The timeout is the
+outer HTTP deadline, not proof of native termination. Named stored
+scripts and project-scoped script inventory remain pending. Older
+deployed versions expose synchronous `run_analysis_script_inline` and
+`run_analysis_script`; the tracked execution requirement still applies.
 
 Before any managed script operation:
 - Verify the canonical `project_id`, exact `program`, actual open-session
@@ -55,7 +59,13 @@ Before any managed script operation:
 
 For an actual supported tracked job, retain `job_id`, selected
 project/program, script version, inner/outer budgets and expected output.
-Inspect `job_status` and incremental `job_read(cursor)` before retrying.
+Inspect `job_status(job_id)` and `job_read(job_id, cursor, max_bytes)`
+before retrying. The candidate returns retained native JSON output after
+execution, in UTF-8 byte-cursor chunks, rather than a live stdout stream.
+`job_cancel(job_id)` after dispatch stops the local wait and records an
+unknown native outcome, not a confirmed Java interrupt. Recovery of the
+worker requires explicit authorization. A journal reopened after a crash
+does not dispatch the prior request again.
 The Terminal process exiting 0 does not imply the inner Analyzer-G
 operation succeeded: check the MCP result, script output, coverage
 and saved project state.

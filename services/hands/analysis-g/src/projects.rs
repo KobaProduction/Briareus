@@ -133,6 +133,37 @@ impl ProjectLease<'_> {
         result
     }
 
+    pub(crate) fn worker_index(&self) -> usize {
+        self.index
+    }
+
+    /// Managed job retains native success=false payloads and console output.
+    pub(crate) async fn job_request(
+        &mut self,
+        request: &crate::dispatch::NativeRequest,
+    ) -> Result<Value, EngineError> {
+        if !matches!(*self.state, Slot::Active(_)) {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        let previous = std::mem::replace(&mut *self.state, Slot::Uncertain);
+        let result = self
+            .engine
+            .request_value(
+                request.method.clone(),
+                &request.path,
+                &request.query,
+                request.body.as_ref(),
+                request.timeout,
+            )
+            .await;
+        // A non-JSON script response does not prove execution completed.
+        if result.as_ref().is_ok_and(Value::is_object) {
+            *self.state = previous;
+        } else if result.is_ok() {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        result
+    }
     pub(crate) async fn post(
         &mut self,
         path: &str,

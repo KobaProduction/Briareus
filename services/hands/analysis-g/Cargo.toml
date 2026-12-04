@@ -10,7 +10,7 @@ anyhow = "1"
 axum = "0.8"
 base64 = "0.22"
 cap-std = "4.0"
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 briareus-hand-core = { path = "../../../shared/hand-core" }
 briareus-mcp-runtime = { path = "../../../shared/mcp-runtime" }
 briareus-service-catalog = { path = "../../../shared/services/catalog" }
@@ -24,6 +24,7 @@ tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 tempfile = "3"

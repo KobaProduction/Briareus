@@ -125,6 +125,26 @@ impl Engine {
         body: Option<&Arguments>,
         timeout: Duration,
     ) -> Result<Value, EngineError> {
+        let value = self
+            .request_value(method, path, query, body, timeout)
+            .await?;
+        if let Some(error) = value.get("error").and_then(Value::as_str) {
+            return Err(EngineError::Rejected(error.to_owned()));
+        }
+        if value.get("success") == Some(&Value::Bool(false)) {
+            return Err(EngineError::Rejected("Native operation failed".into()));
+        }
+        Ok(value)
+    }
+
+    pub(crate) async fn request_value(
+        &self,
+        method: Method,
+        path: &str,
+        query: &BTreeMap<String, String>,
+        body: Option<&Arguments>,
+        timeout: Duration,
+    ) -> Result<Value, EngineError> {
         if !valid_endpoint(path) || !matches!(method, Method::GET | Method::POST) {
             return Err(EngineError::Invalid("endpoint"));
         }
@@ -164,13 +184,6 @@ impl Engine {
         }
         let text = String::from_utf8(bytes).map_err(|_| EngineError::OutcomeUnknown)?;
         let value: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
-        if let Some(error) = value.get("error").and_then(Value::as_str) {
-            // The Java endpoint has returned a completed, explicit rejection.
-            return Err(EngineError::Rejected(error.to_owned()));
-        }
-        if value.get("success") == Some(&Value::Bool(false)) {
-            return Err(EngineError::Rejected("Native operation failed".into()));
-        }
         Ok(value)
     }
 

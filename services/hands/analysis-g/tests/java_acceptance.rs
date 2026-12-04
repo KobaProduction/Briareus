@@ -256,6 +256,57 @@ async fn real_java_project_roundtrip() {
     assert_eq!(scores["results"].as_array().unwrap().len(), 1);
     assert!(scores["results"][0]["effective_score"].is_number());
     println!("Control Panel semantic coverage contract passed");
+    if tools.iter().any(|tool| tool.name == "start_behavior_job") {
+        let job = uuid::Uuid::new_v4().to_string();
+        let args = json!({"job_id":job,"project_id":id,"program":program,"actions":address,"timeout_seconds":15});
+        assert_eq!(
+            call("start_behavior_job", args.clone()).await["job_id"],
+            job
+        );
+        let final_state = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let state = call("job_status", json!({"job_id":job})).await;
+                if state["terminal"] == true {
+                    break state;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(final_state["state"], "succeeded", "{final_state}");
+        let result = call("job_read", json!({"job_id":job,"cursor":0})).await;
+        assert!(result["output"].as_str().unwrap().contains("main"));
+        assert_eq!(call("start_behavior_job", args).await["state"], "succeeded");
+        println!("Managed behavior job MCP contract passed");
+    }
+    if tools.iter().any(|tool| tool.name == "start_script_job") {
+        let job = uuid::Uuid::new_v4().to_string();
+        let args = json!({"job_id":job,"project_id":id,"program":program,
+            "code":"println(\"ANALYZER_G_MANAGED_JOB_OK\");","timeout_seconds":45});
+        assert_eq!(call("start_script_job", args.clone()).await["job_id"], job);
+        let final_state = tokio::time::timeout(Duration::from_secs(55), async {
+            loop {
+                let state = call("job_status", json!({"job_id":job})).await;
+                if state["terminal"] == true {
+                    break state;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let result = call("job_read", json!({"job_id":job,"cursor":0})).await;
+        assert_eq!(final_state["state"], "succeeded", "{final_state}: {result}");
+        assert!(
+            result["output"]
+                .as_str()
+                .unwrap()
+                .contains("ANALYZER_G_MANAGED_JOB_OK")
+        );
+        assert_eq!(call("start_script_job", args).await["state"], "succeeded");
+        println!("Managed inline Java script MCP contract passed");
+    }
     let marker = "Rust Analyzer-G acceptance annotation";
     let args = json!({"project_id":id,"program":program,"address":address,"type":"plate","comment":marker,"dry_run":true});
     let dry = call("set_annotation", args.clone()).await;

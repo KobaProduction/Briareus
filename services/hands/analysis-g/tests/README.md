@@ -55,3 +55,19 @@ directories and local partial outputs are empty after a successful run.
 Stop the test processes and remove the disposable test roots afterward.
 The opt-in test is distinct from CI fixture coverage and is not
 production acceptance.
+
+
+## Managed job checks
+
+The default Rust fixtures cover exclusive journal ownership, persisted
+native failure output, UUID deduplication, cancellation quarantine, and
+reopening an interrupted running record with supervisor-generation proof.
+For the opt-in Java acceptance, set `ANALYZER_G_JOB_ROOT` to an existing
+disposable directory or mount the fixture supervisor directory. For the
+inline script scenario, explicitly enable both
+`ANALYZER_G_ALLOW_SCRIPTS=true` and `GHIDRA_MCP_ALLOW_SCRIPTS=1` on their
+respective test processes. The acceptance script only prints a marker.
+If a supervisor directory is configured, its worker PID must describe
+the test worker. The real acceptance verifies managed behavior and
+script results and duplicate UUID submission, not a real forced JVM
+restart. Never use a production journal or worker for this test.

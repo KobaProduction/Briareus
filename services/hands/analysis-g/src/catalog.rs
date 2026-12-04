@@ -23,6 +23,11 @@ pub enum LocalTool {
     ClearWorkerQueue,
     SessionSettings,
     SetIdleTimeout,
+    StartScriptJob,
+    StartBehaviorJob,
+    JobStatus,
+    JobRead,
+    JobCancel,
     Vocabulary,
     ListToolGroups,
     LoadToolGroup,
@@ -731,6 +736,111 @@ impl Catalog {
             }
         }
         Ok(Self(Arc::new(entries), self.1.clone()))
+    }
+
+    pub fn with_jobs(
+        mut self,
+        schema: &NativeSchema,
+        enabled: bool,
+        scripts: bool,
+    ) -> Result<Self, EngineError> {
+        if !enabled {
+            return Ok(self);
+        }
+        let mut routes = vec![
+            (
+                "/decompile_function",
+                "GET",
+                &[
+                    ("address", "string", "query"),
+                    ("functions", "string", "query"),
+                    ("program", "string", "query"),
+                    ("timeout", "integer", "query"),
+                ][..],
+            ),
+            ("/list_open_programs", "GET", &[][..]),
+        ];
+        if scripts {
+            routes.push((
+                "/run_script_inline",
+                "POST",
+                &[
+                    ("code", "string", "body"),
+                    ("args", "string", "body"),
+                    ("program", "string", "query"),
+                ][..],
+            ));
+        }
+        let contract = Arc::make_mut(&mut self.1);
+        for (path, method, params) in routes {
+            let found: Vec<_> = schema
+                .tools
+                .iter()
+                .filter(|tool| tool.path == path)
+                .collect();
+            let [tool] = found.as_slice() else {
+                return Err(EngineError::InvalidResponse);
+            };
+            if tool.method != method
+                || tool.params.len() != params.len()
+                || !params.iter().all(|(name, kind, source)| {
+                    tool.params
+                        .iter()
+                        .any(|p| p.name == *name && p.kind == *kind && p.source == *source)
+                })
+            {
+                return Err(EngineError::InvalidResponse);
+            }
+            contract.insert(path.to_owned(), (*tool).clone());
+        }
+        let entries = Arc::make_mut(&mut self.0);
+        let mut additions = vec![
+            local_entry(
+                LocalTool::StartBehaviorJob,
+                "start_behavior_job",
+                "Submit one tracked high-level behavior batch. Use a caller-generated UUID job_id; identical retries return the existing job.",
+                &[
+                    ("job_id", "string", true),
+                    ("project_id", "string", true),
+                    ("program", "string", true),
+                    ("actions", "string", true),
+                    ("timeout_seconds", "integer", false),
+                ],
+            ),
+            local_entry(
+                LocalTool::JobStatus,
+                "job_status",
+                "Read persisted managed job status without replay.",
+                &[("job_id", "string", true)],
+            ),
+            local_entry(
+                LocalTool::JobRead,
+                "job_read",
+                "Read retained JSON result/output from a byte cursor; the native engine returns output after execution.",
+                &[
+                    ("job_id", "string", true),
+                    ("cursor", "integer", false),
+                    ("max_bytes", "integer", false),
+                ],
+            ),
+            local_entry(
+                LocalTool::JobCancel,
+                "job_cancel",
+                "Cancel a job before dispatch or stop waiting after dispatch. An uncertain native outcome requires explicit worker recovery.",
+                &[("job_id", "string", true)],
+            ),
+        ];
+        if scripts {
+            additions.push(local_entry(LocalTool::StartScriptJob,"start_script_job",
+                "Run explicitly authorized inline Java analysis code as a durable managed job. timeout_seconds is an outer request deadline, not a native interrupt. No dry-run guarantee.",
+                &[("job_id","string",true),("project_id","string",true),("program","string",true),("code","string",true),("args","string",false),("timeout_seconds","integer",false)]));
+        }
+        for entry in additions {
+            if entries.insert(entry.tool.name.to_string(), entry).is_some() {
+                return Err(EngineError::InvalidResponse);
+            }
+        }
+        Ok(self)
     }
 
     pub fn with_session_settings(mut self, enabled: bool) -> Self {

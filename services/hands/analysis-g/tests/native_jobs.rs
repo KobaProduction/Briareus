@@ -1,0 +1,285 @@
+use axum::{
+    Json, Router,
+    extract::State,
+    routing::{get, post},
+};
+use briareus_analyzer_g::{
+    engine::{Engine, EngineError},
+    jobs::{BehaviorJob, Jobs, ScriptJob},
+    projects::ProjectPool,
+};
+use serde_json::{Value, json};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tempfile::TempDir;
+use tokio::sync::{Mutex, Notify};
+use uuid::Uuid;
+
+struct Fixture {
+    active: Mutex<bool>,
+    calls: AtomicUsize,
+    started: Notify,
+    release: Notify,
+    fail: bool,
+    block: bool,
+}
+async fn setup(
+    fail: bool,
+    block: bool,
+) -> (
+    TempDir,
+    Arc<Fixture>,
+    ProjectPool,
+    String,
+    tokio::task::JoinHandle<()>,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let state = Arc::new(Fixture {
+        active: Mutex::new(false),
+        calls: AtomicUsize::new(0),
+        started: Notify::new(),
+        release: Notify::new(),
+        fail,
+        block,
+    });
+    let router=Router::new()
+        .route("/get_project_info",get(|State(s):State<Arc<Fixture>>|async move{
+            Json(json!({"has_project":*s.active.lock().await,"project_name":"sample"}))
+        }))
+        .route("/list_projects",get(||async{Json(json!([{"name":"sample","path":"/projects/sample.gpr"}]))}))
+        .route("/open_project",post(|State(s):State<Arc<Fixture>>|async move{
+            *s.active.lock().await=true;Json(json!({"success":true,"project":"sample"}))
+        }))
+        .route("/list_open_programs",get(||async{Json(json!({"programs":[{"name":"sample.elf","path":"/sample.elf"}]}))}))
+        .route("/run_script_inline",post(|State(s):State<Arc<Fixture>>|async move{
+            s.calls.fetch_add(1,Ordering::SeqCst);s.started.notify_one();
+            if s.block{s.release.notified().await;}
+            Json(json!({"success":!s.fail,"console_output":if s.fail{"compile failed: тест"}else{"completed: тест"}}))
+        }))
+        .route("/decompile_function",get(|State(s):State<Arc<Fixture>>|async move{
+            s.calls.fetch_add(1,Ordering::SeqCst);s.started.notify_one();
+            if s.block{s.release.notified().await;}
+            Json(json!({"functions":[{"name":"main","decompiled_code":"return 0;"}]}))
+        })).with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine = Engine::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        "",
+        &[],
+    )
+    .unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let pool = ProjectPool::connect(vec![engine]).await.unwrap();
+    let projects = pool.list_projects("", "").await.unwrap();
+    let id = projects["projects"][0]["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    pool.open_project(&id).await.unwrap();
+    (directory, state, pool, id, server)
+}
+fn script(id: &str, project: &str, code: &str) -> ScriptJob {
+    ScriptJob {
+        job_id: id.into(),
+        project_id: project.into(),
+        program: "sample.elf".into(),
+        code: code.into(),
+        args: String::new(),
+        timeout_seconds: 10,
+    }
+}
+async fn terminal(jobs: &Jobs, id: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let value = jobs.status(id).unwrap();
+            if value["terminal"] == true {
+                return value;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+#[tokio::test]
+async fn durable_script_failure_retains_output_and_deduplicates() {
+    let (dir, state, pool, project, server) = setup(true, false).await;
+    let id = Uuid::new_v4().to_string();
+    let jobs = Jobs::open(dir.path(), None, true).unwrap();
+    assert!(
+        Jobs::open(dir.path(), None, true).is_err(),
+        "exclusive journal lock"
+    );
+    assert_eq!(
+        jobs.start_script(&pool, script(&id, &project, "println(1);"))
+            .await
+            .unwrap()["state"],
+        "accepted"
+    );
+    let result = terminal(&jobs, &id).await;
+    assert_eq!(result["state"], "failed");
+    assert_eq!(result["native_termination_confirmed"], true);
+    let read = jobs.read(&id, 0, 65536).unwrap();
+    assert!(
+        read["output"]
+            .as_str()
+            .unwrap()
+            .contains("compile failed: тест")
+    );
+    assert_eq!(read["eof"], true);
+    assert_eq!(
+        jobs.start_script(&pool, script(&id, &project, "println(1);"))
+            .await
+            .unwrap()["state"],
+        "failed"
+    );
+    assert!(
+        jobs.start_script(&pool, script(&id, &project, "println(2);"))
+            .await
+            .is_err()
+    );
+    assert_eq!(state.calls.load(Ordering::SeqCst), 1);
+    // Drop the executor reference after it publishes terminal state.
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    drop(jobs);
+    let reopened = Jobs::open(dir.path(), None, true).unwrap();
+    reopened.reconcile_restart().unwrap();
+    assert_eq!(reopened.status(&id).unwrap()["state"], "failed");
+    assert_eq!(reopened.read(&id, 0, 65536).unwrap(), read);
+    assert_eq!(state.calls.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn cancel_after_dispatch_quarantines_worker_and_blocks_restart_replay() {
+    let (dir, state, pool, project, server) = setup(false, true).await;
+    let id = Uuid::new_v4().to_string();
+    let jobs = Jobs::open(dir.path(), None, true).unwrap();
+    jobs.start_script(&pool, script(&id, &project, "println(1);"))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), state.started.notified())
+        .await
+        .unwrap();
+    assert_eq!(jobs.status(&id).unwrap()["state"], "running");
+    assert!(
+        jobs.start_script(
+            &pool,
+            script(&Uuid::new_v4().to_string(), &project, "println(2);")
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        jobs.cancel(&id).unwrap()["native_termination_confirmed"],
+        false
+    );
+    let final_state = terminal(&jobs, &id).await;
+    assert_eq!(final_state["state"], "outcome_unknown");
+    assert_eq!(final_state["native_termination_confirmed"], false);
+    assert_eq!(
+        pool.session_info(&project).await.unwrap()["session"],
+        "uncertain"
+    );
+    assert!(jobs.ensure_project_available(&project).is_err());
+    assert_eq!(state.calls.load(Ordering::SeqCst), 1);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    drop(jobs);
+    let reopened = Jobs::open(dir.path(), None, true).unwrap();
+    assert!(reopened.reconcile_restart().is_err());
+    assert_eq!(reopened.status(&id).unwrap()["state"], "outcome_unknown");
+    state.release.notify_one();
+    server.abort();
+}
+
+#[tokio::test]
+async fn behavior_job_works_without_script_permission() {
+    let (dir, state, pool, project, server) = setup(false, false).await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    assert!(matches!(
+        jobs.start_script(&pool, script(&id, &project, "println(1);"))
+            .await,
+        Err(EngineError::Invalid(_))
+    ));
+    jobs.start_behavior(
+        &pool,
+        BehaviorJob {
+            job_id: id.clone(),
+            project_id: project,
+            program: "sample.elf".into(),
+            actions: "main".into(),
+            timeout_seconds: 10,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(terminal(&jobs, &id).await["state"], "succeeded");
+    assert_eq!(state.calls.load(Ordering::SeqCst), 1);
+    let result = jobs.read(&id, 0, 65536).unwrap();
+    assert!(result["output"].as_str().unwrap().contains("return 0;"));
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_marks_running_record_unknown_until_worker_generation_changes() {
+    use briareus_analyzer_g::supervisor::Supervisor;
+    let (dir, state, pool, project, server) = setup(false, false).await;
+    std::fs::create_dir(dir.path().join("workers")).unwrap();
+    let fifo = dir.path().join("worker-control.fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let pid_path = dir.path().join("workers/worker-0.pid");
+    std::fs::write(&pid_path, "100\n").unwrap();
+    let supervisor = Supervisor::new(dir.path()).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let jobs = Jobs::open(dir.path(), Some(supervisor.clone()), true).unwrap();
+    jobs.start_script(&pool, script(&id, &project, "println(1);"))
+        .await
+        .unwrap();
+    assert_eq!(terminal(&jobs, &id).await["state"], "succeeded");
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    drop(jobs);
+    // Reproduce the exact durable pre-dispatch record left by process death.
+    // The test changes only its own disposable journal, never a live job.
+    let path = dir.path().join("analyzer-jobs").join(format!("{id}.json"));
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["state"] = json!("running");
+    record["native_termination_confirmed"] = json!(false);
+    record["output"] = json!("");
+    record["output_bytes"] = json!(0);
+    record["output_sha256"] = json!("");
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let reopened = Jobs::open(dir.path(), Some(supervisor), true).unwrap();
+    assert_eq!(reopened.status(&id).unwrap()["state"], "outcome_unknown");
+    assert!(reopened.reconcile_restart().is_err());
+    std::fs::write(pid_path, "101\n").unwrap();
+    reopened.reconcile_restart().unwrap();
+    let status = reopened.status(&id).unwrap();
+    assert_eq!(status["state"], "outcome_unknown");
+    assert_eq!(status["native_termination_confirmed"], true);
+    assert_eq!(
+        reopened
+            .start_script(&pool, script(&id, &project, "println(1);"))
+            .await
+            .unwrap()["state"],
+        "outcome_unknown"
+    );
+    assert_eq!(
+        state.calls.load(Ordering::SeqCst),
+        1,
+        "never replay a persisted running job"
+    );
+    server.abort();
+}

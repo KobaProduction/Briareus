@@ -8,6 +8,7 @@ use briareus_mcp_runtime::PrivateMcpSettings;
 pub struct Config {
     pub worker_urls: Vec<String>,
     pub exclusive_workers: bool,
+    pub allow_scripts: bool,
     pub engine_token: String,
     pub trusted_hosts: Vec<String>,
     pub panel_url: String,
@@ -71,6 +72,7 @@ impl Config {
         Ok(Self {
             worker_urls: csv("GHIDRA_MCP_WORKER_URLS"),
             exclusive_workers: enabled("GHIDRA_MCP_EXCLUSIVE_WORKERS", false)?,
+            allow_scripts: enabled("ANALYZER_G_ALLOW_SCRIPTS", false)?,
             engine_token: value("GHIDRA_MCP_AUTH_TOKEN", ""),
             trusted_hosts: csv("GHIDRA_MCP_TRUSTED_HOSTS"),
             panel_url: value("CONTROL_PANEL_URL", "http://control-panel-api:8000"),

@@ -30,6 +30,7 @@ pub struct Analyzer {
     pub transfers: Option<Transfers>,
     pub supervisor: Option<crate::supervisor::Supervisor>,
     pub session_settings: Option<crate::session_settings::SessionSettings>,
+    pub jobs: Option<crate::jobs::Jobs>,
 }
 
 fn string_arg<'a>(args: &'a Arguments, name: &str, required: bool) -> Result<&'a str, EngineError> {
@@ -66,6 +67,58 @@ fn worker_index(args: &Arguments) -> Result<usize, EngineError> {
 impl Analyzer {
     async fn local(&self, kind: LocalTool, args: Arguments) -> Result<Value, EngineError> {
         match kind {
+            LocalTool::StartScriptJob
+            | LocalTool::StartBehaviorJob
+            | LocalTool::JobStatus
+            | LocalTool::JobRead
+            | LocalTool::JobCancel => {
+                let jobs = self
+                    .jobs
+                    .as_ref()
+                    .ok_or(EngineError::Invalid("managed jobs not configured"))?;
+                let decode =
+                    |_: serde_json::Error| EngineError::Invalid("invalid managed job arguments");
+                match kind {
+                    LocalTool::StartScriptJob => {
+                        jobs.start_script(
+                            &self.projects,
+                            serde_json::from_value(Value::Object(args)).map_err(decode)?,
+                        )
+                        .await
+                    }
+                    LocalTool::StartBehaviorJob => {
+                        jobs.start_behavior(
+                            &self.projects,
+                            serde_json::from_value(Value::Object(args)).map_err(decode)?,
+                        )
+                        .await
+                    }
+                    LocalTool::JobStatus | LocalTool::JobCancel => {
+                        local_args(&args, &["job_id"])?;
+                        let id = string_arg(&args, "job_id", true)?;
+                        if kind == LocalTool::JobStatus {
+                            jobs.status(id)
+                        } else {
+                            jobs.cancel(id)
+                        }
+                    }
+                    _ => {
+                        local_args(&args, &["job_id", "cursor", "max_bytes"])?;
+                        let integer = |name: &str, default: usize| match args.get(name) {
+                            None => Ok(default),
+                            Some(value) => value
+                                .as_u64()
+                                .and_then(|v| usize::try_from(v).ok())
+                                .ok_or(EngineError::Invalid("invalid job cursor or size")),
+                        };
+                        jobs.read(
+                            string_arg(&args, "job_id", true)?,
+                            integer("cursor", 0)?,
+                            integer("max_bytes", 65536)?,
+                        )
+                    }
+                }
+            }
             LocalTool::ImportWorkspaceFile
             | LocalTool::ImportWorkspaceProgram
             | LocalTool::RestoreWorkspaceProject
@@ -166,7 +219,8 @@ impl Analyzer {
                         seconds,
                     )
                 };
-                self.projects
+                let value = self
+                    .projects
                     .control_worker(
                         supervisor,
                         index,
@@ -174,7 +228,11 @@ impl Analyzer {
                         heap,
                         std::time::Duration::from_secs_f64(timeout),
                     )
-                    .await
+                    .await?;
+                if let Some(jobs) = &self.jobs {
+                    jobs.reconcile_worker(index)?;
+                }
+                Ok(value)
             }
             LocalTool::Vocabulary => {
                 local_args(&args, &[])?;
@@ -304,6 +362,22 @@ impl Analyzer {
             .catalog
             .get(name)
             .ok_or(EngineError::Invalid("unknown tool"))?;
+        if let Some(jobs) = &self.jobs
+            && let Some(id) = args.get("project_id").and_then(Value::as_str)
+            && !matches!(
+                &entry.target,
+                Target::Local(
+                    LocalTool::JobStatus
+                        | LocalTool::JobRead
+                        | LocalTool::JobCancel
+                        | LocalTool::StartScriptJob
+                        | LocalTool::StartBehaviorJob
+                        | LocalTool::SessionInfo
+                )
+            )
+        {
+            jobs.ensure_project_available(id)?;
+        }
         match &entry.target {
             Target::Local(kind) => self.local(*kind, args).await,
             Target::Native(native) | Target::NativeRaw(native) => {

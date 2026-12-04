@@ -75,25 +75,47 @@ async fn main() -> anyhow::Result<()> {
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
+    let jobs_root = std::env::var("ANALYZER_G_JOB_ROOT")
+        .ok()
+        .or_else(|| std::env::var("GHIDRA_WORKER_CONTROL_DIR").ok());
+    let jobs = jobs_root
+        .map(|root| {
+            briareus_analyzer_g::jobs::Jobs::open(
+                std::path::Path::new(&root),
+                supervisor.clone(),
+                config.allow_scripts,
+            )
+        })
+        .transpose()?;
+    ensure!(
+        !config.allow_scripts || jobs.is_some(),
+        "Managed script execution requires durable job storage"
+    );
+    if let Some(jobs) = &jobs {
+        jobs.reconcile_restart()?;
+    }
     let schema = engines[0].schema().await?;
     let catalog = Catalog::with_supervisor(
-        schema,
+        schema.clone(),
         transfers.is_some(),
         storage.is_some(),
         true,
         supervisor.is_some(),
     )?
-    .with_session_settings(session_settings.is_some());
+    .with_session_settings(session_settings.is_some())
+    .with_jobs(&schema, jobs.is_some(), config.allow_scripts)?;
     // Match advertised descriptor contracts across all workers before routing.
     for engine in &engines[1..] {
+        let other_schema = engine.schema().await?;
         let other = Catalog::with_supervisor(
-            engine.schema().await?,
+            other_schema.clone(),
             transfers.is_some(),
             storage.is_some(),
             true,
             supervisor.is_some(),
         )?
-        .with_session_settings(session_settings.is_some());
+        .with_session_settings(session_settings.is_some())
+        .with_jobs(&other_schema, jobs.is_some(), config.allow_scripts)?;
         ensure!(catalog.same_contract(&other), "Worker catalogs differ");
     }
     let projects = ProjectPool::connect_with_storage(engines, storage).await?;
@@ -118,6 +140,7 @@ async fn main() -> anyhow::Result<()> {
         transfers,
         supervisor,
         session_settings,
+        jobs,
         audit: audit.clone(),
         telemetry: telemetry.clone(),
     };

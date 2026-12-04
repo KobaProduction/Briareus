@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod dispatch;
 pub mod engine;
+pub mod jobs;
 pub mod mcp;
 pub mod project_storage;
 pub mod projects;

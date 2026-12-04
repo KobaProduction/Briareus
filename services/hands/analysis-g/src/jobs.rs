@@ -1,0 +1,775 @@
+//! Durable one-shot analysis operations. A lost client never authorizes replay.
+//! Java has no generic interrupt endpoint; cancellation stops waiting only
+//! after dispatch and requires explicit worker recovery for uncertain results.
+use crate::{
+    dispatch::NativeRequest,
+    engine::{Arguments, EngineError},
+    projects::ProjectPool,
+};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, OpenOptions},
+};
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io::{Read, Write},
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+const MAX_JOBS: usize = 256;
+const MAX_RECORD: u64 = 16 * 1024 * 1024;
+const MAX_OUTPUT: usize = 2 * 1024 * 1024;
+const MAX_INPUT: usize = 256 * 1024;
+const MAX_READ: usize = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Accepted,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    OutcomeUnknown,
+}
+impl State {
+    fn terminal(self) -> bool {
+        !matches!(self, Self::Accepted | Self::Running)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Record {
+    job_id: Uuid,
+    fingerprint: String,
+    project_id: String,
+    program: String,
+    operation: String,
+    state: State,
+    created_at_ms: u64,
+    updated_at_ms: u64,
+    worker_index: Option<usize>,
+    worker_pid: Option<u32>,
+    output: String,
+    output_bytes: usize,
+    output_sha256: String,
+    output_truncated: bool,
+    native_termination_confirmed: bool,
+    error: Option<String>,
+}
+impl Record {
+    fn public(&self) -> Value {
+        let mut result = serde_json::to_value(self).expect("serializable record");
+        let object = result.as_object_mut().expect("record object");
+        object.remove("output");
+        object.remove("fingerprint");
+        result["terminal"] = json!(self.state.terminal());
+        result["retained_bytes"] = json!(self.output.len());
+        result
+    }
+    fn finish(
+        &mut self,
+        state: State,
+        output: Option<Value>,
+        error: Option<String>,
+        confirmed: bool,
+    ) {
+        self.state = state;
+        self.updated_at_ms = now();
+        self.error = error;
+        self.native_termination_confirmed = confirmed;
+        if let Some(output) = output {
+            let text = serde_json::to_string(&output).expect("serializable native result");
+            self.output_bytes = text.len();
+            self.output_sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
+            let end = char_boundary(&text, MAX_OUTPUT);
+            self.output_truncated = end < text.len();
+            self.output = text[..end].to_owned();
+        }
+    }
+}
+
+fn char_boundary(text: &str, mut end: usize) -> usize {
+    end = end.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
+}
+fn sync_directory(dir: &Dir) -> Result<(), EngineError> {
+    // cap-std may retain an O_PATH descriptor; open an ordinary directory
+    // descriptor relative to that capability for the fsync.
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags, fsync, openat};
+        let fd = openat(
+            dir,
+            ".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| storage())?;
+        fsync(&fd).map_err(|_| storage())
+    }
+    #[cfg(not(unix))]
+    Err(EngineError::Configuration)
+}
+
+fn storage() -> EngineError {
+    EngineError::Rejected("Managed job journal unavailable or invalid".into())
+}
+fn job_id(value: &str) -> Result<Uuid, EngineError> {
+    Uuid::parse_str(value).map_err(|_| EngineError::Invalid("job_id must be a UUID"))
+}
+
+struct Journal {
+    dir: Dir,
+    // Keep an exclusive OS lock for the lifetime of the router.
+    _lock: std::fs::File,
+    records: HashMap<Uuid, Record>,
+    cancellations: HashMap<Uuid, watch::Sender<bool>>,
+    failed: bool,
+}
+impl Journal {
+    fn open(root: &Path) -> Result<Self, EngineError> {
+        let parent = Dir::open_ambient_dir(root, ambient_authority()).map_err(|_| storage())?;
+        match parent.create_dir("analyzer-jobs") {
+            Ok(()) => {
+                sync_directory(&parent)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(storage()),
+        }
+        let meta = parent
+            .symlink_metadata("analyzer-jobs")
+            .map_err(|_| storage())?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err(storage());
+        }
+        let dir = parent.open_dir("analyzer-jobs").map_err(|_| storage())?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        let lock = dir.open_with(".lock", &options).map_err(|_| storage())?;
+        if !lock.metadata().map_err(|_| storage())?.is_file() {
+            return Err(storage());
+        }
+        let lock = lock.into_std();
+        #[cfg(unix)]
+        rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+            .map_err(|_| EngineError::Rejected("Another Analyzer-G owns the job journal".into()))?;
+        #[cfg(not(unix))]
+        return Err(EngineError::Configuration);
+        let mut records = HashMap::new();
+        for entry in dir.entries().map_err(|_| storage())? {
+            let entry = entry.map_err(|_| storage())?;
+            let name = entry.file_name();
+            let name = name.to_str().ok_or_else(storage)?;
+            if name == ".lock" {
+                continue;
+            }
+            // A crash before atomic rename can leave a private temp file.
+            // Retain it for inspection; never treat it as an executable record.
+            if name.starts_with(".job-") && name.ends_with(".tmp") {
+                continue;
+            }
+            let id = job_id(name.strip_suffix(".json").ok_or_else(storage)?)?;
+            let meta = entry.metadata().map_err(|_| storage())?;
+            if !meta.is_file() || meta.len() > MAX_RECORD || records.len() >= MAX_JOBS {
+                return Err(storage());
+            }
+            let mut options = OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use cap_std::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+            }
+            let file = dir.open_with(name, &options).map_err(|_| storage())?;
+            if !file.metadata().map_err(|_| storage())?.is_file() {
+                return Err(storage());
+            }
+            let mut bytes = Vec::new();
+            file.take(MAX_RECORD + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| storage())?;
+            if bytes.len() as u64 > MAX_RECORD {
+                return Err(storage());
+            }
+            let record: Record = serde_json::from_slice(&bytes).map_err(|_| storage())?;
+            if record.job_id != id || records.insert(id, record).is_some() {
+                return Err(storage());
+            }
+        }
+        let mut journal = Self {
+            dir,
+            _lock: lock,
+            records,
+            cancellations: HashMap::new(),
+            failed: false,
+        };
+        // Accepted records have not been dispatched. Running records may have
+        // reached Java; do not assume they were stopped when Rust disappeared.
+        let interrupted: Vec<_> = journal
+            .records
+            .values()
+            .filter(|r| !r.state.terminal())
+            .cloned()
+            .collect();
+        for mut record in interrupted {
+            let dispatched = record.state == State::Running;
+            record.finish(
+                if dispatched {
+                    State::OutcomeUnknown
+                } else {
+                    State::Cancelled
+                },
+                None,
+                Some("Analyzer restarted; job was not replayed".into()),
+                !dispatched,
+            );
+            journal.put(record)?;
+        }
+        Ok(journal)
+    }
+
+    fn put(&mut self, record: Record) -> Result<(), EngineError> {
+        if self.failed {
+            return Err(storage());
+        }
+        let temp = format!(".job-{}.tmp", Uuid::new_v4());
+        let target = format!("{}.json", record.job_id);
+        let result = (|| {
+            let bytes = serde_json::to_vec(&record).map_err(|_| storage())?;
+            if bytes.len() as u64 > MAX_RECORD {
+                return Err(storage());
+            }
+            let mut options = OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use cap_std::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = self.dir.open_with(&temp, &options).map_err(|_| storage())?;
+            file.write_all(&bytes).map_err(|_| storage())?;
+            file.sync_all().map_err(|_| storage())?;
+            self.dir
+                .rename(&temp, &self.dir, &target)
+                .map_err(|_| storage())?;
+            // Synchronize the directory entry, not only the file data.
+            sync_directory(&self.dir)
+        })();
+        if result.is_err() {
+            let _ = self.dir.remove_file(&temp);
+            self.failed = true;
+            return result;
+        }
+        self.records.insert(record.job_id, record);
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct Jobs {
+    journal: Arc<Mutex<Journal>>,
+    supervisor: Option<crate::supervisor::Supervisor>,
+    scripts: bool,
+    script_gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptJob {
+    pub job_id: String,
+    pub project_id: String,
+    pub program: String,
+    pub code: String,
+    #[serde(default)]
+    pub args: String,
+    #[serde(default = "default_timeout")]
+    pub timeout_seconds: u64,
+}
+fn default_timeout() -> u64 {
+    300
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BehaviorJob {
+    pub job_id: String,
+    pub project_id: String,
+    pub program: String,
+    pub actions: String,
+    #[serde(default = "default_action_timeout")]
+    pub timeout_seconds: u64,
+}
+fn default_action_timeout() -> u64 {
+    60
+}
+
+struct Work {
+    id: Uuid,
+    project: String,
+    program: String,
+    request: NativeRequest,
+    script: bool,
+}
+impl Jobs {
+    pub fn open(
+        root: &Path,
+        supervisor: Option<crate::supervisor::Supervisor>,
+        scripts: bool,
+    ) -> Result<Self, EngineError> {
+        Ok(Self {
+            journal: Arc::new(Mutex::new(Journal::open(root)?)),
+            supervisor,
+            scripts,
+            script_gate: Arc::new(tokio::sync::Mutex::new(())),
+        })
+    }
+    pub fn scripts_enabled(&self) -> bool {
+        self.scripts
+    }
+    /// Startup is fail-closed for previously dispatched jobs until a different
+    /// supervisor generation is proven. The pool must separately verify idle.
+    pub fn reconcile_restart(&self) -> Result<(), EngineError> {
+        let mut journal = self.journal.lock().map_err(|_| storage())?;
+        let pending: Vec<_> = journal
+            .records
+            .values()
+            .filter(|r| r.state == State::OutcomeUnknown && !r.native_termination_confirmed)
+            .cloned()
+            .collect();
+        for mut record in pending {
+            let (Some(supervisor), Some(index), Some(old)) =
+                (&self.supervisor, record.worker_index, record.worker_pid)
+            else {
+                return Err(EngineError::Rejected(
+                    "Unconfirmed previous job requires operator recovery before startup".into(),
+                ));
+            };
+            let pid = supervisor.pid(index)?;
+            if pid.is_none_or(|pid| pid == old) {
+                return Err(EngineError::Rejected(
+                    "Unconfirmed previous job: worker generation not changed".into(),
+                ));
+            }
+            record.native_termination_confirmed = true;
+            record.updated_at_ms = now();
+            journal.put(record)?;
+        }
+        Ok(())
+    }
+    fn unresolved(&self, project: &str) -> Result<bool, EngineError> {
+        let journal = self.journal.lock().map_err(|_| storage())?;
+        if journal.failed {
+            return Err(storage());
+        }
+        Ok(journal.records.values().any(|r| {
+            r.project_id == project
+                && (!r.state.terminal()
+                    || r.state == State::OutcomeUnknown && !r.native_termination_confirmed)
+        }))
+    }
+    pub fn status(&self, id: &str) -> Result<Value, EngineError> {
+        let journal = self.journal.lock().map_err(|_| storage())?;
+        let record = journal
+            .records
+            .get(&job_id(id)?)
+            .ok_or(EngineError::Invalid("unknown job_id"))?;
+        Ok(record.public())
+    }
+    pub fn read(&self, id: &str, cursor: usize, max_bytes: usize) -> Result<Value, EngineError> {
+        if max_bytes == 0 || max_bytes > MAX_READ {
+            return Err(EngineError::Invalid("max_bytes must be 1..65536"));
+        }
+        let journal = self.journal.lock().map_err(|_| storage())?;
+        let record = journal
+            .records
+            .get(&job_id(id)?)
+            .ok_or(EngineError::Invalid("unknown job_id"))?;
+        if cursor > record.output.len() || !record.output.is_char_boundary(cursor) {
+            return Err(EngineError::Invalid("invalid output cursor"));
+        }
+        let end = char_boundary(&record.output, cursor.saturating_add(max_bytes));
+        // Avoid an empty nonterminal chunk on a multi-byte codepoint.
+        if end == cursor && cursor < record.output.len() {
+            return Err(EngineError::Invalid(
+                "max_bytes too small for next UTF-8 character",
+            ));
+        }
+        Ok(
+            json!({"job_id":id,"cursor":cursor,"next_cursor":end,"output":&record.output[cursor..end],
+            "eof":record.state.terminal()&&end==record.output.len(),"state":record.state,
+            "output_truncated":record.output_truncated}),
+        )
+    }
+    pub fn cancel(&self, id: &str) -> Result<Value, EngineError> {
+        let id = job_id(id)?;
+        let journal = self.journal.lock().map_err(|_| storage())?;
+        let record = journal
+            .records
+            .get(&id)
+            .cloned()
+            .ok_or(EngineError::Invalid("unknown job_id"))?;
+        if record.state.terminal() {
+            return Ok(record.public());
+        }
+        let sender = journal.cancellations.get(&id).ok_or_else(storage)?;
+        sender.send(true).map_err(|_| storage())?;
+        // Never assert Java has stopped. Status becomes terminal only when
+        // the executor has recorded its actual cancellation outcome.
+        let mut result = record.public();
+        result["cancel_requested"] = json!(true);
+        result["native_termination_confirmed"] = json!(false);
+        Ok(result)
+    }
+
+    pub async fn start_script(
+        &self,
+        pool: &ProjectPool,
+        args: ScriptJob,
+    ) -> Result<Value, EngineError> {
+        if !self.scripts {
+            return Err(EngineError::Invalid("managed script execution is disabled"));
+        }
+        if args.code.trim().is_empty()
+            || args.code.len() > MAX_INPUT
+            || args.args.len() > 4096
+            || !(1..=1800).contains(&args.timeout_seconds)
+        {
+            return Err(EngineError::Invalid(
+                "invalid script source, args or timeout",
+            ));
+        }
+        let request = NativeRequest {
+            method: Method::POST,
+            path: "/run_script_inline".into(),
+            query: BTreeMap::from([("program".into(), args.program.clone())]),
+            body: Some(Arguments::from_iter([
+                ("code".into(), json!(args.code)),
+                ("args".into(), json!(args.args)),
+            ])),
+            timeout: Duration::from_secs(args.timeout_seconds),
+        };
+        self.start(
+            pool,
+            Work {
+                id: job_id(&args.job_id)?,
+                project: args.project_id,
+                program: args.program,
+                request,
+                script: true,
+            },
+        )
+        .await
+    }
+
+    pub async fn start_behavior(
+        &self,
+        pool: &ProjectPool,
+        args: BehaviorJob,
+    ) -> Result<Value, EngineError> {
+        let count = args
+            .actions
+            .split(',')
+            .filter(|v| !v.trim().is_empty())
+            .count() as u64;
+        if count == 0
+            || args.actions.len() > MAX_INPUT
+            || !(1..=1800).contains(&args.timeout_seconds)
+        {
+            return Err(EngineError::Invalid("invalid action batch or timeout"));
+        }
+        let budget = count
+            .checked_mul(args.timeout_seconds)
+            .and_then(|v| v.checked_add(15))
+            .filter(|v| *v <= 1815)
+            .ok_or(EngineError::Invalid(
+                "action batch exceeds managed job budget",
+            ))?;
+        let request = NativeRequest {
+            method: Method::GET,
+            path: "/decompile_function".into(),
+            query: BTreeMap::from([
+                ("program".into(), args.program.clone()),
+                ("functions".into(), args.actions),
+                ("timeout".into(), args.timeout_seconds.to_string()),
+            ]),
+            body: None,
+            timeout: Duration::from_secs(budget),
+        };
+        self.start(
+            pool,
+            Work {
+                id: job_id(&args.job_id)?,
+                project: args.project_id,
+                program: args.program,
+                request,
+                script: false,
+            },
+        )
+        .await
+    }
+
+    async fn start(&self, pool: &ProjectPool, work: Work) -> Result<Value, EngineError> {
+        if work.project.trim().is_empty()
+            || work.program.trim().is_empty()
+            || work.program.len() > 4096
+        {
+            return Err(EngineError::Invalid("project_id and program required"));
+        }
+        let fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!({
+            "project":work.project,"program":work.program,"path":work.request.path,"query":work.request.query,
+            "body":work.request.body,"timeout":work.request.timeout.as_secs()
+        })).map_err(|_|storage())?));
+        let (sender, receiver) = watch::channel(false);
+        let record = {
+            let mut journal = self.journal.lock().map_err(|_| storage())?;
+            if journal.failed {
+                return Err(storage());
+            }
+            if let Some(existing) = journal.records.get(&work.id) {
+                if existing.fingerprint != fingerprint {
+                    return Err(EngineError::Invalid(
+                        "job_id already belongs to different arguments",
+                    ));
+                }
+                return Ok(existing.public());
+            }
+            if journal.records.len() >= MAX_JOBS {
+                return Err(EngineError::Rejected(
+                    "Job journal capacity reached; explicit retention maintenance required".into(),
+                ));
+            }
+            if journal.records.values().any(|r| {
+                r.project_id == work.project
+                    && (!r.state.terminal()
+                        || r.state == State::OutcomeUnknown && !r.native_termination_confirmed)
+            }) {
+                return Err(EngineError::Rejected(
+                    "Project has an active or unconfirmed managed job".into(),
+                ));
+            }
+            if work.script
+                && journal.records.values().any(|r| {
+                    r.operation == "script"
+                        && (!r.state.terminal()
+                            || r.state == State::OutcomeUnknown && !r.native_termination_confirmed)
+                })
+            {
+                return Err(EngineError::Rejected(
+                    "Another script job is active or unconfirmed".into(),
+                ));
+            }
+            let record = Record {
+                job_id: work.id,
+                fingerprint,
+                project_id: work.project.clone(),
+                program: work.program.clone(),
+                operation: if work.script { "script" } else { "behavior" }.into(),
+                state: State::Accepted,
+                created_at_ms: now(),
+                updated_at_ms: now(),
+                worker_index: None,
+                worker_pid: None,
+                output: String::new(),
+                output_bytes: 0,
+                output_sha256: String::new(),
+                output_truncated: false,
+                native_termination_confirmed: false,
+                error: None,
+            };
+            journal.put(record.clone())?;
+            journal.cancellations.insert(work.id, sender);
+            record
+        };
+        let jobs = self.clone();
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            jobs.execute(pool, work, receiver).await;
+        });
+        Ok(record.public())
+    }
+
+    async fn execute(&self, pool: ProjectPool, work: Work, mut cancel: watch::Receiver<bool>) {
+        let result = self.run(&pool, &work, &mut cancel).await;
+        let Ok(mut journal) = self.journal.lock() else {
+            return;
+        };
+        let Some(mut record) = journal.records.get(&work.id).cloned() else {
+            return;
+        };
+        let dispatched = record.state == State::Running;
+        match result {
+            Ok(value) => {
+                let failed = value.get("success") == Some(&Value::Bool(false))
+                    || value.get("error").is_some()
+                    || (work.script && value.get("success") != Some(&Value::Bool(true)));
+                record.finish(
+                    if failed {
+                        State::Failed
+                    } else {
+                        State::Succeeded
+                    },
+                    Some(value),
+                    None,
+                    true,
+                );
+            }
+            Err(error) => {
+                let cancelled = *cancel.borrow();
+                let ambiguous = dispatched && matches!(error, EngineError::OutcomeUnknown);
+                record.finish(
+                    if ambiguous {
+                        State::OutcomeUnknown
+                    } else if cancelled && !dispatched {
+                        State::Cancelled
+                    } else {
+                        State::Failed
+                    },
+                    None,
+                    Some(error.to_string()),
+                    !ambiguous,
+                );
+            }
+        }
+        // If final journal publication fails, keep the old running record on
+        // disk and block new jobs. Never report success only from memory.
+        if let Err(error) = journal.put(record) {
+            eprintln!("Managed job completion not persisted: {error}");
+        }
+        journal.cancellations.remove(&work.id);
+    }
+    async fn run(
+        &self,
+        pool: &ProjectPool,
+        work: &Work,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> Result<Value, EngineError> {
+        if *cancel.borrow() {
+            return Err(EngineError::Invalid("job cancelled before dispatch"));
+        }
+        let _script = if work.script {
+            Some(
+                self.script_gate
+                    .try_lock()
+                    .map_err(|_| EngineError::Invalid("script runtime busy"))?,
+            )
+        } else {
+            None
+        };
+        let mut lease = pool.lease(&work.project).await?;
+        // Verify the exact selected program while holding the same lease.
+        let programs = lease
+            .request(
+                Method::GET,
+                "/list_open_programs",
+                &BTreeMap::new(),
+                None,
+                Duration::from_secs(30),
+            )
+            .await?;
+        let list = programs
+            .get("programs")
+            .and_then(Value::as_array)
+            .ok_or(EngineError::InvalidResponse)?;
+        let matched = list
+            .iter()
+            .filter(|p| {
+                p["name"].as_str() == Some(&work.program)
+                    || p["path"].as_str() == Some(&work.program)
+            })
+            .count();
+        if matched != 1 {
+            return Err(EngineError::Invalid("select exactly one open program"));
+        }
+        if *cancel.borrow() {
+            return Err(EngineError::Invalid("job cancelled before dispatch"));
+        }
+        {
+            let mut journal = self.journal.lock().map_err(|_| storage())?;
+            let mut record = journal.records.get(&work.id).cloned().ok_or_else(storage)?;
+            record.worker_index = Some(lease.worker_index());
+            record.worker_pid = match &self.supervisor {
+                Some(s) => Some(
+                    s.pid(lease.worker_index())?
+                        .ok_or(EngineError::OutcomeUnknown)?,
+                ),
+                None => None,
+            };
+            record.state = State::Running;
+            record.updated_at_ms = now();
+            journal.put(record)?;
+        }
+        // Once the journal says running, even a dropped HTTP future may
+        // represent an executing Java operation. ProjectLease quarantines it.
+        tokio::select! {
+            biased;
+            result=lease.job_request(&work.request)=>result,
+            _=cancel.changed()=>Err(EngineError::OutcomeUnknown),
+        }
+    }
+
+    /// Called only after the existing supervisor proved replacement generation.
+    pub fn reconcile_worker(&self, index: usize) -> Result<(), EngineError> {
+        let Some(supervisor) = &self.supervisor else {
+            return Ok(());
+        };
+        let pid = supervisor.pid(index)?;
+        let stopped = supervisor.stopped(index)?;
+        let mut journal = self.journal.lock().map_err(|_| storage())?;
+        let records: Vec<_> = journal
+            .records
+            .values()
+            .filter(|r| {
+                r.worker_index == Some(index)
+                    && r.state == State::OutcomeUnknown
+                    && !r.native_termination_confirmed
+            })
+            .cloned()
+            .collect();
+        for mut record in records {
+            if (stopped && pid.is_none())
+                || pid.is_some() && record.worker_pid.is_some() && pid != record.worker_pid
+            {
+                record.native_termination_confirmed = true;
+                record.updated_at_ms = now();
+                journal.put(record)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn ensure_project_available(&self, project: &str) -> Result<(), EngineError> {
+        if self.unresolved(project)? {
+            return Err(EngineError::Rejected(
+                "Project has an active or unconfirmed managed job; inspect its status before continuing".into(),
+            ));
+        }
+        Ok(())
+    }
+}

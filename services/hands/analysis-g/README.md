@@ -28,6 +28,12 @@ Ghidra Hand are unchanged.
   changes. Verify PID generation and idle readback before releasing routing;
   an unconfirmed command is observed rather than resent. Busy workers reject
   disruptive controls until their active operations finish or are cancelled.
+- `jobs.rs`: durable managed behavior batches and opt-in inline Java script
+  execution. A caller-generated UUID identifies one operation. The journal
+  is synchronized before dispatch and after completion; identical retries
+  return the existing record. Cancellation after dispatch quarantines the
+  worker without claiming Java stopped. Restart reconciliation requires
+  a different supervisor PID generation before an unknown job is released.
 - `mcp.rs`, `config.rs`, `main.rs`: shared Rust private MCP runtime, audit and
   telemetry. The candidate does not register with shared service discovery.
 
@@ -87,12 +93,41 @@ Idle release saves all open programs first and closes only a confirmed
 idle, successfully saved project. A failed save or ambiguous operation
 does not release worker ownership.
 
+## Managed jobs
+
+When the supervisor directory is mounted, the job journal is stored in its
+`analyzer-jobs` subdirectory. A separate existing directory can be selected
+with `ANALYZER_G_JOB_ROOT`. One process holds the journal's exclusive lock.
+`ANALYZER_G_ALLOW_SCRIPTS=true` additionally enables `start_script_job`;
+the engine must independently authorize scripts. This is authorized Java
+execution, not a sandbox or read-only guarantee.
+
+Generate a UUID once per intended operation and retain it before submission.
+Use `start_behavior_job(job_id, project_id, program, actions, timeout_seconds)`
+or `start_script_job(job_id, project_id, program, code, args, timeout_seconds)`.
+The behavior job budget accounts for every selected action; inline script
+timeout is an outer HTTP deadline, not a Java interrupt. Scripts are serialized
+across the pool. Both job types require an explicitly selected open program.
+
+Use `job_status(job_id)`, `job_read(job_id, cursor, max_bytes)` and
+`job_cancel(job_id)`. Java returns output after execution, not live stdout.
+Results retain native JSON, including explicit native failures. Successful
+RPC completion does not prove that every batch item succeeded. Read each
+item. The journal retains up to 2 MiB of UTF-8 output per record, reports
+truncation and the original size/hash, and admits at most 256 records.
+Retention maintenance is explicit; there is no automatic replay or deletion.
+A running record from a previous Analyzer process becomes `outcome_unknown`,
+not succeeded or cancelled. An unconfirmed worker must be recovered explicitly;
+startup refuses unknown jobs until a different worker generation is observed
+and separately verifies the pool is idle.
+
 ## Cutover remains blocked
 
 Do not deploy this branch to the production pool yet. The candidate routes
-both consumers to the same native process, but managed script jobs,
-project-scoped script inventory, durable recovery state across process
-restart, remaining public contract parity and actual container/Coolify
+both consumers to the same native process and provides tracked inline scripts
+and behavior jobs. Named/persistent script source identity and project-scoped
+script inventory, retention administration, durable recovery of non-job
+operations, remaining public contract parity and actual container/Coolify
 acceptance are not complete. The native catalog is eager; group
 listing/loading reports implemented tools, and global unload is not
 implemented. Service discovery remains disabled deliberately.
