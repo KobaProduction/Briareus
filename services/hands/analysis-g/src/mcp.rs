@@ -1,0 +1,170 @@
+//! Native public MCP facade. The Gateway remains the authorization boundary.
+use std::time::Instant;
+
+use briareus_hand_core::{AuditReporter, HandError, Telemetry};
+use rmcp::{
+    ErrorData, ServerHandler,
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+    },
+    service::{RequestContext, RoleServer},
+};
+use serde_json::Value;
+
+use crate::{
+    catalog::{Catalog, LocalTool, Target, adapt_result, prepare_native},
+    engine::{Arguments, EngineError},
+    projects::ProjectPool,
+};
+
+#[derive(Clone)]
+pub struct Analyzer {
+    pub catalog: Catalog,
+    pub projects: ProjectPool,
+    pub audit: AuditReporter,
+    pub telemetry: Telemetry,
+}
+
+fn string_arg<'a>(args: &'a Arguments, name: &str, required: bool) -> Result<&'a str, EngineError> {
+    match args.get(name) {
+        Some(Value::String(value)) if !required || !value.trim().is_empty() => Ok(value),
+        None if !required => Ok(""),
+        _ => Err(EngineError::Invalid("missing or invalid string argument")),
+    }
+}
+
+fn local_args(args: &Arguments, allowed: &[&str]) -> Result<(), EngineError> {
+    if args.keys().any(|name| !allowed.contains(&name.as_str())) {
+        return Err(EngineError::Invalid("unknown parameter"));
+    }
+    Ok(())
+}
+
+impl Analyzer {
+    async fn local(&self, kind: LocalTool, args: Arguments) -> Result<Value, EngineError> {
+        match kind {
+            LocalTool::ListProjects => {
+                local_args(&args, &["query", "search_dir"])?;
+                self.projects
+                    .list_projects(
+                        string_arg(&args, "query", false)?,
+                        string_arg(&args, "search_dir", false)?,
+                    )
+                    .await
+            }
+            LocalTool::OpenProject | LocalTool::CloseProject | LocalTool::SessionInfo => {
+                local_args(&args, &["project_id"])?;
+                let id = string_arg(&args, "project_id", true)?;
+                match kind {
+                    LocalTool::OpenProject => self.projects.open_project(id).await,
+                    LocalTool::CloseProject => self.projects.close_project(id).await,
+                    _ => self.projects.session_info(id).await,
+                }
+            }
+            LocalTool::SearchTools => {
+                local_args(&args, &["query", "limit"])?;
+                let limit = match args.get("limit") {
+                    None => 15,
+                    Some(value) => value
+                        .as_u64()
+                        .ok_or(EngineError::Invalid("limit"))?
+                        .clamp(1, 100) as usize,
+                };
+                Ok(self
+                    .catalog
+                    .search(string_arg(&args, "query", false)?, limit))
+            }
+            LocalTool::CheckTools => {
+                local_args(&args, &["tools"])?;
+                Ok(self.catalog.check(string_arg(&args, "tools", true)?))
+            }
+        }
+    }
+
+    async fn invoke(&self, name: &str, args: Arguments) -> Result<Value, EngineError> {
+        let entry = self
+            .catalog
+            .get(name)
+            .ok_or(EngineError::Invalid("unknown tool"))?;
+        match &entry.target {
+            Target::Local(kind) => self.local(*kind, args).await,
+            Target::Native(native) => {
+                let id = string_arg(&args, "project_id", true)?.to_owned();
+                let request = prepare_native(native, args)?;
+                let value = self
+                    .projects
+                    .call(
+                        &id,
+                        request.method,
+                        &request.path,
+                        &request.query,
+                        request.body.as_ref(),
+                        request.timeout,
+                    )
+                    .await?;
+                adapt_result(value)
+            }
+        }
+    }
+}
+
+fn outcome(error: &EngineError) -> HandError {
+    match error {
+        EngineError::Invalid(_) => HandError::Invalid("invalid request".into()),
+        EngineError::Rejected(_) => HandError::Invalid("operation rejected".into()),
+        EngineError::Configuration => HandError::Configuration,
+        EngineError::InvalidResponse => HandError::InvalidResponse,
+        EngineError::OutcomeUnknown => HandError::Transport,
+    }
+}
+
+impl ServerHandler for Analyzer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("analysis-g", env!("CARGO_PKG_VERSION")))
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(self.catalog.tools()))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let started = Instant::now();
+        let name = request.name.as_ref();
+        let metric = if self.catalog.get(name).is_some() {
+            name
+        } else {
+            "unknown_tool"
+        };
+        let result = self
+            .invoke(name, request.arguments.unwrap_or_default())
+            .await;
+        let classification = result.as_ref().map(|_| ()).map_err(outcome);
+        self.audit
+            .record_outcome("analysis-g", metric, "", started, &classification);
+        self.telemetry.record_outcome(
+            "analysis-g",
+            metric,
+            started,
+            classification.as_ref().map(|_| ()),
+        );
+        let response = match result {
+            Ok(value) if value.is_object() => CallToolResult::structured(value),
+            Ok(value) => CallToolResult::success(vec![ContentBlock::text(match value {
+                Value::String(text) => text,
+                other => other.to_string(),
+            })]),
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
+        };
+        Ok(CallToolResponse::Complete(response))
+    }
+}

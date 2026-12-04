@@ -1,10 +1,11 @@
-name: Analyzer-R Rust
+name: Analyzer Rust
 
 on:
   pull_request:
     branches: [v1]
     paths:
       - 'services/hands/analysis-r/**'
+      - 'services/hands/analysis-g/**'
       - 'shared/hand-core/**'
       - 'shared/mcp-runtime/**'
       - 'shared/service-discovery/**'
@@ -15,6 +16,7 @@ on:
     branches: [v1]
     paths:
       - 'services/hands/analysis-r/**'
+      - 'services/hands/analysis-g/**'
       - 'shared/hand-core/**'
       - 'shared/mcp-runtime/**'
       - 'shared/service-discovery/**'
@@ -33,14 +35,21 @@ concurrency:
 jobs:
   native-build:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        owner: [analysis-r, analysis-g]
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.95.0
-      - name: Check existing transport port
+      - name: Check native analyzer
+        env:
+          OWNER: ${{ matrix.owner }}
         run: |
-          cargo fmt --check --manifest-path services/hands/analysis-r/Cargo.toml
-          cargo clippy --locked --all-targets --manifest-path services/hands/analysis-r/Cargo.toml -- -D warnings
-          cargo build --locked --manifest-path services/hands/analysis-r/Cargo.toml
+          manifest="services/hands/$OWNER/Cargo.toml"
+          cargo fmt --check --manifest-path "$manifest"
+          cargo test --locked --manifest-path "$manifest"
+          cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D warnings
+          cargo build --locked --manifest-path "$manifest"
