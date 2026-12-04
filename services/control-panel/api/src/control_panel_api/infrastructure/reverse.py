@@ -15,7 +15,7 @@ from control_panel_api.domain.admin_data.analysis import (
     CoverageStatistics,
 )
 
-_DEFAULT_GHIDRA_MCP_URL = "http://ghidra-mcp-hand:8000/mcp"
+_DEFAULT_ANALYZER_MCP_URL = "http://analysis-g-mcp-hand:8000/mcp"
 
 
 def _decode_result(value: object) -> JsonValue:
@@ -49,10 +49,10 @@ def _decode_call_result(result: CallToolResult) -> JsonValue | None:
 
 
 class ReverseAdminClient:
-    """Read/control project worker state through the private Ghidra MCP service."""
+    """Read/control project worker state through the private Analyzer-G MCP service."""
 
     def __init__(
-        self, url: str = _DEFAULT_GHIDRA_MCP_URL, *, timeout_seconds: float = 180.0
+        self, url: str = _DEFAULT_ANALYZER_MCP_URL, *, timeout_seconds: float = 180.0
     ) -> None:
         self.url = url
         self.timeout_seconds = timeout_seconds
@@ -66,6 +66,8 @@ class ReverseAdminClient:
         result = await self._pool.call_tool(
             tool, arguments or {}, timeout_seconds=self.timeout_seconds
         )
+        if result.is_error:
+            raise RuntimeError(f"{tool} returned an Analyzer-G tool error")
         decoded = _decode_call_result(result)
         if decoded is None:
             raise RuntimeError(f"{tool} returned no result")
@@ -113,7 +115,7 @@ class ReverseAdminClient:
         )
 
     async def open_programs(self, project_id: str) -> list[JsonValue]:
-        value = await self._call("list_open_programs", {"project_id": project_id})
+        value = await self._call("list_active_programs", {"project_id": project_id})
         if isinstance(value, list):
             return value
         if isinstance(value, dict):
@@ -195,14 +197,14 @@ class ReverseAdminClient:
         batch_size: int = 20,
     ) -> CoverageResult:
         count_payload = json_object(
-            await self._call("get_function_count", {"project_id": project_id, "program": program}),
+            await self._call("get_action_count", {"project_id": project_id, "program": program}),
             context="reverse function count",
         )
-        total_raw = count_payload.get("function_count")
+        total_raw = count_payload.get("action_count")
         total_functions = int(total_raw) if isinstance(total_raw, int) else 0
         listing = json_object(
             await self._call(
-                "list_functions_enhanced",
+                "list_actions_enhanced",
                 {
                     "project_id": project_id,
                     "program": program,
@@ -212,7 +214,7 @@ class ReverseAdminClient:
             ),
             context="reverse function listing",
         )
-        raw_functions = listing.get("functions")
+        raw_functions = listing.get("actions")
         functions = raw_functions if isinstance(raw_functions, list) else []
         addresses = [
             str(item.get("address"))
@@ -226,7 +228,7 @@ class ReverseAdminClient:
             batch = selected[start : start + max(1, batch_size)]
             payload = json_object(
                 await self._call(
-                    "analyze_function_completeness",
+                    "measure_action_documentation",
                     {
                         "project_id": project_id,
                         "program": program,

@@ -70,6 +70,7 @@ struct Worker {
     engine: Engine,
     state: Mutex<Slot>,
     enabled: AtomicBool,
+    last_used: std::sync::Mutex<std::time::Instant>,
     pending_control: std::sync::Mutex<Option<PendingControl>>,
 }
 
@@ -94,6 +95,15 @@ pub(crate) struct ProjectLease<'a> {
     project: Project,
     routes: &'a Mutex<Routes>,
     index: usize,
+    last_used: &'a std::sync::Mutex<std::time::Instant>,
+}
+
+impl Drop for ProjectLease<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut last) = self.last_used.lock() {
+            *last = std::time::Instant::now();
+        }
+    }
 }
 
 impl ProjectLease<'_> {
@@ -241,6 +251,7 @@ impl ProjectPool {
                         engine,
                         state: Mutex::new(Slot::Idle),
                         enabled: AtomicBool::new(true),
+                        last_used: std::sync::Mutex::new(std::time::Instant::now()),
                         pending_control: std::sync::Mutex::new(None),
                     })
                     .collect(),
@@ -408,6 +419,9 @@ impl ProjectPool {
                 .try_lock()
                 .map_err(|_| EngineError::Rejected("Project is busy".into()))?;
             if let Slot::Active(project) = &*state {
+                if let Ok(mut last) = self.workers[index].last_used.lock() {
+                    *last = std::time::Instant::now();
+                }
                 return Ok(
                     json!({"project_id":id,"name":project.name,"path":project.path,
                     "session":"active","worker_index":index,"in_flight":0}),
@@ -492,6 +506,9 @@ impl ProjectPool {
                 return Err(EngineError::OutcomeUnknown);
             }
             *state = Slot::Active(project.clone());
+            if let Ok(mut last) = worker.last_used.lock() {
+                *last = std::time::Instant::now();
+            }
             return Ok(
                 json!({"project_id":id,"name":project.name,"path":project.path,
                 "session":"active","worker_index":index,"in_flight":0}),
@@ -539,6 +556,7 @@ impl ProjectPool {
             project,
             routes: &self.routes,
             index,
+            last_used: &worker.last_used,
         })
     }
 
@@ -610,9 +628,69 @@ impl ProjectPool {
                 Err(_)=>("busy",true),
             };
             json!({"worker_index":index,"project_id":project_id,"project_name":project_id.and_then(|id|routes.records.get(id)).map(|p|&p.name),
-                "state":session,"enabled":worker.enabled.load(Ordering::Acquire),"healthy":session!="uncertain",
+                "state":session,"enabled":worker.enabled.load(Ordering::Acquire),"healthy":if session=="uncertain"{Some(false)}else{None},
                 "running":running,"in_flight":usize::from(running),"queued":0})
         }).collect()
+    }
+
+    /// Reap only confirmed, unused active sessions. A failed save or close
+    /// leaves the project attached/quarantined rather than discarding edits.
+    pub async fn release_idle(&self, timeout: Duration) -> usize {
+        if timeout.is_zero() {
+            return 0;
+        }
+        let Ok(_allocation) = self.lifecycle() else {
+            return 0;
+        };
+        let mut released = 0;
+        for (index, worker) in self.workers.iter().enumerate() {
+            let Ok(mut state) = worker.state.try_lock() else {
+                continue;
+            };
+            let Slot::Active(project) = &*state else {
+                continue;
+            };
+            if !worker.enabled.load(Ordering::Acquire)
+                || !worker
+                    .last_used
+                    .lock()
+                    .is_ok_and(|last| last.elapsed() >= timeout)
+            {
+                continue;
+            }
+            let Ok(id) = project.id() else {
+                continue;
+            };
+            let previous = std::mem::replace(&mut *state, Slot::Uncertain);
+            let result = worker
+                .engine
+                .request(
+                    Method::GET,
+                    "/save_all_programs",
+                    &BTreeMap::new(),
+                    None,
+                    MANAGEMENT_TIMEOUT,
+                )
+                .await;
+            // Do not close when the engine did not confirm a save.
+            match result {
+                Ok(value) => {
+                    *state = previous;
+                    if value["success"] != true {
+                        continue;
+                    }
+                }
+                Err(EngineError::Rejected(_)) => {
+                    *state = previous;
+                    continue;
+                }
+                Err(_) => continue,
+            }
+            if self.close_locked(index, &mut state, &id).await.is_ok() {
+                released += 1;
+            }
+        }
+        released
     }
 
     pub async fn workers(&self) -> Value {
@@ -796,6 +874,9 @@ impl ProjectPool {
                 return Err(EngineError::OutcomeUnknown);
             }
             *state = Slot::Active(record.clone());
+            if let Ok(mut last) = worker.last_used.lock() {
+                *last = std::time::Instant::now();
+            }
             return Ok(
                 json!({"project_id":id,"name":record.name,"path":record.path,"session":"active","worker_index":index}),
             );

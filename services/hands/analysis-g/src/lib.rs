@@ -4,6 +4,7 @@ pub mod engine;
 pub mod mcp;
 pub mod project_storage;
 pub mod projects;
+pub mod session_settings;
 pub mod supervisor;
 pub mod transfer;
 pub mod vocabulary;

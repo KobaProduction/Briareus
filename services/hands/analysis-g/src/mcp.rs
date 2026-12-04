@@ -29,6 +29,7 @@ pub struct Analyzer {
     pub telemetry: Telemetry,
     pub transfers: Option<Transfers>,
     pub supervisor: Option<crate::supervisor::Supervisor>,
+    pub session_settings: Option<crate::session_settings::SessionSettings>,
 }
 
 fn string_arg<'a>(args: &'a Arguments, name: &str, required: bool) -> Result<&'a str, EngineError> {
@@ -187,6 +188,23 @@ impl Analyzer {
                 local_args(&args, &["group"])?;
                 self.catalog.load_group(string_arg(&args, "group", true)?)
             }
+            LocalTool::SessionSettings | LocalTool::SetIdleTimeout => {
+                let settings = self
+                    .session_settings
+                    .as_ref()
+                    .ok_or(EngineError::Invalid("session settings not configured"))?;
+                if kind == LocalTool::SessionSettings {
+                    local_args(&args, &[])?;
+                    settings.get()
+                } else {
+                    local_args(&args, &["idle_timeout_seconds"])?;
+                    settings.set(
+                        args.get("idle_timeout_seconds")
+                            .and_then(Value::as_f64)
+                            .ok_or(EngineError::Invalid("idle_timeout_seconds"))?,
+                    )
+                }
+            }
             LocalTool::CreateProject => {
                 local_args(&args, &["name", "parent_dir"])?;
                 self.projects
@@ -288,9 +306,23 @@ impl Analyzer {
             .ok_or(EngineError::Invalid("unknown tool"))?;
         match &entry.target {
             Target::Local(kind) => self.local(*kind, args).await,
-            Target::Native(native) => {
+            Target::Native(native) | Target::NativeRaw(native) => {
                 let id = string_arg(&args, "project_id", true)?.to_owned();
-                let request = prepare_native(native, args)?;
+                let raw = matches!(&entry.target, Target::NativeRaw(_));
+                let request = if raw {
+                    if crate::vocabulary::collapsed_selector(native.path.trim_start_matches('/'))
+                        && !["name", "address"].iter().any(|key| {
+                            args.get(*key)
+                                .and_then(Value::as_str)
+                                .is_some_and(|v| !v.trim().is_empty())
+                        })
+                    {
+                        return Err(EngineError::Invalid("name or address is required"));
+                    }
+                    crate::dispatch::NativeRequest::from_descriptor(native, args, true)?
+                } else {
+                    prepare_native(native, args)?
+                };
                 let value = self
                     .projects
                     .call(
@@ -302,7 +334,7 @@ impl Analyzer {
                         request.timeout,
                     )
                     .await?;
-                adapt_result(value)
+                if raw { Ok(value) } else { adapt_result(value) }
             }
         }
     }

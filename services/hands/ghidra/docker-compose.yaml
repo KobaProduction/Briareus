@@ -9,7 +9,7 @@ services:
       dockerfile: services/hands/ghidra/Dockerfile
     environment:
       OTEL_SERVICE_NAME: briareus-ghidra
-      GHIDRA_MCP_URL: ${GHIDRA_MCP_URL:?}
+      GHIDRA_MCP_URL: http://analysis-g-mcp-hand:8000/native/mcp
 networks:
   briareus-private:
     external: true

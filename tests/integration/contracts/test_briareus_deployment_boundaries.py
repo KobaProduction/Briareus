@@ -229,7 +229,9 @@ class DeploymentIsolationContracts(unittest.TestCase):
         environment = mapping(
             mapping(mapping(adapter["services"])["ghidra-mcp-hand"])["environment"]
         )
-        self.assertEqual(environment["GHIDRA_MCP_URL"], "${GHIDRA_MCP_URL:?}")
+        self.assertEqual(
+            environment["GHIDRA_MCP_URL"], "http://analysis-g-mcp-hand:8000/native/mcp"
+        )
         analysis = load_model(ROOT / "services/hands/analysis-g/docker-compose.yaml")
         service = mapping(mapping(analysis["services"])["analysis-g-mcp-hand"])
         native = mapping(service["environment"])

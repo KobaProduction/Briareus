@@ -63,6 +63,18 @@ async fn main() -> anyhow::Result<()> {
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
+    let session_settings = match std::env::var("GHIDRA_WORKER_CONTROL_DIR") {
+        Ok(root) => Some(
+            briareus_analyzer_g::session_settings::SessionSettings::open(
+                std::path::Path::new(&root),
+                std::env::var("GHIDRA_MCP_PROJECT_IDLE_TIMEOUT_SECONDS")
+                    .unwrap_or_else(|_| "900".into())
+                    .parse()?,
+            )?,
+        ),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
     let schema = engines[0].schema().await?;
     let catalog = Catalog::with_supervisor(
         schema,
@@ -70,7 +82,8 @@ async fn main() -> anyhow::Result<()> {
         storage.is_some(),
         true,
         supervisor.is_some(),
-    )?;
+    )?
+    .with_session_settings(session_settings.is_some());
     // Match advertised descriptor contracts across all workers before routing.
     for engine in &engines[1..] {
         let other = Catalog::with_supervisor(
@@ -79,27 +92,50 @@ async fn main() -> anyhow::Result<()> {
             storage.is_some(),
             true,
             supervisor.is_some(),
-        )?;
+        )?
+        .with_session_settings(session_settings.is_some());
         ensure!(catalog.same_contract(&other), "Worker catalogs differ");
     }
     let projects = ProjectPool::connect_with_storage(engines, storage).await?;
     let audit = AuditReporter::start(&config.panel_url, &config.service_token, config.audit)?;
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(config.telemetry)).await??;
+    let idle_task = session_settings.as_ref().map(|settings| {
+        let settings = settings.clone();
+        let projects = projects.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                if let Ok(timeout) = settings.timeout() {
+                    projects.release_idle(timeout).await;
+                }
+            }
+        })
+    });
     let handler = Analyzer {
         catalog,
         projects,
         transfers,
         supervisor,
+        session_settings,
         audit: audit.clone(),
         telemetry: telemetry.clone(),
     };
+    let mut raw = handler.clone();
+    raw.catalog = handler.catalog.raw_view()?;
+    let raw_router = private_mcp_router(
+        raw,
+        config.identity.clone(),
+        config.environment.clone(),
+        config.private_http.clone(),
+    );
     let app = private_mcp_router(
         handler,
         config.identity,
         config.environment,
         config.private_http,
     )
+    .nest("/native", raw_router)
     .route(
         "/health/observability",
         get({
@@ -120,6 +156,10 @@ async fn main() -> anyhow::Result<()> {
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await;
+    if let Some(task) = idle_task {
+        task.abort();
+        let _ = task.await;
+    }
     if !audit.flush(Duration::from_secs(3)).await {
         eprintln!("Analyzer-G audit shutdown flush incomplete");
     }

@@ -19,9 +19,10 @@ methodology belongs exclusively to the independent AI Agent Workflow
    `open_project_program(project_id, path)` for the existing artifact.
    Losing a worker handle is **not** evidence that the saved program is gone.
    Reimport only on actual missing/corrupt persistent program evidence.
-4. Use `list_tool_groups`, then `load_tool_group(group)` **only** for the
-   required capability; tool categories may be lazy-loaded. Discover schemas
-   at call time. Do not invent a tool when it is not loaded or available.
+4. Use `list_tool_groups` and discover schemas at call time. The native
+   migration candidate publishes implemented categories eagerly;
+   `load_tool_group(group)` reports already available tools. Older deployed
+   versions may lazy-load groups. Do not invent unavailable tools.
 
 ## Analyzer-G action nodes, high and low views
 

@@ -13,7 +13,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -26,6 +26,7 @@ struct Fixture {
     creates: AtomicUsize,
     deletes: AtomicUsize,
     fail_delete: bool,
+    fail_save: AtomicBool,
 }
 
 async fn setup(
@@ -45,6 +46,7 @@ async fn setup(
         creates: AtomicUsize::new(0),
         deletes: AtomicUsize::new(0),
         fail_delete,
+        fail_save: AtomicBool::new(false),
     });
     let router = Router::new()
         .route(
@@ -75,6 +77,13 @@ async fn setup(
                     Json(json!({"success":true,"name":name,"project_path":path}))
                 },
             ),
+        )
+        .route(
+            "/save_all_programs",
+            get(|State(s):State<Arc<Fixture>>| async move {
+                let fail=s.fail_save.load(Ordering::SeqCst);
+                Json(json!({"success":!fail,"saved_count":0,"errors":if fail{json!(["save failed"])}else{json!([])}}))
+            }),
         )
         .route(
             "/close_project",
@@ -231,5 +240,53 @@ async fn supervisor_requires_new_pid_before_releasing_project() {
     assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
 
     assert_eq!(pool.session_info(id).await.unwrap()["session"], "available");
+    server.abort();
+}
+
+#[test]
+fn existing_idle_settings_are_preserved_and_update_is_atomic() {
+    use briareus_analyzer_g::session_settings::SessionSettings;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("project_session_settings.json");
+    std::fs::write(&file, br#"{"idle_timeout_seconds":17.5}"#).unwrap();
+    let settings = SessionSettings::open(dir.path(), 900.0).unwrap();
+    assert_eq!(settings.get().unwrap()["idle_timeout_seconds"], 17.5);
+    assert!(settings.set(f64::NAN).is_err());
+    assert_eq!(settings.set(0.0).unwrap()["auto_release_enabled"], false);
+    assert_eq!(
+        SessionSettings::open(dir.path(), 900.0)
+            .unwrap()
+            .timeout()
+            .unwrap(),
+        Duration::ZERO
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn idle_release_saves_and_releases_only_expired_sessions() {
+    let (_directory, _state, pool, server) = setup(false).await;
+    let created = pool.create_project("sample", "").await.unwrap();
+    let id = created["project_id"].as_str().unwrap();
+    assert_eq!(pool.release_idle(Duration::ZERO).await, 0);
+    assert_eq!(pool.release_idle(Duration::from_secs(3600)).await, 0);
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    assert_eq!(pool.release_idle(Duration::from_millis(1)).await, 1);
+    assert_eq!(pool.session_info(id).await.unwrap()["session"], "available");
+    server.abort();
+}
+
+#[tokio::test]
+async fn idle_release_does_not_close_when_native_save_fails() {
+    let (_directory, state, pool, server) = setup(false).await;
+    let created = pool.create_project("sample", "").await.unwrap();
+    let id = created["project_id"].as_str().unwrap();
+    state.fail_save.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    assert_eq!(pool.release_idle(Duration::from_millis(1)).await, 0);
+    assert_eq!(pool.session_info(id).await.unwrap()["session"], "active");
+    assert_eq!(state.project.lock().await.as_deref(), Some("sample"));
+    state.fail_save.store(false, Ordering::SeqCst);
+    assert_eq!(pool.release_idle(Duration::from_millis(1)).await, 1);
     server.abort();
 }

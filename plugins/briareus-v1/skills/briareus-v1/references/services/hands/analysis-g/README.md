@@ -71,16 +71,31 @@ Default Rust tests exercise cancellation, invalid offsets, path confinement,
 orphaned project storage, false-success deletion and supervisor generation
 reconciliation. Catalog registration is not functional acceptance of every tool.
 
+## Single-router topology
+
+The Control Panel uses the semantic Analyzer-G MCP interface. The separate
+Ghidra Hand uses the native-name compatibility view at `/native/mcp`.
+Both views share the same project pool, leases, transfers and supervisor
+state; the native-name view is restricted to the same implemented endpoints.
+The candidate external dependency Compose retains only the Java engine and
+its existing data volumes, removing the Python Bridge service. The external
+Ghidra source tree is unchanged.
+
+Session timeout settings use the existing
+`project_session_settings.json` in the mounted supervisor directory.
+Idle release saves all open programs first and closes only a confirmed
+idle, successfully saved project. A failed save or ambiguous operation
+does not release worker ownership.
+
 ## Cutover remains blocked
 
-Do not deploy this branch to the production pool yet. The candidate's own
-image is native, but the external Ghidra Hand and the Control Panel still
-consume the old bridge. They need a compatible single-router contract before
-the old shared bridge can be stopped. Managed script jobs, project-scoped
-script inventory, persistent idle/recovery state, remaining public contract
-parity and actual container/Coolify acceptance are not complete. The native
-catalog is eager; group listing/loading reports implemented tools, and global
-unload is not implemented. Service discovery remains disabled deliberately.
+Do not deploy this branch to the production pool yet. The candidate routes
+both consumers to the same native process, but managed script jobs,
+project-scoped script inventory, durable recovery state across process
+restart, remaining public contract parity and actual container/Coolify
+acceptance are not complete. The native catalog is eager; group
+listing/loading reports implemented tools, and global unload is not
+implemented. Service discovery remains disabled deliberately.
 
 Ambiguous operations may leave native stages until explicit recovery.
 Worker supervisor acceptance currently uses deterministic protocol fixtures,

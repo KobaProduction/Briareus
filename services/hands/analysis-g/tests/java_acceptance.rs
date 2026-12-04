@@ -124,6 +124,31 @@ async fn real_java_project_roundtrip() {
             "Native create, duplicate rejection, worker enable/disable, release and delete checks passed"
         );
     }
+    if tools
+        .iter()
+        .any(|tool| tool.name == "project_session_settings")
+    {
+        let settings = call("project_session_settings", json!({})).await;
+        assert!(settings["idle_timeout_seconds"].is_number());
+        let initial = settings["idle_timeout_seconds"].clone();
+        assert_eq!(
+            call(
+                "set_project_idle_timeout",
+                json!({"idle_timeout_seconds":60})
+            )
+            .await["idle_timeout_seconds"],
+            60.0
+        );
+        assert_eq!(
+            call(
+                "set_project_idle_timeout",
+                json!({"idle_timeout_seconds":initial})
+            )
+            .await["idle_timeout_seconds"],
+            initial
+        );
+        println!("Persistent session settings MCP contract passed");
+    }
     let projects = call("list_projects", json!({"query":name})).await;
     assert_eq!(projects["count"], 1);
     let id = projects["projects"][0]["project_id"].as_str().unwrap();
@@ -137,6 +162,69 @@ async fn real_java_project_roundtrip() {
     let active = call("list_active_programs", json!({"project_id":id})).await;
     println!("Open programs: {}", active);
     let functions = call("list_actions", json!({"project_id":id,"program":program})).await;
+    let mut raw_client = ()
+        .serve(StreamableHttpClientTransport::with_client(
+            reqwest::Client::new(),
+            StreamableHttpClientTransportConfig::with_uri(
+                std::env::var("ANALYZER_G_TEST_MCP_URL")
+                    .unwrap()
+                    .replace("/mcp", "/native/mcp"),
+            )
+            .reinit_on_expired_session(false),
+        ))
+        .await
+        .unwrap();
+    let raw_tools = raw_client.peer().list_all_tools().await.unwrap();
+    assert!(raw_tools.iter().any(|t| t.name == "list_functions"));
+    assert!(
+        !raw_tools
+            .iter()
+            .any(|t| t.name == "list_actions" || t.name.starts_with("artifact_stage_"))
+    );
+    let response = raw_client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("list_functions").with_arguments(
+                json!({"project_id":id,"program":program})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_ne!(response.is_error, Some(true));
+    let native = response.structured_content.unwrap();
+    let raw_actions = native["functions"].as_array().unwrap();
+    let semantic = functions["actions"].as_array().unwrap();
+    assert_eq!(raw_actions.len(), semantic.len());
+    for (a, b) in raw_actions.iter().zip(semantic) {
+        assert_eq!(a["address"], b["address"]);
+        assert_eq!(a["name"], b["name"]);
+    }
+    println!("Native and semantic MCP views share the same project session");
+    let _ = raw_client.close_with_timeout(Duration::from_secs(2)).await;
+    let count = call(
+        "get_action_count",
+        json!({"project_id":id,"program":program}),
+    )
+    .await;
+    let listing = call(
+        "list_actions_enhanced",
+        json!({"project_id":id,"program":program,"offset":0,"limit":10000}),
+    )
+    .await;
+    // The total manager count may include functions not enumerated by
+    // getFunctions(true). The panel must preserve the native total and
+    // sample only addresses actually returned by the listing.
+    assert!(
+        count["action_count"].as_u64().unwrap()
+            >= functions["actions"].as_array().unwrap().len() as u64
+    );
+    assert_eq!(
+        listing["actions"].as_array().unwrap().len(),
+        functions["actions"].as_array().unwrap().len()
+    );
     let actions = functions["actions"].as_array().expect("action inventory");
     let action = actions
         .iter()
@@ -160,6 +248,14 @@ async fn real_java_project_roundtrip() {
         json!({"project_id":id,"program":program,"action":address}),
     )
     .await;
+    let scores = call(
+        "measure_action_documentation",
+        json!({"project_id":id,"program":program,"addresses":address,"compact":true}),
+    )
+    .await;
+    assert_eq!(scores["results"].as_array().unwrap().len(), 1);
+    assert!(scores["results"][0]["effective_score"].is_number());
+    println!("Control Panel semantic coverage contract passed");
     let marker = "Rust Analyzer-G acceptance annotation";
     let args = json!({"project_id":id,"program":program,"address":address,"type":"plate","comment":marker,"dry_run":true});
     let dry = call("set_annotation", args.clone()).await;

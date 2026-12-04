@@ -21,6 +21,8 @@ pub enum LocalTool {
     DeleteProject,
     SetWorkerEnabled,
     ClearWorkerQueue,
+    SessionSettings,
+    SetIdleTimeout,
     Vocabulary,
     ListToolGroups,
     LoadToolGroup,
@@ -42,6 +44,7 @@ pub enum LocalTool {
 pub enum Target {
     Local(LocalTool),
     Native(NativeTool),
+    NativeRaw(NativeTool),
 }
 
 #[derive(Clone)]
@@ -164,6 +167,15 @@ fn make_schema(properties: Arguments, required: Vec<String>) -> Arguments {
 }
 
 fn native_entry(native: NativeTool, public: &str, description: &str) -> Result<Entry, EngineError> {
+    native_entry_for_surface(native, public, description, false)
+}
+
+fn native_entry_for_surface(
+    native: NativeTool,
+    public: &str,
+    description: &str,
+    raw: bool,
+) -> Result<Entry, EngineError> {
     let mut properties = Arguments::from_iter([(
         "project_id".into(),
         json!({"type":"string","description":"Stable project identifier from list_projects"}),
@@ -180,10 +192,14 @@ fn native_entry(native: NativeTool, public: &str, description: &str) -> Result<E
         {
             return Err(EngineError::InvalidResponse);
         }
-        if hidden_selector(&native, &param.name) {
+        if !raw && hidden_selector(&native, &param.name) {
             continue;
         }
-        let name = public_argument(&native, &param.name);
+        let name = if raw {
+            param.name.clone()
+        } else {
+            public_argument(&native, &param.name)
+        };
         if properties.contains_key(&name) {
             return Err(EngineError::InvalidResponse);
         }
@@ -199,7 +215,9 @@ fn native_entry(native: NativeTool, public: &str, description: &str) -> Result<E
         // Keep real native selector semantics; no implicit selection of a program.
         if param.required
             || program_selector(&param.name)
-            || (param.name == "name" && crate::vocabulary::collapsed_selector(native_name(&native)))
+            || (!raw
+                && param.name == "name"
+                && crate::vocabulary::collapsed_selector(native_name(&native)))
         {
             required.push(name.clone());
         }
@@ -215,8 +233,16 @@ fn native_entry(native: NativeTool, public: &str, description: &str) -> Result<E
     let schema = make_schema(properties, required);
     Ok(Entry {
         tool: Tool::new(public.to_owned(), description.to_owned(), schema),
-        group: crate::vocabulary::group_name(&native.category),
-        target: Target::Native(native),
+        group: if raw {
+            native.category.clone()
+        } else {
+            crate::vocabulary::group_name(&native.category)
+        },
+        target: if raw {
+            Target::NativeRaw(native)
+        } else {
+            Target::Native(native)
+        },
     })
 }
 
@@ -676,11 +702,58 @@ impl Catalog {
         }
         if !entries
             .values()
-            .any(|entry| matches!(entry.target, Target::Native(_)))
+            .any(|entry| matches!(entry.target, Target::Native(_) | Target::NativeRaw(_)))
         {
             return Err(EngineError::InvalidResponse);
         }
         Ok(Self(Arc::new(entries), Arc::new(contract)))
+    }
+
+    /// Compatibility surface for the separate Ghidra Hand. Only the same
+    /// already approved native routes are projected; no new authority or pool.
+    pub fn raw_view(&self) -> Result<Self, EngineError> {
+        let mut entries = BTreeMap::new();
+        for entry in self.0.values() {
+            let mapped = match &entry.target {
+                Target::Native(native) | Target::NativeRaw(native) => native_entry_for_surface(
+                    native.clone(),
+                    native_name(native),
+                    &native.description,
+                    true,
+                )?,
+                Target::Local(_) => entry.clone(),
+            };
+            if entries
+                .insert(mapped.tool.name.to_string(), mapped)
+                .is_some()
+            {
+                return Err(EngineError::InvalidResponse);
+            }
+        }
+        Ok(Self(Arc::new(entries), self.1.clone()))
+    }
+
+    pub fn with_session_settings(mut self, enabled: bool) -> Self {
+        if enabled {
+            let entries = Arc::make_mut(&mut self.0);
+            for entry in [
+                local_entry(
+                    LocalTool::SessionSettings,
+                    "project_session_settings",
+                    "Read persistent project idle-release settings.",
+                    &[],
+                ),
+                local_entry(
+                    LocalTool::SetIdleTimeout,
+                    "set_project_idle_timeout",
+                    "Persist the idle release timeout in seconds (0 disables).",
+                    &[("idle_timeout_seconds", "number", true)],
+                ),
+            ] {
+                entries.insert(entry.tool.name.to_string(), entry);
+            }
+        }
+        self
     }
 
     pub fn get(&self, name: &str) -> Option<&Entry> {
@@ -701,7 +774,7 @@ impl Catalog {
     pub fn groups(&self) -> Value {
         let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for entry in self.0.values() {
-            if matches!(entry.target, Target::Native(_)) {
+            if matches!(entry.target, Target::Native(_) | Target::NativeRaw(_)) {
                 groups
                     .entry(&entry.group)
                     .or_default()

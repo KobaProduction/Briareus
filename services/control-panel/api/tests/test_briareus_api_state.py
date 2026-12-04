@@ -17,11 +17,11 @@ class RecordingReverseClient(ReverseAdminClient):
     async def _call(self, tool: str, arguments: JsonObject | None = None) -> JsonValue:
         values = arguments or {}
         self.calls.append((tool, values))
-        if tool == "get_function_count":
-            return {"function_count": 10}
-        if tool == "list_functions_enhanced":
-            return {"functions": [{"address": str(index)} for index in range(10)]}
-        if tool == "analyze_function_completeness":
+        if tool == "get_action_count":
+            return {"action_count": 10}
+        if tool == "list_actions_enhanced":
+            return {"actions": [{"address": str(index)} for index in range(10)]}
+        if tool == "measure_action_documentation":
             scores = {"0": 80, "4": 60, "9": 39}
             return {
                 "results": [
@@ -52,7 +52,7 @@ class AnalysisStateContracts(unittest.IsolatedAsyncioTestCase):
         batches = [
             arguments["addresses"]
             for tool, arguments in client.calls
-            if tool == "analyze_function_completeness"
+            if tool == "measure_action_documentation"
         ]
         self.assertEqual(batches, ["0,4", "9"])
         self.assertTrue(report["approximate"])
@@ -66,6 +66,18 @@ class AnalysisStateContracts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["low_under_40"], 1)
         self.assertEqual(report["complete_80_plus_percent"], 33.3)
         self.assertEqual(report["custom_named"], 1)
+
+    async def test_coverage_preserves_manager_count_when_listing_is_smaller(self) -> None:
+        class SmallerListing(RecordingReverseClient):
+            async def _call(self, tool: str, arguments: JsonObject | None = None) -> JsonValue:
+                if tool == "get_action_count":
+                    return {"action_count": 12}
+                return await super()._call(tool, arguments)
+
+        report = (await SmallerListing().coverage("project", "program", sample_size=3)).to_json()
+        self.assertEqual(report["total_functions"], 12)
+        self.assertEqual(report["sample_size"], 3)
+        self.assertEqual(report["evaluated_functions"], 3)
 
     async def test_overview_skips_non_objects_and_enriches_project_groups(self) -> None:
         report = (await RecordingReverseClient().overview()).model_dump(
