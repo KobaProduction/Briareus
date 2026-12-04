@@ -26,6 +26,8 @@ from briareus_catalog import (
 )
 from briareus_local import (
     LocalService,
+    bootstrap_identity,
+    compose,
     compose_command,
     ensure_deployment_environment,
     prepare_local_server_home,
@@ -115,16 +117,15 @@ class DeploymentIsolationContracts(unittest.TestCase):
         configuration.start()
         self.addCleanup(configuration.stop)
 
-    def test_private_local_aliases_preserve_credentials_volume_names_and_writer_guard(self) -> None:
+    def test_local_overrides_preserve_credentials_volume_names_and_writer_guard(self) -> None:
         configuration = {
-            "environment_aliases": {"PREVIOUS_ENGINE_TOKEN": "BRIAREUS_GHIDRA_ENGINE_TOKEN"},
             "volume_overrides": {"BRIAREUS_LOCAL_POSTGRES_VOLUME": "existing-postgres-data"},
             "previous_projects": ["previous-application-owner"],
         }
         with tempfile.TemporaryDirectory() as directory:
             runtime = Path(directory) / "runtime.env"
             runtime.write_text(
-                "PREVIOUS_ENGINE_TOKEN=retain-exact-secret\nPOSTGRES_PASSWORD=keep\n"
+                "BRIAREUS_GHIDRA_ENGINE_TOKEN=retain-exact-secret\nPOSTGRES_PASSWORD=keep\n"
             )
             with patch("briareus_local.local_configuration", return_value=configuration):
                 preserve_local_configuration(runtime)
@@ -144,6 +145,21 @@ class DeploymentIsolationContracts(unittest.TestCase):
                         "label=com.docker.compose.project=previous-application-owner",
                         inspect.call_args.args[0],
                     )
+
+    def test_retired_local_alias_configuration_is_rejected_without_writes(self) -> None:
+        configuration = {
+            "environment_aliases": {"PREVIOUS_ENGINE_TOKEN": "BRIAREUS_GHIDRA_ENGINE_TOKEN"},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory) / "runtime.env"
+            runtime.write_text("PREVIOUS_ENGINE_TOKEN=retain-exact-secret\n")
+            before = runtime.read_bytes()
+            with (
+                patch("briareus_local.local_configuration", return_value=configuration),
+                self.assertRaisesRegex(ValueError, "environment_aliases"),
+            ):
+                preserve_local_configuration(runtime)
+            self.assertEqual(runtime.read_bytes(), before)
 
     def test_renamed_dependency_checks_only_the_previous_service_writer(self) -> None:
         configuration = {
@@ -486,64 +502,93 @@ class DeploymentIsolationContracts(unittest.TestCase):
                             continue
                         self.assertEqual(environment[key], original_value)
 
-    def test_local_configuration_migration_preserves_secret_values_and_is_repeatable(self) -> None:
+    def test_local_canonical_defaults_preserve_explicit_values_and_are_repeatable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "runtime.env"
             path.write_text(
-                "# retained\nCONTROL_PANEL_SESSION_SECRET=unchanged\n"
-                "CONTROL_PANEL_SERVICE_TOKEN=fixture=exact\n"
-                "OTLP_ENDPOINT=https://collector.example.test\nOTLP_BEARER_TOKEN=keep=exact\n"
+                "# retained\nBRIAREUS_SERVICE_TOKEN=fixture=exact\n"
+                "OTEL_ENDPOINT=https://collector.example.test\nOTEL_BEARER_TOKEN=keep=exact\n"
             )
             ensure_deployment_environment(path)
             first = path.read_bytes()
             ensure_deployment_environment(path)
             self.assertEqual(path.read_bytes(), first)
             values = runtime_values(path)
-            self.assertEqual(values["CONTROL_PANEL_SESSION_SECRET"], "unchanged")
             self.assertEqual(values["BRIAREUS_SERVICE_TOKEN"], "fixture=exact")
-            self.assertNotIn("CONTROL_PANEL_SERVICE_TOKEN", values)
             self.assertEqual(values["OTEL_BEARER_TOKEN"], "keep=exact")
             self.assertEqual(values["OTEL_ENDPOINT"], "https://collector.example.test")
             self.assertEqual(values["DEPLOYMENT_ENVIRONMENT"], "development")
             self.assertEqual(values["OTEL_NAMESPACE"], "briareus")
-            self.assertNotIn("OTLP_BEARER_TOKEN", values)
             self.assertTrue(path.read_text().startswith("# retained\n"))
-
-    def test_internal_token_alias_removal_preserves_equal_value_and_rejects_conflict(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "runtime.env"
-            path.write_text("CONTROL_PANEL_SERVICE_TOKEN=fixture\nBRIAREUS_SERVICE_TOKEN=fixture\n")
+            path.write_text("DEPLOYMENT_ENVIRONMENT=development\nOTEL_NAMESPACE=explicit-name\n")
+            first = path.read_bytes()
             ensure_deployment_environment(path)
-            self.assertEqual(runtime_values(path)["BRIAREUS_SERVICE_TOKEN"], "fixture")
-            self.assertNotIn("CONTROL_PANEL_SERVICE_TOKEN", runtime_values(path))
-            path.write_text("CONTROL_PANEL_SERVICE_TOKEN=one\nBRIAREUS_SERVICE_TOKEN=another\n")
-            before = path.read_bytes()
-            with self.assertRaisesRegex(ValueError, "Conflicting internal service tokens"):
-                ensure_deployment_environment(path)
-            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(path.read_bytes(), first)
 
-    def test_conflicting_telemetry_aliases_do_not_rewrite_local_configuration(self) -> None:
+    def test_retired_local_environment_is_rejected_without_secret_rewriting(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "runtime.env"
-            path.write_text("OTLP_BEARER_TOKEN=one\nOTEL_BEARER_TOKEN=another\n")
-            before = path.read_bytes()
-            with self.assertRaisesRegex(ValueError, "Conflicting"):
-                ensure_deployment_environment(path)
-            self.assertEqual(path.read_bytes(), before)
+            for key in (
+                "CONTROL_PANEL_SERVICE_TOKEN",
+                "CONTROL_PANEL_SESSION_SECRET",
+                "OTLP_ENDPOINT",
+                "OTLP_BEARER_TOKEN",
+                "OTEL_ENVIRONMENT",
+                "MCP_PUBLIC_BASE_URL",
+                "OIDC_ROLES_FORMAT",
+                "ZITADEL_ISSUER_URL",
+            ):
+                with self.subTest(key=key):
+                    path.write_text(f"{key}=fixture\nBRIAREUS_SERVICE_TOKEN=unchanged\n")
+                    before = path.read_bytes()
+                    with self.assertRaisesRegex(ValueError, key):
+                        ensure_deployment_environment(path)
+                    self.assertEqual(path.read_bytes(), before)
 
-    def test_legacy_local_environment_migrates_but_invalid_canonical_value_is_rejected(
-        self,
-    ) -> None:
+    def test_invalid_canonical_deployment_environment_is_not_rewritten(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "runtime.env"
-            path.write_text("OTEL_ENVIRONMENT=local\n")
-            ensure_deployment_environment(path)
-            self.assertEqual(runtime_values(path)["DEPLOYMENT_ENVIRONMENT"], "development")
             path.write_text("DEPLOYMENT_ENVIRONMENT=local\n")
             before = path.read_bytes()
             with self.assertRaisesRegex(ValueError, "Invalid DEPLOYMENT_ENVIRONMENT"):
                 ensure_deployment_environment(path)
             self.assertEqual(path.read_bytes(), before)
+
+    def test_retired_inputs_block_new_compose_work_but_not_stopping(self) -> None:
+        api = LocalService(
+            "control-panel-api", ROOT / "services/control-panel/api/docker-compose.yaml"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "runtime.env").write_text(
+                "DEPLOYMENT_ENVIRONMENT=development\nCONTROL_PANEL_SERVICE_TOKEN=fixture\n"
+            )
+            with (
+                patch("briareus_local.STATE", root),
+                patch.dict("os.environ", {"DEPLOYMENT_ENVIRONMENT": "development"}),
+                patch("briareus_local.run") as run,
+            ):
+                for command in (["build"], ["up", "-d"], ["config", "--quiet"]):
+                    with self.assertRaisesRegex(ValueError, "CONTROL_PANEL_SERVICE_TOKEN"):
+                        compose(api, command)
+                run.assert_not_called()
+                compose(api, ["stop"])
+                self.assertEqual(run.call_args.args[0][-1], "stop")
+
+    def test_identity_bootstrap_requires_canonical_issuer_in_existing_state(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            identity = root / "identity.env"
+            with patch("briareus_local.STATE", root), patch("briareus_local.run") as run:
+                identity.write_text("ZITADEL_ISSUER_URL=http://auth.example.localhost\n")
+                with self.assertRaisesRegex(ValueError, "ZITADEL_ISSUER_URL"):
+                    bootstrap_identity([])
+                run.assert_not_called()
+                identity.write_text("OIDC_ISSUER_URL=http://auth.example.localhost\n")
+                bootstrap_identity([])
+                self.assertEqual(
+                    run.call_args.args[0][-2:], ["--issuer", "http://auth.example.localhost"]
+                )
 
     def test_ui_and_application_changes_do_not_redeploy_stable_dependencies(self) -> None:
         self.assertEqual(

@@ -95,8 +95,6 @@ class GatewayRuntimeContracts(unittest.TestCase):
             "BRIAREUS_SERVICE_TOKEN": "synthetic-private-service",
             "OIDC_TOKEN_VERIFICATION": "jwt",
             "OIDC_JWT_ALGORITHMS": "RS256",
-            "OIDC_ROLES_CLAIM_PATH": '["roles"]',
-            "OIDC_ROLES_FORMAT": "list",
             "VALKEY_PASSWORD": "synthetic-valkey-password",
             "VALKEY_URL": "redis://127.0.0.1:1/0",
             "DEPLOYMENT_ENVIRONMENT": "test",
@@ -121,9 +119,9 @@ class GatewayRuntimeContracts(unittest.TestCase):
         self.assertEqual(env["SERVICE_URL_GATEWAY_8000"], "/")
         self.assertEqual(env["SERVICE_URL_GATEWAY"], "${SERVICE_URL_GATEWAY}")
         self.assertNotIn("MCP_PUBLIC_BASE_URL", env)
-        local_env = yaml.safe_load((GATEWAY / "docker-compose.yaml").read_text())[
-            "services"
-        ]["gateway"]["environment"]
+        local_env = yaml.safe_load((GATEWAY / "docker-compose.yaml").read_text())["services"][
+            "gateway"
+        ]["environment"]
         self.assertEqual(local_env["SERVICE_URL_GATEWAY"], "${SERVICE_URL_GATEWAY:?}")
         self.assertNotIn("MCP_PUBLIC_BASE_URL", local_env)
         for key in (
