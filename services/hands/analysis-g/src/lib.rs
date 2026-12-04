@@ -2,6 +2,8 @@ pub mod catalog;
 pub mod dispatch;
 pub mod engine;
 pub mod mcp;
+pub mod project_storage;
 pub mod projects;
+pub mod supervisor;
 pub mod transfer;
 pub mod vocabulary;

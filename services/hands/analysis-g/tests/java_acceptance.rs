@@ -71,6 +71,59 @@ async fn real_java_project_roundtrip() {
             serde_json::from_str(&text).unwrap_or(Value::String(text))
         })
     };
+    if tools.iter().any(|tool| tool.name == "create_project") {
+        let created_name = format!("{name}_lifecycle");
+        let created = call("create_project", json!({"name":created_name})).await;
+        let created_id = created["project_id"].as_str().unwrap();
+        assert_eq!(created["session"], "active");
+        let index = created["worker_index"].as_u64().unwrap();
+        let duplicate = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("create_project")
+                    .with_arguments(json!({"name":created_name}).as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(duplicate.is_error, Some(true));
+        assert_eq!(
+            call("project_session_info", json!({"project_id":created_id})).await["session"],
+            "active"
+        );
+        let disabled = call(
+            "set_worker_enabled",
+            json!({"worker_index":index,"enabled":false}),
+        )
+        .await;
+        assert_eq!(disabled["enabled"], false);
+        assert_eq!(
+            call("project_session_info", json!({"project_id":created_id})).await["session"],
+            "available"
+        );
+        let queued = call("clear_worker_queue", json!({"worker_index":index})).await;
+        assert_eq!(queued["cancelled_total"], 0);
+        call(
+            "set_worker_enabled",
+            json!({"worker_index":index,"enabled":true}),
+        )
+        .await;
+        call("open_project", json!({"project_id":created_id})).await;
+        call("release_project_session", json!({"project_id":created_id})).await;
+        assert_eq!(
+            call("project_session_info", json!({"project_id":created_id})).await["session"],
+            "available"
+        );
+        call("open_project", json!({"project_id":created_id})).await;
+        let deleted = call("delete_project", json!({"project_id":created_id})).await;
+        assert_eq!(deleted["deleted"], true);
+        assert_eq!(
+            call("list_projects", json!({"query":created_name})).await["count"],
+            0
+        );
+        println!(
+            "Native create, duplicate rejection, worker enable/disable, release and delete checks passed"
+        );
+    }
     let projects = call("list_projects", json!({"query":name})).await;
     assert_eq!(projects["count"], 1);
     let id = projects["projects"][0]["project_id"].as_str().unwrap();

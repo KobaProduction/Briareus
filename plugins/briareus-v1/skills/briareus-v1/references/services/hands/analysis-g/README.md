@@ -1,56 +1,55 @@
 # Briareus V1 / Analyzer-G
 
-Provider-neutral analysis facade backed by the existing external Ghidra MCP.
-The external engine is not deployed or modified here.
+Native Rust MCP facade for the external Java Ghidra engine. Analyzer-G owns
+project routing, public MCP tools, transfers, audit and telemetry; Ghidra
+remains the only writer of its persistent analysis databases.
 
-The service uses the node private network, standard telemetry and the same
-external OIDC authorization as other Hands.
+## Native migration candidate
 
-## Native Rust migration (development branch)
+The service's Dockerfile and both Compose definitions in this development
+branch use Rust only. The previous Analyzer-G Python package and its
+dependency lock are removed. The external Ghidra repository and its separate
+Ghidra Hand are unchanged.
 
-The native Analyzer-G executable uses the existing Ghidra HTTP endpoints
-and `/mcp/schema` directly, without the Python MCP bridge. The unchanged
-Java engine remains the owner of analysis data. Provider-specific routing
-stays in Analyzer-G, not in Ghidra itself.
+- `engine.rs`, `dispatch.rs`, `catalog.rs`, `vocabulary.rs`: direct typed REST
+  descriptors, explicit program selection, existing public tool aliases,
+  bounded HTTP responses, deadlines and no automatic request replay.
+- `projects.rs`, `project_storage.rs`: stable project identifiers, exclusive
+  worker leases, verified create/delete and close, archive restore reconciliation,
+  disable/enable and fail-closed uncertain state. The engine's native create
+  can replace old project storage; read-only checks of both marker and repository
+  are required before creation and after deletion. The router never writes
+  project databases directly.
+- `transfer.rs`: five native workspace transfer operations, bounded chunks,
+  upload SHA-256 verification, download length/offset checks, locally computed
+  download SHA-256 and confined atomic file publication. Failed downloads retain
+  the native export; ambiguous requests retain staging and quarantine the worker.
+- `supervisor.rs`: existing engine FIFO protocol for restart, stop, start and heap
+  changes. Verify PID generation and idle readback before releasing routing;
+  an unconfirmed command is observed rather than resent. Busy workers reject
+  disruptive controls until their active operations finish or are cancelled.
+- `mcp.rs`, `config.rs`, `main.rs`: shared Rust private MCP runtime, audit and
+  telemetry. The candidate does not register with shared service discovery.
 
-- `src/engine.rs`: typed native descriptors, explicit trusted origins,
-  bounded HTTP responses, deadlines and no implicit request replay.
-- `src/projects.rs`: stable path-derived project identities, exclusive
-  worker leases and fail-closed state after ambiguous completion. Startup
-  requires an idle, exclusively assigned worker pool; it does not adopt
-  existing sessions based on project names. Concurrent requests to a busy
-  worker are rejected rather than accumulated in an unbounded queue.
-- `src/dispatch.rs`: native query/body schema routing, strict program
-  selectors, empty-value semantics, and per-action batch timeout budgets.
-  Direct untracked script execution is not enabled.
-- `src/catalog.rs` and `src/vocabulary.rs`: project-scoped native descriptor
-  projection and existing public names and argument aliases. Native
-  descriptions remain intact; full legacy metadata/result parity is
-  still pending. Opaque source text and data are not rewritten.
-- `src/transfer.rs`: five workspace transfer operations using the native
-  Java artifact staging and export endpoints, a worker lease for each
-  complete transfer, bounded chunks, SHA-256 verified by the engine on
-  upload, and directory-relative atomic publication on download. The
-  download returns the locally computed SHA-256 and checks byte counts
-  and offsets; the unchanged native read protocol supplies no remote
-  SHA-256. Restore reconciles the native close of the old session before
-  publishing the new project identity. Failed downloads retain the native
-  export; ambiguous requests retain staging and quarantine the worker.
-- `src/mcp.rs`, `src/config.rs`, `src/main.rs`: shared Rust private MCP
-  runtime, audit and telemetry. The development executable binds only to
-  loopback, without service discovery registration.
+The native worker contract is `GHIDRA_MCP_WORKER_URLS` (ordered comma-separated
+HTTP origins), `GHIDRA_MCP_TRUSTED_HOSTS` and `GHIDRA_MCP_AUTH_TOKEN`. Non-loopback
+deployment also requires `BRIAREUS_SERVICE_TOKEN` and explicit
+`GHIDRA_MCP_EXCLUSIVE_WORKERS=true`. That flag is an operator assertion, not a
+distributed lock. The old Python bridge and this candidate must never route
+the same workers concurrently. Startup requires an idle worker pool.
 
-The direct worker configuration is `GHIDRA_MCP_WORKER_URLS` (comma-separated
-HTTP origins), `GHIDRA_MCP_AUTH_TOKEN` and `GHIDRA_MCP_TRUSTED_HOSTS`.
-The engine endpoints must be explicitly trusted, and non-loopback origins
-require a token. Workspace transfers are enabled when `SERVER_MOUNT_PATH`
-is explicitly configured and the required native descriptors agree across
-workers. `FILE_UPLOAD_MAX_BYTES` defaults to 8 GiB. Transfers use the existing
-Java REST staging protocol; the raw upload endpoint belongs to the legacy
-Python bridge and is not required by the Rust process. The production Python
-configuration is unchanged.
+`SERVER_MOUNT_PATH` enables transfers. `FILE_UPLOAD_MAX_BYTES` defaults to 8 GiB.
+Uploads use native REST staging; the old raw-upload endpoint belonged to the
+Python bridge and is not required by the Rust process. The existing external
+project volume (`GHIDRA_PROJECTS_VOLUME`) is mounted read-only at `/projects`
+and verified against the engine's declared project root. The existing data
+volume's `bridge` subdirectory (`GHIDRA_DATA_VOLUME`) is mounted at
+`/run/ghidra-control` for the established supervisor protocol. No new project
+storage is created by the Compose definition. Verify those volume identities,
+the supported Compose subpath syntax and worker order before starting the
+candidate.
 
-### Validation
+## Validation
 
 Use the frozen Cargo.lock and Rust 1.95.0:
 
@@ -61,37 +60,29 @@ cargo clippy --locked --all-targets --manifest-path services/hands/analysis-g/Ca
 cargo build --locked --manifest-path services/hands/analysis-g/Cargo.toml
 ```
 
-The existing native analyzer CI workflow covers both Analyzer-G and
-Analyzer-R. The opt-in real Java acceptance is documented in
-[tests/README.md](https://github.com/KobaProduction/Briareus/blob/v1/services/hands/analysis-g/tests/README.md).
+The existing native analyzer CI workflow covers Analyzer-G and Analyzer-R.
+The opt-in real Java acceptance is documented in [tests/README.md](https://github.com/KobaProduction/Briareus/blob/v1/services/hands/analysis-g/tests/README.md).
+The unchanged Java source (7.0.0-headless, Ghidra 12.1.3, 233 native descriptors)
+has been exercised through the Rust MCP process: native project lifecycle,
+program open, action listing, behavior inspection, IR, inbound links,
+annotation write/clear, dry-run rollback and persistence, ELF staging,
+GZF export/reimport, GAR archive/restore and temporary-file cleanup.
+Default Rust tests exercise cancellation, invalid offsets, path confinement,
+orphaned project storage, false-success deletion and supervisor generation
+reconciliation. Catalog registration is not functional acceptance of every tool.
 
-The direct catalog was tested with the unchanged external Java source
-(7.0.0-headless, Ghidra 12.1.3, 233 native descriptors). It projects 180
-native project-scoped operations and eleven local tools when workspace
-transfers are configured (191 total). This is a catalog
-coverage measurement, not acceptance of every operation. The real ELF
-fixture verifies project/program open, action listing, behavior inspection,
-IR, inbound links, annotation write/clear, dry-run rollback and persistence
-across close/reopen. Workspace acceptance also covers multi-chunk ELF
-import, GZF export/reimport, GAR archive/restore, collision rejection,
-restored annotations and removal of temporary native/local files. The
-default Rust tests inject invalid offsets, ambiguous import outcomes
-and workspace path escape attempts. Synthetic dry-run support is currently limited to the
-verified single-program annotation operations; other native explicit
-dry-run contracts remain separate.
+## Cutover remains blocked
 
-### Remaining cutover work
+Do not deploy this branch to the production pool yet. The candidate's own
+image is native, but the external Ghidra Hand and the Control Panel still
+consume the old bridge. They need a compatible single-router contract before
+the old shared bridge can be stopped. Managed script jobs, project-scoped
+script inventory, persistent idle/recovery state, remaining public contract
+parity and actual container/Coolify acceptance are not complete. The native
+catalog is eager; group listing/loading reports implemented tools, and global
+unload is not implemented. Service discovery remains disabled deliberately.
 
-The current Python Dockerfile, Compose and runtime remain in place until
-functional parity is achieved. This branch is not deployed. Remaining
-work includes full catalog and response parity, project creation/deletion
-and recovery, durable managed jobs, project-scoped
-script inventory, worker lifecycle and idle handling, native discovery,
-container build and authenticated consumer acceptance. Do not start a
-second router against active production workers or existing writable
-project volumes. Cancellation or loss of the client during a multi-request transfer
-can leave a stage on the native side; cleanup is not attempted while a
-request may still execute. Explicit worker recovery and durable transfer
-job ownership remain required for production cutover. The external Ghidra
-source tree and project data must not be migrated or modified as part of
-replacing this facade.
+Ambiguous operations may leave native stages until explicit recovery.
+Worker supervisor acceptance currently uses deterministic protocol fixtures,
+not the deployed supervisor. No production service or project database has
+been modified by the migration.

@@ -16,6 +16,19 @@ pub enum LocalTool {
     OpenProject,
     CloseProject,
     SessionInfo,
+    ReleaseSession,
+    CreateProject,
+    DeleteProject,
+    SetWorkerEnabled,
+    ClearWorkerQueue,
+    Vocabulary,
+    ListToolGroups,
+    LoadToolGroup,
+    RecoverWorker,
+    StopWorker,
+    StartWorker,
+    HeapSettings,
+    SetHeap,
     SearchTools,
     CheckTools,
     ImportWorkspaceFile,
@@ -419,14 +432,62 @@ impl Catalog {
     }
 
     pub fn with_transfers(schema: NativeSchema, enabled: bool) -> Result<Self, EngineError> {
+        Self::with_runtime(schema, enabled, false, false)
+    }
+
+    pub fn with_runtime(
+        schema: NativeSchema,
+        enabled: bool,
+        storage: bool,
+        management: bool,
+    ) -> Result<Self, EngineError> {
+        Self::with_supervisor(schema, enabled, storage, management, false)
+    }
+
+    pub fn with_supervisor(
+        schema: NativeSchema,
+        enabled: bool,
+        storage: bool,
+        management: bool,
+        supervisor: bool,
+    ) -> Result<Self, EngineError> {
         if schema.tools.len() > 1024 {
             return Err(EngineError::InvalidResponse);
         }
-        let contract = if enabled {
+        let mut contract = if enabled {
             transfer_contract(&schema)
         } else {
             BTreeMap::new()
         };
+        if storage {
+            for (path, params) in [
+                (
+                    "/create_project",
+                    &[("name", "string"), ("parentDir", "string")][..],
+                ),
+                ("/delete_project", &[("projectPath", "string")][..]),
+            ] {
+                let found: Vec<_> = schema
+                    .tools
+                    .iter()
+                    .filter(|tool| tool.path == path)
+                    .collect();
+                let [tool] = found.as_slice() else {
+                    return Err(EngineError::InvalidResponse);
+                };
+                if tool.method != "POST"
+                    || tool.params.len() != params.len()
+                    || !params.iter().all(|(name, kind)| {
+                        tool.params
+                            .iter()
+                            .any(|p| p.name == *name && p.kind == *kind && p.source == "body")
+                    })
+                {
+                    return Err(EngineError::InvalidResponse);
+                }
+                contract.insert(path.to_owned(), (*tool).clone());
+            }
+        }
         let mut entries = BTreeMap::new();
         for entry in transfer_entries(&contract) {
             entries.insert(entry.tool.name.to_string(), entry);
@@ -471,6 +532,121 @@ impl Catalog {
         ];
         for entry in local {
             entries.insert(entry.tool.name.to_string(), entry);
+        }
+        if management {
+            for entry in [
+                local_entry(
+                    LocalTool::Vocabulary,
+                    "get_analysis_vocabulary",
+                    "Return the public Analyzer-G vocabulary.",
+                    &[],
+                ),
+                local_entry(
+                    LocalTool::ListToolGroups,
+                    "list_tool_groups",
+                    "List the native tool groups currently available.",
+                    &[],
+                ),
+                local_entry(
+                    LocalTool::LoadToolGroup,
+                    "load_tool_group",
+                    "Inspect an already loaded native tool group; this catalog is eager.",
+                    &[("group", "string", true)],
+                ),
+                local_entry(
+                    LocalTool::ReleaseSession,
+                    "release_project_session",
+                    "Release a saved project session by closing its native handle.",
+                    &[
+                        ("project_id", "string", true),
+                        ("close_project", "boolean", false),
+                    ],
+                ),
+                local_entry(
+                    LocalTool::SetWorkerEnabled,
+                    "set_worker_enabled",
+                    "Enable or disable routing to an idle worker; optionally close its saved session.",
+                    &[
+                        ("worker_index", "integer", true),
+                        ("enabled", "boolean", true),
+                        ("close_project", "boolean", false),
+                    ],
+                ),
+                local_entry(
+                    LocalTool::ClearWorkerQueue,
+                    "clear_worker_queue",
+                    "Report queued cancellation. This runtime rejects concurrent requests rather than maintaining an unbounded queue.",
+                    &[("worker_index", "integer", true)],
+                ),
+            ] {
+                entries.insert(entry.tool.name.to_string(), entry);
+            }
+        }
+        if storage {
+            for entry in [
+                local_entry(
+                    LocalTool::CreateProject,
+                    "create_project",
+                    "Create a new native project; refuses existing markers or project storage.",
+                    &[("name", "string", true), ("parent_dir", "string", false)],
+                ),
+                local_entry(
+                    LocalTool::DeleteProject,
+                    "delete_project",
+                    "Permanently delete the selected saved native project; requires an idle worker and verified project storage.",
+                    &[("project_id", "string", true)],
+                ),
+            ] {
+                entries.insert(entry.tool.name.to_string(), entry);
+            }
+        }
+        if supervisor {
+            for entry in [
+                local_entry(
+                    LocalTool::RecoverWorker,
+                    "recover_worker",
+                    "Explicitly restart one inactive or quarantined native worker and verify its new process generation.",
+                    &[
+                        ("worker_index", "integer", true),
+                        ("timeout_seconds", "number", false),
+                    ],
+                ),
+                local_entry(
+                    LocalTool::StopWorker,
+                    "hard_stop_worker",
+                    "Explicitly stop one non-busy worker through its native supervisor.",
+                    &[
+                        ("worker_index", "integer", true),
+                        ("timeout_seconds", "number", false),
+                    ],
+                ),
+                local_entry(
+                    LocalTool::StartWorker,
+                    "start_worker",
+                    "Start a stopped native worker and verify its idle session.",
+                    &[
+                        ("worker_index", "integer", true),
+                        ("timeout_seconds", "number", false),
+                    ],
+                ),
+                local_entry(
+                    LocalTool::HeapSettings,
+                    "worker_heap_settings",
+                    "Read a worker's persisted JVM heap override.",
+                    &[("worker_index", "integer", true)],
+                ),
+                local_entry(
+                    LocalTool::SetHeap,
+                    "set_worker_max_heap_mb",
+                    "Persist the JVM heap ceiling and verify the restarted worker.",
+                    &[
+                        ("worker_index", "integer", true),
+                        ("max_heap_mb", "integer", true),
+                    ],
+                ),
+            ] {
+                entries.insert(entry.tool.name.to_string(), entry);
+            }
         }
         for native in schema.tools {
             if !project_scoped(&native) {
@@ -520,6 +696,39 @@ impl Catalog {
                     entry.target == candidate.target && entry.group == candidate.group
                 })
             })
+    }
+
+    pub fn groups(&self) -> Value {
+        let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for entry in self.0.values() {
+            if matches!(entry.target, Target::Native(_)) {
+                groups
+                    .entry(&entry.group)
+                    .or_default()
+                    .push(entry.tool.name.as_ref());
+            }
+        }
+        let total: usize = groups.values().map(Vec::len).sum();
+        json!({"total_tools":total,"groups":groups.into_iter().map(|(group,tools)|
+            json!({"group":group,"loaded":true,"default":true,"tool_count":tools.len(),"tools":tools})).collect::<Vec<_>>()})
+    }
+
+    pub fn load_group(&self, name: &str) -> Result<Value, EngineError> {
+        let groups = self.groups();
+        let all = groups["groups"].as_array().expect("internal groups");
+        if name == "all" {
+            return Ok(
+                json!({"loaded":"all","new_tools":0,"new_tool_names":[],"total_loaded":groups["total_tools"]}),
+            );
+        }
+        let group = all
+            .iter()
+            .find(|group| group["group"].as_str() == Some(name))
+            .ok_or(EngineError::Invalid("unknown native tool group"))?;
+        Ok(
+            json!({"message":"Group is already loaded","tools":group["tools"],
+            "loaded_groups":all.iter().filter_map(|g|g["group"].as_str()).collect::<Vec<_>>() }),
+        )
     }
 
     pub fn tools(&self) -> Vec<Tool> {

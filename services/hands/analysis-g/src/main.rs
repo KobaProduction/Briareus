@@ -16,9 +16,23 @@ async fn main() -> anyhow::Result<()> {
         !config.worker_urls.is_empty(),
         "GHIDRA_MCP_WORKER_URLS is required"
     );
+    if !config.listen.ip().is_loopback() {
+        ensure!(
+            config.exclusive_workers,
+            "Explicit exclusive ownership of Java workers is required"
+        );
+        ensure!(
+            !config.engine_token.is_empty() && !config.service_token.is_empty(),
+            "Native private deployment requires engine and service tokens"
+        );
+    }
+    // This migration branch is a private candidate, not an advertised replacement.
     ensure!(
-        config.listen.ip().is_loopback(),
-        "Incomplete migration is local-only"
+        !matches!(
+            std::env::var("RUST_MCP_DISCOVERY_ENABLED").as_deref(),
+            Ok("1" | "true")
+        ),
+        "Service discovery is disabled until cutover acceptance"
     );
     let engines = config
         .worker_urls
@@ -35,14 +49,40 @@ async fn main() -> anyhow::Result<()> {
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
+    let storage = match std::env::var("GHIDRA_PROJECTS_ROOT") {
+        Ok(root) => Some(briareus_analyzer_g::project_storage::ProjectStorage::new(
+            std::path::Path::new(&root),
+        )?),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let supervisor = match std::env::var("GHIDRA_WORKER_CONTROL_DIR") {
+        Ok(root) => Some(briareus_analyzer_g::supervisor::Supervisor::new(
+            std::path::Path::new(&root),
+        )?),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
     let schema = engines[0].schema().await?;
-    let catalog = Catalog::with_transfers(schema, transfers.is_some())?;
+    let catalog = Catalog::with_supervisor(
+        schema,
+        transfers.is_some(),
+        storage.is_some(),
+        true,
+        supervisor.is_some(),
+    )?;
     // Match advertised descriptor contracts across all workers before routing.
     for engine in &engines[1..] {
-        let other = Catalog::with_transfers(engine.schema().await?, transfers.is_some())?;
+        let other = Catalog::with_supervisor(
+            engine.schema().await?,
+            transfers.is_some(),
+            storage.is_some(),
+            true,
+            supervisor.is_some(),
+        )?;
         ensure!(catalog.same_contract(&other), "Worker catalogs differ");
     }
-    let projects = ProjectPool::connect(engines).await?;
+    let projects = ProjectPool::connect_with_storage(engines, storage).await?;
     let audit = AuditReporter::start(&config.panel_url, &config.service_token, config.audit)?;
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(config.telemetry)).await??;
@@ -50,6 +90,7 @@ async fn main() -> anyhow::Result<()> {
         catalog,
         projects,
         transfers,
+        supervisor,
         audit: audit.clone(),
         telemetry: telemetry.clone(),
     };

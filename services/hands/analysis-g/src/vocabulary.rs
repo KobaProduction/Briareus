@@ -230,3 +230,29 @@ pub fn result_key(key: &str) -> String {
 pub fn group_name(group: &str) -> String {
     alias(GROUP_ALIASES, group).unwrap_or(group).into()
 }
+
+/// Established public terminology; native engine data are not rewritten.
+pub fn vocabulary() -> serde_json::Value {
+    serde_json::json!({
+        "action": "A named behavior unit that can be addressed and inspected.",
+        "actions": "A collection of behavior units.",
+        "inbound_action": "An action that links into the selected action.",
+        "outbound_action": "An action reached from the selected action.",
+        "link": "A relationship between locations, data, or actions.",
+        "link_map": "A graph of inbound and outbound action relationships.",
+        "behavior": "A high-level behavioral representation of an action.",
+        "low_level_view": "An ordered view of low-level operations for an action or data region.",
+        "low_level_operation": "One decoded operation in a low-level view.",
+        "ir": "An intermediate representation used for value-flow and behavior inspection.",
+        "program": "A loaded analysis target within a project.",
+        "project": "A persistent analysis workspace containing programs and metadata.",
+        "data_region": "A bounded region of program data addressed within a program.",
+        "data_link": "A relationship between data locations.",
+        "action_route": "A connected path through action links and transitions.",
+        "annotation": "A semantic note attached to an action, operation, or data location.",
+        "data_space": "A named address space used by a program.",
+        "forwarder": "A small action whose primary behavior is forwarding control to another action.",
+        "behavior_annotation": "A semantic annotation attached to a behavior view.",
+        "low_level_annotation": "An annotation attached to a low-level operation view."
+    })
+}

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import base64
-import hashlib
 import http.client
 import json
 import tempfile
@@ -13,8 +11,6 @@ from pathlib import Path
 from typing import cast
 from unittest.mock import patch
 
-from briareus_analysis_g.settings import AnalysisSettings
-from briareus_analysis_g.workspace_transfer import AnalysisTransferError, AnalysisWorkspaceTransfers
 from briareus_cache.cache import SharedCache
 from briareus_cache.settings import ValkeySettings
 from briareus_control_panel_client.control_panel_client import (
@@ -24,7 +20,7 @@ from briareus_control_panel_client.control_panel_client import (
 from briareus_control_panel_client.settings import ControlPanelClientSettings
 from briareus_http_transport.http_transport import PooledHttpTransport
 from briareus_invocation_events import InvocationEvent
-from briareus_json_values import JsonObject, JsonValue
+from briareus_json_values import JsonValue
 from briareus_telemetry.observability import _otlp_bearer_headers, _resource_attributes
 from briareus_telemetry.settings import ObservabilitySettings
 from briareus_workspace.workspace_store import WorkspaceFileError, WorkspaceFileStore
@@ -263,61 +259,3 @@ class WorkspaceAuthorityContracts(unittest.TestCase):
                 with self.subTest(path=path), self.assertRaises(WorkspaceFileError):
                     files.read(path)
             self.assertEqual((outside / "secret.txt").read_text(), "must-stay-private")
-
-
-class TransferBackend(AnalysisWorkspaceTransfers):
-    def __init__(self, root: Path, fail_write: bool = False) -> None:
-        super().__init__(
-            AnalysisSettings(direct_upload_url=""),
-            WorkspaceFileStore(root),
-            max_file_bytes=1024,
-            chunk_bytes=3,
-        )
-        self.fail_write = fail_write
-        self.tools: list[str] = []
-        self.projects: list[str] = []
-        self.content = bytearray()
-
-    async def _call(self, name: str, arguments: JsonObject) -> JsonObject:
-        self.tools.append(name)
-        self.projects.append(str(arguments.get("project_id", "")))
-        if name == "artifact_stage_begin":
-            return {"stage_id": "stage-A"}
-        if name == "artifact_stage_write":
-            if self.fail_write:
-                raise AnalysisTransferError("transfer interrupted")
-            self.content.extend(base64.b64decode(str(arguments["data_base64"])))
-            return {"next_offset": len(self.content)}
-        if name == "artifact_stage_finish":
-            return {"path": "/backend/artifact.bin"}
-        if name == "artifact_stage_cancel":
-            return {}
-        raise AssertionError("Unexpected backend operation: " + name)
-
-
-class AnalysisTransferIntegrityContracts(unittest.IsolatedAsyncioTestCase):
-    async def test_staged_transfer_preserves_bytes_integrity_and_project_attribution(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            content = b"Briareus-artifact-content"
-            (root / "artifact.bin").write_bytes(content)
-            transfer = TransferBackend(root)
-            result = await transfer._transfer_workspace_file("project-A", "artifact.bin")
-            self.assertEqual(bytes(transfer.content), content)
-            self.assertEqual(result["sha256"], hashlib.sha256(content).hexdigest())
-            self.assertEqual(result["size_bytes"], len(content))
-            self.assertEqual(result["transfer_method"], "mcp_base64")
-            self.assertEqual(transfer.tools[-1], "artifact_stage_finish")
-            self.assertTrue(transfer.projects)
-            self.assertEqual(set(transfer.projects), {"project-A"})
-
-    async def test_failed_stage_cancels_the_remote_stage_without_deleting_the_source(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source = root / "artifact.bin"
-            source.write_bytes(b"keep-source")
-            transfer = TransferBackend(root, fail_write=True)
-            with self.assertRaises(AnalysisTransferError):
-                await transfer._transfer_workspace_file("project-A", "artifact.bin")
-            self.assertEqual(transfer.tools[-1], "artifact_stage_cancel")
-            self.assertEqual(source.read_bytes(), b"keep-source")

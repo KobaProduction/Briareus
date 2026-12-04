@@ -24,6 +24,7 @@ enum Fault {
     Offset,
     UnknownImport,
     DownloadOffset,
+    Success,
 }
 struct Fixture {
     fault: Fault,
@@ -33,6 +34,7 @@ struct Fixture {
     imported: AtomicUsize,
     deleted: AtomicUsize,
     output: Mutex<String>,
+    content: Mutex<Vec<u8>>,
 }
 
 async fn setup(
@@ -51,6 +53,7 @@ async fn setup(
         imported: AtomicUsize::new(0),
         deleted: AtomicUsize::new(0),
         output: Mutex::new(String::new()),
+        content: Mutex::new(Vec::new()),
     });
     let router=Router::new()
         .route("/list_projects",get(||async {Json(json!([{"name":"fixture","path":"/projects/fixture.gpr"}]))}))
@@ -62,7 +65,9 @@ async fn setup(
         }))
         .route("/artifact_stage_write",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move {
             use base64::{Engine as _,engine::general_purpose::STANDARD};
-            let len=STANDARD.decode(args["data_base64"].as_str().unwrap()).unwrap().len() as u64;
+            let bytes=STANDARD.decode(args["data_base64"].as_str().unwrap()).unwrap();
+            let len=bytes.len() as u64;
+            s.content.lock().await.extend_from_slice(&bytes);
             let next=args["offset"].as_u64().unwrap()+len;
             Json(json!({"stage_id":STAGE,"next_offset":if matches!(s.fault,Fault::Offset){next+1}else{next}}))
         }))
@@ -211,5 +216,30 @@ async fn workspace_symlink_cannot_escape_mount() {
     );
     assert!(state.stage.lock().await.is_null());
     assert_eq!(std::fs::read(&secret).unwrap(), b"outside");
+    task.abort();
+}
+
+#[tokio::test]
+async fn successful_native_import_preserves_bytes_and_source_and_cleans_stage() {
+    use sha2::{Digest, Sha256};
+    let (state, pool, id, task) = setup(Fault::Success).await;
+    let (dir, transfer) = workspace();
+    let original = vec![42u8; 3073];
+    std::fs::write(dir.path().join("input.bin"), &original).unwrap();
+    let result = transfer
+        .import_file(&pool, input(&id, "input.bin"))
+        .await
+        .unwrap();
+    assert_eq!(*state.content.lock().await, original);
+    assert_eq!(result["sha256"], format!("{:x}", Sha256::digest(&original)));
+    assert_eq!(state.stage.lock().await["size_bytes"], original.len());
+    assert_eq!(state.stage.lock().await["sha256"], result["sha256"]);
+    assert_eq!(state.imported.load(Ordering::SeqCst), 1);
+    assert_eq!(state.cancelled.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        std::fs::read(dir.path().join("input.bin")).unwrap(),
+        original
+    );
+    assert_eq!(pool.session_info(&id).await.unwrap()["session"], "active");
     task.abort();
 }

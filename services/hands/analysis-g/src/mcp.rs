@@ -28,6 +28,7 @@ pub struct Analyzer {
     pub audit: AuditReporter,
     pub telemetry: Telemetry,
     pub transfers: Option<Transfers>,
+    pub supervisor: Option<crate::supervisor::Supervisor>,
 }
 
 fn string_arg<'a>(args: &'a Arguments, name: &str, required: bool) -> Result<&'a str, EngineError> {
@@ -43,6 +44,22 @@ fn local_args(args: &Arguments, allowed: &[&str]) -> Result<(), EngineError> {
         return Err(EngineError::Invalid("unknown parameter"));
     }
     Ok(())
+}
+
+fn bool_arg(args: &Arguments, name: &str, default: Option<bool>) -> Result<bool, EngineError> {
+    match args.get(name) {
+        Some(value) => value
+            .as_bool()
+            .ok_or(EngineError::Invalid("invalid boolean argument")),
+        None => default.ok_or(EngineError::Invalid("missing boolean argument")),
+    }
+}
+
+fn worker_index(args: &Arguments) -> Result<usize, EngineError> {
+    args.get("worker_index")
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or(EngineError::Invalid("worker_index"))
 }
 
 impl Analyzer {
@@ -102,6 +119,129 @@ impl Analyzer {
                             .await
                     }
                 }
+            }
+            LocalTool::RecoverWorker
+            | LocalTool::StopWorker
+            | LocalTool::StartWorker
+            | LocalTool::HeapSettings
+            | LocalTool::SetHeap => {
+                let supervisor = self
+                    .supervisor
+                    .as_ref()
+                    .ok_or(EngineError::Invalid("native supervisor not configured"))?;
+                let index = worker_index(&args)?;
+                if kind == LocalTool::HeapSettings {
+                    local_args(&args, &["worker_index"])?;
+                    return self.projects.worker_heap_settings(supervisor, index).await;
+                }
+                let (action, heap, timeout) = if kind == LocalTool::SetHeap {
+                    local_args(&args, &["worker_index", "max_heap_mb"])?;
+                    (
+                        "heap",
+                        Some(
+                            args.get("max_heap_mb")
+                                .and_then(Value::as_u64)
+                                .and_then(|v| u32::try_from(v).ok())
+                                .ok_or(EngineError::Invalid("max_heap_mb"))?,
+                        ),
+                        30.0,
+                    )
+                } else {
+                    local_args(&args, &["worker_index", "timeout_seconds"])?;
+                    let seconds = match args.get("timeout_seconds") {
+                        Some(v) => v
+                            .as_f64()
+                            .filter(|v| v.is_finite() && (1.0..=60.0).contains(v))
+                            .ok_or(EngineError::Invalid("timeout_seconds"))?,
+                        None => 30.0,
+                    };
+                    (
+                        match kind {
+                            LocalTool::RecoverWorker => "recover",
+                            LocalTool::StopWorker => "stop",
+                            _ => "start",
+                        },
+                        None,
+                        seconds,
+                    )
+                };
+                self.projects
+                    .control_worker(
+                        supervisor,
+                        index,
+                        action,
+                        heap,
+                        std::time::Duration::from_secs_f64(timeout),
+                    )
+                    .await
+            }
+            LocalTool::Vocabulary => {
+                local_args(&args, &[])?;
+                Ok(crate::vocabulary::vocabulary())
+            }
+            LocalTool::ListToolGroups => {
+                local_args(&args, &[])?;
+                Ok(self.catalog.groups())
+            }
+            LocalTool::LoadToolGroup => {
+                local_args(&args, &["group"])?;
+                self.catalog.load_group(string_arg(&args, "group", true)?)
+            }
+            LocalTool::CreateProject => {
+                local_args(&args, &["name", "parent_dir"])?;
+                self.projects
+                    .create_project(
+                        string_arg(&args, "name", true)?,
+                        string_arg(&args, "parent_dir", false)?,
+                    )
+                    .await
+            }
+            LocalTool::DeleteProject => {
+                local_args(&args, &["project_id"])?;
+                self.projects
+                    .delete_project(string_arg(&args, "project_id", true)?)
+                    .await
+            }
+            LocalTool::ReleaseSession => {
+                local_args(&args, &["project_id", "close_project"])?;
+                if !bool_arg(&args, "close_project", Some(true))? {
+                    return Err(EngineError::Invalid(
+                        "cannot release ownership while the native project remains open",
+                    ));
+                }
+                self.projects
+                    .close_project(string_arg(&args, "project_id", true)?)
+                    .await
+            }
+            LocalTool::SetWorkerEnabled => {
+                local_args(&args, &["worker_index", "enabled", "close_project"])?;
+                if bool_arg(&args, "enabled", None)?
+                    && let Some(supervisor) = &self.supervisor
+                    && supervisor.stopped(worker_index(&args)?)?
+                {
+                    return Err(EngineError::Invalid(
+                        "worker is physically stopped; call start_worker",
+                    ));
+                }
+                self.projects
+                    .set_worker_enabled(
+                        worker_index(&args)?,
+                        bool_arg(&args, "enabled", None)?,
+                        bool_arg(&args, "close_project", Some(true))?,
+                    )
+                    .await
+            }
+            LocalTool::ClearWorkerQueue => {
+                local_args(&args, &["worker_index"])?;
+                let status = self.projects.workers().await;
+                let mut worker = status["workers"]
+                    .get(worker_index(&args)?)
+                    .cloned()
+                    .ok_or(EngineError::Invalid("worker_index"))?;
+                worker["cancelled_total"] = serde_json::json!(0);
+                worker["cancelled_queued"] = serde_json::json!(0);
+                worker["cancelled_running"] = serde_json::json!(0);
+                Ok(worker)
             }
             LocalTool::ListProjects => {
                 local_args(&args, &["query", "search_dir"])?;

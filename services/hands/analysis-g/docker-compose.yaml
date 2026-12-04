@@ -10,12 +10,26 @@ services:
     environment:
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
       OTEL_SERVICE_NAME: briareus-analysis-g
-      GHIDRA_URL: ${GHIDRA_MCP_URL:?}
-      GHIDRA_DIRECT_UPLOAD_URL: ${GHIDRA_DIRECT_UPLOAD_URL:?}
+      GHIDRA_MCP_WORKER_URLS: ${GHIDRA_MCP_WORKER_URLS:?}
+      GHIDRA_MCP_TRUSTED_HOSTS: ${GHIDRA_MCP_TRUSTED_HOSTS:?}
+      GHIDRA_MCP_AUTH_TOKEN: ${GHIDRA_MCP_AUTH_TOKEN:?}
+      GHIDRA_MCP_EXCLUSIVE_WORKERS: ${GHIDRA_MCP_EXCLUSIVE_WORKERS:?}
+      GHIDRA_PROJECTS_ROOT: /projects
+      GHIDRA_WORKER_CONTROL_DIR: /run/ghidra-control
+      RUST_MCP_DISCOVERY_ENABLED: 'false'
     volumes:
     - type: volume
       source: workspace
       target: ${SERVER_MOUNT_PATH:-/workspace}
+    - type: volume
+      source: ghidra-projects
+      target: /projects
+      read_only: true
+    - type: volume
+      source: ghidra-control
+      target: /run/ghidra-control
+      volume:
+        subpath: bridge
 networks:
   briareus-private:
     external: true
@@ -23,3 +37,9 @@ networks:
 volumes:
   workspace:
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-workspace
+  ghidra-projects:
+    external: true
+    name: ${GHIDRA_PROJECTS_VOLUME:?}
+  ghidra-control:
+    external: true
+    name: ${GHIDRA_DATA_VOLUME:?}

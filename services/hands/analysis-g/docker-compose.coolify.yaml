@@ -19,9 +19,14 @@ services:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:?}
       VALKEY_URL: redis://valkey:6379/0
       VALKEY_USERNAME: ${VALKEY_USERNAME:-default}
-      GHIDRA_DIRECT_UPLOAD_URL: ${GHIDRA_DIRECT_UPLOAD_URL:?}
-      GHIDRA_URL: ${GHIDRA_MCP_URL:?}
+      GHIDRA_MCP_AUTH_TOKEN: ${GHIDRA_MCP_AUTH_TOKEN:?}
+      GHIDRA_MCP_EXCLUSIVE_WORKERS: ${GHIDRA_MCP_EXCLUSIVE_WORKERS:?}
+      GHIDRA_MCP_TRUSTED_HOSTS: ${GHIDRA_MCP_TRUSTED_HOSTS:?}
+      GHIDRA_MCP_WORKER_URLS: ${GHIDRA_MCP_WORKER_URLS:?}
+      GHIDRA_PROJECTS_ROOT: /projects
+      GHIDRA_WORKER_CONTROL_DIR: /run/ghidra-control
       OTEL_SERVICE_NAME: briareus-analysis-g
+      RUST_MCP_DISCOVERY_ENABLED: 'false'
       SERVER_MOUNT_PATH: /workspace
     healthcheck:
       interval: 5s
@@ -44,7 +49,22 @@ services:
     - source: workspace
       target: /workspace
       type: volume
+    - read_only: true
+      source: ghidra-projects
+      target: /projects
+      type: volume
+    - source: ghidra-control
+      target: /run/ghidra-control
+      type: volume
+      volume:
+        subpath: bridge
 volumes:
+  ghidra-control:
+    external: true
+    name: ${GHIDRA_DATA_VOLUME:?}
+  ghidra-projects:
+    external: true
+    name: ${GHIDRA_PROJECTS_VOLUME:?}
   workspace:
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT}-workspace
     external: true

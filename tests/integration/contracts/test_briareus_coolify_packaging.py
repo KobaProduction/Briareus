@@ -25,10 +25,20 @@ class CoolifyPackagingContracts(unittest.TestCase):
         for unit in discover_services(ROOT):
             path = unit.compose.with_name("docker-compose.coolify.yaml")
             model = load_model(path)
-            for value in mapping(model.get("volumes", {})).values():
-                name = str(mapping(value)["name"])
-                self.assertIn("${DEPLOYMENT_ENVIRONMENT}", name)
-                self.assertRegex(name, r"^briareus-v1-\$\{DEPLOYMENT_ENVIRONMENT\}-[a-z0-9-]+$")
+            for key, value in mapping(model.get("volumes", {})).items():
+                volume = mapping(value)
+                name = str(volume["name"])
+                if unit.name == "analysis-g" and key in {"ghidra-projects", "ghidra-control"}:
+                    self.assertIs(volume.get("external"), True)
+                    self.assertEqual(
+                        name,
+                        "${GHIDRA_PROJECTS_VOLUME:?}"
+                        if key == "ghidra-projects"
+                        else "${GHIDRA_DATA_VOLUME:?}",
+                    )
+                else:
+                    self.assertIn("${DEPLOYMENT_ENVIRONMENT}", name)
+                    self.assertRegex(name, r"^briareus-v1-\$\{DEPLOYMENT_ENVIRONMENT\}-[a-z0-9-]+$")
             for value in mapping(model["services"]).values():
                 environment = mapping(mapping(value)["environment"])
                 self.assertEqual(
@@ -196,6 +206,17 @@ class CoolifyPackagingContracts(unittest.TestCase):
                     self.assertTrue(name.startswith("briareus-v1-"))
                     self.assertNotIn("local", name)
                     shared.setdefault(key, set()).add(name)
+                elif unit.compose.parent.name == "analysis-g" and key in {
+                    "ghidra-projects",
+                    "ghidra-control",
+                }:
+                    self.assertIs(volume.get("external"), True)
+                    self.assertEqual(
+                        volume["name"],
+                        "${GHIDRA_PROJECTS_VOLUME:?}"
+                        if key == "ghidra-projects"
+                        else "${GHIDRA_DATA_VOLUME:?}",
+                    )
                 else:
                     self.assertFalse(volume.get("external", False))
         self.assertEqual(set(shared), {"workspace", "browser-profile", "browser-transfers"})

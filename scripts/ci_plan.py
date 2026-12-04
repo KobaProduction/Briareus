@@ -63,7 +63,7 @@ CONTRACTS: dict[str, tuple[str, ...]] = {
         "test_briareus_supervisor",
     ),
     "analysis": ("test_briareus_operational_integrity",),
-    "analysis-g": ("test_briareus_operational_integrity", "test_briareus_analysis_direct_cleanup"),
+    "analysis-g": ("test_briareus_operational_integrity",),
     # GitHub/GitLab domain and wire tests are owned by their Rust workflow.
     "github": (),
     "gitlab": (),
@@ -225,24 +225,13 @@ def selected_mypy_paths(paths: list[str], areas: list[str]) -> list[str]:
 
 
 def selected_ruff_paths(paths: list[str]) -> list[str]:
-    return _unique(
-        [
-            path
-            for path in paths
-            if path.endswith(".py")
-            and (ROOT / path).is_file()
-        ]
-    )
+    return _unique([path for path in paths if path.endswith(".py") and (ROOT / path).is_file()])
 
 
 def plan(changed_paths: list[str], *, force_full: bool = False) -> dict[str, object]:
     paths = [path.strip().removeprefix("./") for path in changed_paths if path.strip()]
     areas, unknown_python = changed_areas(paths)
-    global_change = any(
-        _matches(path, trigger)
-        for path in paths
-        for trigger in FULL_TRIGGERS
-    )
+    global_change = any(_matches(path, trigger) for path in paths for trigger in FULL_TRIGGERS)
     full = force_full or not paths or unknown_python or global_change
     if full:
         return full_plan()

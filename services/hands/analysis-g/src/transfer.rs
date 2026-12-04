@@ -240,6 +240,7 @@ impl Transfers {
         if args.project_name.trim().is_empty() {
             return Err(EngineError::Invalid("project_name"));
         }
+        let _allocation = pool.lifecycle()?;
         self.import(
             pool,
             &args.project_id,
