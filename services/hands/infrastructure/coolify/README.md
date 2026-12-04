@@ -135,7 +135,7 @@ This owner uses native Rust (rmcp), its own `Cargo.toml` and frozen `Cargo.lock`
 The image contains no Python runtime. Shared Rust hand-core and mcp-runtime implement account resolution, HTTP transport, discovery and audit. No automatic provider HTTP replay is enabled, including reads. No central Management process exists; some legacy wire/audit identifiers
 retain that word for compatibility only.
 
-Tests: `services/hands/infrastructure/coolify/tests/`. Deployment and source
+Tests: `cargo test --locked` from the owner directory; all unit and MCP integration contracts are native Rust. No Python test harness or Python dependency is required. Deployment and source
 checks do not prove the selected live token has `read:sensitive`, `deploy`,
 or access to the exact resource. Verify roles using the Coolify API/token
 owner, **without inspecting real secret values**. Source:

@@ -37,22 +37,11 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.95.0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: '0.9.30'
-          enable-cache: true
       - name: Check Rust formatting
         run: cargo fmt --check --manifest-path services/hands/infrastructure/coolify/Cargo.toml
-      - name: Run frozen Rust unit tests and lints
+      - name: Run frozen Rust unit and MCP integration tests and lints
         run: |
           cargo test --locked --manifest-path services/hands/infrastructure/coolify/Cargo.toml
           cargo clippy --locked --all-targets --manifest-path services/hands/infrastructure/coolify/Cargo.toml -- -D warnings
       - name: Build Coolify
         run: cargo build --locked --manifest-path services/hands/infrastructure/coolify/Cargo.toml
-      - name: Install frozen Python contract dependencies (no Docker)
-        run: uv sync --frozen --python 3.13 --group web --group quality --no-install-project
-      - name: Verify all 25 MCP operations against synthetic provider fixtures
-        run: .venv/bin/python services/hands/infrastructure/coolify/tests/check_mcp_contracts.py -v

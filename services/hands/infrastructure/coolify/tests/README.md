@@ -8,9 +8,9 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
 ```
 
-From the repository root, use the frozen development environment to run
-`uv run --frozen --no-env-file --group quality python services/hands/infrastructure/coolify/tests/check_mcp_contracts.py -v`.
-The harness starts the native binary and isolated synthetic HTTP providers,
-and checks the original MCP catalog, workflow skill, all routes, permission
-diagnostics, confirmation guards, and audit redaction. Python is test-only.
-No production credentials, deployment or provider operations are involved.
+All owner tests are Rust. Cargo starts the native binary and isolated synthetic
+HTTP providers, then checks the exact 25-tool MCP catalog, workflow skill,
+resources, prompts, all provider routes, permission diagnostics, confirmation
+guards and audit redaction. Tests use loopback listeners and a cleared child
+environment; no Python, production credentials, Docker or live provider
+operations are required. The dedicated Coolify CI workflow runs the same suite.
