@@ -193,7 +193,7 @@ async def rust_gateway(
         "CONTROL_PANEL_UI_URL": "http://127.0.0.1:1",
         "OIDC_ISSUER_URL": issuer,
         "OIDC_AUDIENCE": "fixture-project",
-        "MCP_PUBLIC_BASE_URL": "https://briareus.example",
+        "SERVICE_URL_GATEWAY": "https://briareus.example",
         "OIDC_ROLES_ORGANIZATION_ID": organization,
         "OIDC_JWT_ALGORITHMS": algorithms,
         "OIDC_TOKEN_VERIFICATION": verification_mode,

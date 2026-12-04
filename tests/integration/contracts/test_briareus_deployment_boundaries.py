@@ -476,11 +476,13 @@ class DeploymentIsolationContracts(unittest.TestCase):
                     environment = mapping(service["environment"])
                     for key, original_value in mapping(original["environment"]).items():
                         if key.endswith("_FILE") or key in {
-                            "MCP_PUBLIC_BASE_URL",
-                            "CONTROL_PANEL_PUBLIC_BASE_URL",
                             "SERVER_MOUNT_PATH",
                             "BROWSER_DOWNLOADS_PATH",
                         }:
+                            continue
+                        if name == "gateway" and key == "SERVICE_URL_GATEWAY":
+                            self.assertEqual(original_value, "${SERVICE_URL_GATEWAY:?}")
+                            self.assertEqual(environment[key], "${SERVICE_URL_GATEWAY}")
                             continue
                         self.assertEqual(environment[key], original_value)
 

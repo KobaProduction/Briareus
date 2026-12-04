@@ -382,7 +382,7 @@ class GatewayRuntimeContracts(unittest.TestCase):
         self.gateway_env = {
             **self.common,
             "CONTROL_PANEL_URL": base_url(self.api_port),
-            "MCP_PUBLIC_BASE_URL": base_url(self.gateway_port),
+            "SERVICE_URL_GATEWAY": base_url(self.gateway_port),
             "BRIAREUS_NODE_ID": source.node_id,
             "OIDC_ISSUER_URL": source.issuer_url,
             "OIDC_AUDIENCE": source.audience,
@@ -495,7 +495,7 @@ class GatewayRuntimeContracts(unittest.TestCase):
             with self.gateway():
                 api_process = api_stack.enter_context(self.api())
                 self.assert_websocket(token)
-            self.gateway_env["MCP_PUBLIC_BASE_URL"] = new_origin
+            self.gateway_env["SERVICE_URL_GATEWAY"] = new_origin
             with (
                 self.gateway(),
                 httpx.Client(base_url=new_origin, timeout=12, trust_env=False) as public,

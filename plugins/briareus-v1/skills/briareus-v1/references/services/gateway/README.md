@@ -138,7 +138,9 @@ an affected shared dependency changes.
 ## Launch modes and packaging
 
 The generic Compose starts the local container mode (`--local`) with an
-explicit loopback public origin and a host port bound only to 127.0.0.1.
+explicit loopback public origin in `SERVICE_URL_GATEWAY` and a host port
+bound only to 127.0.0.1. This is the same required origin input in every
+OIDC-enabled mode; there is no fallback.
 The local launcher adds the existing local identity fixture host mapping.
 The generated Coolify Compose uses `--public`, removes the host port and
 lets Coolify manage the single `SERVICE_URL_GATEWAY_8000: /` route.

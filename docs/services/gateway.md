@@ -14,8 +14,8 @@ Gateway derives its exact MCP Host and Origin policy from its **single
 validated public URL**, rather than independently maintained allowlists.
 In Coolify, the sole managed route `SERVICE_URL_GATEWAY_8000: /` generates
 `SERVICE_URL_GATEWAY`, which is delivered to Gateway as its canonical origin.
-The legacy `MCP_PUBLIC_BASE_URL` is retained only for standalone/generic
-Compose. The Gateway rejects non-matching Host headers (421) and supplied
+Standalone/generic Compose requires the same `SERVICE_URL_GATEWAY` input
+explicitly. There is no secondary origin variable or fallback. The Gateway rejects non-matching Host headers (421) and supplied
 non-matching Origin headers (403) **before** MCP dispatch; absent/malformed
 public routing configuration is not an authorization bypass.
 

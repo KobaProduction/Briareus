@@ -50,9 +50,7 @@ def service_environment(service: dict[str, object], service_name: str) -> None:
     service["environment"] = environment
     if service_name == "gateway":
         service["command"] = ["--public"]
-        # The generated URL is the single public-route authority. Keep the
-        # legacy generic MCP_PUBLIC_BASE_URL outside the Coolify ENV contract.
-        environment.pop("MCP_PUBLIC_BASE_URL", None)
+        # Coolify supplies the same canonical origin through its managed route.
         service["environment"] = {
             "SERVICE_URL_GATEWAY_8000": "/",
             **environment,

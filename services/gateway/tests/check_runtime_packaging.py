@@ -89,7 +89,7 @@ class GatewayRuntimeContracts(unittest.TestCase):
             "BRIAREUS_NODE_ID": "test",
             "CONTROL_PANEL_URL": "http://127.0.0.1:1",
             "CONTROL_PANEL_UI_URL": "http://127.0.0.1:1",
-            "MCP_PUBLIC_BASE_URL": f"http://127.0.0.1:{port}",
+            "SERVICE_URL_GATEWAY": f"http://127.0.0.1:{port}",
             "OIDC_ISSUER_URL": "http://127.0.0.1:1",
             "OIDC_AUDIENCE": "synthetic-project",
             "BRIAREUS_SERVICE_TOKEN": "synthetic-private-service",
@@ -121,6 +121,11 @@ class GatewayRuntimeContracts(unittest.TestCase):
         self.assertEqual(env["SERVICE_URL_GATEWAY_8000"], "/")
         self.assertEqual(env["SERVICE_URL_GATEWAY"], "${SERVICE_URL_GATEWAY}")
         self.assertNotIn("MCP_PUBLIC_BASE_URL", env)
+        local_env = yaml.safe_load((GATEWAY / "docker-compose.yaml").read_text())[
+            "services"
+        ]["gateway"]["environment"]
+        self.assertEqual(local_env["SERVICE_URL_GATEWAY"], "${SERVICE_URL_GATEWAY:?}")
+        self.assertNotIn("MCP_PUBLIC_BASE_URL", local_env)
         for key in (
             "OIDC_ISSUER_URL",
             "OIDC_AUDIENCE",

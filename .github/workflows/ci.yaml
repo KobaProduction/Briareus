@@ -18,9 +18,7 @@ jobs:
       # Public static-check values: never used to start an authenticated runtime.
       CONTROL_PANEL_ENCRYPTION_KEY: ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY=
       BRIAREUS_SERVICE_TOKEN: ci-config-only-token
-      MCP_PUBLIC_BASE_URL: https://mcp.example.test
-      MCP_ALLOWED_HOSTS: mcp.example.test
-      MCP_ALLOWED_ORIGINS: https://mcp.example.test
+      SERVICE_URL_GATEWAY: https://mcp.example.test
     steps:
       - uses: actions/checkout@v4
         with:

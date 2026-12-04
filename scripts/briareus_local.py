@@ -87,7 +87,7 @@ def init() -> None:
             ("ZITADEL_MASTERKEY", secrets.token_hex(16)),
             ("ZITADEL_POSTGRES_PASSWORD", secrets.token_urlsafe(48)),
             ("ZITADEL_SESSION_COOKIE_SECRET", secrets.token_hex(16)),
-            ("MCP_PUBLIC_BASE_URL", "http://localhost:18080"),
+            ("SERVICE_URL_GATEWAY", "http://localhost:18080"),
             ("TZ", "Europe/Moscow"),
         )
         runtime.write_text("".join(f"{key}={value}\n" for key, value in values), encoding="utf-8")
@@ -151,8 +151,6 @@ def ensure_dependency_environment(runtime: Path) -> None:
         ("POSTGRES_PASSWORD", secrets.token_urlsafe(48)),
         ("VALKEY_USERNAME", "default"),
         ("VALKEY_PASSWORD", secrets.token_urlsafe(48)),
-        ("MCP_ALLOWED_HOSTS", "localhost:*,127.0.0.1:*,gateway:*"),
-        ("MCP_ALLOWED_ORIGINS", "http://localhost:18080,http://127.0.0.1:18080"),
     )
     with runtime.open("a", encoding="utf-8") as output:
         for key, value in additions:
