@@ -359,8 +359,8 @@ class DeploymentIsolationContracts(unittest.TestCase):
             "serena",
         }
         watched = consumers("shared/server/workspace-mount/src/briareus_server_mount/__init__.py")
-        # Native Git Hands retain the mount contract without importing the Python package.
-        self.assertEqual(watched, expected - {"github", "gitlab"})
+        # Native Git and Serena retain the mount contract without importing the Python package.
+        self.assertEqual(watched, expected - {"github", "gitlab", "serena"})
         self.assertEqual(consumers("shared/git/src/local_git.rs"), {"github", "gitlab"})
         volumes = set()
         for unit in deployments():
@@ -638,11 +638,11 @@ class DeploymentIsolationContracts(unittest.TestCase):
     ) -> None:
         from briareus_mcp_resources import MCP_SURFACE_PATHS
 
-        # Native SigNoz has an independent Compose/Rust image; it does not import
-        # the Python MCP process template and must not rebuild on its updates.
+        # These native Hands own their Compose and Rust image; they do not depend
+        # on the common Python MCP process template.
         self.assertEqual(
             consumers("deploy/templates/mcp-service.yaml"),
-            set(MCP_SURFACE_PATHS) - {"signoz", "coolify"},
+            set(MCP_SURFACE_PATHS) - {"signoz", "coolify", "serena"},
         )
         self.assertNotIn("dependencies", consumers("deploy/templates/mcp-service.yaml"))
         self.assertNotIn("control-panel-ui", consumers("deploy/templates/mcp-service.yaml"))

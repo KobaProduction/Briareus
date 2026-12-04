@@ -1,0 +1,55 @@
+[package]
+name = "briareus-serena"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+briareus-hand-core = { path = "../../../shared/hand-core" }
+briareus-mcp-runtime = { path = "../../../shared/mcp-runtime" }
+libc = "0.2"
+rmcp = { version = "=3.10.0", default-features = false, features = ["client", "server", "transport-async-rw", "transport-streamable-http-server"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "signal", "sync", "time", "net", "io-util"] }
+uuid = { version = "1", features = ["v4"] }
+tokio-util = "0.7"
+regex = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+incremental = false
+[profile.test]
+debug = 0
+incremental = false
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 8
+panic = "abort"
+
+[features]
+contract-fixture = []
+
+[[bin]]
+name = "serena-contract-engine"
+path = "tests/fixtures/engine.rs"
+required-features = ["contract-fixture"]
+test = false
+bench = false
+
+[[test]]
+name = "mcp_contracts"
+path = "tests/mcp_contracts.rs"
+required-features = ["contract-fixture"]
+
+[dev-dependencies.rmcp]
+version = "=3.10.0"
+default-features = false
+features = ["transport-streamable-http-client-reqwest"]

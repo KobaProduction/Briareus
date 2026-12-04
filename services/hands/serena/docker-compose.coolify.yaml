@@ -8,14 +8,24 @@ services:
     build:
       context: "../../.."
       dockerfile: services/hands/serena/Dockerfile
+    cap_drop:
+      - ALL
     environment:
+      BIND_HOST: 0.0.0.0
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
       CONTROL_PANEL_URL: "http://control-panel-api:8000"
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"
       OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"
+      OTEL_METRIC_EXPORT_INTERVAL_MS: "${OTEL_METRIC_EXPORT_INTERVAL_MS:-30000}"
       OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
       OTEL_SERVICE_NAME: briareus-serena
+      PORT: "8000"
+      PRIVATE_MCP_ALLOWED_HOSTS: "serena-mcp-hand:*,localhost:*,127.0.0.1:*"
+      PRIVATE_MCP_ALLOWED_ORIGINS: "http://serena-mcp-hand:*,http://localhost:*"
+      RUST_MCP_AUDIT_ENABLED: "${RUST_MCP_AUDIT_ENABLED:-true}"
+      RUST_MCP_AUDIT_QUEUE_ENTRIES: "${RUST_MCP_AUDIT_QUEUE_ENTRIES:-64}"
+      RUST_MCP_DISCOVERY_ENABLED: "${RUST_MCP_DISCOVERY_ENABLED:-true}"
       SERENA_IDLE_SECONDS: "${SERENA_IDLE_SECONDS:-300}"
       SERENA_MAX_PROCESSES: "${SERENA_MAX_PROCESSES:-0}"
       SERENA_PROJECTS: "${SERENA_PROJECTS:-[]}"
@@ -43,8 +53,12 @@ services:
     init: true
     mem_limit: "${SERENA_MEMORY_LIMIT:-3g}"
     networks:
-      default: {}
+      - default
     restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
+    stop_grace_period: 35s
+    user: "1000:1000"
     volumes:
       - source: workspace
         target: /workspace
