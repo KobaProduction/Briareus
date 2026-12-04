@@ -1,0 +1,14 @@
+{
+  "uri": "skill://coolify-deployment-workflow/SKILL.md",
+  "frontmatter": {
+    "name": "coolify-deployment-workflow",
+    "description": "Operate Briareus Coolify MCP safely with account-scoped read, logs, variables and authorized deployment tools."
+  },
+  "resources": [
+    {
+      "uri": "skill://coolify-deployment-workflow/SKILL.md",
+      "digest": "sha256:96db1e7857e7434398cf22c4518b4e922f9eb12a222a2f35f6e751ef9180b0bd",
+      "size": 1591
+    }
+  ]
+}

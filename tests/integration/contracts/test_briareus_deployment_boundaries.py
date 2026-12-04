@@ -582,9 +582,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
             "services/hands/server/src/briareus_server/files/new_tools.py": {"server"},
             "services/hands/server/src/briareus_server/terminal/new_tools.py": {"server"},
             "services/dependencies/chromium/new-infrastructure.conf": {"dependencies"},
-            "services/hands/infrastructure/coolify/src/briareus_coolify/new_client_feature.py": {
-                "coolify"
-            },
+            "services/hands/infrastructure/coolify/src/new_client_feature.rs": {"coolify"},
             "services/control-panel/api/README.md": {"control-panel-api"},
         }
         for path, expected in examples.items():
@@ -599,7 +597,8 @@ class DeploymentIsolationContracts(unittest.TestCase):
         # Native SigNoz has an independent Compose/Rust image; it does not import
         # the Python MCP process template and must not rebuild on its updates.
         self.assertEqual(
-            consumers("deploy/templates/mcp-service.yaml"), set(MCP_SURFACE_PATHS) - {"signoz"}
+            consumers("deploy/templates/mcp-service.yaml"),
+            set(MCP_SURFACE_PATHS) - {"signoz", "coolify"},
         )
         self.assertNotIn("dependencies", consumers("deploy/templates/mcp-service.yaml"))
         self.assertNotIn("control-panel-ui", consumers("deploy/templates/mcp-service.yaml"))
@@ -736,7 +735,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
             ),
             ("github", "services/hands/svc/github/src/main.rs"),
             ("gitlab", "services/hands/svc/gitlab/src/main.rs"),
-            ("coolify", "services/hands/infrastructure/coolify/src/briareus_coolify/runtime.py"),
+            ("coolify", "services/hands/infrastructure/coolify/src/mcp.rs"),
         ):
             with self.subTest(owner=owner):
                 result = plan([path])

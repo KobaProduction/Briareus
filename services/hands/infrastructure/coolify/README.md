@@ -95,9 +95,9 @@ reference can never be read through the application-level value tool.
 2. Separately call
    `coolify_confirm_application_variable_read(account_id, application_uuid, key,
    confirmation_token, permission_confirmed=true, purpose="...")`.
-   A nonempty, specific purpose is required. Token lifetime: 120 seconds;
+   A nonempty, specific purpose is required. Default token lifetime: 120 seconds (configurable from 30 to 600);
    it is consumed on the first authorized attempt, bound to exact account,
-   application and variable, and never stored with the value.
+   application, account revision and variable, and never stored with the value.
 
 Permission assertion in the second tool is **not** a substitute for the
 operator's approval or Coolify's actual `read:sensitive` authorization.
@@ -130,9 +130,9 @@ resource and impact.
 
 ## Source, scope and validation
 
-This owner uses its own `pyproject.toml`, frozen lock, Dockerfile,
+This owner uses native Rust (rmcp), its own `Cargo.toml` and frozen `Cargo.lock`, Dockerfile,
 `docker-compose.yaml` and generated `docker-compose.coolify.yaml`.
-No central Management process exists; some legacy wire/audit identifiers
+The image contains no Python runtime. Shared Rust hand-core and mcp-runtime implement account resolution, HTTP transport, discovery and audit. No automatic provider HTTP replay is enabled, including reads. No central Management process exists; some legacy wire/audit identifiers
 retain that word for compatibility only.
 
 Tests: `services/hands/infrastructure/coolify/tests/`. Deployment and source
