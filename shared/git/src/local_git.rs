@@ -152,15 +152,6 @@ fn io_error(_: std::io::Error) -> HandError {
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
-fn redact(s: &str) -> String {
-    let re = regex::Regex::new(r"(https?://)[^\s/@]+@").expect("fixed regex");
-    re.replace_all(s, "$1[redacted]@").into_owned()
-}
-fn tail(s: &str) -> String {
-    let mut chars = s.chars().rev().take(2048).collect::<Vec<_>>();
-    chars.reverse();
-    chars.into_iter().collect()
-}
 fn remote_name(s: &str) -> Result<&str, HandError> {
     let s = s.trim();
     let s = if s.is_empty() { "origin" } else { s };
@@ -174,19 +165,54 @@ fn remote_name(s: &str) -> Result<&str, HandError> {
     Ok(s)
 }
 
+#[derive(Debug)]
 struct GitFailure {
     auth: bool,
     code: Option<i32>,
+    reason: &'static str,
 }
 impl GitFailure {
     fn error(self) -> HandError {
         if self.auth {
             invalid("local Git authentication failed; authorize the selected checkout")
         } else {
-            invalid(&format!(
-                "local Git command failed or timed out (exit {:?})",
-                self.code
-            ))
+            invalid(&format!("local Git {} (exit {:?})", self.reason, self.code))
+        }
+    }
+
+    fn exited(code: Option<i32>, stderr: &str) -> Self {
+        let detail = stderr.to_lowercase();
+        let auth = [
+            "fatal: authentication failed",
+            "fatal: could not read username",
+            "fatal: could not read password",
+            "http basic: access denied",
+            "invalid username or token",
+        ]
+        .iter()
+        .any(|s| detail.contains(s));
+        // Hook/provider stderr is arbitrary and can contain credentials. Only
+        // emit known, static diagnostic categories, never verbatim hook output.
+        let reason = if detail.contains("pre-push: uv is required") {
+            "pre-push requires uv in the execution environment"
+        } else if detail.contains("pre-push") || detail.contains("hook declined") {
+            "hook rejected the command"
+        } else if detail.contains("stale info") || detail.contains("non-fast-forward") {
+            "remote ref rejected the update"
+        } else {
+            "command failed"
+        };
+        Self {
+            auth: auth && !reason.starts_with("pre-push") && !reason.starts_with("hook"),
+            code,
+            reason,
+        }
+    }
+    fn failure(reason: &'static str) -> Self {
+        Self {
+            auth: false,
+            code: None,
+            reason,
         }
     }
 }
@@ -223,30 +249,13 @@ async fn command(
     }
     let r = tokio::time::timeout(Duration::from_secs(seconds), cmd.output())
         .await
-        .map_err(|_| GitFailure {
-            auth: false,
-            code: None,
-        })?
-        .map_err(|_| GitFailure {
-            auth: false,
-            code: None,
-        })?;
+        .map_err(|_| GitFailure::failure("command timed out; verify remote state before retrying"))?
+        .map_err(|_| GitFailure::failure("command could not start or be collected"))?;
     if !r.status.success() {
-        let detail = String::from_utf8_lossy(&r.stderr).to_lowercase();
-        let auth = [
-            "invalid username or token",
-            "authentication failed",
-            "could not read username",
-            "could not read password",
-            "http basic: access denied",
-            "terminal prompts disabled",
-        ]
-        .iter()
-        .any(|s| detail.contains(s));
-        return Err(GitFailure {
-            auth,
-            code: r.status.code(),
-        });
+        return Err(GitFailure::exited(
+            r.status.code(),
+            &String::from_utf8_lossy(&r.stderr),
+        ));
     }
     Ok(String::from_utf8_lossy(if r.stdout.is_empty() {
         &r.stderr
@@ -343,10 +352,90 @@ pub enum PushResult {
     Done(Value),
     RefreshRequired,
 }
+/// Fixed private Server execution boundary. Local mode keeps its fixture executor.
+pub struct ServerPush {
+    client: reqwest::Client,
+    token: String,
+}
+impl ServerPush {
+    pub fn private() -> Result<Self, HandError> {
+        let token = std::env::var("BRIAREUS_SERVICE_TOKEN")
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if token.trim().is_empty() {
+            return Err(HandError::MissingToken);
+        }
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(900))
+            .build()
+            .map_err(|_| HandError::Configuration)?;
+        Ok(Self { client, token })
+    }
+    async fn execute(&self, request: Value) -> Result<(), GitFailure> {
+        let response = self
+            .client
+            .post("http://server-mcp-hand:8000/internal/git/push")
+            .bearer_auth(&self.token)
+            .json(&request)
+            .send()
+            .await
+            .map_err(|_| {
+                GitFailure::failure(
+                    "Server push unavailable or response lost; verify remote state before retrying",
+                )
+            })?;
+        if !response.status().is_success() {
+            return Err(GitFailure::failure(
+                "Server rejected delegated push or returned an uncertain result; verify remote state",
+            ));
+        }
+        // Only a fixed nonsecret status is accepted, not arbitrary remote output.
+        if response.content_length().is_none_or(|n| n > 1024) {
+            return Err(GitFailure::failure(
+                "Server returned an invalid push response; verify remote state",
+            ));
+        }
+        let result: Value = response.json().await.map_err(|_| {
+            GitFailure::failure("Server returned an invalid push response; verify remote state")
+        })?;
+        let code = result["exit_code"]
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok());
+        let kind = result["kind"].as_str().unwrap_or("");
+        if kind == "ok" && code == Some(0) {
+            return Ok(());
+        }
+        let reason = match kind {
+            "auth" => "authentication failed",
+            "hook" => "hook rejected the command",
+            "missing_uv" => "pre-push requires uv in the execution environment",
+            "ref_rejected" => "remote ref rejected the update",
+            "rejected" => "Server preflight rejected the checkout, binding or ref",
+            "timeout" => "Server push timed out; verify remote state before retrying",
+            "spawn" => "Server command could not start or be collected",
+            "failed" => "Server Git command failed",
+            "uncertain" => {
+                "Server could not verify the remote ref; verify remote state before retrying"
+            }
+            _ => "Server returned an invalid push response; verify remote state",
+        };
+        Err(GitFailure {
+            auth: kind == "auth",
+            code,
+            reason,
+        })
+    }
+}
+
 pub struct LocalGit<'a> {
     root: PathBuf,
     provider: Provider,
     reserved: &'a BTreeSet<String>,
+    server_push: Option<&'a ServerPush>,
 }
 impl<'a> LocalGit<'a> {
     pub fn new(
@@ -362,7 +451,12 @@ impl<'a> LocalGit<'a> {
             root: root.canonicalize().map_err(io_error)?,
             provider,
             reserved,
+            server_push: None,
         })
+    }
+    pub fn with_server_push(mut self, executor: Option<&'a ServerPush>) -> Self {
+        self.server_push = executor;
+        self
     }
     fn resource_key(&self) -> &'static str {
         if self.provider == Provider::GitHub {
@@ -475,7 +569,8 @@ impl<'a> LocalGit<'a> {
             "anonymous"
         };
         let mut result = command(parent, &args, auth, 300).await;
-        if result.is_err() && auth.is_some() && access.fallback_without_auth {
+        if result.as_ref().is_err_and(|e| e.auth) && auth.is_some() && access.fallback_without_auth
+        {
             if stage.exists() {
                 fs::remove_dir_all(&stage).map_err(io_error)?;
             }
@@ -549,36 +644,102 @@ impl<'a> LocalGit<'a> {
         }
         Ok(())
     }
-    async fn hook(&self, target: &Path) -> Result<PathBuf, HandError> {
-        let dir = target.join(".git");
-        if !dir.is_dir() || dir.is_symlink() {
+    async fn common_git_dir(&self, target: &Path) -> Result<PathBuf, HandError> {
+        let top = git(target, &["rev-parse", "--show-toplevel"]).await?;
+        let common = PathBuf::from(
+            git(
+                target,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )
+            .await?,
+        );
+        let worktree = PathBuf::from(git(target, &["rev-parse", "--absolute-git-dir"]).await?);
+        let safe = |p: &Path| {
+            p.starts_with(&self.root)
+                && p.is_dir()
+                && p.canonicalize().is_ok_and(|resolved| resolved == p)
+        };
+        if Path::new(&top) != target
+            || !safe(&common)
+            || !safe(&worktree)
+            || common.file_name().and_then(|n| n.to_str()) != Some(".git")
+            || !common
+                .parent()
+                .is_some_and(|parent| target.starts_with(parent))
+            || (worktree != common && !worktree.starts_with(common.join("worktrees")))
+        {
             return Err(invalid(
-                "local Git authorization requires a regular .git directory",
+                "Git common directory is not an owned workspace checkout",
             ));
         }
-        let hook = dir.join("hooks/pre-push");
-        let parent = hook.parent().ok_or(HandError::Configuration)?;
-        if parent.is_symlink() || hook.is_symlink() {
-            return Err(invalid("refusing symlinked Git hook path"));
-        }
-        if hook.exists()
-            && !fs::read_to_string(&hook)
-                .map_err(io_error)?
-                .contains(self.marker())
-        {
-            return Err(invalid("existing pre-push hook is not managed by Koba"));
-        }
-        let hooks = optional(target, &["config", "--get", "core.hooksPath"]).await?;
-        if !self.reserved.is_empty()
-            && !hooks.is_empty()
-            && target.join(hooks).canonicalize().ok() != parent.canonicalize().ok()
-        {
-            return Err(invalid(
-                "custom core.hooksPath would bypass reserved-branch guard",
-            ));
-        }
-        Ok(hook)
+        Ok(common)
     }
+
+    /// Return the effective pre-push hook and whether Briareus owns its wrapper.
+    /// A project-owned custom hooksPath is safe only when no extra reserved
+    /// branch guard is required. Never rewrite a tracked project hook directory.
+    async fn hook(&self, target: &Path, common: &Path) -> Result<(PathBuf, bool), HandError> {
+        let default = common.join("hooks");
+        let hooks = optional(target, &["config", "--get", "core.hooksPath"]).await?;
+        let (parent, managed) = if hooks.is_empty() {
+            (default.clone(), true)
+        } else {
+            let path = target.join(hooks);
+            if path == default && !path.is_symlink() {
+                (default.clone(), true)
+            } else if self.reserved.is_empty()
+                && path.starts_with(target)
+                && path.is_dir()
+                && path.canonicalize().is_ok_and(|p| p == path)
+            {
+                (path, false)
+            } else {
+                return Err(invalid(
+                    "custom core.hooksPath is unsafe or requires explicit reserved-branch integration; existing hooks left unchanged",
+                ));
+            }
+        };
+        let hook = parent.join("pre-push");
+        let mut paths = vec![parent.clone(), hook.clone()];
+        if managed {
+            paths.extend([
+                parent.join("pre-push.briareus-project"),
+                parent.join("pre-push.briareus-guard"),
+            ]);
+        }
+        for path in &paths {
+            match fs::symlink_metadata(path) {
+                Ok(meta)
+                    if meta.file_type().is_symlink()
+                        || (path != &parent && !meta.is_file())
+                        || (path == &parent && !meta.is_dir()) =>
+                {
+                    return Err(invalid("refusing unsafe Git hook path"));
+                }
+                Ok(_) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(io_error(e)),
+            }
+        }
+        if !managed && hook.exists() {
+            use std::os::unix::fs::PermissionsExt;
+            if fs::metadata(&hook).map_err(io_error)?.permissions().mode() & 0o111 == 0 {
+                return Err(invalid(
+                    "existing project pre-push hook is not executable; explicit integration required",
+                ));
+            }
+        }
+        Ok((hook, managed))
+    }
+
+    fn guard_for(&self, reserved: &str) -> String {
+        format!(
+            "#!/bin/sh\n{}\nset -eu\nreserved={}\nwhile read local_ref local_oid remote_ref remote_oid; do\n case \"$remote_ref\" in\n refs/heads/*) branch=${{remote_ref#refs/heads/}} ;;\n *) continue ;;\n esac\n lower=$(printf \"%s\" \"$branch\" | LC_ALL=C tr '[:upper:]' '[:lower:]')\n case \"$reserved\" in\n *\" $lower \"*) echo \"push to reserved branch denied: $branch\" >&2; exit 1 ;;\n esac\ndone\n",
+            self.marker(),
+            reserved
+        )
+    }
+
     fn guard(&self) -> String {
         let reserved = format!(
             " {} ",
@@ -588,11 +749,103 @@ impl<'a> LocalGit<'a> {
                 .collect::<Vec<_>>()
                 .join(" ")
         );
+        self.guard_for(&shell_quote(&reserved))
+    }
+
+    fn is_legacy_guard(&self, content: &str) -> bool {
+        content
+            .lines()
+            .nth(3)
+            .and_then(|s| s.strip_prefix("reserved="))
+            .is_some_and(|v| {
+                v.strip_prefix("' ")
+                    .and_then(|v| v.strip_suffix(" '"))
+                    .is_some_and(|v| !v.contains('\'') && !v.chars().any(char::is_control))
+                    && content == self.guard_for(v)
+            })
+    }
+
+    fn wrapper(project: bool) -> String {
+        let project_check = if project {
+            r#"if [ ! -f "$project" ] || [ -L "$project" ] || [ ! -x "$project" ]; then
+  echo 'pre-push: preserved project hook missing or unsafe' >&2
+  exit 1
+fi
+"$project" "$@" < "$input" || { echo "pre-push: project hook failed" >&2; exit 1; }
+"#
+        } else {
+            ""
+        };
         format!(
-            "#!/bin/sh\n{}\nset -eu\nreserved={}\nwhile read local_ref local_oid remote_ref remote_oid; do\n case \"$remote_ref\" in\n refs/heads/*) branch=${{remote_ref#refs/heads/}} ;;\n *) continue ;;\n esac\n lower=$(printf \"%s\" \"$branch\" | LC_ALL=C tr '[:upper:]' '[:lower:]')\n case \"$reserved\" in\n *\" $lower \"*) echo \"push to reserved branch denied: $branch\" >&2; exit 1 ;;\n esac\ndone\n",
-            self.marker(),
-            shell_quote(&reserved)
+            r#"#!/bin/sh
+# briareus-managed-pre-push-wrapper-v1
+set -eu
+dir=$(dirname "$0")
+guard="$dir/pre-push.briareus-guard"
+project="$dir/pre-push.briareus-project"
+if [ ! -f "$guard" ] || [ -L "$guard" ] || [ ! -x "$guard" ]; then
+  echo 'pre-push: Briareus guard missing or unsafe' >&2
+  exit 1
+fi
+umask 077
+input=$(mktemp)
+trap 'rm -f "$input"' EXIT
+trap 'exit 1' HUP INT TERM
+cat > "$input"
+"$guard" "$@" < "$input" || {{ echo "pre-push: Briareus guard denied push" >&2; exit 1; }}
+{project_check}"#
         )
+    }
+
+    fn install_hook(&self, hook: &Path) -> Result<(), HandError> {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = hook.parent().ok_or(HandError::Configuration)?;
+        fs::create_dir_all(parent).map_err(io_error)?;
+        let project = parent.join("pre-push.briareus-project");
+        let guard = parent.join("pre-push.briareus-guard");
+        let mut has_project = project.exists();
+        let mut current_wrapper = false;
+        if hook.exists() {
+            let bytes = fs::read(hook).map_err(io_error)?;
+            let wrapper = Self::wrapper(has_project);
+            let known_wrapper = bytes == wrapper.as_bytes();
+            current_wrapper = known_wrapper
+                && fs::metadata(hook).map_err(io_error)?.permissions().mode() & 0o111 != 0;
+            let known_guard = std::str::from_utf8(&bytes).is_ok_and(|s| self.is_legacy_guard(s));
+            if !known_wrapper && !known_guard {
+                if has_project || guard.exists() {
+                    return Err(invalid(
+                        "existing Briareus hook composition changed; refusing to overwrite project checks",
+                    ));
+                }
+                if fs::metadata(hook).map_err(io_error)?.permissions().mode() & 0o111 == 0 {
+                    return Err(invalid(
+                        "existing project pre-push hook is not executable; explicit integration required",
+                    ));
+                }
+                // Hard link preserves original bytes/mode without a window with no active hook.
+                fs::hard_link(hook, &project).map_err(io_error)?;
+                has_project = true;
+            } else if known_guard && has_project {
+                return Err(invalid(
+                    "ambiguous legacy Git hook backup; existing checks left unchanged",
+                ));
+            }
+        } else if has_project || guard.exists() {
+            return Err(invalid(
+                "incomplete Git hook composition; existing checks left unchanged",
+            ));
+        }
+        let guard_content = self.guard();
+        if !fs::read_to_string(&guard).is_ok_and(|s| s == guard_content)
+            || !fs::metadata(&guard).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+        {
+            atomic_write(&guard, &guard_content, 0o700)?;
+        }
+        if !current_wrapper {
+            atomic_write(hook, &Self::wrapper(has_project), 0o700)?;
+        }
+        Ok(())
     }
     async fn config(target: &Path, key: &str, value: &str) -> Result<(), HandError> {
         git(target, &["config", "--local", key, value]).await?;
@@ -607,7 +860,8 @@ impl<'a> LocalGit<'a> {
         let target = self.checkout_path(destination)?;
         let remote = remote_name(remote)?;
         self.check_remote(&target, remote, &a.accepted).await?;
-        let hook = self.hook(&target).await?;
+        let common = self.common_git_dir(&target).await?;
+        let (hook, managed) = self.hook(&target, &common).await?;
         let push_url = optional(
             &target,
             &["config", "--get", &format!("remote.{remote}.pushurl")],
@@ -622,11 +876,13 @@ impl<'a> LocalGit<'a> {
             return Err(HandError::InvalidResponse);
         }
         let prefix = self.prefix();
-        let credential = target.join(".git").join(self.credential_file());
+        let credential = common.join(self.credential_file());
         fs::create_dir_all(hook.parent().ok_or(HandError::Configuration)?).map_err(io_error)?;
+        if managed {
+            self.install_hook(&hook)?;
+        }
         Self::config(&target, &format!("{prefix}transportAuthorized"), "false").await?;
         atomic_write(&credential, &format!("{}\n", a.credential), 0o600)?;
-        atomic_write(&hook, &self.guard(), 0o700)?;
         let helper = format!(
             "store --file={}",
             shell_quote(credential.to_str().ok_or(HandError::Configuration)?)
@@ -693,15 +949,10 @@ impl<'a> LocalGit<'a> {
                 "expected_remote_sha must be a 40-character hexadecimal commit SHA",
             ));
         }
-        let guard = target.join(".git/hooks/pre-push");
-        if self.reserved.is_empty()
-            && guard.is_file()
-            && !guard.is_symlink()
-            && !target.join(".git").is_symlink()
-            && !target.join(".git/hooks").is_symlink()
-            && fs::read_to_string(&guard).is_ok_and(|s| s.contains(self.marker()))
-        {
-            fs::remove_file(guard).map_err(io_error)?;
+        let common = self.common_git_dir(&target).await?;
+        let (hook, managed) = self.hook(&target, &common).await?;
+        if managed {
+            self.install_hook(&hook)?;
         }
         let mut args = vec!["push", "--porcelain"];
         if v.set_upstream {
@@ -713,13 +964,34 @@ impl<'a> LocalGit<'a> {
         }
         let refspec = format!("HEAD:refs/heads/{branch}");
         args.extend(["--", remote, &refspec]);
-        let output = match command(&target, &args, None, 120).await {
-            Ok(s) => s,
+        let head = git(&target, &["rev-parse", "HEAD"]).await?;
+        let pushed = if let Some(server) = self.server_push {
+            server
+                .execute(json!({
+                    "destination": self.relative(&target)?,
+                    "provider": self.provider.id(),
+                    "account_id": account_id,
+                    "repository": repository,
+                    "remote": remote,
+                    "expected_url": expected,
+                    "branch": branch,
+                    "expected_head": head,
+                    "hook_mode": if managed { "managed" } else { "project" },
+                    "expected_hook_sha256": if hook.exists() { hook_digest(&fs::read(&hook).map_err(io_error)?) } else { String::new() },
+                    "expected_guard_sha256": if managed { hook_digest(&fs::read(common.join("hooks/pre-push.briareus-guard")).map_err(io_error)?) } else { String::new() },
+                    "expected_remote_sha": sha,
+                    "set_upstream": v.set_upstream
+                }))
+                .await
+        } else {
+            command(&target, &args, None, 600).await.map(|_| ())
+        };
+        match pushed {
+            Ok(()) => (),
             Err(e) if e.auth && !refreshed => return Ok(PushResult::RefreshRequired),
             Err(e) => return Err(e.error()),
-        };
-        let head = git(&target, &["rev-parse", "HEAD"]).await?;
-        let mut result = json!({"pushed":true,"credential_refreshed":refreshed,"workspace":self.relative(&target)?,"remote":remote,"branch":branch,"head":head,"account_id":account_id,"git_output":tail(&redact(&output))});
+        }
+        let mut result = json!({"pushed":true,"credential_refreshed":refreshed,"workspace":self.relative(&target)?,"remote":remote,"branch":branch,"head":head,"account_id":account_id,"git_output":"Git push completed"});
         result[self.resource_key()] = json!(repository);
         if self.provider == Provider::GitHub {
             result["credential_storage"] = json!("none");
@@ -729,6 +1001,13 @@ impl<'a> LocalGit<'a> {
         }
         Ok(PushResult::Done(result))
     }
+}
+fn hook_digest(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 fn atomic_write(path: &Path, content: &str, mode: u32) -> Result<(), HandError> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -841,14 +1120,20 @@ mod tests {
                 credential,
             };
             let hook = target.join(".git/hooks/pre-push");
-            fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
-            assert!(
-                local
-                    .authorize(&input.destination, "origin", authority())
-                    .await
-                    .is_err()
+            let project_hook = format!(
+                r#"#!/bin/sh
+{}
+# This is a project-owned composite, NOT a standalone Briareus guard.
+set -eu
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+printf '%s\n' "$@" > "$common/project-argv"
+cat > "$common/project-stdin"
+test ! -f "$common/deny-project"
+"#,
+                local.marker()
             );
-            fs::remove_file(&hook).unwrap();
+            fs::write(&hook, &project_hook).unwrap();
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
             let outside = temp.0.join("protected-outside");
             fs::write(&outside, "unchanged").unwrap();
             let credential_path = target.join(".git").join(local.credential_file());
@@ -874,6 +1159,20 @@ mod tests {
                     .unwrap()
                     .contains("fixture-secret")
             );
+            let backup = target.join(".git/hooks/pre-push.briareus-project");
+            assert_eq!(fs::read_to_string(&backup).unwrap(), project_hook);
+            assert_eq!(
+                fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+            // Repeated credential refresh is idempotent and preserves the exact project hook.
+            let wrapper = fs::read(&hook).unwrap();
+            local
+                .authorize(&input.destination, "origin", authority())
+                .await
+                .unwrap();
+            assert_eq!(fs::read(&hook).unwrap(), wrapper);
+            assert_eq!(fs::read_to_string(&backup).unwrap(), project_hook);
             fs::write(target.join("file.txt"), provider.id()).unwrap();
             git(&target, &["add", "file.txt"]).await.unwrap();
             git(&target, &["commit", "-m", "fixture change"])
@@ -957,6 +1256,120 @@ mod tests {
                 assert_eq!(leased["expected_remote_sha"], current);
                 assert_ne!(leased["head"], current);
             }
+            let common = target.join(".git");
+            let stdin = fs::read_to_string(common.join("project-stdin")).unwrap();
+            assert!(stdin.contains(&format!("refs/heads/{branch}")));
+            assert_eq!(
+                fs::read_to_string(common.join("project-argv")).unwrap(),
+                format!("origin\n{url}\n")
+            );
+            // Both the ordinary Git and MCP paths enforce guards and project checks.
+            assert!(
+                command(
+                    &target,
+                    &["push", "origin", "HEAD:refs/heads/release"],
+                    None,
+                    30
+                )
+                .await
+                .is_err()
+            );
+            let empty = BTreeSet::new();
+            let unreserved = LocalGit::new(&local.root, provider, &empty).unwrap();
+            unreserved
+                .authorize(&input.destination, "origin", authority())
+                .await
+                .unwrap();
+            assert_eq!(fs::read_to_string(&backup).unwrap(), project_hook);
+            fs::write(common.join("deny-project"), "").unwrap();
+            let denied = format!("denied-{}", provider.id());
+            assert!(
+                unreserved
+                    .push(&push(&denied, ""), "fixture", "team/repo", &url, false)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                git(
+                    &bare,
+                    &["show-ref", "--verify", &format!("refs/heads/{denied}")]
+                )
+                .await
+                .is_err()
+            );
+            fs::remove_file(common.join("deny-project")).unwrap();
+            // The common Git directory is reused from a linked worktree.
+            let linked = format!("linked-{}", provider.id());
+            let linked_path = target.join(".worktrees").join(&linked);
+            git(
+                &target,
+                &[
+                    "worktree",
+                    "add",
+                    "-b",
+                    &linked,
+                    linked_path.to_str().unwrap(),
+                ],
+            )
+            .await
+            .unwrap();
+            let mut linked_push = push(&linked, "");
+            linked_push.destination = format!("{}/.worktrees/{linked}", input.destination);
+            unreserved
+                .authorize(&linked_push.destination, "origin", authority())
+                .await
+                .unwrap();
+            assert!(matches!(
+                unreserved
+                    .push(&linked_push, "fixture", "team/repo", &url, false)
+                    .await
+                    .unwrap(),
+                PushResult::Done(_)
+            ));
+            assert_eq!(fs::read_to_string(&backup).unwrap(), project_hook);
+            git(&target, &["config", "core.hooksPath", "custom-hooks"])
+                .await
+                .unwrap();
+            assert!(
+                unreserved
+                    .authorize(&input.destination, "origin", authority())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(fs::read(&hook).unwrap(), wrapper);
+            let custom = target.join("custom-hooks");
+            fs::create_dir(&custom).unwrap();
+            let custom_hook = custom.join("pre-push");
+            fs::write(&custom_hook, &project_hook).unwrap();
+            fs::set_permissions(&custom_hook, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(
+                local
+                    .authorize(&input.destination, "origin", authority())
+                    .await
+                    .is_err()
+            );
+            unreserved
+                .authorize(&input.destination, "origin", authority())
+                .await
+                .unwrap();
+            let custom_branch = format!("custom-{}", provider.id());
+            assert!(matches!(
+                unreserved
+                    .push(
+                        &push(&custom_branch, ""),
+                        "fixture",
+                        "team/repo",
+                        &url,
+                        false
+                    )
+                    .await
+                    .unwrap(),
+                PushResult::Done(_)
+            ));
+            assert_eq!(fs::read_to_string(&custom_hook).unwrap(), project_hook);
+            git(&target, &["config", "--unset", "core.hooksPath"])
+                .await
+                .unwrap();
             // Fetch and push URL checks must both match; do not use arbitrary remotes.
             git(
                 &target,

@@ -30,5 +30,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Err(std::env::VarError::NotPresent) => provider,
         Err(error) => return Err(error.into()),
     };
+    let provider = if mode == Mode::Private {
+        provider.with_server_push(briareus_git::local_git::ServerPush::private()?)
+    } else {
+        provider
+    };
     run(provider, mode).await
 }

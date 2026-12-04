@@ -66,6 +66,25 @@ directory exists under the workspace root, terminal defaults select it via
 Existing absolute-path consumers must be migrated before removing any
 compatibility aliases. No new standalone workspace or agent checkout is needed.
 
+## Private Git execution
+
+The native GitHub and GitLab Hands use the internal
+`POST /internal/git/push` endpoint when deployed in private mode. This is not
+a public MCP tool or a generic shell proxy. It uses the existing node service
+token, typed push parameters and the same TerminalManager toolchain, process
+groups, limits and caches as ordinary Server commands. Before execution it
+rechecks the workspace path, selected local account/repository binding, remote
+URLs, HEAD and hook digests. It returns only a fixed nonsecret result category
+and verifies the requested remote ref after Git reports success. The provider
+Hand remains the owner of account resolution, credential refresh and branch
+policy. The endpoint does not receive provider credentials.
+
+Deploy the compatible Server revision before upgrading either provider Hand;
+both remain independently deployable, and provider control-plane reads do not
+depend on the Server. A missing executor or ambiguous response must not trigger
+a fallback push in a different runtime. See
+[shared Git transport](../../../shared/git/README.md#local-git-transport).
+
 ## MCP workflow guidance
 
 The Server Hand embeds `skills/server-project-workflow/SKILL.md` within its

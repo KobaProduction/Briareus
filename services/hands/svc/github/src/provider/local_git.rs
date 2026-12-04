@@ -105,7 +105,8 @@ impl GitHub {
             &self.workspace_root,
             Provider::GitHub,
             &self.protected_branches,
-        )?;
+        )?
+        .with_server_push(self.server_push.as_ref());
         match op {
             LocalOperation::Checkout(v) => {
                 let token = match &account {

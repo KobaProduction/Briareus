@@ -23,6 +23,38 @@ Control Panel remains the sole account and persistent data authority. The common
 layer never replaces provider authorization. Coolify watches only the existing
 service-owner directory, while CI checks its actual shared dependencies.
 
+## Local Git transport
+
+The native GitHub/GitLab images do not contain Python or uv. They own the
+selected provider account, checkout, credential binding and reserved-branch
+policy. Local-mode fixtures execute Git locally; in private deployment mode,
+only publication is delegated to the Server's typed internal Git push
+executor. It uses the Server toolchain, existing process limits and bounded
+output. Provider credentials remain in the authorized common Git directory;
+no credential value or arbitrary shell command is sent to Server. Server
+rechecks the account binding, both remote URLs, HEAD and the effective hook
+digests before execution and verifies the intended remote ref after success.
+An unavailable Server or uncertain push is reported without a local fallback.
+
+For the default hooks directory, an exact Briareus wrapper preserves an existing
+executable project pre-push hook byte-for-byte, runs the current provider guard
+and the project hook with the original argv and independently replayed stdin,
+and never removes the project hook when reserved-branch policy changes.
+Repeated authorization refreshes only the credential binding and changed
+guard; it does not replace a project hook by marker matching. Unknown
+compositions and unsafe paths fail closed. Safe project-owned custom hooksPath
+directories are retained unchanged when no additional reserved-branch policy
+is required; otherwise explicit integration is necessary. Linked worktrees
+reuse their checked common Git directory and shared credential binding.
+
+Failures distinguish authentication, project hook rejection, remote-ref
+rejection, execution timeout, spawn failure and uncertain remote state.
+Untrusted hook output is never forwarded verbatim; use Server diagnostics
+for authorized detailed investigation. Do not retry an uncertain push before
+checking its remote ref. The private push timeout is bounded by the Server
+policy (request budget 600 seconds); longer tasks use the normal authorized
+Server job workflow.
+
 ## Validation
 
 From the repository root:

@@ -44,6 +44,7 @@ pub struct GitHub {
     public_reader_account: String,
     public_allow_anonymous_fallback: bool,
     protected_branches: BTreeSet<String>,
+    server_push: Option<briareus_git::local_git::ServerPush>,
     workspace_root: std::path::PathBuf,
     rates: accounts::RateState,
     http_cache: briareus_hand_core::ProviderHttpCache,
@@ -59,6 +60,7 @@ impl Default for GitHub {
             public_reader_account: String::new(),
             public_allow_anonymous_fallback: true,
             protected_branches: BTreeSet::new(),
+            server_push: None,
             workspace_root: std::path::PathBuf::from("/workspace"),
             rates: accounts::RateState::default(),
             http_cache: Default::default(),
@@ -195,6 +197,11 @@ impl GitHub {
         }
         self.origin = origin.to_owned();
         Ok(self)
+    }
+
+    pub fn with_server_push(mut self, executor: briareus_git::local_git::ServerPush) -> Self {
+        self.server_push = Some(executor);
+        self
     }
 
     pub fn with_workspace_root(mut self, root: std::path::PathBuf) -> Self {

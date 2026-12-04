@@ -18,14 +18,17 @@ from briareus_tool_annotations import DESTRUCTIVE_LOCAL, READ_ONLY_LOCAL, WRITE_
 from briareus_workspace.settings import FileSettings
 from briareus_workspace.workspace_store import WorkspaceFileStore
 from starlette.applications import Starlette
+from starlette.routing import Route
 
 from briareus_server.files.file_tools import register_file_tools
+from briareus_server.terminal.git_push import git_push_endpoint
 from briareus_server.terminal.manager import TerminalManager
 from briareus_server.terminal.settings import TerminalSettings
 from briareus_server.terminal.tools import register_terminal_tools
 
 _private_settings = PrivateRuntimeSettings()
-_management = management_client(ControlPanelClientSettings())
+_panel_settings = ControlPanelClientSettings()
+_management = management_client(_panel_settings)
 _file_settings = FileSettings()
 _terminal_settings = TerminalSettings()
 _source_root = Path(__file__).resolve().parent
@@ -53,6 +56,13 @@ register_file_tools(
 )
 register_terminal_tools(mcp, _manager)
 app = private_http_app(mcp, _private_settings)
+app.router.routes.append(
+    Route(
+        "/internal/git/push",
+        git_push_endpoint(_manager, _panel_settings.service_token),
+        methods=["POST"],
+    )
+)
 _previous_lifespan = app.router.lifespan_context
 
 

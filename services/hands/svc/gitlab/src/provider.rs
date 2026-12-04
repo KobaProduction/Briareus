@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 #[derive(Default)]
 pub struct GitLab {
     protected_branches: std::collections::BTreeSet<String>,
+    server_push: Option<briareus_git::local_git::ServerPush>,
     workspace_root: Option<std::path::PathBuf>,
     http_cache: briareus_hand_core::ProviderHttpCache,
 }
@@ -50,6 +51,11 @@ struct ForkReply {
 }
 
 impl GitLab {
+    pub fn with_server_push(mut self, executor: briareus_git::local_git::ServerPush) -> Self {
+        self.server_push = Some(executor);
+        self
+    }
+
     pub fn with_workspace_root(mut self, root: std::path::PathBuf) -> Self {
         self.workspace_root = Some(root);
         self

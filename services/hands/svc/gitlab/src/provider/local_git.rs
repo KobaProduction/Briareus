@@ -85,7 +85,8 @@ impl GitLab {
             .workspace_root
             .as_deref()
             .unwrap_or(Path::new("/workspace"));
-        let local = LocalGit::new(root, Provider::GitLab, &self.protected_branches)?;
+        let local = LocalGit::new(root, Provider::GitLab, &self.protected_branches)?
+            .with_server_push(self.server_push.as_ref());
         match op {
             LocalOperation::Checkout(v) => {
                 let header = match &account {
