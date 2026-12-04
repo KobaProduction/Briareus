@@ -8,8 +8,8 @@ import copy
 from dataclasses import dataclass
 from pathlib import Path
 
-from scripts.briareus_coolify import ROOT, mapping
-from scripts.briareus_coolify import load_model as raw_model
+from scripts.compose_portable import ROOT, mapping
+from scripts.compose_portable import read as raw_model
 
 
 def generic_model(path: Path) -> dict[str, object]:

@@ -17,7 +17,7 @@ Briareus V1 deploys **four independent core resources** and up to **eleven indep
 ```sh
 uv run --frozen --no-env-file --group quality python scripts/briareus_catalog.py --check
 uv run --frozen --no-env-file --group quality python scripts/briareus_dockerfiles.py --check
-uv run --frozen --no-env-file --group quality python scripts/briareus_coolify.py --check
+cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
 uv run --frozen --no-env-file python scripts/briareus_local.py status
 ```
 

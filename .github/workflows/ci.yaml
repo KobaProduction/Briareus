@@ -47,6 +47,18 @@ jobs:
           .venv/bin/python scripts/briareus_catalog.py --check
           .venv/bin/python scripts/briareus_dockerfiles.py --check
 
+      - name: Install native Compose toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.95.0
+
+      - name: Validate native Compose renderer
+        run: |
+          cargo fmt --manifest-path scripts/compose-native/Cargo.toml --check
+          cargo clippy --locked --all-targets --manifest-path scripts/compose-native/Cargo.toml -- -D warnings
+          cargo test --locked --manifest-path scripts/compose-native/Cargo.toml
+          cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
+
       - id: plan
         name: Build targeted CI plan
         env:

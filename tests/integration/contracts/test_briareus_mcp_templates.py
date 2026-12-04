@@ -1,17 +1,13 @@
 from __future__ import annotations
 
-import os
-import tempfile
 import unittest
-from pathlib import Path
 from typing import cast
-from unittest.mock import patch
 
 from briareus_service_catalog import BUILTIN_SERVICES
 from deployment_models import generic_model
 
 from scripts.briareus_catalog import dependency_paths, watch_paths
-from scripts.briareus_coolify import ROOT, coolify_model, mapping, resolved_model
+from scripts.compose_portable import ROOT, mapping, read
 from scripts.deployment_layout import discover_services
 
 
@@ -43,7 +39,7 @@ class McpDeploymentTemplateContracts(unittest.TestCase):
 
     def test_flattened_provider_keeps_required_inputs_and_owner_relative_build_paths(self) -> None:
         owner = ROOT / "services/hands/svc/github"
-        model = coolify_model(resolved_model(owner / "docker-compose.yaml"))
+        model = read(owner / "docker-compose.coolify.yaml")
         service = mapping(mapping(model["services"])["github-mcp-hand"])
         environment = mapping(service["environment"])
         self.assertNotIn("name", model)
@@ -61,30 +57,6 @@ class McpDeploymentTemplateContracts(unittest.TestCase):
         self.assertIsInstance(volumes, list)
         self.assertEqual(mapping(cast(list[object], volumes)[0])["target"], "/workspace")
         self.assertEqual(mapping(service["healthcheck"])["retries"], 20)
-
-    def test_flattening_does_not_load_implicit_or_ambient_environment_files(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="briareus-compose-") as directory:
-            owner = Path(directory)
-            environment_file = owner / ".env"
-            environment_file.write_text('UNTERMINATED="not-a-valid-env-file\n', encoding="utf-8")
-            template = (ROOT / "deploy/templates/mcp-service.yaml").as_posix()
-            compose = owner / "docker-compose.yaml"
-            compose.write_text(
-                "services:\n  provider:\n    extends:\n"
-                f"      file: {template}\n      service: mcp-service\n"
-                "    image: example.test/provider:test\n"
-                "    environment:\n      TZ: UTC\n"
-                "networks:\n  briareus-private:\n    external: true\n",
-                encoding="utf-8",
-            )
-            with patch.dict(os.environ, {"COMPOSE_ENV_FILES": str(environment_file)}):
-                model = resolved_model(compose)
-        service = mapping(mapping(model["services"])["provider"])
-        self.assertEqual(service["restart"], "unless-stopped")
-        # Canonical Compose can use list form before Coolify materialization.
-        environment = mapping(mapping(coolify_model(model)["services"])["provider"])["environment"]
-        self.assertEqual(mapping(environment)["TZ"], "UTC")
-        self.assertEqual(mapping(environment)["VALKEY_PASSWORD"], "${VALKEY_PASSWORD:?}")
 
     def test_template_dependency_is_separate_from_directory_watch(self) -> None:
         owners = {owner.name: owner for owner in discover_services(ROOT)}

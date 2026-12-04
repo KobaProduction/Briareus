@@ -9,8 +9,10 @@ From the repository root:
 ```sh
 uv run --frozen --no-env-file --group quality python scripts/briareus_catalog.py --check
 uv run --frozen --no-env-file --group quality python scripts/briareus_dockerfiles.py --check
-uv run --frozen --no-env-file --group quality python scripts/briareus_coolify.py --check
+cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
 ```
+
+The native Compose renderer lives in `scripts/compose-native`. Run the same Cargo command with `--write` instead of `--check` to regenerate the owned Coolify entrypoints. Its integration contracts run with `cargo test --locked --manifest-path scripts/compose-native/Cargo.toml`. No Python generator or compatibility wrapper is used.
 
 When changing actual imports or dependencies, regenerate the relevant owner Dockerfile/Coolify inputs with their corresponding scripts, review generated changes, then rerun `--check`. Validation of generated files does not update Coolify's saved Application variables or Watch Paths.
 

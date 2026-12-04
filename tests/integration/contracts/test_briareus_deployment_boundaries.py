@@ -42,7 +42,7 @@ from deployment_layout import discover_services
 from deployment_models import Mount, service_mounts
 from deployment_models import generic_model as load_model
 
-from scripts.briareus_coolify import mapping, rendered_model
+from scripts.compose_portable import mapping
 
 ROOT = next(
     parent for parent in Path(__file__).resolve().parents if (parent / "AGENTS.md").is_file()
@@ -468,7 +468,6 @@ class DeploymentIsolationContracts(unittest.TestCase):
             generic_path = ROOT / unit.compose
             coolify_path = generic_path.with_name("docker-compose.coolify.yaml")
             with self.subTest(unit=unit.name):
-                self.assertEqual(coolify_path.read_text(), rendered_model(generic_path))
                 model = load_model(coolify_path)
                 self.assertNotIn("briareus-private", mapping(model["networks"]))
                 generic = load_model(generic_path)
@@ -818,7 +817,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
         self.assertTrue(
             {
                 "test_briareus_deployment_boundaries",
-                "test_briareus_coolify_packaging",
+                "test_briareus_image_packaging",
                 "test_briareus_mcp_templates",
             }.issubset(template["contract_modules"])
         )

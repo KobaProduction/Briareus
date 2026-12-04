@@ -21,6 +21,7 @@ FULL_TRIGGERS = (
     "scripts/deployment_layout.py",
     "scripts/briareus_catalog.py",
     "scripts/quality_gate.py",
+    "scripts/compose-native/",
     ".githooks/",
     "tests/run_briareus_contracts.py",
     "tests/support/",
@@ -56,7 +57,7 @@ CONTRACTS: dict[str, tuple[str, ...]] = {
         "test_briareus_server_mount",
         "test_briareus_server_audit",
     ),
-    "dependencies": ("test_briareus_deployment_boundaries", "test_briareus_coolify_packaging"),
+    "dependencies": ("test_briareus_deployment_boundaries", "test_briareus_image_packaging"),
     "playwright": (
         "test_briareus_external_browser",
         "test_briareus_browser_contracts",
@@ -74,7 +75,7 @@ CONTRACTS: dict[str, tuple[str, ...]] = {
 }
 DEPLOYMENT_CONTRACTS = (
     "test_briareus_deployment_boundaries",
-    "test_briareus_coolify_packaging",
+    "test_briareus_image_packaging",
     "test_briareus_mcp_templates",
 )
 
@@ -225,24 +226,13 @@ def selected_mypy_paths(paths: list[str], areas: list[str]) -> list[str]:
 
 
 def selected_ruff_paths(paths: list[str]) -> list[str]:
-    return _unique(
-        [
-            path
-            for path in paths
-            if path.endswith(".py")
-            and (ROOT / path).is_file()
-        ]
-    )
+    return _unique([path for path in paths if path.endswith(".py") and (ROOT / path).is_file()])
 
 
 def plan(changed_paths: list[str], *, force_full: bool = False) -> dict[str, object]:
     paths = [path.strip().removeprefix("./") for path in changed_paths if path.strip()]
     areas, unknown_python = changed_areas(paths)
-    global_change = any(
-        _matches(path, trigger)
-        for path in paths
-        for trigger in FULL_TRIGGERS
-    )
+    global_change = any(_matches(path, trigger) for path in paths for trigger in FULL_TRIGGERS)
     full = force_full or not paths or unknown_python or global_change
     if full:
         return full_plan()

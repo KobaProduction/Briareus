@@ -9,8 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts import validate_compose
-from scripts.briareus_coolify import coolify_model, rendered_model, yaml
-from scripts.compose_portable import resolve
+from scripts.compose_portable import resolve, yaml
 from scripts.quality_gate import database_coverage, selected_test_backend
 
 
@@ -51,16 +50,15 @@ class PortableComposeContracts(unittest.TestCase):
         self.assertIn("python scripts/validate_compose.py", steps[compose]["run"])
         self.assertIn("steps.plan.outputs.compose == 'true'", steps[compose]["if"])
 
-    def test_native_resolution_preserves_all_current_coolify_models(self) -> None:
-        files = sorted(Path("services").glob("**/docker-compose.coolify.yaml"))
-        self.assertGreaterEqual(len(files), 15)
-        for target in files:
-            with self.subTest(path=str(target)):
-                generic = target.with_name("docker-compose.yaml")
-                self.assertEqual(
-                    coolify_model(resolve(generic)), yaml.safe_load(target.read_text())
-                )
-                self.assertEqual(rendered_model(generic), target.read_text())
+    def test_ci_runs_native_renderer_and_contracts(self) -> None:
+        configuration = yaml.safe_load(Path(".github/workflows/ci.yaml").read_text())
+        steps = configuration["jobs"]["test"]["steps"]
+        native = next(
+            step for step in steps if step.get("name") == "Validate native Compose renderer"
+        )
+        self.assertIn("cargo test --locked", native["run"])
+        self.assertIn("scripts/compose-native/Cargo.toml", native["run"])
+        self.assertIn("-- --check", native["run"])
 
     def test_portable_compose_validation_never_calls_docker(self) -> None:
         with (
