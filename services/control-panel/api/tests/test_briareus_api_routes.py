@@ -14,6 +14,7 @@ from control_panel_api.application.services import (
     RuntimeSettingsService,
 )
 from control_panel_api.domain.admin_data.browser import BrowserStatus, BrowserTabPolicy
+from control_panel_api.domain.grafana_policy import GrafanaPolicy, GrafanaPolicyConflict
 from control_panel_api.presentation.admin_routes.context import WebApiContext
 from control_panel_api.presentation.admin_routes.contracts import SettingsPayload
 from control_panel_api.presentation.admin_routes.overview import OverviewRoutes
@@ -26,6 +27,74 @@ from starlette.testclient import TestClient
 
 
 class ApiRouteContracts(unittest.TestCase):
+    def test_grafana_policy_routes_authorize_and_reject_stale_update(self) -> None:
+        initial = GrafanaPolicy(enabled_categories=["Prometheus"], writes_enabled=False, revision=1)
+        services = Mock(spec=WebApiServices)
+        services.runtime_settings = Mock(spec=RuntimeSettingsService)
+        services.runtime_settings.grafana_policy.return_value = initial
+        services.runtime_settings.update_grafana_policy.return_value = initial.model_copy(
+            update={"writes_enabled": True, "revision": 2}
+        )
+        app = FastAPI()
+        app.include_router(
+            build_admin_api_router(
+                ControlPanelSettings(),
+                services,
+                identity=Mock(spec=PanelTokenIdentity),
+                public_origin="https://panel.example.test",
+            )
+        )
+        app.include_router(
+            build_internal_router(
+                ApiServices(
+                    Mock(spec=AccountService),
+                    Mock(spec=InvocationAuditService),
+                    services.runtime_settings,
+                    "fixture-token",
+                )
+            )
+        )
+        with (
+            patch.object(WebApiContext, "require_user", return_value="user") as user,
+            patch.object(WebApiContext, "mutation", return_value=services) as mutation,
+            TestClient(app) as client,
+        ):
+            self.assertEqual(client.get("/internal/runtime-settings/grafana").status_code, 401)
+            internal = client.get(
+                "/internal/runtime-settings/grafana",
+                headers={"Authorization": "Bearer fixture-token"},
+            )
+            self.assertEqual(internal.json(), initial.model_dump())
+            response = client.get("/admin/api/settings/grafana")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("SQL", response.json()["available_categories"])
+            user.assert_called_once()
+            payload = initial.model_dump() | {"writes_enabled": True}
+            response = client.put("/admin/api/settings/grafana", json=payload)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["revision"], 2)
+            mutation.assert_called_once()
+            for bad in [
+                {"revision": 0},
+                {"enabled_categories": ["unknown"]},
+                {"writes_enabled": "true"},
+            ]:
+                self.assertEqual(
+                    client.put("/admin/api/settings/grafana", json=payload | bad).status_code, 422
+                )
+            self.assertEqual(
+                client.put(
+                    "/admin/api/settings/grafana", json={"writes_enabled": True}
+                ).status_code,
+                422,
+            )
+            services.runtime_settings.update_grafana_policy.side_effect = GrafanaPolicyConflict(
+                "stale"
+            )
+            self.assertEqual(
+                client.put("/admin/api/settings/grafana", json=payload).status_code, 409
+            )
+
     def test_browser_tab_policy_uses_authenticated_mutation_and_validates_limits(self) -> None:
         services = Mock(spec=WebApiServices)
         services.web = Mock(
@@ -154,7 +223,14 @@ class ApiRouteContracts(unittest.TestCase):
             )
         )
         with TestClient(app) as client:
-            for path in ("/bootstrap", "/accounts", "/calls", "/settings", "/browser/state"):
+            for path in (
+                "/bootstrap",
+                "/accounts",
+                "/calls",
+                "/settings",
+                "/settings/grafana",
+                "/browser/state",
+            ):
                 self.assertEqual(client.get("/admin/api" + path).status_code, 401)
 
     def test_partial_browser_settings_preserve_omissions_and_accept_false(

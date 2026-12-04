@@ -51,7 +51,7 @@ ROOT = next(
     parent for parent in Path(__file__).resolve().parents if (parent / "AGENTS.md").is_file()
 )
 POSTGRES_IMAGE = "postgres:16-alpine"
-REVISION = "0002_terminal_concurrency"
+REVISION = "0004_grafana_policy"
 
 
 def docker(arguments: list[str], *, environment: dict[str, str] | None = None) -> str:
@@ -348,6 +348,16 @@ class PostgresMigrationAcceptance(unittest.TestCase):
         self.assert_persisted_account(table, identifier, payload)
         self.assertEqual(self.revision(), REVISION)
 
+    def test_grafana_revision_preserves_preexisting_provider_accounts(self) -> None:
+        with self.engine.begin() as connection:
+            command.upgrade(migration_config(connection), "0002_terminal_concurrency")
+        self.assertNotIn("grafana_accounts", inspect(self.engine).get_table_names())
+        table, identifier, payload = self.persist_account()
+        run_migrations(self.engine)
+        self.assertEqual(self.revision(), REVISION)
+        self.assertIn("grafana_accounts", inspect(self.engine).get_table_names())
+        self.assert_persisted_account(table, identifier, payload)
+
     def test_explicit_downgrade_and_upgrade_work_on_a_disposable_database(self) -> None:
         run_migrations(self.engine)
         with self.engine.begin() as connection:
@@ -357,14 +367,18 @@ class PostgresMigrationAcceptance(unittest.TestCase):
             self.assertEqual(connection.scalar(text("SELECT count(*) FROM alembic_version")), 0)
         run_migrations(self.engine)
         self.assertEqual(self.revision(), REVISION)
-        self.assertEqual(len(inspect(self.engine).get_table_names()), 13)
+        self.assertEqual(
+            set(inspect(self.engine).get_table_names()),
+            set(Base.metadata.tables) | {"alembic_version"},
+        )
 
     def test_compatible_unversioned_postgres_is_adopted_without_rewriting_data(self) -> None:
-        Base.metadata.create_all(self.engine)
-        with self.engine.begin() as connection:
-            connection.exec_driver_sql(
-                "ALTER TABLE runtime_settings DROP COLUMN terminal_max_concurrent_processes"
-            )
+        # Construct the exact immutable unversioned schema accepted by revision 0001,
+        # not today's ORM schema with selected later columns removed.
+        script = ScriptDirectory.from_config(migration_config())
+        initial = script.get_revision("0001_control_panel")
+        assert initial is not None
+        initial.module.initial_metadata().create_all(self.engine)
         table, identifier, payload = self.persist_account()
         run_migrations(self.engine)
         self.assertEqual(self.revision(), REVISION)
@@ -431,7 +445,10 @@ class PostgresMigrationAcceptance(unittest.TestCase):
             for future in futures:
                 future.result(timeout=45)
         self.assertEqual(self.revision(), REVISION)
-        self.assertEqual(len(inspect(self.engine).get_table_names()), 13)
+        self.assertEqual(
+            set(inspect(self.engine).get_table_names()),
+            set(Base.metadata.tables) | {"alembic_version"},
+        )
 
 
 class SqliteMigrationAcceptance(PostgresMigrationAcceptance):
@@ -473,7 +490,10 @@ class SqliteMigrationAcceptance(PostgresMigrationAcceptance):
                     self.assertEqual(
                         connection.scalar(text("SELECT version_num FROM alembic_version")), REVISION
                     )
-                    self.assertEqual(len(inspect(connection).get_table_names()), 13)
+                    self.assertEqual(
+                        set(inspect(connection).get_table_names()),
+                        set(Base.metadata.tables) | {"alembic_version"},
+                    )
             finally:
                 engine.dispose()
 
@@ -560,7 +580,10 @@ class PortableSchemaContracts(unittest.TestCase):
         script = ScriptDirectory.from_config(migration_config())
         self.assertEqual(script.get_heads(), [REVISION])
         history = [revision.revision for revision in script.walk_revisions()]
-        self.assertEqual(history, [REVISION, "0001_control_panel"])
+        self.assertEqual(
+            history,
+            [REVISION, "0003_grafana_accounts", "0002_terminal_concurrency", "0001_control_panel"],
+        )
 
     def test_auto_mode_without_postgres_skips_native_acceptance_without_docker(self) -> None:
         with (
@@ -600,7 +623,10 @@ class PortableSchemaContracts(unittest.TestCase):
         engine, sessions = create_database("sqlite+pysqlite:///:memory:")
         try:
             run_migrations(engine)
-            self.assertEqual(len(inspect(engine).get_table_names()), 13)
+            self.assertEqual(
+                set(inspect(engine).get_table_names()),
+                set(Base.metadata.tables) | {"alembic_version"},
+            )
             self.assertIsNotNone(sessions)
         finally:
             engine.dispose()

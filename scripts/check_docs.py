@@ -90,7 +90,7 @@ def catalog_failures() -> list[str]:
         failures.append("Duplicate deployment resource names")
     if not CORE.issubset(names):
         failures.append("Missing core deployment directory")
-    if len(names) != 15 or len(hands) != 11:
+    if len(names) != 16 or len(hands) != 12:
         failures.append(
             f"deployment count changed to {len(names)} resources/{len(hands)} Hands; "
             "update the owner documentation and deployment contract"
@@ -117,7 +117,7 @@ def main() -> int:
         return 1
     print(
         "Documentation OK: all relative Markdown links resolve; "
-        "15 source resources, 4 core services and 11 documented Hands."
+        "16 source resources, 4 core services and 12 documented Hands."
     )
     return 0
 

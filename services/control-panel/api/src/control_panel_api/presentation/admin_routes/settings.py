@@ -12,6 +12,11 @@ from briareus_terminal_policy import TerminalRuntimePolicy
 from fastapi import APIRouter, HTTPException, Request, status
 
 from control_panel_api.domain.configuration import ControlPanelConfig
+from control_panel_api.domain.grafana_policy import (
+    GrafanaPolicy,
+    GrafanaPolicyConflict,
+    GrafanaPolicySnapshot,
+)
 
 from .context import WebApiContext
 from .contracts import SettingsPayload, WebApiServices
@@ -29,9 +34,26 @@ class SettingsRoutes:
         self.context = context
 
     def register(self, router: APIRouter) -> None:
+        router.add_api_route("/settings/grafana", self.grafana_get, methods=["GET"])
+        router.add_api_route("/settings/grafana", self.grafana_update, methods=["PUT"])
         router.add_api_route("/settings", self.settings_get, methods=["GET"])
         router.add_api_route("/settings", self.settings_update, methods=["PUT"])
         router.add_api_route("/settings/cleanup-logs", self.settings_cleanup, methods=["POST"])
+
+    async def grafana_get(self, request: Request) -> GrafanaPolicySnapshot:
+        self.context.require_user(request)
+        policy = await asyncio.to_thread(self.context.available().runtime_settings.grafana_policy)
+        return GrafanaPolicySnapshot(**policy.model_dump())
+
+    async def grafana_update(
+        self, payload: GrafanaPolicy, request: Request
+    ) -> GrafanaPolicySnapshot:
+        api = self.context.mutation(request)
+        try:
+            policy = await asyncio.to_thread(api.runtime_settings.update_grafana_policy, payload)
+        except GrafanaPolicyConflict as exc:
+            raise HTTPException(status_code=409, detail="Grafana policy changed; reload") from exc
+        return GrafanaPolicySnapshot(**policy.model_dump())
 
     async def reverse_settings(
         self,

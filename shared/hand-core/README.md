@@ -61,3 +61,16 @@ TLS hostname verification, DNS resolution pinned to a checked public address,
 and a bounded redirect count. The conservative public-unicast check rejects
 special-use addresses. Local fixtures verify rejection of private redirects;
 live external redirected-download acceptance remains separate.
+
+
+## Streaming provider consumers
+
+`JsonHttp::post_sse` supports authenticated, bounded event-stream POST requests
+on fixed provider paths. It preserves the same credential, TLS and redirect
+boundaries, accepts a caller deadline of up to 300 seconds, and stops on a
+visitor-confirmed terminal event. An ended or truncated stream without a
+terminal event is an error. Cancellation closes local reading; it does not
+prove the remote operation has been canceled. The transport does not retry
+submissions. `json_trailing` supports fixed provider routes requiring a final
+slash without changing ordinary JSON route semantics. Grafana is the first
+consumer.

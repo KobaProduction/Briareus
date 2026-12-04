@@ -25,6 +25,11 @@
     "group": "observability"
   },
   {
+    "id": "grafana",
+    "name": "Grafana",
+    "group": "observability"
+  },
+  {
     "id": "coolify",
     "name": "Coolify",
     "group": "infrastructure"

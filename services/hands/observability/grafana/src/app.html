@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Grafana query viewer</title>
+<style>
+:root{color-scheme:light dark;font:14px system-ui,sans-serif}
+body{margin:0;padding:16px} h2{font-size:16px;margin:0 0 8px} p{margin:6px 0;color:GrayText}
+section{margin:12px 0;overflow:auto} table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:left;padding:6px;border-bottom:1px solid GrayText;overflow-wrap:anywhere;max-width:320px}
+svg{display:block;width:100%;height:160px} label{display:block;margin:8px 0}
+</style></head><body>
+<h2>Grafana query viewer</h2><p id="status">Connecting to host…</p><main id="output"></main>
+<script>
+"use strict";
+const host=window.parent, status=document.getElementById("status"), output=document.getElementById("output");
+let initialized=false, closed=false;
+const send=(msg)=>host.postMessage({jsonrpc:"2.0",...msg},"*");
+const node=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);return n};
+const fmt=v=>v==null?"—":typeof v==="object"?JSON.stringify(v).slice(0,512):String(v).slice(0,512);
+function plot(values,label){
+  const samples=values.slice(0,1000), nums=samples.filter(v=>typeof v==="number"&&Number.isFinite(v));
+  if(nums.length<2)return null;
+  let min=Math.min(...nums),max=Math.max(...nums);
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg.setAttribute("viewBox","0 0 600 160");svg.setAttribute("role","img");svg.setAttribute("aria-label",label+" value series");
+  const path=document.createElementNS(svg.namespaceURI,"path");
+  let d="",pen=false;
+  samples.forEach((v,i)=>{if(typeof v!=="number"||!Number.isFinite(v)){pen=false;return}
+    const x=10+i*580/Math.max(1,samples.length-1),y=150-(v-min)/Math.max(max-min,1e-12)*140;
+    d+=(pen?"L":"M")+x.toFixed(2)+" "+y.toFixed(2)+" ";pen=true});
+  path.setAttribute("d",d);path.setAttribute("fill","none");path.setAttribute("stroke","#f28c28");path.setAttribute("stroke-width","2");svg.append(path);
+  const wrap=node("div");wrap.append(node("p",label+" · min "+min+" · max "+max),svg);return wrap;
+}
+function render(result){
+  output.replaceChildren();
+  if(result?.isError){status.textContent="Query failed.";return}
+  const data=result?.structuredContent?.data;
+  const frames=Object.values(data?.results||{}).flatMap(r=>Array.isArray(r?.frames)?r.frames:[]);
+  status.textContent=frames.length?frames.length+" frame(s). Preview limited to 20 frames and 100 rows each.":"No frames returned.";
+  for(const frame of frames.slice(0,20)){
+    const fields=frame?.schema?.fields, values=frame?.data?.values;
+    if(!Array.isArray(fields)||!Array.isArray(values))continue;
+    const section=node("section");section.append(node("h2",frame.schema.name||frame.schema.refId||"Data frame"));
+    for(let i=0;i<Math.min(fields.length,12);i++){
+      if(fields[i]?.type==="number"&&Array.isArray(values[i])){
+        const chart=plot(values[i],fields[i].name||"Value");if(chart)section.append(chart);
+      }
+    }
+    const table=node("table"),head=node("tr");fields.slice(0,24).forEach(f=>head.append(node("th",f.name||"Field")));table.append(head);
+    const rows=Math.min(100,...values.slice(0,24).map(v=>Array.isArray(v)?v.length:0));
+    for(let i=0;i<rows;i++){const tr=node("tr");fields.slice(0,24).forEach((_,j)=>tr.append(node("td",fmt(values[j]?.[i]))));table.append(tr)}
+    section.append(table);output.append(section);
+  }
+  send({method:"ui/notifications/size-changed",params:{height:Math.min(900,document.documentElement.scrollHeight)}});
+}
+window.addEventListener("message",e=>{
+  if(e.source!==host||e.data?.jsonrpc!=="2.0"||closed)return;
+  const m=e.data;
+  if(m.id===1&&m.result?.protocolVersion==="2026-01-26"){
+    initialized=true;send({method:"ui/notifications/initialized"});status.textContent="Waiting for query…";return;
+  }
+  if(!initialized)return;
+  if(m.method==="ui/notifications/tool-result")render(m.params);
+  if(m.method==="ui/resource-teardown"){closed=true;send({id:m.id,result:{}})}
+});
+send({id:1,method:"ui/initialize",params:{appInfo:{name:"Briareus Grafana viewer",version:"0.1.0"},appCapabilities:{},protocolVersion:"2026-01-26"}});
+</script></body></html>

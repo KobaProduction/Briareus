@@ -9,7 +9,7 @@ from pydantic import Field
 class AccountPublic(StrictModel):
     id: str
     alias: str
-    provider: Literal["github", "gitlab", "signoz", "coolify"]
+    provider: Literal["github", "gitlab", "signoz", "coolify", "grafana"]
     auth_type: str
     base_url: str
     external_id: str | None = None

@@ -12,6 +12,7 @@ from briareus_terminal_policy import TerminalRuntimePolicy
 
 from control_panel_api.domain.accounts import Account, Provider
 from control_panel_api.domain.configuration import ControlPanelConfig
+from control_panel_api.domain.grafana_policy import GrafanaPolicy
 from control_panel_api.domain.snapshots import (
     CachedSnapshot,
     SnapshotCategory,
@@ -116,6 +117,10 @@ class RuntimeSettingsRepository(Protocol):
     def get_gitlab_policy(self) -> GitLabRuntimePolicy: ...
 
     def save_gitlab_policy(self, policy: GitLabRuntimePolicy) -> GitLabRuntimePolicy: ...
+
+    def get_grafana_policy(self) -> GrafanaPolicy: ...
+
+    def save_grafana_policy(self, policy: GrafanaPolicy) -> GrafanaPolicy: ...
 
     def get_browser_policy(self) -> BrowserRuntimePolicy: ...
 

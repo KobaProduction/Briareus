@@ -8,11 +8,24 @@ The static Vue SPA is served at `/admin/*` through Gateway. It consumes the Gate
 
 ## API
 
-Gateway forwards `/api/*` to Control Panel API and routes realtime and Browser Operator WebSockets. API obtains a verified identity from the private Gateway contract and checks the returned node role and expiry, manages selected GitHub/GitLab/SigNoz/Coolify accounts and encrypted credentials, records bounded invocation audit, and owns application data.
+Gateway forwards `/api/*` to Control Panel API and routes realtime and Browser Operator WebSockets. API obtains a verified identity from the private Gateway contract and checks the returned node role and expiry, manages selected GitHub/GitLab/SigNoz/Grafana/Coolify accounts and encrypted credentials, records bounded invocation audit, and owns application data.
 
 The API **defaults to PostgreSQL**, with SQLAlchemy and versioned Alembic migration. SQLite can be **explicitly selected for local/test** with its own migration path; it is not a silent fallback in production. Failed migrations must not silently drop or reset application tables. See [database and tests](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/tests/README.md).
 
 API/Gateway read the shared `BRIAREUS_SERVICE_TOKEN` for private service communication. Gateway alone owns OIDC and provisioning. API obtains node and public-origin metadata from Gateway and has no provider configuration. A Hand obtains explicitly selected provider access through the private Control Panel client; it does not read the panel database.
+
+## Grafana tool policy
+
+The Grafana service Parameters tab owns the tool-category selection and
+write switch. Policy is stored in the existing Control Panel database
+(revision-checked updates; stale submissions return HTTP 409). The private
+authenticated `/internal/runtime-settings/grafana` route supplies the policy
+to the native Hand at invocation time. All tools remain discoverable; disabled
+calls return an explicit policy error. Core read categories
+are enabled initially, optional categories and writes are disabled. The
+Hand fails closed if policy cannot be retrieved; no provider-specific
+environment variable or additional database is required. See the
+[Grafana Hand](../../services/hands/observability/grafana/README.md).
 
 ## Core typing boundary
 

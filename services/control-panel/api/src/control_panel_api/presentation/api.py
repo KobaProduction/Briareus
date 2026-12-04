@@ -24,6 +24,7 @@ from control_panel_api.application.services import (
     RuntimeSettingsService,
 )
 from control_panel_api.domain.accounts import Account, AuthType, Provider
+from control_panel_api.domain.grafana_policy import GrafanaPolicy
 from control_panel_api.domain.telemetry import Invocation
 
 
@@ -69,6 +70,9 @@ class InternalRoutes:
         )
         router.add_api_route(
             "/runtime-settings/terminal", self.terminal_runtime_settings, methods=["GET"]
+        )
+        router.add_api_route(
+            "/runtime-settings/grafana", self.grafana_runtime_settings, methods=["GET"]
         )
         router.add_api_route("/runtime-settings/mcp", self.mcp_runtime_settings, methods=["GET"])
         router.add_api_route(
@@ -148,6 +152,9 @@ class InternalRoutes:
 
     def mcp_runtime_settings(self) -> McpRuntimePolicy:
         return self.services.runtime_settings.mcp_policy()
+
+    def grafana_runtime_settings(self) -> GrafanaPolicy:
+        return self.services.runtime_settings.grafana_policy()
 
     def github_runtime_settings(self) -> GitHubRuntimePolicy:
         return self.services.runtime_settings.github_policy()

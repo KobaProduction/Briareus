@@ -371,6 +371,87 @@ impl JsonHttp {
             .body)
     }
 
+    /// Authenticated SSE POST on a fixed provider route. The visitor returns true
+    /// on a terminal event. No retry, redirect, unbounded buffering or raw error
+    /// body exposure. A dropped caller cancels reading, not the remote task.
+    pub async fn post_sse<F>(
+        &self,
+        segments: &[&str],
+        payload: &Value,
+        deadline: Duration,
+        mut visitor: F,
+    ) -> Result<(), HandError>
+    where
+        F: FnMut(&str) -> Result<bool, HandError> + Send,
+    {
+        if deadline.is_zero() || deadline > Duration::from_secs(300) {
+            return Err(HandError::Invalid("invalid SSE deadline".into()));
+        }
+        let (name, value) = self.auth.as_ref().ok_or(HandError::Forbidden)?;
+        let url = self.target(segments, &[])?;
+        let mut response = self
+            .send(
+                self.client
+                    .post(url)
+                    .header(name, value.clone())
+                    .header(reqwest::header::ACCEPT, "text/event-stream")
+                    .timeout(deadline)
+                    .json(payload),
+            )
+            .await?;
+        match response.status().as_u16() {
+            200 => {}
+            401 => return Err(HandError::Unauthorized),
+            403 => return Err(HandError::Forbidden),
+            status => return Err(HandError::UpstreamStatus(status)),
+        }
+        if !response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| {
+                s.split(';')
+                    .next()
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("text/event-stream"))
+            })
+        {
+            return Err(HandError::InvalidResponse);
+        }
+        let mut total = 0usize;
+        let mut line = Vec::new();
+        let mut event = String::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| HandError::Transport)? {
+            total = total
+                .checked_add(chunk.len())
+                .ok_or(HandError::InvalidResponse)?;
+            if total > MAX_RESPONSE_BYTES {
+                return Err(HandError::InvalidResponse);
+            }
+            for b in chunk {
+                if b != b'\n' {
+                    line.push(b);
+                    continue;
+                }
+                let text = std::str::from_utf8(&line)
+                    .map_err(|_| HandError::InvalidResponse)?
+                    .trim_end_matches('\r');
+                if text.is_empty() {
+                    if !event.is_empty() && visitor(&event)? {
+                        return Ok(());
+                    }
+                    event.clear();
+                } else if let Some(data) = text.strip_prefix("data:") {
+                    if !event.is_empty() {
+                        event.push('\n');
+                    }
+                    event.push_str(data.strip_prefix(' ').unwrap_or(data));
+                }
+                line.clear();
+            }
+        }
+        Err(HandError::InvalidResponse)
+    }
+
     /// Same bounded transport, with exact success status and opaque selectors.
     pub async fn json_response(
         &self,
@@ -380,6 +461,30 @@ impl JsonHttp {
         payload: Option<&Value>,
     ) -> Result<JsonResponse, HandError> {
         let url = self.typed_target(segments, query)?;
+        self.json_at(method, url, payload).await
+    }
+
+    /// Provider APIs with mandatory trailing slash (e.g. Django REST).
+    /// The empty final path segment is appended by the transport, never a caller.
+    pub async fn json_trailing(
+        &self,
+        method: Method,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        payload: Option<&Value>,
+    ) -> Result<Value, HandError> {
+        let mut url = self.target(segments, query)?;
+        url.path_segments_mut()
+            .map_err(|_| HandError::Configuration)?
+            .push("");
+        Ok(self.json_at(method, url, payload).await?.body)
+    }
+    async fn json_at(
+        &self,
+        method: Method,
+        url: Url,
+        payload: Option<&Value>,
+    ) -> Result<JsonResponse, HandError> {
         let mut headers = HeaderMap::new();
         if let Some((name, value)) = &self.auth {
             headers.insert(name.clone(), value.clone());
