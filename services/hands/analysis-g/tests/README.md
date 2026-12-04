@@ -71,3 +71,19 @@ If a supervisor directory is configured, its worker PID must describe
 the test worker. The real acceptance verifies managed behavior and
 script results and duplicate UUID submission, not a real forced JVM
 restart. Never use a production journal or worker for this test.
+
+
+## Stored scripts, retention and ordinary request recovery
+
+The native job fixtures verify source scoping and symlink rejection,
+SHA-256 binding, UUID deduplication after a source changes, terminal
+output discard and refusal to discard unconfirmed work. The opt-in Java
+acceptance creates one reviewed test source inside the disposable
+workspace and executes it through the managed job API.
+
+The worker-fence fixtures verify persistence across reopening the router,
+rejection of a merely changed PID for a pending ordinary request, explicit
+supervisor recovery and reconciliation of a previously sent supervisor
+command without replay. They simulate the supervisor protocol; they
+do not establish production JVM restart behavior. Session tests cover
+confirmed save/close on normal shutdown and preservation on a save failure.

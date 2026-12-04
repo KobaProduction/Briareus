@@ -18,12 +18,10 @@ Confirm availability in the actual deployed tool list; the old deployed
 surface did not provide these managed tools. Do **not** invent availability or
 claim that synchronous calls returned tracked job identities.
 
-For older deployments without native jobs, the documented interim mechanism is an authorized
-**Server Terminal persistent job** that makes one real Analyzer-G MCP
-request. Do not create an ad-hoc local Python wrapper or a second analysis
-database just because an agent needs progress. Only use a project-approved
-runner capable of invoking the existing MCP contract and preserving logs.
-If unavailable, stop and report the missing capability.
+For older deployments, use an authorized **Server Terminal persistent job**
+that makes one real Analyzer-G MCP request and preserves logs. Do not
+create ad-hoc Python wrappers or duplicate analysis databases. If an
+approved runner is unavailable, report the missing capability.
 
 ## Exact public tools and permissions
 
@@ -34,31 +32,28 @@ before submission. Reuse it for identical retries; different arguments
 with that UUID are rejected. The script runs only through the durable
 job executor, not an ordinary direct RPC. The code is authorized Java
 execution; there is no dry-run or sandbox guarantee. The timeout is the
-outer HTTP deadline, not proof of native termination. Named stored
-scripts and project-scoped script inventory remain pending. Older
-deployed versions expose synchronous `run_analysis_script_inline` and
+outer HTTP deadline, not proof of native termination. The native candidate
+also supports stored Java sources under the existing Server workspace
+`analysis-scripts/<project_id>/` directory. Discover them with
+`list_scripts(project_id)`, review the exact source with
+`read_analysis_script(project_id, script_name)`, and submit
+`start_stored_script_job` with that source SHA-256 and a retained UUID.
+Use Server file operations to place reviewed source there; do not infer
+that the native engine's old global script directory is already migrated.
+This scopes source selection, not the privileges of Java execution.
+Older deployed versions expose synchronous `run_analysis_script_inline` and
 `run_analysis_script`; the tracked execution requirement still applies.
 
-Before any managed script operation:
-- Verify the canonical `project_id`, exact `program`, actual open-session
-  state, selected action scope, requested source and executable permissions.
-- Read `get_storage_info(project_id)` for the configured project and
-  script roots. The native engine's persistent script store, inline
-  compilation cache and Briareus Server workspace are not the same.
-- Prefer a provider-supported, authorized script install/upload if it
-  exists. A successful inline run is **not** a persistent installation.
-  Do not manually write files into engine internals or derive paths from
-  project names.
-- Before using an existing registered script, compare reviewed source
-  identity; do not overwrite another source with the same name.
-  A headless `list_scripts` response may not inventory every deployed
-  script; successful execution of an approved stored path and verified
-  source readback are stronger proof.
+Before execution, verify the canonical project, exact open program, action
+scope, reviewed source identity and permissions. Inspect
+`get_storage_info(project_id)`: engine script storage, compilation cache
+and Server workspace are distinct. Prefer authorized provider upload
+where available; inline execution is **not** persistent installation.
+Do not overwrite unrelated scripts or write into engine internals.
 
 ## Job execution, result and recovery
 
-For an actual supported tracked job, retain `job_id`, selected
-project/program, script version, inner/outer budgets and expected output.
+Retain the `job_id`, project/program, source identity and execution budgets.
 Inspect `job_status(job_id)` and `job_read(job_id, cursor, max_bytes)`
 before retrying. The candidate returns retained native JSON output after
 execution, in UTF-8 byte-cursor chunks, rather than a live stdout stream.
@@ -66,9 +61,14 @@ execution, in UTF-8 byte-cursor chunks, rather than a live stdout stream.
 unknown native outcome, not a confirmed Java interrupt. Recovery of the
 worker requires explicit authorization. A journal reopened after a crash
 does not dispatch the prior request again.
-The Terminal process exiting 0 does not imply the inner Analyzer-G
-operation succeeded: check the MCP result, script output, coverage
-and saved project state.
+Use `job_list(project_id, offset, limit)` to discover retained records.
+Only after exporting or otherwise preserving needed output, explicitly
+call `job_discard_output(job_id, output_sha256)` for a confirmed terminal
+job. This discards the output, not the durable UUID and deduplication
+identity. A discarded result is not a successful rerun.
+
+Terminal exit 0 does not prove Analyzer-G success: verify MCP result,
+output, coverage and saved state.
 
 A client timeout is **not** proof that the script stopped. Check
 `project_session_info` and the managed job first; do not pile another
@@ -76,10 +76,9 @@ run onto a worker with an in-flight operation. Worker recovery is an
 explicit disruptive decision, not a substitute for deduplication or
 a normal cancel. Preserve unsaved analysis and get operator approval.
 
-Scripts should normally be read-only; modifications require narrow
-authorization and save/readback. Record inspected functions/actions,
-new confirmed edges, unresolved contradictions and actual persistence,
-not a made-up percentage inferred from elapsed execution time.
+Prefer read-only scripts. Mutations require narrow authorization and
+save/readback. Report actual coverage and persistence, not elapsed-time
+progress estimates. See the [service README](../../../services/hands/analysis-g/README.md).
 
 **Acceptance:** traceable job identity exists, result and logs are
 retrievable without replay, the saved canonical project remains intact

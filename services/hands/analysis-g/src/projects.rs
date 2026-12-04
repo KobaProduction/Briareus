@@ -445,10 +445,14 @@ impl ProjectPool {
             if !self.workers[index].enabled.load(Ordering::Acquire) {
                 return Err(EngineError::Rejected("Project worker is disabled".into()));
             }
-            let state = self.workers[index]
+            let mut state = self.workers[index]
                 .state
                 .try_lock()
                 .map_err(|_| EngineError::Rejected("Project is busy".into()))?;
+            if let Err(error) = self.workers[index].engine.ensure_worker_ready() {
+                *state = Slot::Uncertain;
+                return Err(error);
+            }
             if let Slot::Active(project) = &*state {
                 if let Ok(mut last) = self.workers[index].last_used.lock() {
                     *last = std::time::Instant::now();
@@ -565,12 +569,16 @@ impl ProjectPool {
     pub(crate) async fn lease(&self, id: &str) -> Result<ProjectLease<'_>, EngineError> {
         let index = self.assigned_worker(id).await?;
         let worker = &self.workers[index];
-        let state = worker
+        let mut state = worker
             .state
             .try_lock()
             .map_err(|_| EngineError::Rejected("Project is busy; no request queued".into()))?;
         if !worker.enabled.load(Ordering::Acquire) {
             return Err(EngineError::Rejected("Project worker is disabled".into()));
+        }
+        if let Err(error) = worker.engine.ensure_worker_ready() {
+            *state = Slot::Uncertain;
+            return Err(error);
         }
         let Slot::Active(project) = &*state else {
             return Err(EngineError::Rejected(
@@ -692,36 +700,82 @@ impl ProjectPool {
             let Ok(id) = project.id() else {
                 continue;
             };
-            let previous = std::mem::replace(&mut *state, Slot::Uncertain);
-            let result = worker
-                .engine
-                .request(
-                    Method::GET,
-                    "/save_all_programs",
-                    &BTreeMap::new(),
-                    None,
-                    MANAGEMENT_TIMEOUT,
-                )
-                .await;
-            // Do not close when the engine did not confirm a save.
-            match result {
-                Ok(value) => {
-                    *state = previous;
-                    if value["success"] != true {
-                        continue;
-                    }
-                }
-                Err(EngineError::Rejected(_)) => {
-                    *state = previous;
-                    continue;
-                }
-                Err(_) => continue,
-            }
-            if self.close_locked(index, &mut state, &id).await.is_ok() {
+            if self.save_and_close(index, &mut state, &id).await.is_ok() {
                 released += 1;
             }
         }
         released
+    }
+
+    async fn save_and_close(
+        &self,
+        index: usize,
+        state: &mut Slot,
+        id: &str,
+    ) -> Result<(), EngineError> {
+        let worker = &self.workers[index];
+        let previous = std::mem::replace(state, Slot::Uncertain);
+        let result = worker
+            .engine
+            .request(
+                Method::GET,
+                "/save_all_programs",
+                &BTreeMap::new(),
+                None,
+                MANAGEMENT_TIMEOUT,
+            )
+            .await;
+        match result {
+            Ok(value) => {
+                *state = previous;
+                if value["success"] != true {
+                    return Err(EngineError::Rejected(
+                        "Native save did not succeed; project remains open".into(),
+                    ));
+                }
+            }
+            Err(error @ EngineError::Rejected(_)) => {
+                *state = previous;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        }
+        self.close_locked(index, state, id).await?;
+        Ok(())
+    }
+
+    /// Shutdown never forcibly interrupts jobs or uncertain requests. Save and
+    /// close only known, unleased sessions; leave incomplete work recoverable.
+    pub async fn shutdown_sessions(&self) -> Value {
+        let Ok(_allocation) = self.lifecycle() else {
+            return json!({"complete":false,"reason":"routing busy"});
+        };
+        let mut closed = Vec::new();
+        let mut incomplete = Vec::new();
+        for (index, worker) in self.workers.iter().enumerate() {
+            let Ok(mut state) = worker.state.try_lock() else {
+                incomplete.push(json!({"worker_index":index,"reason":"busy"}));
+                continue;
+            };
+            match &*state {
+                Slot::Idle => {}
+                Slot::Uncertain => {
+                    incomplete.push(json!({"worker_index":index,"reason":"uncertain"}))
+                }
+                Slot::Active(project) => {
+                    let result = match project.id() {
+                        Ok(id) => self.save_and_close(index, &mut state, &id).await,
+                        Err(error) => Err(error),
+                    };
+                    match result {
+                        Ok(()) => closed.push(index),
+                        Err(error) => incomplete
+                            .push(json!({"worker_index":index,"reason":error.to_string()})),
+                    }
+                }
+            }
+        }
+        json!({"complete":incomplete.is_empty(),"closed_workers":closed,"incomplete":incomplete})
     }
 
     pub async fn workers(&self) -> Value {
@@ -1048,7 +1102,7 @@ impl ProjectPool {
                 }
             };
             let was_enabled = worker.enabled.swap(false, Ordering::AcqRel);
-            let previous = std::mem::replace(&mut *state, Slot::Uncertain);
+            *state = Slot::Uncertain;
             let pending = PendingControl {
                 action: action.into(),
                 heap,
@@ -1059,18 +1113,9 @@ impl ProjectPool {
                 .pending_control
                 .lock()
                 .map_err(|_| EngineError::OutcomeUnknown)? = Some(pending.clone());
-            match supervisor.send(index, command) {
-                Ok(()) => {}
-                Err(error @ EngineError::Rejected(_)) => {
-                    *worker
-                        .pending_control
-                        .lock()
-                        .map_err(|_| EngineError::OutcomeUnknown)? = None;
-                    *state = previous;
-                    worker.enabled.store(was_enabled, Ordering::Release);
-                    return Err(error);
-                }
-                Err(error) => return Err(error),
+            let send = worker.engine.prepare_control(action, heap, before)?;
+            if send {
+                supervisor.send(index, command)?;
             }
             pending
         };
@@ -1089,23 +1134,13 @@ impl ProjectPool {
                     let budget = deadline
                         .saturating_duration_since(tokio::time::Instant::now())
                         .min(Duration::from_secs(2));
-                    !budget.is_zero()
-                        && worker
-                            .engine
-                            .request(
-                                Method::GET,
-                                "/get_project_info",
-                                &BTreeMap::new(),
-                                None,
-                                budget,
-                            )
-                            .await
-                            .is_ok_and(|info| info["has_project"] == false)
+                    !budget.is_zero() && worker.engine.recovery_idle(budget).await
                 } else {
                     false
                 }
             };
             if ready {
+                worker.engine.complete_control(pid)?;
                 let mut routes = self.routes.lock().await;
                 let previous = routes
                     .assignments

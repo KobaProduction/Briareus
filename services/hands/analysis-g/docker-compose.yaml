@@ -4,6 +4,7 @@ services:
       file: ../../../deploy/templates/mcp-service.yaml
       service: mcp-service
     image: briareus-v1-analysis-g:local
+    stop_grace_period: 3m
     build:
       context: ../../..
       dockerfile: services/hands/analysis-g/Dockerfile

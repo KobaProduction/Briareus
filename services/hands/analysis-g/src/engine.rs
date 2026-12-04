@@ -28,6 +28,7 @@ pub enum EngineError {
 pub struct Engine {
     origin: Url,
     http: Client,
+    fence: Option<std::sync::Arc<crate::worker_fence::WorkerFence>>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -110,7 +111,74 @@ impl Engine {
             .connect_timeout(Duration::from_secs(5))
             .build()
             .map_err(|_| EngineError::Configuration)?;
-        Ok(Self { origin, http })
+        Ok(Self {
+            origin,
+            http,
+            fence: None,
+        })
+    }
+
+    pub fn with_worker_fence(
+        mut self,
+        supervisor: crate::supervisor::Supervisor,
+        index: usize,
+    ) -> Result<Self, EngineError> {
+        self.fence = Some(crate::worker_fence::WorkerFence::open(
+            supervisor,
+            index,
+            self.origin.as_str(),
+        )?);
+        Ok(self)
+    }
+
+    pub fn ensure_worker_ready(&self) -> Result<(), EngineError> {
+        if let Some(fence) = &self.fence {
+            fence.ensure_ready()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn prepare_control(
+        &self,
+        action: &str,
+        heap: Option<u32>,
+        before: Option<u32>,
+    ) -> Result<bool, EngineError> {
+        match &self.fence {
+            Some(fence) => fence.prepare_control(action, heap, before),
+            None => Ok(true),
+        }
+    }
+
+    pub(crate) fn complete_control(&self, pid: Option<u32>) -> Result<(), EngineError> {
+        if let Some(fence) = &self.fence {
+            fence.complete_control(pid)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn recovery_idle(&self, timeout: Duration) -> bool {
+        self.request_unfenced(
+            Method::GET,
+            "/get_project_info",
+            &BTreeMap::new(),
+            None,
+            timeout,
+        )
+        .await
+        .is_ok_and(|value| value["has_project"] == false)
+    }
+
+    pub async fn recover_offline(&self, timeout: Duration) -> Result<Value, EngineError> {
+        self.fence
+            .as_ref()
+            .ok_or(EngineError::Configuration)?
+            .recover_offline(self, timeout)
+            .await
+    }
+
+    pub fn same_origin(&self, other: &Self) -> bool {
+        self.origin == other.origin
     }
 
     pub(crate) fn origin(&self) -> &Url {
@@ -138,6 +206,37 @@ impl Engine {
     }
 
     pub(crate) async fn request_value(
+        &self,
+        method: Method,
+        path: &str,
+        query: &BTreeMap<String, String>,
+        body: Option<&Arguments>,
+        timeout: Duration,
+    ) -> Result<Value, EngineError> {
+        if !valid_endpoint(path) || !matches!(method, Method::GET | Method::POST) {
+            return Err(EngineError::Invalid("endpoint"));
+        }
+        let pid = match &self.fence {
+            Some(fence) => Some(
+                fence
+                    .begin(method.as_str(), path)
+                    .map_err(|_| EngineError::OutcomeUnknown)?,
+            ),
+            None => None,
+        };
+        let result = self
+            .request_unfenced(method, path, query, body, timeout)
+            .await;
+        // A dropped future or failed response leaves the durable fence set.
+        if result.is_ok()
+            && let (Some(fence), Some(pid)) = (&self.fence, pid)
+        {
+            fence.finish(pid).map_err(|_| EngineError::OutcomeUnknown)?;
+        }
+        result
+    }
+
+    async fn request_unfenced(
         &self,
         method: Method,
         path: &str,

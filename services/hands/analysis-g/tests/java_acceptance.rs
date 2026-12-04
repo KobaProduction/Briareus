@@ -33,8 +33,17 @@ async fn real_java_project_roundtrip() {
     assert!(
         !tools
             .iter()
-            .any(|t| t.name == "list_scripts" || t.name == "run_analysis_script_inline")
+            .any(|t| t.name == "run_analysis_script_inline" || t.name == "run_analysis_script")
     );
+    if let Some(tool) = tools.iter().find(|t| t.name == "list_scripts") {
+        assert!(
+            tool.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "project_id")
+        );
+    }
     for name in [
         "list_actions",
         "get_high_level_behavior_view",
@@ -306,6 +315,74 @@ async fn real_java_project_roundtrip() {
         );
         assert_eq!(call("start_script_job", args).await["state"], "succeeded");
         println!("Managed inline Java script MCP contract passed");
+    }
+    if tools
+        .iter()
+        .any(|tool| tool.name == "start_stored_script_job")
+    {
+        let workspace =
+            std::env::var("ANALYZER_G_TEST_WORKSPACE").expect("test workspace required");
+        let root = std::path::Path::new(&workspace);
+        assert_eq!(root.file_name().unwrap(), "workspace");
+        let dir = root.join("analysis-scripts").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Review.java"),
+            "println(\"ANALYZER_G_STORED_OK\");",
+        )
+        .unwrap();
+        let listed = call("list_scripts", json!({"project_id":id})).await;
+        assert_eq!(listed["count"], 1);
+        let source = call(
+            "read_analysis_script",
+            json!({"project_id":id,"script_name":"Review.java"}),
+        )
+        .await;
+        let digest = source["source_sha256"].as_str().unwrap();
+        assert_eq!(listed["scripts"][0]["source_sha256"], digest);
+        let job = uuid::Uuid::new_v4().to_string();
+        let args = json!({"job_id":job,"project_id":id,"program":program,"script_name":"Review.java","source_sha256":digest,"timeout_seconds":45});
+        assert_eq!(
+            call("start_stored_script_job", args.clone()).await["job_id"],
+            job
+        );
+        let status = tokio::time::timeout(Duration::from_secs(55), async {
+            loop {
+                let value = call("job_status", json!({"job_id":job})).await;
+                if value["terminal"] == true {
+                    break value;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let read = call("job_read", json!({"job_id":job})).await;
+        assert_eq!(status["state"], "succeeded", "{status}: {read}");
+        assert_eq!(status["script_source"]["source_sha256"], digest);
+        assert!(
+            read["output"]
+                .as_str()
+                .unwrap()
+                .contains("ANALYZER_G_STORED_OK")
+        );
+        let discarded = call(
+            "job_discard_output",
+            json!({"job_id":job,"output_sha256":status["output_sha256"]}),
+        )
+        .await;
+        assert_eq!(discarded["output_discarded"], true);
+        assert_eq!(
+            call("start_stored_script_job", args).await["output_discarded"],
+            true
+        );
+        assert!(
+            call("job_list", json!({"project_id":id})).await["count"]
+                .as_u64()
+                .unwrap()
+                >= 3
+        );
+        println!("Stored script source, managed execution and output retention checks passed");
     }
     let marker = "Rust Analyzer-G acceptance annotation";
     let args = json!({"project_id":id,"program":program,"address":address,"type":"plate","comment":marker,"dry_run":true});

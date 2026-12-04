@@ -67,6 +67,69 @@ fn worker_index(args: &Arguments) -> Result<usize, EngineError> {
 impl Analyzer {
     async fn local(&self, kind: LocalTool, args: Arguments) -> Result<Value, EngineError> {
         match kind {
+            LocalTool::ListScripts | LocalTool::ReadScript | LocalTool::StartStoredScriptJob => {
+                let transfers = self
+                    .transfers
+                    .as_ref()
+                    .ok_or(EngineError::Invalid("workspace not configured"))?;
+                let id = string_arg(&args, "project_id", true)?;
+                self.projects.session_info(id).await?;
+                match kind {
+                    LocalTool::ListScripts => {
+                        local_args(&args, &["project_id", "filter"])?;
+                        transfers.list_scripts(id, string_arg(&args, "filter", false)?)
+                    }
+                    LocalTool::ReadScript => {
+                        local_args(&args, &["project_id", "script_name"])?;
+                        let source =
+                            transfers.read_script(id, string_arg(&args, "script_name", true)?)?;
+                        Ok(
+                            serde_json::json!({"project_id":id,"script_name":source.identity.script_name,"source_sha256":source.identity.source_sha256,"code":source.code}),
+                        )
+                    }
+                    _ => {
+                        let jobs = self
+                            .jobs
+                            .as_ref()
+                            .ok_or(EngineError::Invalid("managed jobs not configured"))?;
+                        let decoded =
+                            serde_json::from_value(Value::Object(args)).map_err(|_| {
+                                EngineError::Invalid("invalid stored script job arguments")
+                            })?;
+                        jobs.start_stored_script(&self.projects, decoded, transfers)
+                            .await
+                    }
+                }
+            }
+            LocalTool::JobList | LocalTool::JobDiscardOutput => {
+                let jobs = self
+                    .jobs
+                    .as_ref()
+                    .ok_or(EngineError::Invalid("managed jobs not configured"))?;
+                if kind == LocalTool::JobDiscardOutput {
+                    local_args(&args, &["job_id", "output_sha256"])?;
+                    jobs.discard_output(
+                        string_arg(&args, "job_id", true)?,
+                        args.get("output_sha256")
+                            .and_then(Value::as_str)
+                            .ok_or(EngineError::Invalid("output_sha256"))?,
+                    )
+                } else {
+                    local_args(&args, &["project_id", "offset", "limit"])?;
+                    let integer = |name: &str, default: usize| match args.get(name) {
+                        None => Ok(default),
+                        Some(v) => v
+                            .as_u64()
+                            .and_then(|v| usize::try_from(v).ok())
+                            .ok_or(EngineError::Invalid("invalid job list pagination")),
+                    };
+                    jobs.list(
+                        string_arg(&args, "project_id", true)?,
+                        integer("offset", 0)?,
+                        integer("limit", 50)?,
+                    )
+                }
+            }
             LocalTool::StartScriptJob
             | LocalTool::StartBehaviorJob
             | LocalTool::JobStatus
@@ -372,6 +435,10 @@ impl Analyzer {
                         | LocalTool::JobCancel
                         | LocalTool::StartScriptJob
                         | LocalTool::StartBehaviorJob
+                        | LocalTool::StartStoredScriptJob
+                        | LocalTool::JobList
+                        | LocalTool::ListScripts
+                        | LocalTool::ReadScript
                         | LocalTool::SessionInfo
                 )
             )

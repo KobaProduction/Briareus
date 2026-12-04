@@ -28,6 +28,11 @@ pub enum LocalTool {
     JobStatus,
     JobRead,
     JobCancel,
+    JobList,
+    JobDiscardOutput,
+    ListScripts,
+    ReadScript,
+    StartStoredScriptJob,
     Vocabulary,
     ListToolGroups,
     LoadToolGroup,
@@ -830,6 +835,18 @@ impl Catalog {
                 &[("job_id", "string", true)],
             ),
         ];
+        additions.push(local_entry(
+            LocalTool::JobList,
+            "job_list",
+            "List durable job records for the selected project.",
+            &[
+                ("project_id", "string", true),
+                ("offset", "integer", false),
+                ("limit", "integer", false),
+            ],
+        ));
+        additions.push(local_entry(LocalTool::JobDiscardOutput,"job_discard_output","Explicitly discard retained output from a confirmed terminal job, preserving its UUID and digest. Supply the original output_sha256 from job_status.",
+            &[("job_id","string",true),("output_sha256","string",true)]));
         if scripts {
             additions.push(local_entry(LocalTool::StartScriptJob,"start_script_job",
                 "Run explicitly authorized inline Java analysis code as a durable managed job. timeout_seconds is an outer request deadline, not a native interrupt. No dry-run guarantee.",
@@ -838,6 +855,48 @@ impl Catalog {
         for entry in additions {
             if entries.insert(entry.tool.name.to_string(), entry).is_some() {
                 return Err(EngineError::InvalidResponse);
+            }
+        }
+        Ok(self)
+    }
+
+    pub fn with_stored_scripts(mut self, enabled: bool) -> Result<Self, EngineError> {
+        if enabled {
+            let entries = Arc::make_mut(&mut self.0);
+            for entry in [
+                local_entry(
+                    LocalTool::ListScripts,
+                    "list_scripts",
+                    "List reviewed Java source candidates in the project's Server workspace script directory.",
+                    &[("project_id", "string", true), ("filter", "string", false)],
+                ),
+                local_entry(
+                    LocalTool::ReadScript,
+                    "read_analysis_script",
+                    "Read a project-scoped Java source snapshot and its SHA-256 for review.",
+                    &[
+                        ("project_id", "string", true),
+                        ("script_name", "string", true),
+                    ],
+                ),
+                local_entry(
+                    LocalTool::StartStoredScriptJob,
+                    "start_stored_script_job",
+                    "Execute the reviewed source snapshot via a managed job. Requires an exact source_sha256; no native path lookup or dry-run guarantee.",
+                    &[
+                        ("job_id", "string", true),
+                        ("project_id", "string", true),
+                        ("program", "string", true),
+                        ("script_name", "string", true),
+                        ("source_sha256", "string", true),
+                        ("args", "string", false),
+                        ("timeout_seconds", "integer", false),
+                    ],
+                ),
+            ] {
+                if entries.insert(entry.tool.name.to_string(), entry).is_some() {
+                    return Err(EngineError::InvalidResponse);
+                }
             }
         }
         Ok(self)

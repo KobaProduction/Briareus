@@ -133,6 +133,18 @@ impl Transfers {
         })
     }
 
+    pub fn list_scripts(&self, id: &str, filter: &str) -> Result<Value, EngineError> {
+        crate::scripts::list(&self.root, id, filter)
+    }
+
+    pub fn read_script(
+        &self,
+        id: &str,
+        name: &str,
+    ) -> Result<crate::scripts::ScriptSource, EngineError> {
+        crate::scripts::read(&self.root, id, name)
+    }
+
     fn relative(&self, raw: &str) -> Result<PathBuf, EngineError> {
         let normalized = raw.trim().replace('\\', "/");
         let p = Path::new(&normalized);

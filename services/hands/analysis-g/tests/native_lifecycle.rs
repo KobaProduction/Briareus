@@ -290,3 +290,17 @@ async fn idle_release_does_not_close_when_native_save_fails() {
     assert_eq!(pool.release_idle(Duration::from_millis(1)).await, 1);
     server.abort();
 }
+
+#[tokio::test]
+async fn graceful_shutdown_saves_known_sessions_without_closing_failed_save() {
+    let (_directory, state, pool, server) = setup(false).await;
+    let created = pool.create_project("sample", "").await.unwrap();
+    let id = created["project_id"].as_str().unwrap();
+    state.fail_save.store(true, Ordering::SeqCst);
+    assert_eq!(pool.shutdown_sessions().await["complete"], false);
+    assert_eq!(pool.session_info(id).await.unwrap()["session"], "active");
+    state.fail_save.store(false, Ordering::SeqCst);
+    assert_eq!(pool.shutdown_sessions().await["complete"], true);
+    assert_eq!(pool.session_info(id).await.unwrap()["session"], "available");
+    server.abort();
+}

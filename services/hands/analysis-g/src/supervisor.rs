@@ -47,6 +47,10 @@ impl Supervisor {
         Ok(Self(Arc::new(dir)))
     }
 
+    pub(crate) fn directory(&self) -> Result<Dir, EngineError> {
+        self.0.try_clone().map_err(|_| unavailable())
+    }
+
     fn scalar(&self, index: usize, suffix: &str) -> Result<Option<u32>, EngineError> {
         let path = format!("workers/worker-{index}.{suffix}");
         let mut options = OpenOptions::new();

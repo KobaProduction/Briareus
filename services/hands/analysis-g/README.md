@@ -114,25 +114,83 @@ Use `job_status(job_id)`, `job_read(job_id, cursor, max_bytes)` and
 Results retain native JSON, including explicit native failures. Successful
 RPC completion does not prove that every batch item succeeded. Read each
 item. The journal retains up to 2 MiB of UTF-8 output per record, reports
-truncation and the original size/hash, and admits at most 256 records.
+truncation and the original size/hash, and admits at most 256 non-discarded records.
 Retention maintenance is explicit; there is no automatic replay or deletion.
 A running record from a previous Analyzer process becomes `outcome_unknown`,
 not succeeded or cancelled. An unconfirmed worker must be recovered explicitly;
-startup refuses unknown jobs until a different worker generation is observed
-and separately verifies the pool is idle.
+startup refuses unknown jobs until recovery is confirmed and separately
+verifies the pool is idle.
+
+## Stored scripts and job retention
+
+The Analyzer reads stored Java source from the existing Server workspace:
+`analysis-scripts/<project_id>/<script_name>.java`. Upload or edit these
+files through the existing Server file tools. `list_scripts(project_id)`
+lists candidates in that project's directory; `read_analysis_script`
+returns the source and SHA-256 for review. Directory and file symlinks are
+rejected. `start_stored_script_job` requires the reviewed SHA-256 and
+executes that exact source snapshot through the managed inline executor.
+An identical UUID retry returns the prior record even if the source has
+changed. A new job with the old hash is rejected. This is source scoping,
+not a Java sandbox. Existing global native scripts are not moved or
+automatically trusted; review and copy any needed Java sources through
+the workspace API.
+
+Use `job_list(project_id, offset, limit)` to inspect records and capacity.
+`job_discard_output(job_id, output_sha256)` explicitly removes the retained
+output of a confirmed terminal job. It preserves the UUID, request
+fingerprint, state and original result digest. Old UUIDs cannot be
+replayed. The journal allows 256 non-discarded records and 16,384 total
+identities; no automatic deletion occurs. Archive needed results before
+discarding them.
+
+## Worker recovery and shutdown
+
+The persistent supervisor directory also holds an exclusive lock and a
+durable pending-operation record per worker. The HTTP transport records
+dispatch before sending the request and clears the marker only after a
+complete response from the expected generation. A timeout, dropped future,
+unexpected generation or interrupted supervisor command does not release
+the marker. The recorded origin must match the configured worker order.
+
+Normal shutdown stops accepting HTTP requests, stops idle release, saves
+and closes confirmed unleased sessions. A failed save, busy lease or
+uncertain request remains attached or fenced; shutdown does not forcibly
+interrupt it. Compose allows a longer bounded stop grace period; a forced
+stop can still leave recovery work.
+
+If the process cannot start because an operation or previous session is
+unresolved, first inspect the actual worker and preserve any recoverable
+analysis. Only with explicit operator authorization, stop the other router
+and run the same binary as a one-shot recovery command:
+
+```sh
+briareus-analyzer-g --recover-worker INDEX --discard-unsaved
+```
+
+This requires `GHIDRA_MCP_EXCLUSIVE_WORKERS=true` and the same configured
+control directory, worker order and job journal. The command uses the
+existing supervisor, holds the same exclusive locks, and never starts
+the MCP listener. A previously recorded supervisor command is observed
+rather than resent. An ordinary unresolved HTTP operation requires a
+confirmed supervisor recovery and idle readback, not merely a different
+PID. Recovery may discard unsaved analysis. A command that cannot be
+confirmed remains blocked for operator inspection. The normal startup
+still requires idle, available workers and never adopts an old session
+by project name alone.
 
 ## Cutover remains blocked
 
 Do not deploy this branch to the production pool yet. The candidate routes
-both consumers to the same native process and provides tracked inline scripts
-and behavior jobs. Named/persistent script source identity and project-scoped
-script inventory, retention administration, durable recovery of non-job
-operations, remaining public contract parity and actual container/Coolify
-acceptance are not complete. The native catalog is eager; group
-listing/loading reports implemented tools, and global unload is not
-implemented. Service discovery remains disabled deliberately.
+both consumers to the same native process, provides managed inline and
+stored scripts, retention administration, and durable operation fencing.
+Remaining public contract parity, actual container/Coolify acceptance,
+and deployed supervisor recovery acceptance are not complete. The native
+catalog is eager; group listing/loading reports implemented tools, and
+global unload is not implemented. Service discovery remains disabled
+deliberately.
 
 Ambiguous operations may leave native stages until explicit recovery.
-Worker supervisor acceptance currently uses deterministic protocol fixtures,
-not the deployed supervisor. No production service or project database has
-been modified by the migration.
+Worker supervisor recovery acceptance currently uses deterministic
+protocol fixtures, not the deployed supervisor. No production service or
+project database has been modified by the migration.

@@ -16,6 +16,10 @@ async fn main() -> anyhow::Result<()> {
         !config.worker_urls.is_empty(),
         "GHIDRA_MCP_WORKER_URLS is required"
     );
+    ensure!(
+        config.worker_urls.len() <= 64,
+        "At most 64 configured workers are supported"
+    );
     if !config.listen.ip().is_loopback() {
         ensure!(
             config.exclusive_workers,
@@ -34,11 +38,19 @@ async fn main() -> anyhow::Result<()> {
         ),
         "Service discovery is disabled until cutover acceptance"
     );
-    let engines = config
+    let mut engines = config
         .worker_urls
         .iter()
         .map(|url| Engine::new(url, &config.engine_token, &config.trusted_hosts))
         .collect::<Result<Vec<_>, _>>()?;
+    for (index, engine) in engines.iter().enumerate() {
+        ensure!(
+            !engines[..index]
+                .iter()
+                .any(|other| other.same_origin(engine)),
+            "Duplicate native worker origins"
+        );
+    }
     let transfers = match std::env::var("SERVER_MOUNT_PATH") {
         Ok(root) => Some(briareus_analyzer_g::transfer::Transfers::new(
             std::path::Path::new(&root),
@@ -63,6 +75,10 @@ async fn main() -> anyhow::Result<()> {
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
+    ensure!(
+        config.listen.ip().is_loopback() || supervisor.is_some(),
+        "Native private deployment requires persistent worker control storage"
+    );
     let session_settings = match std::env::var("GHIDRA_WORKER_CONTROL_DIR") {
         Ok(root) => Some(
             briareus_analyzer_g::session_settings::SessionSettings::open(
@@ -91,6 +107,37 @@ async fn main() -> anyhow::Result<()> {
         !config.allow_scripts || jobs.is_some(),
         "Managed script execution requires durable job storage"
     );
+    if let Some(supervisor) = &supervisor {
+        engines = engines
+            .into_iter()
+            .enumerate()
+            .map(|(index, engine)| engine.with_worker_fence(supervisor.clone(), index))
+            .collect::<Result<Vec<_>, _>>()?;
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        ensure!(
+            args.len() == 3 && args[0] == "--recover-worker" && args[2] == "--discard-unsaved",
+            "Usage: briareus-analyzer-g --recover-worker INDEX --discard-unsaved"
+        );
+        ensure!(
+            config.exclusive_workers,
+            "Offline recovery requires explicit exclusive worker ownership"
+        );
+        let index: usize = args[1].parse()?;
+        let engine = engines
+            .get(index)
+            .ok_or_else(|| anyhow::anyhow!("unknown worker index"))?;
+        let result = engine.recover_offline(Duration::from_secs(60)).await?;
+        if let Some(jobs) = &jobs {
+            jobs.reconcile_worker(index)?;
+        }
+        println!("{}", serde_json::to_string(&result)?);
+        return Ok(());
+    }
+    for engine in &engines {
+        engine.ensure_worker_ready()?;
+    }
     if let Some(jobs) = &jobs {
         jobs.reconcile_restart()?;
     }
@@ -103,7 +150,8 @@ async fn main() -> anyhow::Result<()> {
         supervisor.is_some(),
     )?
     .with_session_settings(session_settings.is_some())
-    .with_jobs(&schema, jobs.is_some(), config.allow_scripts)?;
+    .with_jobs(&schema, jobs.is_some(), config.allow_scripts)?
+    .with_stored_scripts(jobs.is_some() && transfers.is_some() && config.allow_scripts)?;
     // Match advertised descriptor contracts across all workers before routing.
     for engine in &engines[1..] {
         let other_schema = engine.schema().await?;
@@ -115,25 +163,31 @@ async fn main() -> anyhow::Result<()> {
             supervisor.is_some(),
         )?
         .with_session_settings(session_settings.is_some())
-        .with_jobs(&other_schema, jobs.is_some(), config.allow_scripts)?;
+        .with_jobs(&other_schema, jobs.is_some(), config.allow_scripts)?
+        .with_stored_scripts(jobs.is_some() && transfers.is_some() && config.allow_scripts)?;
         ensure!(catalog.same_contract(&other), "Worker catalogs differ");
     }
     let projects = ProjectPool::connect_with_storage(engines, storage).await?;
     let audit = AuditReporter::start(&config.panel_url, &config.service_token, config.audit)?;
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(config.telemetry)).await??;
+    let (idle_stop, mut idle_stopped) = tokio::sync::watch::channel(false);
     let idle_task = session_settings.as_ref().map(|settings| {
         let settings = settings.clone();
         let projects = projects.clone();
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                if let Ok(timeout) = settings.timeout() {
-                    projects.release_idle(timeout).await;
+                tokio::select! {
+                    _=idle_stopped.changed()=>break,
+                    _=tokio::time::sleep(Duration::from_secs(5))=>{
+                        if *idle_stopped.borrow(){break;}
+                        if let Ok(timeout)=settings.timeout(){projects.release_idle(timeout).await;}
+                    }
                 }
             }
         })
     });
+    let shutdown_projects = projects.clone();
     let handler = Analyzer {
         catalog,
         projects,
@@ -179,9 +233,18 @@ async fn main() -> anyhow::Result<()> {
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await;
+    let _ = idle_stop.send(true);
     if let Some(task) = idle_task {
-        task.abort();
         let _ = task.await;
+    }
+    // Existing HTTP requests have drained. A still-running managed job owns
+    // its lease and is never closed underneath; persist unknown on restart.
+    let shutdown = shutdown_projects.shutdown_sessions().await;
+    if shutdown["complete"] != true {
+        eprintln!(
+            "Analyzer-G shutdown did not close every session: {}",
+            shutdown
+        );
     }
     if !audit.flush(Duration::from_secs(3)).await {
         eprintln!("Analyzer-G audit shutdown flush incomplete");

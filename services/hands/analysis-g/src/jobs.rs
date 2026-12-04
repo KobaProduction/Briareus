@@ -25,6 +25,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 const MAX_JOBS: usize = 256;
+const MAX_IDENTITIES: usize = 16384;
 const MAX_RECORD: u64 = 16 * 1024 * 1024;
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
 const MAX_INPUT: usize = 256 * 1024;
@@ -62,6 +63,10 @@ struct Record {
     output_bytes: usize,
     output_sha256: String,
     output_truncated: bool,
+    #[serde(default)]
+    output_discarded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    script_source: Option<crate::scripts::ScriptIdentity>,
     native_termination_confirmed: bool,
     error: Option<String>,
 }
@@ -197,7 +202,7 @@ impl Journal {
             }
             let id = job_id(name.strip_suffix(".json").ok_or_else(storage)?)?;
             let meta = entry.metadata().map_err(|_| storage())?;
-            if !meta.is_file() || meta.len() > MAX_RECORD || records.len() >= MAX_JOBS {
+            if !meta.is_file() || meta.len() > MAX_RECORD || records.len() >= MAX_IDENTITIES {
                 return Err(storage());
             }
             let mut options = OpenOptions::new();
@@ -312,6 +317,20 @@ pub struct ScriptJob {
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredScriptJob {
+    pub job_id: String,
+    pub project_id: String,
+    pub program: String,
+    pub script_name: String,
+    pub source_sha256: String,
+    #[serde(default)]
+    pub args: String,
+    #[serde(default = "default_timeout")]
+    pub timeout_seconds: u64,
+}
+
 fn default_timeout() -> u64 {
     300
 }
@@ -336,7 +355,27 @@ struct Work {
     program: String,
     request: NativeRequest,
     script: bool,
+    source: Option<crate::scripts::ScriptIdentity>,
 }
+impl Work {
+    fn fingerprint(&self) -> Result<String, EngineError> {
+        let mut identity = json!({
+            "project":self.project,"program":self.program,"path":self.request.path,"query":self.request.query,
+            "body":self.request.body,"timeout":self.request.timeout.as_secs()
+        });
+        if let Some(source) = &self.source {
+            identity["script_source"] = serde_json::to_value(source).map_err(|_| storage())?;
+            if let Some(body) = identity["body"].as_object_mut() {
+                body.remove("code");
+            }
+        }
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&identity).map_err(|_| storage())?)
+        ))
+    }
+}
+
 impl Jobs {
     pub fn open(
         root: &Path,
@@ -402,6 +441,59 @@ impl Jobs {
             .ok_or(EngineError::Invalid("unknown job_id"))?;
         Ok(record.public())
     }
+    /// Discard only retained output from a confirmed terminal job. Keep its
+    /// identity, original result hash and state so the UUID cannot be replayed.
+    pub fn discard_output(&self, id: &str, expected_sha256: &str) -> Result<Value, EngineError> {
+        let id = job_id(id)?;
+        let mut journal = self.journal.lock().map_err(|_| storage())?;
+        let mut record = journal
+            .records
+            .get(&id)
+            .cloned()
+            .ok_or(EngineError::Invalid("unknown job_id"))?;
+        if !record.state.terminal() || !record.native_termination_confirmed {
+            return Err(EngineError::Invalid(
+                "job is active or native termination unconfirmed",
+            ));
+        }
+        if record.output_sha256 != expected_sha256 {
+            return Err(EngineError::Invalid(
+                "output SHA-256 does not match job status",
+            ));
+        }
+        if !record.output_discarded {
+            record.output.clear();
+            record.output_discarded = true;
+            record.updated_at_ms = now();
+            journal.put(record.clone())?;
+        }
+        Ok(record.public())
+    }
+
+    pub fn list(&self, project: &str, offset: usize, limit: usize) -> Result<Value, EngineError> {
+        if limit == 0 || limit > 100 {
+            return Err(EngineError::Invalid("limit must be 1..100"));
+        }
+        let journal = self.journal.lock().map_err(|_| storage())?;
+        let mut records: Vec<_> = journal
+            .records
+            .values()
+            .filter(|r| r.project_id == project)
+            .collect();
+        records.sort_by_key(|r| (std::cmp::Reverse(r.created_at_ms), r.job_id));
+        let count = records.len();
+        let jobs: Vec<_> = records
+            .into_iter()
+            .take(limit)
+            .map(Record::public)
+            .collect();
+        Ok(
+            json!({"project_id":project,"count":count,"offset":offset,"returned":jobs.len(),"next_offset":if offset.saturating_add(jobs.len())<count{Some(offset+jobs.len())}else{None},"jobs":jobs,
+            "retained_record_count":journal.records.values().filter(|r|!r.output_discarded).count(),
+            "retained_record_limit":MAX_JOBS,"identity_count":journal.records.len(),"identity_limit":MAX_IDENTITIES}),
+        )
+    }
+
     pub fn read(&self, id: &str, cursor: usize, max_bytes: usize) -> Result<Value, EngineError> {
         if max_bytes == 0 || max_bytes > MAX_READ {
             return Err(EngineError::Invalid("max_bytes must be 1..65536"));
@@ -424,7 +516,7 @@ impl Jobs {
         Ok(
             json!({"job_id":id,"cursor":cursor,"next_cursor":end,"output":&record.output[cursor..end],
             "eof":record.state.terminal()&&end==record.output.len(),"state":record.state,
-            "output_truncated":record.output_truncated}),
+            "output_truncated":record.output_truncated,"output_discarded":record.output_discarded}),
         )
     }
     pub fn cancel(&self, id: &str) -> Result<Value, EngineError> {
@@ -452,6 +544,87 @@ impl Jobs {
         &self,
         pool: &ProjectPool,
         args: ScriptJob,
+    ) -> Result<Value, EngineError> {
+        self.start_script_source(pool, args, None).await
+    }
+
+    pub async fn start_stored_script(
+        &self,
+        pool: &ProjectPool,
+        args: StoredScriptJob,
+        transfers: &crate::transfer::Transfers,
+    ) -> Result<Value, EngineError> {
+        if !self.scripts {
+            return Err(EngineError::Invalid("managed script execution is disabled"));
+        }
+        if args.args.len() > 4096
+            || !(1..=1800).contains(&args.timeout_seconds)
+            || args.source_sha256.len() != 64
+            || !args
+                .source_sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(EngineError::Invalid(
+                "invalid stored script identity or timeout",
+            ));
+        }
+        let source = crate::scripts::ScriptIdentity {
+            script_name: args.script_name,
+            source_sha256: args.source_sha256,
+        };
+        let mut work = Work {
+            id: job_id(&args.job_id)?,
+            project: args.project_id,
+            program: args.program.clone(),
+            script: true,
+            source: Some(source.clone()),
+            request: NativeRequest {
+                method: Method::POST,
+                path: "/run_script_inline".into(),
+                query: BTreeMap::from([("program".into(), args.program)]),
+                body: Some(Arguments::from_iter([
+                    ("code".into(), json!("")),
+                    ("args".into(), json!(args.args)),
+                ])),
+                timeout: Duration::from_secs(args.timeout_seconds),
+            },
+        };
+        // An identical retry is a journal lookup, even when the workspace
+        // source has since changed or disappeared. Never reload/re-execute it.
+        {
+            let journal = self.journal.lock().map_err(|_| storage())?;
+            if journal.failed {
+                return Err(storage());
+            }
+            if let Some(record) = journal.records.get(&work.id) {
+                if record.fingerprint != work.fingerprint()? {
+                    return Err(EngineError::Invalid(
+                        "job_id already belongs to different arguments",
+                    ));
+                }
+                return Ok(record.public());
+            }
+        }
+        let snapshot = transfers.read_script(&work.project, &source.script_name)?;
+        if snapshot.identity != source {
+            return Err(EngineError::Invalid(
+                "stored script source SHA-256 differs from reviewed source",
+            ));
+        }
+        work.request
+            .body
+            .as_mut()
+            .expect("script body")
+            .insert("code".into(), json!(snapshot.code));
+        self.start(pool, work).await
+    }
+
+    async fn start_script_source(
+        &self,
+        pool: &ProjectPool,
+        args: ScriptJob,
+        source: Option<crate::scripts::ScriptIdentity>,
     ) -> Result<Value, EngineError> {
         if !self.scripts {
             return Err(EngineError::Invalid("managed script execution is disabled"));
@@ -483,6 +656,7 @@ impl Jobs {
                 program: args.program,
                 request,
                 script: true,
+                source,
             },
         )
         .await
@@ -530,6 +704,7 @@ impl Jobs {
                 program: args.program,
                 request,
                 script: false,
+                source: None,
             },
         )
         .await
@@ -542,10 +717,7 @@ impl Jobs {
         {
             return Err(EngineError::Invalid("project_id and program required"));
         }
-        let fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!({
-            "project":work.project,"program":work.program,"path":work.request.path,"query":work.request.query,
-            "body":work.request.body,"timeout":work.request.timeout.as_secs()
-        })).map_err(|_|storage())?));
+        let fingerprint = work.fingerprint()?;
         let (sender, receiver) = watch::channel(false);
         let record = {
             let mut journal = self.journal.lock().map_err(|_| storage())?;
@@ -560,7 +732,14 @@ impl Jobs {
                 }
                 return Ok(existing.public());
             }
-            if journal.records.len() >= MAX_JOBS {
+            if journal.records.len() >= MAX_IDENTITIES
+                || journal
+                    .records
+                    .values()
+                    .filter(|r| !r.output_discarded)
+                    .count()
+                    >= MAX_JOBS
+            {
                 return Err(EngineError::Rejected(
                     "Job journal capacity reached; explicit retention maintenance required".into(),
                 ));
@@ -600,6 +779,8 @@ impl Jobs {
                 output_bytes: 0,
                 output_sha256: String::new(),
                 output_truncated: false,
+                output_discarded: false,
+                script_source: work.source.clone(),
                 native_termination_confirmed: false,
                 error: None,
             };
