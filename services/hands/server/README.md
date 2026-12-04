@@ -79,10 +79,12 @@ and verifies the requested remote ref after Git reports success. The provider
 Hand remains the owner of account resolution, credential refresh and branch
 policy. The endpoint does not receive provider credentials.
 
-Deploy the compatible Server revision before upgrading either provider Hand;
-both remain independently deployable, and provider control-plane reads do not
-depend on the Server. A missing executor or ambiguous response must not trigger
-a fallback push in a different runtime. See
+Server is optional: compatible Git Hands select their executor before any
+mutating request and continue to support native Git on nodes without Server.
+The default auto selection prefers an available compatible Server; operators
+can choose native or server explicitly via GIT_PUSH_EXECUTOR in the provider
+Hand. A failed or ambiguous delegated POST must not trigger a fallback push
+in a different runtime. See
 [shared Git transport](../../../shared/git/README.md#local-git-transport).
 
 ## MCP workflow guidance

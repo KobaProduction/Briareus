@@ -11,6 +11,7 @@ services:
     stop_grace_period: 35s
     environment:
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
+      GIT_PUSH_EXECUTOR: ${GIT_PUSH_EXECUTOR:-auto}
       SOURCE_COMMIT: ${SOURCE_COMMIT:-}
       OTEL_SERVICE_NAME: briareus-github
       GITHUB_PUBLIC_READER_ACCOUNT: ${GITHUB_PUBLIC_READER_ACCOUNT:-}

@@ -39,9 +39,11 @@ can be considered for cleanup. Neither the reminder nor an ordinary push
 automatically deletes a branch. Explicit provider removal parameters and
 repository auto-delete settings retain their native semantics.
 
-Native Git Hands remain Rust-only. Publication in private deployment mode uses
-the existing Server toolchain through a typed private execution contract,
-rather than adding project dependencies to the provider images. See the
+Native Git Hands remain Rust-only and independently deployable. Publication
+uses native Git when Server is absent, or delegates to a compatible Server
+toolchain when available. GIT_PUSH_EXECUTOR selects auto (default), native,
+or server before a push; a delegated mutation is never replayed through
+another executor after an uncertain result. See the
 [shared Git transport](../../shared/git/README.md#local-git-transport) for
 hook composition, failure semantics and rollout order.
 

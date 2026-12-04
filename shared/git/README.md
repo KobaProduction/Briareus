@@ -27,14 +27,35 @@ service-owner directory, while CI checks its actual shared dependencies.
 
 The native GitHub/GitLab images do not contain Python or uv. They own the
 selected provider account, checkout, credential binding and reserved-branch
-policy. Local-mode fixtures execute Git locally; in private deployment mode,
-only publication is delegated to the Server's typed internal Git push
-executor. It uses the Server toolchain, existing process limits and bounded
-output. Provider credentials remain in the authorized common Git directory;
-no credential value or arbitrary shell command is sent to Server. Server
-rechecks the account binding, both remote URLs, HEAD and the effective hook
-digests before execution and verifies the intended remote ref after success.
-An unavailable Server or uncertain push is reported without a local fallback.
+policy. Local-mode fixtures execute Git locally; private deployments select
+the executor before each publication using GIT_PUSH_EXECUTOR:
+
+- auto (default): use the optional Server if its private push route is
+  reachable and advertises POST; otherwise use native Git on nodes without
+  Server, with an old Server, or when the read-only probe cannot connect.
+- native: run Git directly in the Rust Hand, without contacting Server.
+- server: require the compatible Server route; fail before push if unavailable.
+
+The native path is fully functional on a standalone Git Hand, including
+checkout, credential binding, project hooks, reserved branches and remote-ref
+verification. It requires the tools that the repository's own hooks need;
+a missing tool fails the push rather than skipping a check. No Python or uv
+is added to the native provider image. The optional Server uses its existing
+toolchain, process limits and bounded output. Provider credentials remain in
+the authorized common Git directory; no credential value or arbitrary shell
+command is sent to Server. Server rechecks the account binding, both remote
+URLs, HEAD and the effective hook digests before execution and verifies the
+intended remote ref after success.
+
+Selection uses a read-only GET to the fixed, node-local POST-only route
+(405 with Allow: POST). A missing route (404) or connection/timeout failure
+during this probe can select native execution in auto mode. An unexpected
+response is an explicit preflight error. Once a delegated POST is attempted,
+there is never an automatic retry via the native executor, including after
+transport failure, rejection or an uncertain result. Verify the remote ref
+before retrying an ambiguous push. The result identifies the execution_backend
+as native or server. Native child processes receive only a limited operating
+environment, not the Hand's private service credentials.
 
 For the default hooks directory, an exact Briareus wrapper preserves an existing
 executable project pre-push hook byte-for-byte, runs the current provider guard

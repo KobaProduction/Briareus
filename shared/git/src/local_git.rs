@@ -180,8 +180,9 @@ impl GitFailure {
         }
     }
 
-    fn exited(code: Option<i32>, stderr: &str) -> Self {
+    fn exited(code: Option<i32>, stderr: &str, stdout: &str) -> Self {
         let detail = stderr.to_lowercase();
+        let status = stdout.to_lowercase();
         let auth = [
             "fatal: authentication failed",
             "fatal: could not read username",
@@ -197,7 +198,10 @@ impl GitFailure {
             "pre-push requires uv in the execution environment"
         } else if detail.contains("pre-push") || detail.contains("hook declined") {
             "hook rejected the command"
-        } else if detail.contains("stale info") || detail.contains("non-fast-forward") {
+        } else if ["stale info", "non-fast-forward"]
+            .iter()
+            .any(|marker| detail.contains(marker) || status.contains(marker))
+        {
             "remote ref rejected the update"
         } else {
             "command failed"
@@ -230,10 +234,21 @@ async fn command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    // Isolate Git from ambient repository paths, config injections and interactive credential prompts.
-    for (name, _) in std::env::vars_os() {
-        if name.to_str().is_some_and(|s| s.starts_with("GIT_")) {
-            cmd.env_remove(name);
+    // Project hooks are repository code. Do not inherit provider/Panel/Valkey
+    // service secrets or ambient Git configuration from the Hand process.
+    cmd.env_clear();
+    for name in [
+        "PATH",
+        "HOME",
+        "LANG",
+        "TERM",
+        "TZ",
+        "TMPDIR",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
         }
     }
     cmd.env("GIT_TERMINAL_PROMPT", "0")
@@ -255,6 +270,7 @@ async fn command(
         return Err(GitFailure::exited(
             r.status.code(),
             &String::from_utf8_lossy(&r.stderr),
+            &String::from_utf8_lossy(&r.stdout),
         ));
     }
     Ok(String::from_utf8_lossy(if r.stdout.is_empty() {
@@ -352,10 +368,30 @@ pub enum PushResult {
     Done(Value),
     RefreshRequired,
 }
-/// Fixed private Server execution boundary. Local mode keeps its fixture executor.
+/// Server is an optional toolchain executor, never a deployment prerequisite.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PushExecutorMode {
+    Auto,
+    Native,
+    Server,
+}
+
+impl PushExecutorMode {
+    fn parse(value: &str) -> Result<Self, HandError> {
+        match value.trim() {
+            "auto" => Ok(Self::Auto),
+            "native" => Ok(Self::Native),
+            "server" => Ok(Self::Server),
+            _ => Err(invalid("GIT_PUSH_EXECUTOR must be auto, native or server")),
+        }
+    }
+}
+
 pub struct ServerPush {
     client: reqwest::Client,
     token: String,
+    endpoint: String,
+    mode: PushExecutorMode,
 }
 impl ServerPush {
     pub fn private() -> Result<Self, HandError> {
@@ -363,22 +399,84 @@ impl ServerPush {
             .unwrap_or_default()
             .trim()
             .to_owned();
-        if token.trim().is_empty() {
+        if token.is_empty() {
             return Err(HandError::MissingToken);
         }
+        let mode = PushExecutorMode::parse(
+            &std::env::var("GIT_PUSH_EXECUTOR").unwrap_or_else(|_| "auto".into()),
+        )?;
+        Self::new(
+            token,
+            "http://server-mcp-hand:8000/internal/git/push".into(),
+            mode,
+        )
+    }
+
+    fn new(token: String, endpoint: String, mode: PushExecutorMode) -> Result<Self, HandError> {
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(5))
+            .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(900))
             .build()
             .map_err(|_| HandError::Configuration)?;
-        Ok(Self { client, token })
+        Ok(Self {
+            client,
+            token,
+            endpoint,
+            mode,
+        })
     }
+
+    /// Select BEFORE any mutating request. The existing POST-only Server route
+    /// advertises Allow: POST on a read-only GET. A missing route or connection
+    /// failure cannot have performed a push. Never fall back after POST.
+    async fn select_server(&self) -> Result<bool, GitFailure> {
+        if self.mode == PushExecutorMode::Native {
+            return Ok(false);
+        }
+        let response = self
+            .client
+            .get(&self.endpoint)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await;
+        let unavailable = match response {
+            Ok(response)
+                if response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED
+                    && response
+                        .headers()
+                        .get_all(reqwest::header::ALLOW)
+                        .iter()
+                        .any(|header| {
+                            header.to_str().is_ok_and(|value| {
+                                value.split(',').any(|method| method.trim() == "POST")
+                            })
+                        }) =>
+            {
+                return Ok(true);
+            }
+            Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => true,
+            Err(error) if error.is_connect() || error.is_timeout() => true,
+            _ => false,
+        };
+        if unavailable && self.mode == PushExecutorMode::Auto {
+            Ok(false)
+        } else if unavailable {
+            Err(GitFailure::failure(
+                "configured Server Git executor is unavailable; no push attempted",
+            ))
+        } else {
+            Err(GitFailure::failure(
+                "Server Git executor capability could not be verified; no push attempted",
+            ))
+        }
+    }
+
     async fn execute(&self, request: Value) -> Result<(), GitFailure> {
         let response = self
             .client
-            .post("http://server-mcp-hand:8000/internal/git/push")
+            .post(&self.endpoint)
             .bearer_auth(&self.token)
             .json(&request)
             .send()
@@ -965,7 +1063,13 @@ cat > "$input"
         let refspec = format!("HEAD:refs/heads/{branch}");
         args.extend(["--", remote, &refspec]);
         let head = git(&target, &["rev-parse", "HEAD"]).await?;
-        let pushed = if let Some(server) = self.server_push {
+        let selected = match self.server_push {
+            Some(server) if server.select_server().await.map_err(GitFailure::error)? => {
+                Some(server)
+            }
+            _ => None,
+        };
+        let pushed = if let Some(server) = selected {
             server
                 .execute(json!({
                     "destination": self.relative(&target)?,
@@ -984,14 +1088,32 @@ cat > "$input"
                 }))
                 .await
         } else {
-            command(&target, &args, None, 600).await.map(|_| ())
+            match command(&target, &args, None, 600).await {
+                Ok(_) => {
+                    let refname = format!("refs/heads/{branch}");
+                    match command(
+                        &target,
+                        &["ls-remote", "--refs", "--", remote, &refname],
+                        None,
+                        30,
+                    )
+                    .await
+                    {
+                        Ok(observed) if observed == format!("{head}\t{refname}") => Ok(()),
+                        _ => Err(GitFailure::failure(
+                            "could not verify remote ref after native push; verify remote state before retrying",
+                        )),
+                    }
+                }
+                Err(error) => Err(error),
+            }
         };
         match pushed {
             Ok(()) => (),
             Err(e) if e.auth && !refreshed => return Ok(PushResult::RefreshRequired),
             Err(e) => return Err(e.error()),
         }
-        let mut result = json!({"pushed":true,"credential_refreshed":refreshed,"workspace":self.relative(&target)?,"remote":remote,"branch":branch,"head":head,"account_id":account_id,"git_output":"Git push completed"});
+        let mut result = json!({"pushed":true,"credential_refreshed":refreshed,"workspace":self.relative(&target)?,"remote":remote,"branch":branch,"head":head,"account_id":account_id,"git_output":"Git push completed","execution_backend":if selected.is_some() {"server"} else {"native"}});
         result[self.resource_key()] = json!(repository);
         if self.provider == Provider::GitHub {
             result["credential_storage"] = json!("none");
@@ -1052,6 +1174,109 @@ mod tests {
         }
     }
 
+    async fn unavailable_executor(mode: PushExecutorMode) -> ServerPush {
+        // Keep the address reserved until immediately before the probe; a
+        // closed loopback port simulates a node without the optional Hand.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!(
+            "http://{}/internal/git/push",
+            listener.local_addr().unwrap()
+        );
+        drop(listener);
+        ServerPush::new("fixture-token".into(), endpoint, mode).unwrap()
+    }
+
+    #[tokio::test]
+    async fn executor_selection_is_read_only_and_respects_optional_server() {
+        use axum::{
+            Router,
+            http::{StatusCode, header},
+            routing::{get, post},
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let writes = calls.clone();
+        let app = Router::new()
+            .route(
+                "/internal/git/push",
+                post(move || {
+                    let writes = writes.clone();
+                    async move {
+                        writes.fetch_add(1, Ordering::SeqCst);
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "delegated operation uncertain",
+                        )
+                    }
+                }),
+            )
+            .route("/denied", get(|| async { StatusCode::FORBIDDEN }))
+            .route(
+                "/wrong",
+                get(|| async { (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let executor = |path: &str, mode| {
+            ServerPush::new("fixture-token".into(), format!("{origin}{path}"), mode).unwrap()
+        };
+        let available = executor("/internal/git/push", PushExecutorMode::Auto);
+        assert!(available.select_server().await.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(
+            !executor("/internal/git/push", PushExecutorMode::Native)
+                .select_server()
+                .await
+                .unwrap()
+        );
+        assert!(
+            !executor("/absent", PushExecutorMode::Auto)
+                .select_server()
+                .await
+                .unwrap()
+        );
+        assert!(
+            executor("/absent", PushExecutorMode::Server)
+                .select_server()
+                .await
+                .is_err()
+        );
+        assert!(
+            executor("/denied", PushExecutorMode::Auto)
+                .select_server()
+                .await
+                .is_err()
+        );
+        assert!(
+            executor("/wrong", PushExecutorMode::Auto)
+                .select_server()
+                .await
+                .is_err()
+        );
+        assert!(
+            !unavailable_executor(PushExecutorMode::Auto)
+                .await
+                .select_server()
+                .await
+                .unwrap()
+        );
+        assert!(
+            unavailable_executor(PushExecutorMode::Server)
+                .await
+                .select_server()
+                .await
+                .is_err()
+        );
+        assert!(PushExecutorMode::parse("invalid").is_err());
+        assert!(available.execute(json!({})).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        task.abort();
+    }
+
     #[tokio::test]
     async fn native_git_checkout_authorize_push_lease_and_guards() {
         let temp = Temp::new();
@@ -1087,9 +1312,12 @@ mod tests {
             .unwrap();
         git(&seed, &["push", "origin", "main"]).await.unwrap();
         let old = git(&bare, &["rev-parse", "refs/heads/main"]).await.unwrap();
+        let absent = unavailable_executor(PushExecutorMode::Auto).await;
         for provider in [Provider::GitHub, Provider::GitLab] {
             let reserved = BTreeSet::from(["release".into()]);
-            let local = LocalGit::new(&temp.0.join(provider.id()), provider, &reserved).unwrap();
+            let local = LocalGit::new(&temp.0.join(provider.id()), provider, &reserved)
+                .unwrap()
+                .with_server_push(Some(&absent));
             let input = Checkout {
                 account_id: "fixture".into(),
                 repository: "team/repo".into(),
@@ -1208,6 +1436,7 @@ test ! -f "$common/deny-project"
                 panic!("unexpected refresh")
             };
             assert_eq!(result["pushed"], true);
+            assert_eq!(result["execution_backend"], "native");
             assert!(!result.to_string().contains("fixture-secret"));
             assert_eq!(
                 result["head"],
@@ -1256,6 +1485,40 @@ test ! -f "$common/deny-project"
                 assert_eq!(leased["expected_remote_sha"], current);
                 assert_ne!(leased["head"], current);
             }
+            // Once the Server POST is attempted, even a failed HTTP response
+            // must not replay publication natively. The remote branch must
+            // remain absent in this fixture for each provider.
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!(
+                "http://{}/internal/git/push",
+                listener.local_addr().unwrap()
+            );
+            let app = axum::Router::new().route(
+                "/internal/git/push",
+                axum::routing::post(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
+            );
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let online =
+                ServerPush::new("fixture-token".into(), endpoint, PushExecutorMode::Auto).unwrap();
+            let delegated = LocalGit::new(&local.root, provider, &reserved)
+                .unwrap()
+                .with_server_push(Some(&online));
+            let uncertain = format!("uncertain-{}", provider.id());
+            assert!(
+                delegated
+                    .push(&push(&uncertain, ""), "fixture", "team/repo", &url, false)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                git(
+                    &bare,
+                    &["show-ref", "--verify", &format!("refs/heads/{uncertain}")]
+                )
+                .await
+                .is_err()
+            );
+            task.abort();
             let common = target.join(".git");
             let stdin = fs::read_to_string(common.join("project-stdin")).unwrap();
             assert!(stdin.contains(&format!("refs/heads/{branch}")));
@@ -1275,7 +1538,9 @@ test ! -f "$common/deny-project"
                 .is_err()
             );
             let empty = BTreeSet::new();
-            let unreserved = LocalGit::new(&local.root, provider, &empty).unwrap();
+            let unreserved = LocalGit::new(&local.root, provider, &empty)
+                .unwrap()
+                .with_server_push(Some(&absent));
             unreserved
                 .authorize(&input.destination, "origin", authority())
                 .await
