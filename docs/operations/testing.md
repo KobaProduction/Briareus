@@ -8,7 +8,7 @@ Tests answer different questions; do not treat a single green check as productio
 4. **Deployment:** Coolify saved configuration, real network aliases, persistence, secrets, Watch Paths, image revision and health on the target node.
 5. **Consumer acceptance:** authenticated MCP calls, OIDC renewal, browser operations, Git/GitLab account permissions and native analysis backend behavior.
 
-The Coolify deployment-model generator is native Rust; its tests and generated-file checks are included in the aggregate gate. Install the supported Rust toolchain for the local gate.
+Compose generation, template resolution and portable validation share one native Rust implementation; its tests and generated-file checks are included in the aggregate gate. Install the supported Rust toolchain for the local gate.
 
 For the final source review, use the established quality gate:
 

@@ -112,7 +112,7 @@ jobs:
 
       - name: Validate Compose topology without Docker
         if: steps.plan.outputs.compose == 'true'
-        run: uv run --frozen --no-env-file --group quality python scripts/validate_compose.py
+        run: cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --validate
 
       - name: Install native PostgreSQL for migration acceptance
         if: steps.plan.outputs.postgres == 'true'

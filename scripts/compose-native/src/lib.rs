@@ -440,3 +440,60 @@ pub fn materialize(root: &Path, check: bool) -> Result<usize> {
     }
     Ok(outputs.len())
 }
+
+/// Discover the root model, every owner pair and fixture, without walking caches.
+pub fn compose_paths(root: &Path) -> Result<Vec<PathBuf>> {
+    let root = root.canonicalize()?;
+    let owners = owner_paths(&root.join("services"))?;
+    ensure!(!owners.is_empty(), "No deployment owners");
+    let mut paths = vec![root.join("docker-compose.yaml")];
+    for generic in owners {
+        let generated = generic.with_file_name("docker-compose.coolify.yaml");
+        paths.push(generic);
+        paths.push(generated);
+    }
+    paths.extend(owner_paths(&root.join("tests/fixtures"))?);
+    Ok(paths)
+}
+
+/// Offline validation shares the exact restricted resolver used for generation.
+pub fn validate(root: &Path) -> Result<usize> {
+    let paths = compose_paths(root)?;
+    for path in &paths {
+        resolve(root, path)
+            .with_context(|| format!("Invalid Compose entrypoint: {}", path.display()))?;
+    }
+    Ok(paths.len())
+}
+
+/// Opt-in external conformance: config only, never interpolate or resolve secrets.
+pub fn docker_config_command(root: &Path, path: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("docker");
+    command
+        .current_dir(root)
+        .args(["compose", "--file"])
+        .arg(path)
+        .args([
+            "config",
+            "--no-interpolate",
+            "--no-env-resolution",
+            "--no-path-resolution",
+            "--quiet",
+        ]);
+    command
+}
+
+pub fn validate_with_docker(root: &Path) -> Result<usize> {
+    let paths = compose_paths(root)?;
+    for path in &paths {
+        let status = docker_config_command(root, path)
+            .status()
+            .context("Docker Compose unavailable")?;
+        ensure!(
+            status.success(),
+            "Docker Compose validation failed: {}",
+            path.display()
+        );
+    }
+    Ok(paths.len())
+}

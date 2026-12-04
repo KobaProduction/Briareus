@@ -7,7 +7,7 @@ from briareus_service_catalog import BUILTIN_SERVICES
 from deployment_models import generic_model
 
 from scripts.briareus_catalog import dependency_paths, watch_paths
-from scripts.compose_portable import ROOT, mapping, read
+from scripts.compose_yaml import ROOT, mapping, read
 from scripts.deployment_layout import discover_services
 
 

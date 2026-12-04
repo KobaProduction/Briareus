@@ -42,7 +42,7 @@ from deployment_layout import discover_services
 from deployment_models import Mount, service_mounts
 from deployment_models import generic_model as load_model
 
-from scripts.compose_portable import mapping
+from scripts.compose_yaml import mapping
 
 ROOT = next(
     parent for parent in Path(__file__).resolve().parents if (parent / "AGENTS.md").is_file()

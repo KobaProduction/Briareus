@@ -360,3 +360,140 @@ fn bad_sources_and_stale_outputs_fail_closed() {
     fs::write(owner.join("docker-compose.coolify.yaml"), "stale: true\n").unwrap();
     assert!(materialize(&fixture.0, true).is_err());
 }
+
+#[test]
+fn portable_validation_covers_all_owned_and_fixture_models_without_docker() {
+    use briareus_compose::{compose_paths, validate};
+    let root = root();
+    let paths = compose_paths(&root).unwrap();
+    let expected =
+        1 + owners().len() * 2 + owner_paths(&root.join("tests/fixtures")).unwrap().len();
+    assert_eq!(paths.len(), expected);
+    assert_eq!(paths.iter().collect::<BTreeSet<_>>().len(), expected);
+    assert!(paths.contains(&root.join("docker-compose.yaml")));
+    assert!(paths.contains(&root.join("tests/fixtures/zitadel/docker-compose.yaml")));
+    assert_eq!(validate(&root).unwrap(), expected);
+    // Launch the real CLI with no Docker (or other executable) on PATH.
+    let binary = option_env!("CARGO_BIN_EXE_briareus-compose")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(format!("briareus-compose{}", std::env::consts::EXE_SUFFIX))
+        });
+    let output = std::process::Command::new(binary)
+        .current_dir(&root)
+        .env_clear()
+        .env("PATH", "")
+        .arg("--validate")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains(&format!("validated {expected} Compose entrypoints"))
+    );
+}
+
+#[test]
+fn explicit_docker_conformance_is_config_only_for_every_entrypoint() {
+    use briareus_compose::{compose_paths, docker_config_command};
+    let root = root();
+    for path in compose_paths(&root).unwrap() {
+        let cmd = docker_config_command(&root, &path);
+        assert_eq!(cmd.get_program(), "docker");
+        assert_eq!(cmd.get_current_dir(), Some(root.as_path()));
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args[0], "compose");
+        assert_eq!(args[1], "--file");
+        assert_eq!(args[2], path.as_os_str());
+        assert_eq!(
+            args[3..],
+            [
+                "config",
+                "--no-interpolate",
+                "--no-env-resolution",
+                "--no-path-resolution",
+                "--quiet"
+            ]
+        );
+    }
+}
+
+#[test]
+fn actual_reference_outside_owned_scope_is_rejected() {
+    let fixture = Fixture::new();
+    let outside = Fixture::new();
+    let base = outside.0.join("base.yaml");
+    fs::write(&base, "services:\n  base:\n    image: fixture:test\n").unwrap();
+    let path = fixture.0.join("docker-compose.yaml");
+    fs::write(
+        &path,
+        format!(
+            "services:\n  a:\n    extends:\n      file: {}\n      service: base\n",
+            base.display()
+        ),
+    )
+    .unwrap();
+    assert!(
+        resolve(&fixture.0, &path)
+            .unwrap_err()
+            .to_string()
+            .contains("escapes repository")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn docker_mode_invokes_only_config_and_propagates_failure() {
+    use briareus_compose::compose_paths;
+    use std::os::unix::fs::PermissionsExt;
+    let root = root();
+    let fixture = Fixture::new();
+    let docker = fixture.0.join("docker");
+    let log = fixture.0.join("calls");
+    fs::write(
+        &docker,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CALL_LOG\"\nexit \"${MOCK_STATUS:-0}\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&docker, fs::Permissions::from_mode(0o700)).unwrap();
+    let binary = option_env!("CARGO_BIN_EXE_briareus-compose")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(format!("briareus-compose{}", std::env::consts::EXE_SUFFIX))
+        });
+    let run = |status: &str| {
+        std::process::Command::new(&binary)
+            .current_dir(&root)
+            .env_clear()
+            .env("PATH", &fixture.0)
+            .env("CALL_LOG", &log)
+            .env("MOCK_STATUS", status)
+            .arg("--validate-docker")
+            .output()
+            .unwrap()
+    };
+    assert!(run("0").status.success());
+    let paths = compose_paths(&root).unwrap();
+    let expected = paths.iter().map(|path| format!("compose --file {} config --no-interpolate --no-env-resolution --no-path-resolution --quiet", path.display())).collect::<Vec<_>>();
+    let actual = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        actual.lines().collect::<Vec<_>>(),
+        expected.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    fs::write(&log, "").unwrap();
+    assert!(!run("1").status.success());
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+}

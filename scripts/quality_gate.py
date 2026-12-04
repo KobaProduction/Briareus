@@ -127,7 +127,15 @@ def full_tests(backend: str) -> bool:
         "--check",
     )
     run(sys.executable, "scripts/validate_locks.py")
-    run(sys.executable, "scripts/validate_compose.py")
+    run(
+        "cargo",
+        "run",
+        "--locked",
+        "--manifest-path",
+        "scripts/compose-native/Cargo.toml",
+        "--",
+        "--validate",
+    )
     run(sys.executable, "tests/run_briareus_contracts.py", "--all")
     run(
         "uv",

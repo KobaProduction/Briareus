@@ -22,6 +22,7 @@ FULL_TRIGGERS = (
     "scripts/briareus_catalog.py",
     "scripts/quality_gate.py",
     "scripts/compose-native/",
+    "scripts/compose_yaml.py",
     ".githooks/",
     "tests/run_briareus_contracts.py",
     "tests/support/",

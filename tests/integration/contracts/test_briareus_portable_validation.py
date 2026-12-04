@@ -1,15 +1,13 @@
-"""Contract for Docker-free Compose checking and optional Docker conformance."""
+"""Cross-owner CI routing and database gate contracts."""
 
 from __future__ import annotations
 
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts import validate_compose
-from scripts.compose_portable import resolve, yaml
+from scripts.compose_yaml import yaml
 from scripts.quality_gate import database_coverage, selected_test_backend
 
 
@@ -46,8 +44,8 @@ class PortableComposeContracts(unittest.TestCase):
         # depend on outputs from that later step.
         self.assertNotIn("if", steps[setup])
         self.assertNotIn("if", steps[sync])
-        self.assertIn("--frozen", steps[compose]["run"])
-        self.assertIn("python scripts/validate_compose.py", steps[compose]["run"])
+        self.assertIn("--locked", steps[compose]["run"])
+        self.assertIn("scripts/compose-native/Cargo.toml -- --validate", steps[compose]["run"])
         self.assertIn("steps.plan.outputs.compose == 'true'", steps[compose]["if"])
 
     def test_ci_runs_native_renderer_and_contracts(self) -> None:
@@ -59,29 +57,6 @@ class PortableComposeContracts(unittest.TestCase):
         self.assertIn("cargo test --locked", native["run"])
         self.assertIn("scripts/compose-native/Cargo.toml", native["run"])
         self.assertIn("-- --check", native["run"])
-
-    def test_portable_compose_validation_never_calls_docker(self) -> None:
-        with (
-            patch(
-                "scripts.validate_compose.subprocess.run", side_effect=AssertionError("Docker used")
-            ),
-            patch("sys.argv", ["validate_compose.py"]),
-        ):
-            validate_compose.main()
-
-    def test_explicit_docker_validator_is_still_supported(self) -> None:
-        with (
-            patch(
-                "scripts.validate_compose.subprocess.run",
-                return_value=subprocess.CompletedProcess([], 0),
-            ) as invoked,
-            patch("sys.argv", ["validate_compose.py", "--docker"]),
-        ):
-            validate_compose.main()
-        self.assertEqual(invoked.call_count, len(validate_compose.compose_paths()))
-        self.assertTrue(
-            all(call.args[0][:2] == ["docker", "compose"] for call in invoked.call_args_list)
-        )
 
     def test_gate_credits_only_selected_database_backend(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -114,41 +89,3 @@ class PortableComposeContracts(unittest.TestCase):
         for backend in ("sqlite", "postgresql", "both"):
             with patch.dict("os.environ", {"BRIAREUS_TEST_DATABASE_BACKEND": backend}):
                 self.assertEqual(selected_test_backend(), backend)
-
-    def test_explicit_external_fixture_may_reference_repository_template(self) -> None:
-        template = Path("deploy/templates/mcp-service.yaml").resolve()
-        with tempfile.TemporaryDirectory() as directory:
-            model = Path(directory) / "docker-compose.yaml"
-            model.write_text(
-                "services:\n  fixture:\n    extends:\n"
-                f"      file: {template}\n      service: mcp-service\n"
-                "    image: fixture:latest\n"
-            )
-            expanded = resolve(model)
-            self.assertIn("healthcheck", expanded["services"]["fixture"])
-
-    def test_missing_or_escaped_template_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            path = root / "docker-compose.yaml"
-            path.write_text(
-                "services:\n  app:\n    extends:\n      file: ../outside.yaml\n      service: x\n"
-            )
-            with self.assertRaises(ValueError):
-                resolve(path)
-
-    def test_unsupported_nested_template_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            with patch("scripts.compose_portable.ROOT", root):
-                (root / "base.yaml").write_text(
-                    "services:\n  base:\n    extends:\n"
-                    "      file: other.yaml\n      service: nested\n"
-                )
-                path = root / "docker-compose.yaml"
-                path.write_text(
-                    "services:\n  child:\n    extends:\n"
-                    "      file: base.yaml\n      service: base\n"
-                )
-                with self.assertRaisesRegex(ValueError, "Nested Compose extends"):
-                    resolve(path)

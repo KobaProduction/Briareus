@@ -12,7 +12,7 @@ uv run --frozen --no-env-file --group quality python scripts/briareus_dockerfile
 cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
 ```
 
-The native Compose renderer lives in `scripts/compose-native`. Run the same Cargo command with `--write` instead of `--check` to regenerate the owned Coolify entrypoints. Its integration contracts run with `cargo test --locked --manifest-path scripts/compose-native/Cargo.toml`. No Python generator or compatibility wrapper is used.
+The native Compose renderer lives in `scripts/compose-native`. Run the same Cargo command with `--write` instead of `--check` to regenerate the owned Coolify entrypoints. Its integration contracts run with `cargo test --locked --manifest-path scripts/compose-native/Cargo.toml`. No Python generator or compatibility wrapper is used. The same Rust resolver validates the root, generic, generated and fixture Compose entrypoints with `--validate`; use `--validate-docker` for opt-in Docker Compose config conformance without interpolation or environment/path resolution.
 
 When changing actual imports or dependencies, regenerate the relevant owner Dockerfile/Coolify inputs with their corresponding scripts, review generated changes, then rerun `--check`. Validation of generated files does not update Coolify's saved Application variables or Watch Paths.
 
