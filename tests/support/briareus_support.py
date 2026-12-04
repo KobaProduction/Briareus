@@ -17,6 +17,7 @@ SUBJECT = "verified-user-123"
 class TokenAuthorityHarness:
     def __init__(self) -> None:
         self.required_role = "access"
+        self.origin = ORIGIN
         self.identity = PanelTokenIdentity(self, "access")
         self.tokens: dict[str, VerifiedPrincipal] = {}
         self.now = time.time()
@@ -50,6 +51,9 @@ class TokenAuthorityHarness:
 
     async def verify_async(self, token: str) -> VerifiedPrincipal:
         return self.verify(token)
+
+    async def public_origin_async(self) -> str:
+        return self.origin
 
     def expire(self) -> None:
         self.now += 600

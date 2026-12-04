@@ -20,7 +20,7 @@ class TelemetryRoutes:
     async def frontend_telemetry(
         self, payload: FrontendTelemetryBatch, request: Request
     ) -> FrontendTelemetryAcceptance:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         if api.telemetry is None:
             raise HTTPException(status_code=503, detail="frontend telemetry unavailable")
         return api.telemetry.enqueue(list(payload.events))

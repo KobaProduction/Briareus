@@ -112,7 +112,7 @@ class SettingsRoutes:
         return await self.settings_snapshot(self.context.available())
 
     async def settings_update(self, payload: SettingsPayload, request: Request) -> SettingsSnapshot:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         async with self.context.settings_update_lock:
             current = await self.check_revision(api, payload)
             management = ControlPanelConfig(
@@ -203,7 +203,7 @@ class SettingsRoutes:
             return response
 
     async def settings_cleanup(self, request: Request) -> RemovedCount:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         removed = await asyncio.to_thread(api.audit.cleanup)
         response = RemovedCount(removed=removed)
         await self.context.publish_management_event(api, "calls.retention_applied", response)

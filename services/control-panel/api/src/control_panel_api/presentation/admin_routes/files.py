@@ -75,7 +75,7 @@ class FilesRoutes:
         path: Annotated[str, Form()] = "",
         overwrite: Annotated[bool, Form()] = False,
     ) -> FileEntry:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         current = path.strip().strip("/")
         name = Path(file.filename or "upload.bin").name
         destination = posixpath.join(current, name) if current else name
@@ -91,7 +91,7 @@ class FilesRoutes:
     async def files_mkdir(
         self, request: Request, path: Annotated[str, Form()] = "", name: Annotated[str, Form()] = ""
     ) -> FileEntry:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         current = path.strip().strip("/")
         clean = name.strip().strip("/")
         if not clean or "/" in clean or "\\\\" in clean:
@@ -123,7 +123,7 @@ class FilesRoutes:
     async def files_delete(
         self, request: Request, path: str, recursive: bool = False
     ) -> FileDeletion:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await asyncio.to_thread(api.files.delete, path, recursive=recursive)
             await self.context.publish_management_event(api, "files.deleted", result)

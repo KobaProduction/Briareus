@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 from control_panel_api.domain.frontend_telemetry import FrontendTelemetryEvent
 from control_panel_api.presentation.admin_routes.telemetry import TelemetryRoutes
@@ -38,6 +38,7 @@ class FrontendTelemetryContracts(unittest.TestCase):
 
     def test_http_acceptance_keeps_wire_shape_and_rejects_malformed_events(self) -> None:
         context = Mock()
+        context.mutation = AsyncMock(return_value=Mock())
         proxy = FrontendTelemetryProxy(TelemetryUpstream(url=""))
         context.mutation.return_value.telemetry = proxy
         app = FastAPI()
@@ -47,9 +48,14 @@ class FrontendTelemetryContracts(unittest.TestCase):
         with TestClient(app) as client:
             response = client.post("/telemetry", json={"events": [self.event("http").to_json()]})
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json(), {
-                "accepted": 1, "queued_batches": 1, "dropped_batches": 0,
-            })
+            self.assertEqual(
+                response.json(),
+                {
+                    "accepted": 1,
+                    "queued_batches": 1,
+                    "dropped_batches": 0,
+                },
+            )
             malformed = client.post("/telemetry", json={"events": [{"name": "bad"}]})
             self.assertEqual(malformed.status_code, 422)
             self.assertEqual(proxy.queue.qsize(), 1)
