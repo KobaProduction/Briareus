@@ -177,6 +177,116 @@ async fn real_java_project_roundtrip() {
         read.to_string().contains(marker),
         "saved annotation not restored"
     );
+    if let Ok(workspace) = std::env::var("ANALYZER_G_TEST_WORKSPACE") {
+        use sha2::{Digest, Sha256};
+        let root = std::path::Path::new(&workspace);
+        assert!(root.file_name().unwrap() == "workspace");
+        for name in [
+            "import_workspace_file",
+            "import_workspace_program",
+            "export_program_to_workspace",
+            "archive_project_to_workspace",
+        ] {
+            assert!(tools.iter().any(|tool| tool.name == name), "missing {name}");
+        }
+        let source = std::fs::read(root.join("input.elf")).unwrap();
+        assert!(
+            source.len() > 1024 * 1024,
+            "fixture must exercise multiple chunks"
+        );
+        let input = call(
+            "import_workspace_file",
+            json!({"project_id":id,"workspace_path":"input.elf","auto_analyze":true}),
+        )
+        .await;
+        assert_eq!(input["sha256"], format!("{:x}", Sha256::digest(&source)));
+        assert_eq!(input["transfer_method"], "native_rest_stage");
+        assert_eq!(input["transfer_cleanup_error"], "");
+        assert_eq!(input["result"]["success"], true);
+        let exported = call(
+            "export_program_to_workspace",
+            json!({"project_id":id,"program_name":program,"workspace_path":"exports/fixture.gzf"}),
+        )
+        .await;
+        let packed = std::fs::read(root.join("exports/fixture.gzf")).unwrap();
+        assert_eq!(exported["size_bytes"], packed.len());
+        assert_eq!(exported["sha256"], format!("{:x}", Sha256::digest(&packed)));
+        assert_eq!(exported["source_deleted"], true);
+        let existing = client.peer().call_tool(CallToolRequestParams::new("export_program_to_workspace")
+            .with_arguments(json!({"project_id":id,"program_name":program,"workspace_path":"exports/fixture.gzf"}).as_object().unwrap().clone())).await.unwrap();
+        assert_eq!(existing.is_error, Some(true));
+        assert_eq!(
+            std::fs::read(root.join("exports/fixture.gzf")).unwrap(),
+            packed
+        );
+        let imported = call("import_workspace_program",json!({"project_id":id,"workspace_path":"exports/fixture.gzf","target_name":"fixture_copy"})).await;
+        assert_eq!(imported["transfer_cleanup_error"], "");
+        assert_eq!(imported["result"]["success"], true);
+        let archive = call(
+            "archive_project_to_workspace",
+            json!({"project_id":id,"workspace_path":"exports/fixture.gar"}),
+        )
+        .await;
+        let bytes = std::fs::read(root.join("exports/fixture.gar")).unwrap();
+        assert_eq!(archive["size_bytes"], bytes.len());
+        assert_eq!(archive["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+        assert_eq!(archive["source_deleted"], true);
+        let rejected = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("import_workspace_file").with_arguments(
+                    json!({"project_id":id,"workspace_path":"../fixture.c"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected.is_error, Some(true));
+        let restored_name = format!("{name}_restored");
+        // A collision is rejected before the native close; the old lease must survive.
+        let collision = client.peer().call_tool(CallToolRequestParams::new("restore_workspace_project")
+            .with_arguments(json!({"project_id":id,"workspace_path":"exports/fixture.gar","project_name":name}).as_object().unwrap().clone())).await.unwrap();
+        assert_eq!(collision.is_error, Some(true));
+        assert_eq!(
+            call("project_session_info", json!({"project_id":id})).await["session"],
+            "active"
+        );
+        let restored = call("restore_workspace_project",json!({"project_id":id,"workspace_path":"exports/fixture.gar","project_name":restored_name})).await;
+        assert_eq!(restored["transfer_cleanup_error"], "");
+        assert_eq!(restored["result"]["success"], true);
+        let restored_id = restored["result"]["project_id"].as_str().unwrap();
+        assert_ne!(restored_id, id);
+        assert_eq!(
+            call("project_session_info", json!({"project_id":id})).await["session"],
+            "available"
+        );
+        assert_eq!(
+            call("project_session_info", json!({"project_id":restored_id})).await["session"],
+            "available"
+        );
+        call("open_project", json!({"project_id":restored_id})).await;
+        call(
+            "open_project_program",
+            json!({"project_id":restored_id,"path":format!("/{program}"),"auto_analyze":false}),
+        )
+        .await;
+        let restored_comment = call(
+            "get_comment",
+            json!({"project_id":restored_id,"program":program,"action":address}),
+        )
+        .await;
+        assert!(
+            restored_comment.to_string().contains(marker),
+            "archive did not restore saved annotation"
+        );
+        call("close_project", json!({"project_id":restored_id})).await;
+        call("open_project", json!({"project_id":id})).await;
+        println!(
+            "Native workspace ELF import, GZF export/reimport, GAR archive/restore, routing, no-clobber and traversal checks passed"
+        );
+    }
     call("close_project", json!({"project_id":id})).await;
     let _ = client.close_with_timeout(Duration::from_secs(2)).await;
     println!("Real Java project, behavior, IR, dry-run, save and reopen checks passed");

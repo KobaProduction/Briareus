@@ -66,6 +66,132 @@ pub struct ProjectPool {
     allocation: Arc<Mutex<()>>,
 }
 
+// Keep the same worker reserved for an entire multi-request operation.
+pub(crate) struct ProjectLease<'a> {
+    engine: &'a Engine,
+    state: tokio::sync::MutexGuard<'a, Slot>,
+    project: Project,
+    routes: &'a Mutex<Routes>,
+    index: usize,
+}
+
+impl ProjectLease<'_> {
+    pub(crate) fn confirmed(&self) -> bool {
+        *self.state != Slot::Uncertain
+    }
+
+    pub(crate) async fn request(
+        &mut self,
+        method: Method,
+        path: &str,
+        query: &BTreeMap<String, String>,
+        body: Option<&Arguments>,
+        timeout: Duration,
+    ) -> Result<Value, EngineError> {
+        if !self.confirmed() {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        let previous = std::mem::replace(&mut *self.state, Slot::Uncertain);
+        let result = self
+            .engine
+            .request(method, path, query, body, timeout)
+            .await;
+        if result.is_ok() || matches!(&result, Err(EngineError::Rejected(_))) {
+            *self.state = previous;
+        }
+        result
+    }
+
+    pub(crate) async fn post(
+        &mut self,
+        path: &str,
+        body: Arguments,
+        timeout: Duration,
+    ) -> Result<Value, EngineError> {
+        self.request(Method::POST, path, &BTreeMap::new(), Some(&body), timeout)
+            .await
+    }
+    /// The native restore closes the previous project and leaves the new one
+    /// on disk, unopened. Reconcile this lifecycle operation before releasing
+    /// the lease, including native failures that occur after the close.
+    pub(crate) async fn restore(
+        &mut self,
+        body: Arguments,
+        timeout: Duration,
+    ) -> Result<Value, EngineError> {
+        if !matches!(*self.state, Slot::Active(_)) {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        let old_id = self.project.id()?;
+        *self.state = Slot::Uncertain;
+        let result = self
+            .engine
+            .request(
+                Method::POST,
+                "/restore_project",
+                &BTreeMap::new(),
+                Some(&body),
+                timeout,
+            )
+            .await;
+        if result.is_err() && !matches!(&result, Err(EngineError::Rejected(_))) {
+            return result;
+        }
+        let info = self
+            .engine
+            .request(
+                Method::GET,
+                "/get_project_info",
+                &BTreeMap::new(),
+                None,
+                MANAGEMENT_TIMEOUT,
+            )
+            .await?;
+        if info.get("has_project") == Some(&Value::Bool(false)) {
+            let mut routes = self.routes.lock().await;
+            if routes.assignments.get(&old_id) != Some(&self.index) {
+                return Err(EngineError::OutcomeUnknown);
+            }
+            routes.assignments.remove(&old_id);
+            *self.state = Slot::Idle;
+            let mut value = result?;
+            let record = Project {
+                name: value
+                    .get("project")
+                    .and_then(Value::as_str)
+                    .ok_or(EngineError::InvalidResponse)?
+                    .to_owned(),
+                path: value
+                    .get("project_path")
+                    .and_then(Value::as_str)
+                    .ok_or(EngineError::InvalidResponse)?
+                    .to_owned(),
+            };
+            let new_id = record.id()?;
+            if value.get("success") != Some(&Value::Bool(true))
+                || body.get("project_name").and_then(Value::as_str) != Some(record.name.as_str())
+                || new_id == old_id
+            {
+                return Err(EngineError::InvalidResponse);
+            }
+            routes.records.insert(new_id.clone(), record);
+            value["project_id"] = json!(new_id);
+            value["session"] = json!("available");
+            return Ok(value);
+        }
+        // The reviewed native restore implementation never opens a new
+        // project. A rejection before closing the original may preserve it.
+        if result.is_err()
+            && info.get("has_project") == Some(&Value::Bool(true))
+            && info.get("project_name").and_then(Value::as_str) == Some(self.project.name.as_str())
+        {
+            *self.state = Slot::Active(self.project.clone());
+            return result;
+        }
+        Err(EngineError::OutcomeUnknown)
+    }
+}
+
 impl ProjectPool {
     pub async fn connect(engines: Vec<Engine>) -> Result<Self, EngineError> {
         if engines.is_empty() || engines.len() > 64 {
@@ -324,18 +450,10 @@ impl ProjectPool {
             })
     }
 
-    pub async fn call(
-        &self,
-        id: &str,
-        method: Method,
-        path: &str,
-        query: &BTreeMap<String, String>,
-        body: Option<&Arguments>,
-        timeout: Duration,
-    ) -> Result<Value, EngineError> {
+    pub(crate) async fn lease(&self, id: &str) -> Result<ProjectLease<'_>, EngineError> {
         let index = self.assigned_worker(id).await?;
         let worker = &self.workers[index];
-        let mut state = worker
+        let state = worker
             .state
             .try_lock()
             .map_err(|_| EngineError::Rejected("Project is busy; no request queued".into()))?;
@@ -348,17 +466,28 @@ impl ProjectPool {
             return Err(EngineError::Rejected("Project assignment changed".into()));
         }
         let project = project.clone();
-        *state = Slot::Uncertain;
-        let result = worker
-            .engine
+        Ok(ProjectLease {
+            engine: &worker.engine,
+            state,
+            project,
+            routes: &self.routes,
+            index,
+        })
+    }
+
+    pub async fn call(
+        &self,
+        id: &str,
+        method: Method,
+        path: &str,
+        query: &BTreeMap<String, String>,
+        body: Option<&Arguments>,
+        timeout: Duration,
+    ) -> Result<Value, EngineError> {
+        self.lease(id)
+            .await?
             .request(method, path, query, body, timeout)
-            .await;
-        // Cancellation drops the lock but leaves the slot uncertain. A late
-        // response must never let a subsequent request switch that worker.
-        if result.is_ok() || matches!(&result, Err(EngineError::Rejected(_))) {
-            *state = Slot::Active(project);
-        }
-        result
+            .await
     }
 
     pub async fn session_info(&self, id: &str) -> Result<Value, EngineError> {

@@ -16,6 +16,9 @@ use crate::{
     catalog::{Catalog, LocalTool, Target, adapt_result, prepare_native},
     engine::{Arguments, EngineError},
     projects::ProjectPool,
+    transfer::{
+        ArchiveProject, ExportProgram, ImportFile, ImportProgram, RestoreProject, Transfers,
+    },
 };
 
 #[derive(Clone)]
@@ -24,6 +27,7 @@ pub struct Analyzer {
     pub projects: ProjectPool,
     pub audit: AuditReporter,
     pub telemetry: Telemetry,
+    pub transfers: Option<Transfers>,
 }
 
 fn string_arg<'a>(args: &'a Arguments, name: &str, required: bool) -> Result<&'a str, EngineError> {
@@ -44,6 +48,61 @@ fn local_args(args: &Arguments, allowed: &[&str]) -> Result<(), EngineError> {
 impl Analyzer {
     async fn local(&self, kind: LocalTool, args: Arguments) -> Result<Value, EngineError> {
         match kind {
+            LocalTool::ImportWorkspaceFile
+            | LocalTool::ImportWorkspaceProgram
+            | LocalTool::RestoreWorkspaceProject
+            | LocalTool::ExportProgramToWorkspace
+            | LocalTool::ArchiveProjectToWorkspace => {
+                let transfers = self
+                    .transfers
+                    .as_ref()
+                    .ok_or(EngineError::Invalid("workspace transfer is not configured"))?;
+                let decode =
+                    |_: serde_json::Error| EngineError::Invalid("invalid transfer arguments");
+                let args = Value::Object(args);
+                match kind {
+                    LocalTool::ImportWorkspaceFile => {
+                        transfers
+                            .import_file(
+                                &self.projects,
+                                serde_json::from_value::<ImportFile>(args).map_err(decode)?,
+                            )
+                            .await
+                    }
+                    LocalTool::ImportWorkspaceProgram => {
+                        transfers
+                            .import_program(
+                                &self.projects,
+                                serde_json::from_value::<ImportProgram>(args).map_err(decode)?,
+                            )
+                            .await
+                    }
+                    LocalTool::RestoreWorkspaceProject => {
+                        transfers
+                            .restore_project(
+                                &self.projects,
+                                serde_json::from_value::<RestoreProject>(args).map_err(decode)?,
+                            )
+                            .await
+                    }
+                    LocalTool::ExportProgramToWorkspace => {
+                        transfers
+                            .export_program(
+                                &self.projects,
+                                serde_json::from_value::<ExportProgram>(args).map_err(decode)?,
+                            )
+                            .await
+                    }
+                    _ => {
+                        transfers
+                            .archive_project(
+                                &self.projects,
+                                serde_json::from_value::<ArchiveProject>(args).map_err(decode)?,
+                            )
+                            .await
+                    }
+                }
+            }
             LocalTool::ListProjects => {
                 local_args(&args, &["query", "search_dir"])?;
                 self.projects
@@ -115,7 +174,7 @@ fn outcome(error: &EngineError) -> HandError {
         EngineError::Rejected(_) => HandError::Invalid("operation rejected".into()),
         EngineError::Configuration => HandError::Configuration,
         EngineError::InvalidResponse => HandError::InvalidResponse,
-        EngineError::OutcomeUnknown => HandError::Transport,
+        EngineError::OutcomeUnknown | EngineError::TransferIncomplete(_) => HandError::Transport,
     }
 }
 

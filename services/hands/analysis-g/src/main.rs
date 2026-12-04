@@ -25,11 +25,21 @@ async fn main() -> anyhow::Result<()> {
         .iter()
         .map(|url| Engine::new(url, &config.engine_token, &config.trusted_hosts))
         .collect::<Result<Vec<_>, _>>()?;
+    let transfers = match std::env::var("SERVER_MOUNT_PATH") {
+        Ok(root) => Some(briareus_analyzer_g::transfer::Transfers::new(
+            std::path::Path::new(&root),
+            std::env::var("FILE_UPLOAD_MAX_BYTES")
+                .unwrap_or_else(|_| "8589934592".into())
+                .parse()?,
+        )?),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
     let schema = engines[0].schema().await?;
-    let catalog = Catalog::from_schema(schema)?;
+    let catalog = Catalog::with_transfers(schema, transfers.is_some())?;
     // Match advertised descriptor contracts across all workers before routing.
     for engine in &engines[1..] {
-        let other = Catalog::from_schema(engine.schema().await?)?;
+        let other = Catalog::with_transfers(engine.schema().await?, transfers.is_some())?;
         ensure!(catalog.same_contract(&other), "Worker catalogs differ");
     }
     let projects = ProjectPool::connect(engines).await?;
@@ -39,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
     let handler = Analyzer {
         catalog,
         projects,
+        transfers,
         audit: audit.clone(),
         telemetry: telemetry.clone(),
     };

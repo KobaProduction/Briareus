@@ -389,6 +389,7 @@ async fn native_mcp_roundtrip_preserves_project_and_tool_contract() {
     let handler = Analyzer {
         catalog,
         projects: pool,
+        transfers: None,
         audit: AuditReporter::start("http://127.0.0.1:1", "", AuditReporterConfig::default())
             .unwrap(),
         telemetry: Telemetry::start(TelemetryConfig {

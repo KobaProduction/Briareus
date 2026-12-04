@@ -18,6 +18,8 @@ pub enum EngineError {
     Rejected(String),
     #[error("Engine request outcome unknown; the request was not replayed")]
     OutcomeUnknown,
+    #[error("{0}")]
+    TransferIncomplete(String),
     #[error("Invalid engine response")]
     InvalidResponse,
 }

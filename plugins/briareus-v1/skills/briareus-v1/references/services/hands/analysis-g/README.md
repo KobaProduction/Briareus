@@ -27,6 +27,15 @@ stays in Analyzer-G, not in Ghidra itself.
   projection and existing public names and argument aliases. Native
   descriptions remain intact; full legacy metadata/result parity is
   still pending. Opaque source text and data are not rewritten.
+- `src/transfer.rs`: five workspace transfer operations using the native
+  Java artifact staging and export endpoints, a worker lease for each
+  complete transfer, bounded chunks, SHA-256 verified by the engine on
+  upload, and directory-relative atomic publication on download. The
+  download returns the locally computed SHA-256 and checks byte counts
+  and offsets; the unchanged native read protocol supplies no remote
+  SHA-256. Restore reconciles the native close of the old session before
+  publishing the new project identity. Failed downloads retain the native
+  export; ambiguous requests retain staging and quarantine the worker.
 - `src/mcp.rs`, `src/config.rs`, `src/main.rs`: shared Rust private MCP
   runtime, audit and telemetry. The development executable binds only to
   loopback, without service discovery registration.
@@ -34,7 +43,12 @@ stays in Analyzer-G, not in Ghidra itself.
 The direct worker configuration is `GHIDRA_MCP_WORKER_URLS` (comma-separated
 HTTP origins), `GHIDRA_MCP_AUTH_TOKEN` and `GHIDRA_MCP_TRUSTED_HOSTS`.
 The engine endpoints must be explicitly trusted, and non-loopback origins
-require a token. The production Python configuration is unchanged.
+require a token. Workspace transfers are enabled when `SERVER_MOUNT_PATH`
+is explicitly configured and the required native descriptors agree across
+workers. `FILE_UPLOAD_MAX_BYTES` defaults to 8 GiB. Transfers use the existing
+Java REST staging protocol; the raw upload endpoint belongs to the legacy
+Python bridge and is not required by the Rust process. The production Python
+configuration is unchanged.
 
 ### Validation
 
@@ -53,11 +67,16 @@ Analyzer-R. The opt-in real Java acceptance is documented in
 
 The direct catalog was tested with the unchanged external Java source
 (7.0.0-headless, Ghidra 12.1.3, 233 native descriptors). It projects 180
-native project-scoped operations and six local tools. This is a catalog
+native project-scoped operations and eleven local tools when workspace
+transfers are configured (191 total). This is a catalog
 coverage measurement, not acceptance of every operation. The real ELF
 fixture verifies project/program open, action listing, behavior inspection,
 IR, inbound links, annotation write/clear, dry-run rollback and persistence
-across close/reopen. Synthetic dry-run support is currently limited to the
+across close/reopen. Workspace acceptance also covers multi-chunk ELF
+import, GZF export/reimport, GAR archive/restore, collision rejection,
+restored annotations and removal of temporary native/local files. The
+default Rust tests inject invalid offsets, ambiguous import outcomes
+and workspace path escape attempts. Synthetic dry-run support is currently limited to the
 verified single-program annotation operations; other native explicit
 dry-run contracts remain separate.
 
@@ -66,9 +85,13 @@ dry-run contracts remain separate.
 The current Python Dockerfile, Compose and runtime remain in place until
 functional parity is achieved. This branch is not deployed. Remaining
 work includes full catalog and response parity, project creation/deletion
-and recovery, workspace transfers, durable managed jobs, project-scoped
+and recovery, durable managed jobs, project-scoped
 script inventory, worker lifecycle and idle handling, native discovery,
 container build and authenticated consumer acceptance. Do not start a
 second router against active production workers or existing writable
-project volumes. The external Ghidra source tree and project data must not
-be migrated or modified as part of replacing this facade.
+project volumes. Cancellation or loss of the client during a multi-request transfer
+can leave a stage on the native side; cleanup is not attempted while a
+request may still execute. Explicit worker recovery and durable transfer
+job ownership remain required for production cutover. The external Ghidra
+source tree and project data must not be migrated or modified as part of
+replacing this facade.

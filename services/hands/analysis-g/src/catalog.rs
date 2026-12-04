@@ -18,6 +18,11 @@ pub enum LocalTool {
     SessionInfo,
     SearchTools,
     CheckTools,
+    ImportWorkspaceFile,
+    ImportWorkspaceProgram,
+    RestoreWorkspaceProject,
+    ExportProgramToWorkspace,
+    ArchiveProjectToWorkspace,
 }
 
 #[derive(Clone, PartialEq)]
@@ -34,7 +39,10 @@ pub struct Entry {
 }
 
 #[derive(Clone)]
-pub struct Catalog(Arc<BTreeMap<String, Entry>>);
+pub struct Catalog(
+    Arc<BTreeMap<String, Entry>>,
+    Arc<BTreeMap<String, NativeTool>>,
+);
 
 // Program-scoped native operations use the existing descriptor contract.
 // Operations that affect the worker/project identity or another service need
@@ -225,12 +233,204 @@ fn local_entry(
     }
 }
 
+// A local transfer is published only when its required native contract exists.
+// These endpoints are not exposed as direct public tools.
+fn transfer_contract(schema: &NativeSchema) -> BTreeMap<String, NativeTool> {
+    let endpoints: &[(&str, &[(&str, &str)])] = &[
+        (
+            "/artifact_stage_begin",
+            &[
+                ("name", "string"),
+                ("size_bytes", "integer"),
+                ("sha256", "string"),
+            ],
+        ),
+        (
+            "/artifact_stage_write",
+            &[
+                ("stage_id", "string"),
+                ("offset", "integer"),
+                ("data_base64", "string"),
+            ],
+        ),
+        ("/artifact_stage_finish", &[("stage_id", "string")]),
+        ("/artifact_stage_cancel", &[("stage_id", "string")]),
+        (
+            "/import_file",
+            &[
+                ("file_path", "string"),
+                ("project_folder", "string"),
+                ("language", "string"),
+                ("compiler_spec", "string"),
+                ("auto_analyze", "boolean"),
+            ],
+        ),
+        (
+            "/import_program",
+            &[
+                ("gzf_path", "string"),
+                ("target_folder", "string"),
+                ("target_name", "string"),
+                ("overwrite", "boolean"),
+            ],
+        ),
+        (
+            "/restore_project",
+            &[
+                ("gar_path", "string"),
+                ("parent_dir", "string"),
+                ("project_name", "string"),
+            ],
+        ),
+        (
+            "/export_program",
+            &[
+                ("program_name", "string"),
+                ("output_dir", "string"),
+                ("output_name", "string"),
+            ],
+        ),
+        (
+            "/archive_project",
+            &[("output_dir", "string"), ("output_name", "string")],
+        ),
+        (
+            "/artifact_file_read",
+            &[
+                ("path", "string"),
+                ("offset", "integer"),
+                ("length", "integer"),
+            ],
+        ),
+        ("/artifact_file_delete", &[("path", "string")]),
+    ];
+    let mut result = BTreeMap::new();
+    for &(path, params) in endpoints {
+        let matching: Vec<_> = schema
+            .tools
+            .iter()
+            .filter(|tool| tool.path == path)
+            .collect();
+        if let [tool] = matching.as_slice()
+            && tool.method == "POST"
+            && tool.params.len() == params.len()
+            && params.iter().all(|(name, kind)| {
+                tool.params.iter().any(|param| {
+                    param.name == *name && param.kind == *kind && param.source == "body"
+                })
+            })
+        {
+            result.insert(path.to_owned(), (*tool).clone());
+        }
+    }
+    let storage: Vec<_> = schema
+        .tools
+        .iter()
+        .filter(|t| t.path == "/get_storage_info")
+        .collect();
+    if let [tool] = storage.as_slice()
+        && tool.method == "GET"
+        && tool.params.is_empty()
+    {
+        result.insert(tool.path.clone(), (*tool).clone());
+    }
+    result
+}
+
+fn transfer_entries(contract: &BTreeMap<String, NativeTool>) -> Vec<Entry> {
+    let has = |paths: &[&str]| paths.iter().all(|path| contract.contains_key(*path));
+    let stage = has(&[
+        "/artifact_stage_begin",
+        "/artifact_stage_write",
+        "/artifact_stage_finish",
+        "/artifact_stage_cancel",
+    ]);
+    let download = has(&[
+        "/get_storage_info",
+        "/artifact_file_read",
+        "/artifact_file_delete",
+    ]);
+    let mut entries = Vec::new();
+    if stage && has(&["/import_file"]) {
+        entries.push(local_entry(
+            LocalTool::ImportWorkspaceFile,
+            "import_workspace_file",
+            "Import a workspace file via native artifact staging.",
+            &[
+                ("project_id", "string", true),
+                ("workspace_path", "string", true),
+                ("project_folder", "string", false),
+                ("language", "string", false),
+                ("compiler_spec", "string", false),
+                ("auto_analyze", "boolean", false),
+            ],
+        ));
+    }
+    if stage && has(&["/import_program"]) {
+        entries.push(local_entry(
+            LocalTool::ImportWorkspaceProgram,
+            "import_workspace_program",
+            "Import a packed program from the workspace.",
+            &[
+                ("project_id", "string", true),
+                ("workspace_path", "string", true),
+                ("target_folder", "string", false),
+                ("target_name", "string", false),
+                ("overwrite", "boolean", false),
+            ],
+        ));
+    }
+    if stage && has(&["/restore_project"]) {
+        entries.push(local_entry(LocalTool::RestoreWorkspaceProject,"restore_workspace_project",
+            "Restore a project archive into a new saved project; closes the current project session.",
+            &[("project_id","string",true),("workspace_path","string",true),("project_name","string",true),("parent_dir","string",false)]));
+    }
+    if download && has(&["/export_program"]) {
+        entries.push(local_entry(
+            LocalTool::ExportProgramToWorkspace,
+            "export_program_to_workspace",
+            "Export a packed program to the workspace.",
+            &[
+                ("project_id", "string", true),
+                ("program_name", "string", true),
+                ("workspace_path", "string", true),
+                ("overwrite", "boolean", false),
+            ],
+        ));
+    }
+    if download && has(&["/archive_project"]) {
+        entries.push(local_entry(
+            LocalTool::ArchiveProjectToWorkspace,
+            "archive_project_to_workspace",
+            "Archive the selected project to the workspace.",
+            &[
+                ("project_id", "string", true),
+                ("workspace_path", "string", true),
+                ("overwrite", "boolean", false),
+            ],
+        ));
+    }
+    entries
+}
+
 impl Catalog {
     pub fn from_schema(schema: NativeSchema) -> Result<Self, EngineError> {
+        Self::with_transfers(schema, false)
+    }
+
+    pub fn with_transfers(schema: NativeSchema, enabled: bool) -> Result<Self, EngineError> {
         if schema.tools.len() > 1024 {
             return Err(EngineError::InvalidResponse);
         }
+        let contract = if enabled {
+            transfer_contract(&schema)
+        } else {
+            BTreeMap::new()
+        };
         let mut entries = BTreeMap::new();
+        for entry in transfer_entries(&contract) {
+            entries.insert(entry.tool.name.to_string(), entry);
+        }
         let local = [
             local_entry(
                 LocalTool::ListProjects,
@@ -304,7 +504,7 @@ impl Catalog {
         {
             return Err(EngineError::InvalidResponse);
         }
-        Ok(Self(Arc::new(entries)))
+        Ok(Self(Arc::new(entries), Arc::new(contract)))
     }
 
     pub fn get(&self, name: &str) -> Option<&Entry> {
@@ -313,7 +513,8 @@ impl Catalog {
 
     /// Matching public schemas alone do not prove identical query/body routing.
     pub fn same_contract(&self, other: &Self) -> bool {
-        self.0.len() == other.0.len()
+        self.1 == other.1
+            && self.0.len() == other.0.len()
             && self.0.iter().all(|(name, entry)| {
                 other.0.get(name).is_some_and(|candidate| {
                     entry.target == candidate.target && entry.group == candidate.group

@@ -15,7 +15,10 @@ cargo test --locked --manifest-path services/hands/analysis-g/Cargo.toml
 ```
 
 The default native tests use deterministic HTTP fixtures and real
-Streamable HTTP MCP clients. They do not access saved user projects.
+Streamable HTTP MCP clients. They cover project routing, cancellation and
+request replay, invalid staging/download offsets, cleanup on confirmed
+failure, quarantine on ambiguous import, and workspace path confinement.
+They do not access saved user projects.
 
 ### Real Java acceptance (explicit opt-in)
 
@@ -40,6 +43,15 @@ cargo test --locked --manifest-path services/hands/analysis-g/Cargo.toml \
 ```
 
 This test deliberately changes and saves one annotation in the disposable
-project. Stop the test processes and remove the test roots afterward.
+project. To include all five workspace transfer tools, configure the Rust
+process with `SERVER_MOUNT_PATH` pointing to a separate disposable directory
+named `workspace`, put an ELF named `input.elf` larger than 1 MiB in that
+directory, ensure the native file root has an `exports` subdirectory, and
+set `ANALYZER_G_TEST_WORKSPACE` to the same workspace path when running the
+test. It verifies ELF staging, GZF export/reimport, GAR archive/restore,
+no-clobber publication, and the original/restored project routing and
+saved annotation. Verify the native `.koba-stage` and `exports`
+directories and local partial outputs are empty after a successful run.
+Stop the test processes and remove the disposable test roots afterward.
 The opt-in test is distinct from CI fixture coverage and is not
 production acceptance.
