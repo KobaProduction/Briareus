@@ -113,7 +113,7 @@ impl Default for AuditMetadata {
 }
 
 enum AuditMessage {
-    Event(InvocationEvent),
+    Event(Box<InvocationEvent>),
     Flush(oneshot::Sender<()>),
 }
 
@@ -261,7 +261,10 @@ impl AuditReporter {
             },
         };
         self.queued_events.fetch_add(1, Ordering::Relaxed);
-        if sender.try_send(AuditMessage::Event(event)).is_err() {
+        if sender
+            .try_send(AuditMessage::Event(Box::new(event)))
+            .is_err()
+        {
             self.queued_events.fetch_sub(1, Ordering::Relaxed);
             let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
             if dropped.is_power_of_two() {
