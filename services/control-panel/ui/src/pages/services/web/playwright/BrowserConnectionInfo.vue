@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import { Info, LockKeyhole, LockKeyholeOpen, ShieldQuestion, LoaderCircle } from "lucide-vue-next"
-import { PopoverRoot, PopoverTrigger, PopoverPortal, PopoverContent } from "reka-ui"
+import { PopoverRoot, PopoverAnchor, PopoverTrigger, PopoverPortal, PopoverContent } from "reka-ui"
 import { useI18n } from "vue-i18n"
 import Tooltip from "@/shared/ui/Tooltip.vue"
 import type { BrowserConnectionDetails } from "@/shared/api/browser-contracts"
@@ -37,18 +37,24 @@ const rows = computed(() => {
 
 <template>
   <PopoverRoot :open="open" @update:open="emit('update:open', $event)">
-    <Tooltip :label="label" side="bottom" :disabled="open">
-      <PopoverTrigger as-child>
-        <button type="button" class="mr-1 grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          :class="insecure && 'text-amber-600 dark:text-amber-400'"
-          :aria-label="label" data-browser-connection-scheme :data-scheme="scheme">
-          <LockKeyholeOpen v-if="insecure" class="size-3.5" />
-          <LockKeyhole v-else-if="verified" class="size-3.5" />
-          <ShieldQuestion v-else-if="scheme === 'https'" class="size-3.5" />
-          <Info v-else class="size-3.5" />
-        </button>
-      </PopoverTrigger>
-    </Tooltip>
+    <!-- Tooltip and Popover provide independent Reka positioning contexts.
+         Anchor the Popover outside Tooltip's context, keeping one button. -->
+    <PopoverAnchor as-child>
+      <span class="mr-1 inline-flex shrink-0">
+        <Tooltip :label="label" side="bottom" :disabled="open">
+          <PopoverTrigger as-child>
+            <button type="button" class="grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              :class="insecure && 'text-amber-600 dark:text-amber-400'"
+              :aria-label="label" data-browser-connection-scheme :data-scheme="scheme">
+              <LockKeyholeOpen v-if="insecure" class="size-3.5" />
+              <LockKeyhole v-else-if="verified" class="size-3.5" />
+              <ShieldQuestion v-else-if="scheme === 'https'" class="size-3.5" />
+              <Info v-else class="size-3.5" />
+            </button>
+          </PopoverTrigger>
+        </Tooltip>
+      </span>
+    </PopoverAnchor>
     <PopoverPortal>
       <PopoverContent align="start" side="bottom" :side-offset="8" :collision-padding="8"
         class="z-50 max-h-[70dvh] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border border-border bg-popover p-3 text-xs text-popover-foreground shadow-xl outline-none"

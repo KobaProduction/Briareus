@@ -232,6 +232,33 @@ Stop the server afterwards; remove the temporary directory's symlink and
 fixture file, then the directory. Loopback provides the secure context
 required by the browser's UUID API.
 
+### Connection information regression
+
+The HTTPS popover owns an explicit Reka `PopoverAnchor` outside the tooltip's
+positioning context. Both interactions share one button, but each floating
+surface has its own anchor. Do not nest the default popover anchor inside a
+second Popper root.
+
+Run the isolated, connected Browser Operator fixture to verify actual geometry
+and trusted Chromium input, not just the presence of a portal element. From the
+UI owner directory:
+
+```sh
+bun x vite build --config tests/browser-connection.vite.ts
+python3 -m http.server 4187 --bind 127.0.0.1 \
+  --directory ../../../.local/browser-connection-fixture
+```
+
+In a disposable Chromium profile, expose CDP only on loopback port 9222 and
+open `http://127.0.0.1:4187/tests/browser-connection.fixture.html`. Run
+`python3 tests/browser-connection-cdp.py` with the optional test-runner
+`websocket-client` package available. The fixture supplies a synthetic session
+and certificate response; it does not contact production or validate real TLS.
+It is built into an ignored `.local` directory, never the deployed UI bundle.
+Expect `ALL CONNECTION CHECKS PASSED` after the wide/narrow hover, click,
+certificate arrival, refresh, geometry, focus and dismissal checks. Shut down
+only the disposable browser and fixture server afterwards.
+
 ## Identity and preference migration
 
 This UI revision requires the Gateway session contract. Gateway owns
