@@ -128,7 +128,6 @@ platform = "linux"
 mypy_path = [
   "services/control-panel/api/src",
   "services/hands/analysis-g/src",
-  "services/hands/radare2/src",
   "services/hands/ghidra/src",
   "services/hands/server/src",
   "services/hands/web/playwright/src",
