@@ -111,7 +111,14 @@
       "scale": 1.05
     },
     "grafana": {
-      "source": "sources/grafana.svg"
+      "source": "sources/grafana.svg",
+      "scale": 1.08,
+      "slot": [
+        262,
+        253,
+        500,
+        500
+      ]
     }
   },
   "frontendLogo": "../../services/control-panel/ui/public/briareus.svg",

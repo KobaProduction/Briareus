@@ -1,6 +1,6 @@
 # Briareus V1 / radare2
 
-Direct native radare2 MCP engine, independently deployed with the shared Server workspace. Analyzer provides the separate proxy surface.
+The radare2 Hand owns the native C/C++ engine and a Rust MCP adapter, independently deployed with the shared Server workspace. Analyzer-R owns the separate proxy surface.
 
 The native engine requires `open_file` before `list_files` and other file-dependent
 operations. Its `-32611` rejection on `list_files` is a caller-state warning,
@@ -114,7 +114,7 @@ analysis and supported metadata mutations commit a checkpoint before
 acknowledging success. Checkpoint restore does not execute project scripts.
 Different file bytes or loader parameters select separate checkpoints.
 Non-file IO URIs and live debugger state are not part of managed static
-persistence. The legacy native catalog remains serialized with one selected
+persistence. The native catalog is serialized with one selected
 file; independent concurrent logical projects are not yet exposed.
 
 The native `prj save` / `prj open` format also preserves static file-backed
@@ -131,13 +131,12 @@ loader state is not guaranteed by this static round-trip contract.
 managed checkpoint format and public MCP catalog are unchanged.
 
 A backend restart replaces the engine process and its transient selected-file
-state. Do not restart an older, non-persistent backend while another authorized
-analysis session requires that state. Validate the installed plugin and actual decompilation
+state. Coordinate restarts with authorized analysis users; persistence does not preserve the transient selected-file context. Validate the installed plugin and actual decompilation
 independently of container health; a listed backend alone is not functional
 acceptance. Decompilation is not Ghidra project migration or proof of
 semantic equivalence for all processor models.
 
-## Native Rust Hand transport
+## Runtime and validation
 
 The Hand uses the Rust private MCP runtime, native audit/discovery and one
 persistent stdio r2mcp worker. The worker's state, native checkpoint directory,
@@ -157,7 +156,24 @@ cargo clippy --locked --all-targets --features test-fixture -- -D warnings
 cargo build --locked --bin briareus-radare2
 ```
 
-The deployed image contains no Python, uv, FastMCP or Python Hand implementation.
-Python remains build-only for pinned upstream Meson and the existing native
-engine regression scripts; these regression checks are retained rather than
-removed to obtain a smaller image.
+The runtime executable is `briareus-radare2`; the native worker is `r2mcp`.
+The deployed image contains no Python, uv or FastMCP. The optional upstream
+r2pipe example is excluded from installation; the runtime contains no Python
+source or bytecode under /usr/local. All Briareus-owned
+radare2 tests are Rust. The independent build-only crate
+`tests/native-engine` runs all 15 PE/ELF, decompiler and checkpoint regression
+scenarios against the installed engine. Its executable
+`briareus-radare2-engine-contracts` is never installed in the runtime image.
+`native-patches` contains only the maintained upstream patches.
+
+Run the engine contracts on a disposable Linux environment with the pinned
+engine, both decompiler plugins, r2mcp, cc and GNU timeout installed:
+
+```sh
+cargo run --locked --manifest-path tests/native-engine/Cargo.toml -- all
+```
+
+The Dockerfile runs the loader suite before plugin installation and the
+decompiler/checkpoint suites afterwards, under UID/GID 1000. Upstream Meson
+requires Python at build time for r2dec; this third-party build tool is not a
+Hand runtime dependency. No production analysis volume is used by these tests.

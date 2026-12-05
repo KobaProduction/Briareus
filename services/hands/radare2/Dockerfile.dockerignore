@@ -34,6 +34,12 @@
 !services/hands/radare2/system-packages.txt
 !services/hands/radare2/native-patches/
 !services/hands/radare2/native-patches/**
+!services/hands/radare2/tests/
+!services/hands/radare2/tests/native-engine/
+!services/hands/radare2/tests/native-engine/Cargo.toml
+!services/hands/radare2/tests/native-engine/Cargo.lock
+!services/hands/radare2/tests/native-engine/src/
+!services/hands/radare2/tests/native-engine/src/**
 **/.env
 **/.env.*
 **/*.pem
