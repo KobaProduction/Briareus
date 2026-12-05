@@ -59,6 +59,12 @@ jobs:
           cargo test --locked --manifest-path scripts/compose-native/Cargo.toml
           cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
 
+      - name: Validate native quality gate
+        run: |
+          cargo fmt --manifest-path scripts/quality-native/Cargo.toml --check
+          cargo clippy --locked --all-targets --manifest-path scripts/quality-native/Cargo.toml -- -D warnings
+          cargo test --locked --manifest-path scripts/quality-native/Cargo.toml
+
       - id: plan
         name: Build targeted CI plan
         env:
@@ -145,7 +151,7 @@ jobs:
         run: |
           mapfile -t paths < <(python -c 'import json, os; print(*json.loads(os.environ["PATHS_JSON"]), sep="\n")')
           uv run ruff check "${paths[@]}"
-          uv run --frozen --group quality python scripts/quality_gate.py --cognitive-only "${paths[@]}"
+          cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --cognitive-only "${paths[@]}"
 
       - name: Mypy selected paths
         if: steps.plan.outputs.mypy_paths != '[]'

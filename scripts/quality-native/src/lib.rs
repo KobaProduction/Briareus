@@ -1,0 +1,354 @@
+//! Native quality-policy and receipt owner. Python validators remain leaf
+//! tools while the repository still contains Python-owned components.
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+pub const COMMAND: &str = "cargo run --locked --manifest-path scripts/quality-native/Cargo.toml --";
+const RECEIPT: &str = "briareus-quality-native.json";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    All,
+    Staged,
+    Push,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Backend {
+    Sqlite,
+    Postgresql,
+    Both,
+}
+impl Backend {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "sqlite" => Ok(Self::Sqlite),
+            "postgresql" => Ok(Self::Postgresql),
+            "both" => Ok(Self::Both),
+            _ => bail!("BRIAREUS_TEST_DATABASE_BACKEND must be sqlite, postgresql or both"),
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite",
+            Self::Postgresql => "postgresql",
+            Self::Both => "both",
+        }
+    }
+    fn key(self) -> String {
+        format!("tests_{}", self.name())
+    }
+}
+
+fn checked(output: Output, command: &str) -> Result<Vec<u8>> {
+    ensure!(
+        output.status.success(),
+        "{command} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(output.stdout)
+}
+pub fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    checked(
+        Command::new("git").current_dir(root).args(args).output()?,
+        "git",
+    )
+}
+pub fn git_text(root: &Path, args: &[&str]) -> Result<String> {
+    Ok(String::from_utf8(git(root, args)?)?
+        .trim_end_matches(['\n', '\r'])
+        .to_owned())
+}
+pub fn root() -> Result<PathBuf> {
+    Ok(PathBuf::from(git_text(
+        &std::env::current_dir()?,
+        &["rev-parse", "--show-toplevel"],
+    )?))
+}
+
+fn paths(bytes: &[u8]) -> Result<BTreeSet<String>> {
+    bytes
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| Ok(std::str::from_utf8(s)?.to_owned()))
+        .collect()
+}
+pub fn inputs(root: &Path) -> Result<BTreeSet<String>> {
+    paths(&git(
+        root,
+        &[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+    )?)
+}
+pub fn fingerprint(root: &Path) -> Result<String> {
+    let mut sha = Sha256::new();
+    sha.update(b"briareus-native-quality-v1\0");
+    let index = git(root, &["ls-files", "--stage", "-z"])?;
+    sha.update((index.len() as u64).to_le_bytes());
+    sha.update(index);
+    for name in inputs(root)? {
+        let path = root.join(&name);
+        let relative = Path::new(&name);
+        ensure!(
+            relative
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_))),
+            "Invalid source path in Git index"
+        );
+        sha.update((name.len() as u64).to_le_bytes());
+        sha.update(name.as_bytes());
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                bail!("Symlink source is not supported by the native quality receipt: {name}");
+            }
+            Ok(meta) if meta.is_file() => {
+                sha.update(b"F");
+                sha.update(meta.len().to_le_bytes());
+                let mut file = fs::File::open(path)?;
+                let mut buffer = [0; 65536];
+                let mut count = 0u64;
+                loop {
+                    let n = file.read(&mut buffer)?;
+                    if n == 0 {
+                        break;
+                    }
+                    count += n as u64;
+                    sha.update(&buffer[..n]);
+                }
+                ensure!(count == meta.len(), "Source changed while hashing: {name}");
+            }
+            Ok(_) => bail!("Unsupported tracked source type: {name}"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => sha.update(b"M"),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(format!("{:x}", sha.finalize()))
+}
+
+fn zeros(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|b| b == b'0')
+}
+pub fn hook_paths(root: &Path, mode: Mode, stdin: &str) -> Result<BTreeSet<String>> {
+    ensure!(
+        git(root, &["diff", "--name-only", "-z"])?.is_empty()
+            && git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?.is_empty(),
+        "Stage all source changes before validation; working tree differs."
+    );
+    if mode == Mode::Staged {
+        return paths(&git(root, &["diff", "--cached", "--name-only", "-z"])?);
+    }
+    ensure!(mode == Mode::Push, "Invalid hook mode");
+    ensure!(
+        git(root, &["status", "--porcelain", "--untracked-files=no"])?.is_empty(),
+        "Push validation requires a clean tracked working tree."
+    );
+    let head = git_text(root, &["rev-parse", "HEAD"])?;
+    let mut changed = BTreeSet::new();
+    for line in stdin.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let [_, local, _, remote] = fields.as_slice() else {
+            bail!("Malformed pre-push ref input")
+        };
+        if zeros(local) {
+            continue;
+        }
+        ensure!(
+            *local == head,
+            "Check out the outgoing commit before push validation."
+        );
+        if zeros(remote) {
+            changed.insert("pyproject.toml".into());
+        } else {
+            ensure!(
+                matches!(remote.len(), 40 | 64) && remote.bytes().all(|b| b.is_ascii_hexdigit()),
+                "Invalid remote commit in pre-push input"
+            );
+            changed.extend(paths(&git(
+                root,
+                &["diff", "--name-only", "-z", remote, local, "--"],
+            )?)?);
+        }
+    }
+    Ok(changed)
+}
+pub fn receipt_path(root: &Path) -> Result<PathBuf> {
+    Ok(PathBuf::from(git_text(root, &["rev-parse", "--absolute-git-dir"])?).join(RECEIPT))
+}
+pub fn receipts(root: &Path) -> Result<BTreeMap<String, String>> {
+    match fs::read(receipt_path(root)?) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).context("Invalid native quality receipt")?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+pub fn require_receipt(root: &Path, backend: Backend) -> Result<()> {
+    let before = fingerprint(root)?;
+    let saved = receipts(root)?;
+    ensure!(
+        saved.get("static") == Some(&before) && saved.get(&backend.key()) == Some(&before),
+        "Run the complete suite for the selected database backend: {COMMAND} --all --tests"
+    );
+    ensure!(
+        fingerprint(root)? == before,
+        "Source changed during validation"
+    );
+    Ok(())
+}
+pub fn record(root: &Path, before: &str, backend: Backend, tests: bool) -> Result<()> {
+    ensure!(
+        fingerprint(root)? == before,
+        "Source changed during validation; results were not recorded."
+    );
+    let mut saved = receipts(root)?;
+    saved.insert("static".into(), before.into());
+    if tests {
+        saved.insert(backend.key(), before.into());
+    }
+    let path = receipt_path(root)?;
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(path.parent().context("Receipt parent missing")?)?;
+    tmp.write_all(&serde_json::to_vec(&saved)?)?;
+    tmp.as_file().sync_all()?;
+    ensure!(
+        fingerprint(root)? == before,
+        "Source changed before receipt publication"
+    );
+    tmp.persist(path)?;
+    Ok(())
+}
+
+pub fn database_coverage(data: &Value, backend: Backend) -> Result<()> {
+    ensure!(
+        data["database_backend"] == backend.name(),
+        "Database report does not match the selected backend"
+    );
+    ensure!(
+        data["passed"] == true,
+        "Database report indicates failed or skipped required tests"
+    );
+    let sqlite = data["sqlite_migration_coverage"] == true;
+    let postgres = data["postgres_coverage"] == true;
+    ensure!(
+        match backend {
+            Backend::Sqlite => sqlite,
+            Backend::Postgresql => postgres,
+            Backend::Both => sqlite && postgres,
+        },
+        "Required database coverage is missing"
+    );
+    Ok(())
+}
+
+pub fn run(root: &Path, program: &str, args: &[&str]) -> Result<()> {
+    println!("> {program} {}", args.join(" "));
+    std::io::stdout().flush()?;
+    let status = Command::new(program)
+        .current_dir(root)
+        .args(args)
+        .stdin(Stdio::null())
+        .status()
+        .with_context(|| format!("Start {program}"))?;
+    ensure!(status.success(), "{program} exited with {status}");
+    Ok(())
+}
+
+fn cargo(root: &Path, action: &str, manifest: &str, extra: &[&str]) -> Result<()> {
+    let mut args = vec![action, "--locked", "--manifest-path", manifest];
+    args.extend_from_slice(extra);
+    run(root, "cargo", &args)
+}
+pub fn native_checks(root: &Path, manifest: &str) -> Result<()> {
+    run(
+        root,
+        "cargo",
+        &["fmt", "--manifest-path", manifest, "--check"],
+    )?;
+    cargo(
+        root,
+        "clippy",
+        manifest,
+        &["--all-targets", "--", "-D", "warnings"],
+    )?;
+    cargo(root, "test", manifest, &[])
+}
+
+// Legacy checks remain actual validators, never receipt or Git-hook owners.
+const UV: &[&str] = &["run", "--frozen", "--no-env-file", "--group", "quality"];
+pub fn python(root: &Path, extra: &[&str]) -> Result<()> {
+    let mut args = UV.to_vec();
+    args.push("python");
+    args.extend_from_slice(extra);
+    run(root, "uv", &args)
+}
+pub fn static_checks(root: &Path) -> Result<()> {
+    native_checks(root, "scripts/quality-native/Cargo.toml")?;
+    python(root, &["scripts/python_quality_checks.py", "--static-all"])
+}
+pub fn full_tests(root: &Path, backend: Backend) -> Result<()> {
+    let compose = "scripts/compose-native/Cargo.toml";
+    for script in [
+        "scripts/briareus_catalog.py",
+        "scripts/briareus_dockerfiles.py",
+    ] {
+        python(root, &[script, "--check"])?;
+    }
+    cargo(root, "test", compose, &[])?;
+    cargo(root, "run", compose, &["--", "--check"])?;
+    python(root, &["scripts/validate_locks.py"])?;
+    cargo(root, "run", compose, &["--", "--validate"])?;
+    python(root, &["tests/run_briareus_contracts.py", "--all"])?;
+    let report = root.join("artifacts/briareus-alembic-postgres-acceptance.json");
+    // Never use an old report as evidence for a new validation.
+    match fs::remove_file(&report) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    python(
+        root,
+        &["services/control-panel/api/tests/integration/postgres_migrations.py"],
+    )?;
+    database_coverage(&serde_json::from_slice(&fs::read(report)?)?, backend)?;
+    let ui = root.join("services/control-panel/ui");
+    run(&ui, "bun", &["install", "--frozen-lockfile", "--no-save"])?;
+    run(&ui, "bun", &["run", "--smol", "build"])?;
+    run(&ui, "bun", &["test"])?;
+    Ok(())
+}
+
+pub fn validate(root: &Path, backend: Backend, tests: bool) -> Result<()> {
+    validate_with(root, backend, tests, static_checks, full_tests)
+}
+
+fn validate_with(
+    root: &Path,
+    backend: Backend,
+    tests: bool,
+    static_check: impl FnOnce(&Path) -> Result<()>,
+    complete_tests: impl FnOnce(&Path, Backend) -> Result<()>,
+) -> Result<()> {
+    let before = fingerprint(root)?;
+    let saved = receipts(root)?;
+    if saved.get("static") != Some(&before) {
+        static_check(root)?;
+    }
+    if tests && saved.get(&backend.key()) != Some(&before) {
+        complete_tests(root, backend)?;
+    }
+    record(root, &before, backend, tests)
+}
+
+#[cfg(test)]
+mod tests;
