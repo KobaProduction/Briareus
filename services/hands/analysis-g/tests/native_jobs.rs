@@ -106,6 +106,52 @@ async fn terminal(jobs: &Jobs, id: &str) -> Value {
     .await
     .unwrap()
 }
+// Terminal status is persisted before the detached executor releases its
+// last Jobs reference. Wait for the actual OS lock, not a scheduler delay.
+// Retain the acquired guard when simulating a crash record on disk.
+async fn released_journal(jobs: Jobs, root: &std::path::Path) -> std::fs::File {
+    drop(jobs);
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join("analyzer-jobs/.lock"))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => break,
+                Err(rustix::io::Errno::WOULDBLOCK) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("Unexpected journal lock error: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("Previous journal owner did not release its lock");
+    lock
+}
+
+#[tokio::test]
+async fn journal_release_waits_for_last_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let jobs = Jobs::open(dir.path(), None, true).unwrap();
+    let outstanding_owner = jobs.clone();
+    let release = released_journal(jobs, dir.path());
+    tokio::pin!(release);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut release)
+            .await
+            .is_err(),
+        "A live journal owner must prevent reacquisition"
+    );
+    drop(outstanding_owner);
+    let guard = release.await;
+    assert!(Jobs::open(dir.path(), None, true).is_err());
+    drop(guard);
+    assert!(Jobs::open(dir.path(), None, true).is_ok());
+}
+
 #[tokio::test]
 async fn durable_script_failure_retains_output_and_deduplicates() {
     let (dir, state, pool, project, server) = setup(true, false).await;
@@ -144,9 +190,7 @@ async fn durable_script_failure_retains_output_and_deduplicates() {
             .is_err()
     );
     assert_eq!(state.calls.load(Ordering::SeqCst), 1);
-    // Drop the executor reference after it publishes terminal state.
-    tokio::time::sleep(Duration::from_millis(10)).await;
-    drop(jobs);
+    drop(released_journal(jobs, dir.path()).await);
     let reopened = Jobs::open(dir.path(), None, true).unwrap();
     reopened.reconcile_restart().unwrap();
     assert_eq!(reopened.status(&id).unwrap()["state"], "failed");
@@ -189,8 +233,7 @@ async fn cancel_after_dispatch_quarantines_worker_and_blocks_restart_replay() {
     );
     assert!(jobs.ensure_project_available(&project).is_err());
     assert_eq!(state.calls.load(Ordering::SeqCst), 1);
-    tokio::time::sleep(Duration::from_millis(10)).await;
-    drop(jobs);
+    drop(released_journal(jobs, dir.path()).await);
     let reopened = Jobs::open(dir.path(), None, true).unwrap();
     assert!(reopened.reconcile_restart().is_err());
     assert_eq!(reopened.status(&id).unwrap()["state"], "outcome_unknown");
@@ -250,8 +293,7 @@ async fn restart_marks_running_record_unknown_until_worker_generation_changes() 
         .await
         .unwrap();
     assert_eq!(terminal(&jobs, &id).await["state"], "succeeded");
-    tokio::time::sleep(Duration::from_millis(10)).await;
-    drop(jobs);
+    let guard = released_journal(jobs, dir.path()).await;
     // Reproduce the exact durable pre-dispatch record left by process death.
     // The test changes only its own disposable journal, never a live job.
     let path = dir.path().join("analyzer-jobs").join(format!("{id}.json"));
@@ -262,6 +304,7 @@ async fn restart_marks_running_record_unknown_until_worker_generation_changes() 
     record["output_bytes"] = json!(0);
     record["output_sha256"] = json!("");
     std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    drop(guard);
     let reopened = Jobs::open(dir.path(), Some(supervisor), true).unwrap();
     assert_eq!(reopened.status(&id).unwrap()["state"], "outcome_unknown");
     assert!(reopened.reconcile_restart().is_err());
@@ -308,8 +351,7 @@ async fn discard_output_preserves_uuid_and_digest_across_restart() {
         jobs.list(&project, 0, 10).unwrap()["retained_record_count"],
         0
     );
-    tokio::time::sleep(Duration::from_millis(10)).await;
-    drop(jobs);
+    drop(released_journal(jobs, dir.path()).await);
     let reopened = Jobs::open(dir.path(), None, true).unwrap();
     assert_eq!(
         reopened
