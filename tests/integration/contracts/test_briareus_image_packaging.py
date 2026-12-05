@@ -36,6 +36,15 @@ class ImagePackagingContracts(unittest.TestCase):
                     if copied.startswith("COPY ") and "/src/" in copied:
                         self.assertTrue((ROOT / copied.split()[1]).is_dir(), copied)
 
+    def test_native_panel_api_includes_nested_rust_modules(self) -> None:
+        owner = "services/control-panel/api"
+        dockerfile = (ROOT / owner / "Dockerfile").read_text()
+        context = (ROOT / owner / "Dockerfile.dockerignore").read_text().splitlines()
+        self.assertIn(f"COPY {owner}/src/ {owner}/src/", dockerfile.splitlines())
+        self.assertIn(f"!{owner}/src/**", context)
+        self.assertIn("**/.env", context)
+        self.assertIn("**/secrets/**", context)
+
     def test_git_providers_include_shellcheck_for_repository_hook_execution(self) -> None:
         """A repository pre-push hook may require ShellCheck, not only git itself."""
         for provider in ("github", "gitlab"):

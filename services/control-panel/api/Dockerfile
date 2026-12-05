@@ -14,7 +14,7 @@ COPY shared/mcp-runtime/Cargo.toml shared/mcp-runtime/Cargo.toml
 COPY shared/mcp-runtime/src/ shared/mcp-runtime/src/
 COPY services/control-panel/api/Cargo.toml services/control-panel/api/Cargo.toml
 COPY services/control-panel/api/Cargo.lock services/control-panel/api/Cargo.lock
-COPY services/control-panel/api/src/*.rs services/control-panel/api/src/
+COPY services/control-panel/api/src/ services/control-panel/api/src/
 COPY services/control-panel/api/contracts/ services/control-panel/api/contracts/
 COPY services/control-panel/api/migrations/ services/control-panel/api/migrations/
 ENV CARGO_BUILD_JOBS=2

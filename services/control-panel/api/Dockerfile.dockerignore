@@ -25,7 +25,7 @@
 !services/control-panel/api/Cargo.toml
 !services/control-panel/api/Cargo.lock
 !services/control-panel/api/src/
-!services/control-panel/api/src/*.rs
+!services/control-panel/api/src/**
 !services/control-panel/api/contracts/
 !services/control-panel/api/contracts/**
 !services/control-panel/api/migrations/
