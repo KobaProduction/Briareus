@@ -165,6 +165,7 @@ fn safe_error_type(error: &HandError) -> &'static str {
         HandError::InvalidResponse => "InvalidResponse",
         HandError::Configuration => "Configuration",
         HandError::MissingToken => "MissingToken",
+        HandError::Provisioning { cause, .. } => safe_error_type(cause),
     }
 }
 

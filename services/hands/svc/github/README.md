@@ -74,6 +74,13 @@ the MCP tool catalog and use the consolidated operations.
 Use `fork_repository(account_id, repository, namespace, name)` with an explicit
 destination. GitHub enforces source and destination permissions and native visibility.
 App installations must cover the source and all destination repositories.
+Provisioning failures report the actual HTTP phase, safe request ID and
+available rate-limit evidence. Missing source installation is not proof
+of a missing public repository; public reads do not authorize a fork.
+For user credentials, a different owner is resolved explicitly before
+choosing the organization endpoint; another personal account is not
+silently substituted. Use an operator-selected authorized credential or
+manual fork where the selected App cannot satisfy source/destination rights.
 An accepted fork is not proof of Git object readiness. Non-read HTTP requests
 are not automatically replayed. Merge pins the checked head
 SHA and, when configured, the reviewed head.

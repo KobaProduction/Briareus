@@ -167,7 +167,8 @@ impl Telemetry {
     ) {
         let Some(inner) = &self.inner else { return };
         let elapsed = started.elapsed();
-        let rejected = matches!(outcome, Err(HandError::Invalid(_)));
+        let rejected =
+            matches!(outcome, Err(error) if matches!(error.root_cause(), HandError::Invalid(_)));
         let status = if outcome.is_ok() { "success" } else { "error" };
         let outcome_name = if rejected { "caller_rejected" } else { status };
         let attrs = [
@@ -189,7 +190,7 @@ impl Telemetry {
 
         // Only fixed classifications and a bounded numeric HTTP status are
         // exported, never the provider response or caller-controlled text.
-        let error_type = outcome.err().map(|error| match error {
+        let error_type = outcome.err().map(|error| match error.root_cause() {
             HandError::Invalid(_) => "caller_rejected".to_owned(),
             HandError::AccountUnavailable => "AccountUnavailable".to_owned(),
             HandError::Unauthorized => "Unauthorized".to_owned(),
@@ -199,6 +200,7 @@ impl Telemetry {
             HandError::InvalidResponse => "InvalidResponse".to_owned(),
             HandError::Configuration => "Configuration".to_owned(),
             HandError::MissingToken => "MissingToken".to_owned(),
+            HandError::Provisioning { .. } => unreachable!("root cause is unwrapped"),
         });
         let mut span_attrs = attrs.to_vec();
         if let Some(kind) = &error_type {

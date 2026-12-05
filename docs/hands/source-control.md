@@ -33,6 +33,17 @@ silently selected by an installation token. GitLab resolves the exact namespace
 and requests private visibility. Fork results distinguish acceptance from
 readiness; inspect remote state before checkout or retrying an uncertain response.
 
+Creation and fork HTTP errors identify the provisioning phase (identity,
+source/destination installation or namespace, installation token, submission)
+and include bounded allowlisted request ID and rate-limit observations when
+the provider supplies them. A public read fallback is never mutation authority.
+A nonzero reported quota does not rule out secondary limits or owner policy;
+the provider message is classified only into known fixed categories, never
+returned verbatim. Check the exact destination before repeating a potentially
+committed mutation. GitLab project metadata excludes runner registration
+credentials and raw import URLs/errors; inspect the native provider's private
+diagnostics when an accepted import fails. No provider permission is broadened.
+
 PR/MR creation and merge results include advisory source-branch cleanup
 guidance. Read a queued MR again to verify completion. Only a confirmed merge
 can be considered for cleanup. Neither the reminder nor an ordinary push

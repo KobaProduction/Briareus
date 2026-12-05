@@ -56,6 +56,14 @@ provider headers reuse the same client builder and TLS policy. Automatic
 transport retries are disabled, including protocol-level retries; callers
 must explicitly decide whether an operation can safely be retried.
 Existing JSON and 204 interfaces retain their response contracts.
+Repository provisioning callers may opt into a fixed operation phase and
+permission hint on a request-local client clone. Errors retain their underlying
+classification for audit/telemetry and uncertain-mutation handling, with
+allowlisted request IDs, numeric HTTP status/rate observations and known
+fixed upstream message categories. Arbitrary provider bodies, request URLs
+and authorization material are never included. Provider spans identify the
+provisioning phase and observed safe request ID when available; ordinary
+REST consumers retain their original error contracts.
 
 JSON responses also expose the pagination headers used by GitLab. Anonymous
 clients omit credentials and reject non-read requests. Raw file reads use

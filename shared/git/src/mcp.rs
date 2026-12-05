@@ -319,7 +319,7 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
                 let mut message = error.to_string();
                 if (name == FORK || name == self.application.provider().create_tool())
                     && matches!(
-                        error,
+                        error.root_cause(),
                         HandError::Transport
                             | HandError::InvalidResponse
                             | HandError::UpstreamStatus(500..=599)

@@ -327,16 +327,19 @@ impl GitHub {
         owner: &str,
         require_all: bool,
     ) -> Result<Installation, HandError> {
+        let mut last_missing = None;
         for route in ["users", "orgs"] {
             match http
                 .json(Method::GET, &[route, owner, "installation"], &[], None)
                 .await
             {
-                Err(HandError::UpstreamStatus(404)) => continue,
+                Err(error) if matches!(error.root_cause(), HandError::UpstreamStatus(404)) => {
+                    last_missing = Some(error);
+                }
                 result => return decode::<Installation>(result?)?.validate(owner, require_all),
             }
         }
-        Err(HandError::AccountUnavailable)
+        Err(last_missing.unwrap_or(HandError::AccountUnavailable))
     }
 
     async fn user_authority(
@@ -345,13 +348,46 @@ impl GitHub {
         owner: &str,
     ) -> Result<(JsonHttp, OwnerKind), HandError> {
         let http = self.scoped_client(account, "user_token", account.credential.trim())?;
-        let user: Identity = decode(http.json(Method::GET, &["user"], &[], None).await?)?;
+        let user: Identity = decode(
+            http.with_provisioning_context(
+                "github.provision.user_identity",
+                "verify the explicitly selected user credential",
+            )
+            .json(Method::GET, &["user"], &[], None)
+            .await?,
+        )?;
         if user.login.is_empty() || user.kind != OwnerKind::User {
-            return Err(HandError::InvalidResponse);
+            return Err(HandError::InvalidResponse.at_provisioning_phase(
+                "github.provision.user_identity",
+                "verify the explicitly selected user credential",
+            ));
         }
         let kind = if user.login.eq_ignore_ascii_case(owner) {
             OwnerKind::User
         } else {
+            // A different account is not necessarily an organization.
+            // Never route another personal owner to the authenticated user's namespace.
+            let destination: Identity = decode(
+                http.with_provisioning_context(
+                    "github.provision.destination_owner",
+                    "verify the exact destination and its owner type",
+                )
+                .json(Method::GET, &["users", owner], &[], None)
+                .await?,
+            )?;
+            if !destination.login.eq_ignore_ascii_case(owner) {
+                return Err(HandError::InvalidResponse);
+            }
+            if destination.kind != OwnerKind::Organization {
+                return Err(HandError::Invalid(
+                    "another personal destination requires that user's authorized credential"
+                        .into(),
+                )
+                .at_provisioning_phase(
+                    "github.provision.destination_owner",
+                    "do not switch accounts automatically",
+                ));
+            }
             OwnerKind::Organization
         };
         Ok((http, kind))
@@ -368,24 +404,58 @@ impl GitHub {
             "github_token" => self.user_authority(account, target.namespace()).await,
             "github_app" => {
                 let jwt = self.jwt_client(account)?;
+                const SOURCE_HINT: &str = "verify the selected App installation covers the source; public read access does not authorize a fork; use an explicitly authorized user token or a manual fork if unavailable";
+                const DESTINATION_HINT: &str = "verify the destination App installation covers all repositories; use an explicitly authorized user credential or manual fork otherwise";
                 let source = decode::<Installation>(
-                    jwt.json(
-                        Method::GET,
-                        &["repos", owner, repository, "installation"],
-                        &[],
-                        None,
+                    jwt.with_provisioning_context("github.fork.source_installation", SOURCE_HINT)
+                        .json(
+                            Method::GET,
+                            &["repos", owner, repository, "installation"],
+                            &[],
+                            None,
+                        )
+                        .await?,
+                )
+                .and_then(|v| v.validate(owner, false))
+                .map_err(|e| {
+                    e.at_provisioning_phase("github.fork.source_installation", SOURCE_HINT)
+                })?;
+                let destination = Self::owner_installation(
+                    &jwt.with_provisioning_context(
+                        "github.fork.destination_installation",
+                        DESTINATION_HINT,
+                    ),
+                    target.namespace(),
+                    true,
+                )
+                .await
+                .map_err(|e| {
+                    e.at_provisioning_phase(
+                        "github.fork.destination_installation",
+                        DESTINATION_HINT,
                     )
-                    .await?,
-                )?
-                .validate(owner, false)?;
-                let destination = Self::owner_installation(&jwt, target.namespace(), true).await?;
+                })?;
                 if destination.account.kind == OwnerKind::User && source.id != destination.id {
                     return Err(HandError::Invalid(
                         "fork into a different personal installation requires a user token for that destination".into(),
-                    ));
+                    ).at_provisioning_phase("github.fork.destination_installation", DESTINATION_HINT));
                 }
                 Ok((
-                    self.installation_client(account, &jwt, source.id).await?,
+                    self.installation_client(
+                        account,
+                        &jwt.with_provisioning_context(
+                            "github.fork.installation_token",
+                            "verify selected App source installation token authority",
+                        ),
+                        source.id,
+                    )
+                    .await
+                    .map_err(|e| {
+                        e.at_provisioning_phase(
+                            "github.fork.installation_token",
+                            "verify selected App source installation token authority",
+                        )
+                    })?,
                     destination.account.kind,
                 ))
             }
@@ -500,6 +570,8 @@ impl SourceControlProvider for GitHub {
             payload["organization"] = json!(target.namespace());
         }
         let response = http
+            .with_provisioning_context("github.fork.submit",
+                "verify source Contents read and Repository creation or Administration write, destination policy and rate-limit evidence; inspect the exact destination before retrying")
             .json_response(
                 Method::POST,
                 &[
@@ -580,6 +652,8 @@ mod tests {
                 "/user",
                 get(|| async { Json(json!({"login":"me","type":"User"})) }),
             )
+            .route("/users/team", get(|| async { Json(json!({"login":"team","type":"Organization"})) }))
+            .route("/users/other-person", get(|| async { Json(json!({"login":"other-person","type":"User"})) }))
             .route("/user/repos",post(move|headers:HeaderMap,Json(body):Json<Value>|{
                 let personal=personal.clone();
                 async move {
@@ -659,6 +733,20 @@ mod tests {
         let data = provider.create(account.clone(), org).await.unwrap();
         assert_eq!(data["full_name"], "team/copy");
         assert_eq!(data["private"], false);
+        let other = CreateOperation::parse(
+            Provider::GitHub,
+            json!({"account_id":"fixture","owner":"other-person","name":"repo"}),
+        )
+        .unwrap();
+        let error = provider
+            .create(account.clone(), other)
+            .await
+            .expect_err("different personal owner must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("github.provision.destination_owner")
+        );
         let wrong = CreateOperation::parse(
             Provider::GitHub,
             json!({"account_id":"fixture","owner":"team","name":"wrong-owner"}),
@@ -743,7 +831,10 @@ mod tests {
                     assert_eq!(headers["authorization"],"Bearer synthetic-installation");
                     assert_eq!(headers["x-github-api-version"],API_VERSION);
                     requests.lock().unwrap().push(body);
-                    (StatusCode::FORBIDDEN,Json(json!({"message":"Resource not accessible by integration"})))
+                    (StatusCode::FORBIDDEN,
+                    [("x-github-request-id","TEST:123"),("x-ratelimit-remaining","6947"),
+                     ("x-ratelimit-resource","core"),("x-ratelimit-reset","1796500000")],
+                    Json(json!({"message":"Resource not accessible by integration","details":"DO-NOT-EXPOSE"})))
                 }
             }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -766,10 +857,58 @@ mod tests {
             origin,
             ..GitHub::default()
         };
-        assert!(matches!(
-            provider.fork(account.clone(), target).await,
-            Err(HandError::Forbidden)
-        ));
+        let error = provider
+            .fork(account.clone(), target)
+            .await
+            .map(|_| ())
+            .expect_err("expected provider rejection")
+            .to_string();
+        assert!(error.contains("github.fork.submit"), "{error}");
+        assert!(error.contains("HTTP 403"), "{error}");
+        assert!(error.contains("TEST:123"), "{error}");
+        assert!(error.contains("remaining=6947"), "{error}");
+        assert!(error.contains("integration_access_denied"), "{error}");
+        assert!(!error.contains("DO-NOT-EXPOSE"), "{error}");
+        let missing = ForkTarget::parse(
+            Provider::GitHub,
+            &ForkInput {
+                account_id: "fixture".into(),
+                repository: "upstream/not-installed".into(),
+                namespace: "team".into(),
+                name: "copy".into(),
+            },
+        )
+        .unwrap();
+        let error = provider
+            .fork(account.clone(), missing)
+            .await
+            .map(|_| ())
+            .expect_err("expected provider rejection")
+            .to_string();
+        assert!(error.contains("github.fork.source_installation"), "{error}");
+        assert!(error.contains("HTTP 404"), "{error}");
+        assert!(error.contains("public read"), "{error}");
+        let selected = ForkTarget::parse(
+            Provider::GitHub,
+            &ForkInput {
+                account_id: "fixture".into(),
+                repository: "upstream/repo".into(),
+                namespace: "other-team".into(),
+                name: "copy".into(),
+            },
+        )
+        .unwrap();
+        let error = provider
+            .fork(account.clone(), selected)
+            .await
+            .map(|_| ())
+            .expect_err("expected provider rejection")
+            .to_string();
+        assert!(
+            error.contains("github.fork.destination_installation"),
+            "{error}"
+        );
+        assert!(error.contains("all repositories"), "{error}");
         let operation = CreateOperation::parse(
             Provider::GitHub,
             json!({"account_id":"fixture","owner":"other-team","name":"new"}),
@@ -900,4 +1039,110 @@ async fn native_mcp_workflow_policy_and_audit_contract() {
         include_str!("../tests/workflow_contract.json"),
     )
     .await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn create_rejection_matrix_preserves_phase_and_rate_evidence_without_replay() {
+    use axum::{
+        Json, Router,
+        http::StatusCode,
+        routing::{get, post},
+    };
+    use std::sync::{Arc, Mutex};
+    let submissions = Arc::new(Mutex::new(Vec::new()));
+    let recorded = submissions.clone();
+    let router = Router::new()
+        .route(
+            "/user",
+            get(|| async { Json(json!({"login":"me","type":"User"})) }),
+        )
+        .route(
+            "/user/repos",
+            post(move |Json(body): Json<Value>| {
+                let recorded = recorded.clone();
+                async move {
+                    let name = body["name"].as_str().unwrap().to_owned();
+                    recorded.lock().unwrap().push(name.clone());
+                    let (status, remaining, message) = match name.as_str() {
+                        "denied" => (
+                            StatusCode::FORBIDDEN,
+                            "6947",
+                            "Resource not accessible by integration",
+                        ),
+                        "primary" => (StatusCode::FORBIDDEN, "0", "Rate limit exceeded"),
+                        "secondary" => (
+                            StatusCode::FORBIDDEN,
+                            "6947",
+                            "You have exceeded a secondary rate limit",
+                        ),
+                        "missing" => (StatusCode::NOT_FOUND, "6947", "Not Found"),
+                        "conflict" => (
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "6947",
+                            "Validation Failed",
+                        ),
+                        _ => (StatusCode::BAD_GATEWAY, "6947", "Uncertain outcome"),
+                    };
+                    (
+                        status,
+                        [
+                            ("x-github-request-id", "FIXTURE:CREATE"),
+                            ("x-ratelimit-remaining", remaining),
+                            ("x-ratelimit-reset", "1796500000"),
+                            ("retry-after", "15"),
+                        ],
+                        Json(json!({"message":message,"details":"fixture-sensitive-body"})),
+                    )
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let account: ResolvedAccount = serde_json::from_value(json!({"id":"fixture","alias":"fixture",
+        "provider":"github","auth_type":"github_token","base_url":"https://api.github.com",
+        "credential":"fixture-secret-token","enabled":true,"verify_tls":true}))
+    .unwrap();
+    let provider = GitHub {
+        origin,
+        ..GitHub::default()
+    };
+    let cases = [
+        ("denied", 403, "integration_access_denied"),
+        ("primary", 403, "reported quota exhausted"),
+        ("secondary", 403, "reported_secondary_rate_limit"),
+        ("missing", 404, "HTTP 404"),
+        ("conflict", 422, "HTTP 422"),
+        ("uncertain", 502, "HTTP 502"),
+    ];
+    for (name, status, category) in cases {
+        let input = CreateOperation::parse(
+            Provider::GitHub,
+            json!({"account_id":"fixture","owner":"me","name":name}),
+        )
+        .unwrap();
+        let error = provider
+            .create(account.clone(), input)
+            .await
+            .expect_err("fixture denial");
+        assert!(
+            matches!(error.root_cause(), HandError::Forbidden) && status == 403
+                || matches!(error.root_cause(), HandError::UpstreamStatus(code) if *code==status)
+        );
+        let message = error.to_string();
+        for expected in [
+            "github.create.submit",
+            "FIXTURE:CREATE",
+            "retry_after_seconds=15",
+            category,
+            "inspect the exact destination",
+        ] {
+            assert!(message.contains(expected), "{message}");
+        }
+        assert!(!message.contains("fixture-sensitive-body"));
+        assert!(!message.contains("fixture-secret-token"));
+    }
+    assert_eq!(submissions.lock().unwrap().len(), cases.len());
+    server.abort();
 }

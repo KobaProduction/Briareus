@@ -37,7 +37,7 @@ impl RateState {
                 "limit":meta.limit,"remaining":meta.remaining,"used":meta.used,"reset_epoch":meta.reset_epoch,
                 "reset_at":reset.map(timestamp).unwrap_or_default(),
                 "reset_in_seconds":meta.reset_epoch.map(|n|n.saturating_sub(now.unix_timestamp()).max(0)),
-                "retry_after_seconds":meta.retry_after,"observed_at":timestamp(now)});
+                 "retry_after_seconds":meta.retry_after,"request_id":meta.request_id,"observed_at":timestamp(now)});
             if let Ok(mut entries)=state.0.lock(){
                 entries.retain(|(account,rev,_,_),_|account!=&id||rev==&revision);
                 if entries.len()>=1024{entries.pop_first();}

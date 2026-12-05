@@ -79,6 +79,14 @@ remote mutations.
 Use `fork_repository(account_id, repository, namespace, name)` with an explicit
 destination. GitLab resolves the exact namespace and requests private visibility.
 Check import status before checkout; acceptance does not imply completion.
+Namespace lookup and submission failures identify their phase, bounded
+provider request ID and available rate-limit evidence. Service accounts
+require an eligible group destination; the native provider determines
+effective permissions. An accepted but failed import remains not ready.
+Creation without an explicit namespace verifies the authenticated user's
+identity before submission and checks the returned full destination.
+Project status and project lists omit runner registration credentials and
+raw import URLs/errors, including nested fork-parent metadata.
 PR/MR creation and merge return advisory cleanup guidance; no implicit branch
 deletion is performed by that guidance. Check actual merged state before cleanup.
 

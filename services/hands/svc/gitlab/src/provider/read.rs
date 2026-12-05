@@ -14,6 +14,27 @@ use serde_json::{Value, json};
 
 use super::GitLab;
 
+// GitLab may include runner registration credentials and authenticated
+// import URLs in Owner-level project metadata. Preserve the ordinary
+// project shape and fork relationship, not those sensitive fields.
+fn safe_project(mut project: Value) -> Value {
+    if let Some(fields) = project.as_object_mut() {
+        for key in [
+            "runners_token",
+            "runner_token",
+            "builds_token",
+            "import_url",
+            "import_error",
+        ] {
+            fields.remove(key);
+        }
+        if let Some(parent) = fields.get_mut("forked_from_project") {
+            *parent = safe_project(std::mem::take(parent));
+        }
+    }
+    project
+}
+
 pub(super) struct ReadClient {
     pub(super) account_id: String,
     pub(super) authenticated: Option<JsonHttp>,
@@ -302,7 +323,7 @@ impl GitLab {
                 if !data.body.is_object() {
                     return Err(HandError::InvalidResponse);
                 }
-                Ok(json!({"account_id":client.account_id,"project":data.body}))
+                Ok(json!({"account_id":client.account_id,"project":safe_project(data.body)}))
             }
             ReadOperation::Projects(v) => {
                 if v.page <= 0 || !(1..=100).contains(&v.per_page) {
@@ -330,7 +351,7 @@ impl GitLab {
                 }
                 let data = client.get(&[Literal("projects")], &query).await?;
                 Ok(
-                    json!({"account_id":client.account_id,"projects":array(&data.body)?,"page":v.page,"per_page":v.per_page,
+                    json!({"account_id":client.account_id, "projects":array(&data.body)?.iter().cloned().map(safe_project).collect::<Vec<_>>(),"page":v.page,"per_page":v.per_page,
                     "next_page":data.next_page,"total":data.total,"total_pages":data.total_pages}),
                 )
             }
@@ -410,12 +431,12 @@ mod tests {
                         ("x-total", "101"),
                         ("x-total-pages", "2"),
                     ],
-                    Json(json!([{"id":7,"path_with_namespace":"team/sub/repo"}])),
+                    Json(json!([{"id":7,"path_with_namespace":"team/sub/repo","runners_token":"fixture-secret"}])),
                 )
                     .into_response()
             }
             "/api/v4/projects/team%2Fsub%2Frepo" => {
-                Json(json!({"id":7,"path_with_namespace":"team/sub/repo","visibility":"private"}))
+                Json(json!({"id":7,"path_with_namespace":"team/sub/repo","visibility":"private","runners_token":"fixture-secret","import_url":"https://fixture-secret@example.test/project"}))
                     .into_response()
             }
             "/api/v4/projects/team%2Fsub%2Frepo/repository/commits/feature%2Fbranch" => {
@@ -684,4 +705,23 @@ mod tests {
         ));
         server.abort();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn project_metadata_omits_runner_credentials_and_import_secrets() {
+    let source = json!({
+        "id": 7, "path_with_namespace": "team/fork", "import_status": "finished",
+        "runners_token": "fixture-runner-secret",
+        "import_url": "https://fixture-secret@example.test/project",
+        "import_error": "fixture-sensitive-error",
+        "forked_from_project": {"id": 8, "path_with_namespace": "upstream/source",
+            "runners_token": "fixture-parent-secret", "builds_token": "fixture-build-secret"}
+    });
+    let result = safe_project(source);
+    assert_eq!(
+        result,
+        json!({"id":7,"path_with_namespace":"team/fork","import_status":"finished",
+        "forked_from_project":{"id":8,"path_with_namespace":"upstream/source"}})
+    );
 }

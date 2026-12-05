@@ -211,8 +211,16 @@ impl SourceControlProvider for GitLab {
             ));
         }
         let http = self.client(&account)?;
-        let namespace_id = Self::namespace_id(&http, target.namespace()).await?;
-        let response=http.json_response(Method::POST,
+        const NAMESPACE_HINT: &str = "verify exact destination namespace and membership; service accounts require an eligible group namespace";
+        let namespace_id = Self::namespace_id(
+            &http.with_provisioning_context("gitlab.fork.namespace", NAMESPACE_HINT),
+            target.namespace(),
+        )
+        .await
+        .map_err(|e| e.at_provisioning_phase("gitlab.fork.namespace", NAMESPACE_HINT))?;
+        let response=http.with_provisioning_context("gitlab.fork.submit",
+            "verify API scope, source access, destination role, fork/import and visibility policies; service accounts require an eligible group namespace; inspect the exact destination before retrying")
+            .json_response(Method::POST,
             &[Literal("projects"),Opaque(target.source()),Literal("fork")],&[],
             Some(&json!({"namespace_id":namespace_id,"name":target.name(),"path":target.name(),"visibility":"private"}))).await?;
         let result: ForkReply =
@@ -228,7 +236,11 @@ impl SourceControlProvider for GitLab {
             result.id,
             result.web_url,
             ready,
-            "Check the destination import status before checkout.",
+            if result.import_status.as_deref() == Some("failed") {
+                "Fork accepted but import reported failed; inspect the destination import status and provider diagnostics before retrying."
+            } else {
+                "Check the destination import status before checkout."
+            },
         )?;
         Ok(ForkResult::GitLab {
             fork,
@@ -258,6 +270,7 @@ mod tests {
         let creates = Arc::new(Mutex::new(Vec::new()));
         let create_requests = creates.clone();
         let router = Router::new()
+            .route("/api/v4/user",get(||async { Json(json!({"username":"me","id":9})) }))
             .route(
                 "/api/v4/namespaces/{namespace}",
                 get(|uri: OriginalUri, headers: HeaderMap| async move {
@@ -400,4 +413,120 @@ async fn native_mcp_workflow_policy_and_audit_contract() {
         include_str!("../tests/workflow_contract.json"),
     )
     .await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn provisioning_denials_and_failed_import_are_distinct_and_not_replayed() {
+    use axum::{
+        Json, Router,
+        extract::Path,
+        http::StatusCode,
+        routing::{get, post},
+    };
+    use briareus_git::domain::ForkInput;
+    use std::sync::{Arc, Mutex};
+    let submissions = Arc::new(Mutex::new(Vec::new()));
+    let recorded = submissions.clone();
+    let creates = submissions.clone();
+    let router = Router::new()
+        .route("/api/v4/namespaces/{namespace}",get(|Path(namespace):Path<String>|async move {
+            if namespace == "missing" {
+                (StatusCode::NOT_FOUND,Json(json!({"message":"Not found"})))
+            } else {
+                (StatusCode::OK,Json(json!({"id":8,"full_path":namespace})))
+            }
+        }))
+        .route("/api/v4/projects/{project}/fork",post(move |Json(body):Json<Value>| {
+            let recorded = recorded.clone();
+            async move {
+                let name = body["name"].as_str().unwrap().to_owned();
+                recorded.lock().unwrap().push(name.clone());
+                if name=="failed-import" {
+                    (StatusCode::CREATED,[("x-request-id","GL-FORK")],
+                     Json(json!({"id":10,"path_with_namespace":"team/failed-import","visibility":"private","import_status":"failed"})))
+                } else {
+                    (StatusCode::FORBIDDEN,[("x-request-id","GL-FORK")],
+                     Json(json!({"message":["Namespace is not valid","User is not allowed to import projects"],"secret":"fixture-secret"})))
+                }
+            }
+        }))
+        .route("/api/v4/projects",post(move |Json(body):Json<Value>| {
+            let creates = creates.clone();
+            async move {
+                creates.lock().unwrap().push(body["name"].as_str().unwrap().to_owned());
+                (StatusCode::UNPROCESSABLE_ENTITY,[("x-request-id","GL-CREATE")],Json(json!({"message":"invalid"})))
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let account: ResolvedAccount = serde_json::from_value(json!({"id":"fixture","alias":"fixture",
+        "provider":"gitlab","auth_type":"private_token","base_url":origin,"credential":"fixture-token","enabled":true,"verify_tls":true})).unwrap();
+    let provider = GitLab::default();
+    let target = |namespace: &str, name: &str| {
+        ForkTarget::parse(
+            Provider::GitLab,
+            &ForkInput {
+                account_id: "fixture".into(),
+                repository: "upstream/repo".into(),
+                namespace: namespace.into(),
+                name: name.into(),
+            },
+        )
+        .unwrap()
+    };
+    let error = provider
+        .fork(account.clone(), target("missing", "denied"))
+        .await
+        .map(|_| ())
+        .expect_err("namespace denial")
+        .to_string();
+    assert!(
+        error.contains("gitlab.fork.namespace") && error.contains("HTTP 404"),
+        "{error}"
+    );
+    let error = provider
+        .fork(account.clone(), target("team", "denied"))
+        .await
+        .map(|_| ())
+        .expect_err("fork denial")
+        .to_string();
+    assert!(
+        error.contains("gitlab.fork.submit")
+            && error.contains("HTTP 403")
+            && error.contains("GL-FORK"),
+        "{error}"
+    );
+    assert!(error.contains("service accounts require an eligible group namespace"));
+    assert!(!error.contains("fixture-secret"));
+    let result = provider
+        .fork(account.clone(), target("team", "failed-import"))
+        .await
+        .unwrap();
+    let result = serde_json::to_value(result).unwrap();
+    assert_eq!(result["accepted"], true);
+    assert_eq!(result["ready"], false);
+    assert_eq!(result["import_status"], "failed");
+    let input = CreateOperation::parse(
+        Provider::GitLab,
+        json!({"account_id":"fixture","name":"conflict","namespace":"team"}),
+    )
+    .unwrap();
+    let error = provider
+        .create(account, input)
+        .await
+        .expect_err("creation denial")
+        .to_string();
+    assert!(
+        error.contains("gitlab.create.submit")
+            && error.contains("HTTP 422")
+            && error.contains("GL-CREATE"),
+        "{error}"
+    );
+    assert_eq!(
+        *submissions.lock().unwrap(),
+        ["denied", "failed-import", "conflict"]
+    );
+    server.abort();
 }

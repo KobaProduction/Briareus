@@ -48,6 +48,7 @@ pub struct JsonHttp {
     auth: Option<(HeaderName, HeaderValue)>,
     observer: Option<Observer>,
     provider_scope: Option<&'static str>,
+    provisioning: Option<(&'static str, &'static str)>,
 }
 
 impl JsonHttp {
@@ -138,6 +139,7 @@ impl JsonHttp {
             auth,
             observer: None,
             provider_scope: None,
+            provisioning: None,
         })
     }
 
@@ -147,6 +149,66 @@ impl JsonHttp {
         self.provider_scope = Some(scope);
         self
     }
+    /// Scope diagnostics to one provider provisioning operation, without
+    /// mutating the cached client or changing ordinary REST error contracts.
+    pub fn with_provisioning_context(&self, phase: &'static str, hint: &'static str) -> Self {
+        let mut http = self.clone();
+        http.provisioning = Some((phase, hint));
+        http
+    }
+
+    fn provisioning_error(
+        &self,
+        error: HandError,
+        observation: Option<&HttpObservation>,
+        category: Option<&'static str>,
+    ) -> HandError {
+        let Some((phase, hint)) = self.provisioning else {
+            return error;
+        };
+        let mut diagnostics = String::new();
+        if let Some(obs) = observation {
+            use std::fmt::Write as _;
+            let _ = write!(diagnostics, "; response_status={}", obs.status);
+            if let Some(id) = &obs.request_id {
+                let _ = write!(diagnostics, "; request_id={id}");
+            }
+            if [
+                obs.limit,
+                obs.remaining,
+                obs.used,
+                obs.reset_epoch,
+                obs.retry_after,
+            ]
+            .into_iter()
+            .any(|v| v.is_some())
+            {
+                let _ = write!(diagnostics, "; rate_resource={}", obs.resource);
+            }
+            for (name, value) in [
+                ("limit", obs.limit),
+                ("remaining", obs.remaining),
+                ("used", obs.used),
+                ("reset_epoch", obs.reset_epoch),
+                ("retry_after_seconds", obs.retry_after),
+            ] {
+                if let Some(value) = value {
+                    let _ = write!(diagnostics, "; {name}={value}");
+                }
+            }
+            if matches!(obs.status, 403 | 429) && obs.remaining == Some(0) {
+                diagnostics.push_str("; reported quota exhausted");
+            } else if obs.status == 403 && obs.remaining.is_some_and(|n| n > 0) {
+                diagnostics.push_str("; reported quota not exhausted (permissions, policy or secondary limit may apply)");
+            }
+        }
+        if let Some(category) = category {
+            diagnostics.push_str("; provider_category=");
+            diagnostics.push_str(category);
+        }
+        error.with_provisioning_observation(phase, hint, diagnostics)
+    }
+
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, HandError> {
         use opentelemetry::{
             KeyValue,
@@ -158,6 +220,16 @@ impl JsonHttp {
             .and_then(|scope| crate::telemetry::provider_span(scope, request.method().as_str()));
         let result = self.client.execute(request).await;
         if let Some(span) = span.as_mut() {
+            if let Some((phase, _)) = self.provisioning {
+                span.set_attribute(KeyValue::new("briareus.provisioning.phase", phase));
+                if let Some(id) = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|response| Self::observation(response).request_id)
+                {
+                    span.set_attribute(KeyValue::new("provider.request_id", id));
+                }
+            }
             match &result {
                 Ok(response) => {
                     let status = response.status().as_u16();
@@ -198,9 +270,12 @@ impl JsonHttp {
         self
     }
     fn observe(&self, response: &reqwest::Response) {
-        let Some(observer) = &self.observer else {
-            return;
-        };
+        if let Some(observer) = &self.observer {
+            observer(Self::observation(response));
+        }
+    }
+
+    fn observation(response: &reqwest::Response) -> HttpObservation {
         let headers = response.headers();
         let text = |key: &str| headers.get(key).and_then(|v| v.to_str().ok());
         let safe = |s: &str| {
@@ -209,22 +284,27 @@ impl JsonHttp {
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b":-_".contains(&b))
         };
-        let number = |key: &str| text(key).and_then(|v| v.trim().parse::<i64>().ok());
-        observer(HttpObservation {
+        let number = |key: &str| {
+            text(key)
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .filter(|v| *v >= 0)
+        };
+        HttpObservation {
             status: response.status().as_u16(),
             resource: text("x-ratelimit-resource")
                 .filter(|s| safe(s))
                 .unwrap_or("core")
                 .into(),
-            limit: number("x-ratelimit-limit"),
-            remaining: number("x-ratelimit-remaining"),
-            used: number("x-ratelimit-used"),
-            reset_epoch: number("x-ratelimit-reset"),
+            limit: number("x-ratelimit-limit").or_else(|| number("ratelimit-limit")),
+            remaining: number("x-ratelimit-remaining").or_else(|| number("ratelimit-remaining")),
+            used: number("x-ratelimit-used").or_else(|| number("ratelimit-used")),
+            reset_epoch: number("x-ratelimit-reset").or_else(|| number("ratelimit-reset")),
             retry_after: number("retry-after"),
             request_id: text("x-github-request-id")
+                .or_else(|| text("x-request-id"))
                 .filter(|s| safe(s))
                 .map(str::to_owned),
-        });
+        }
     }
 
     fn target(&self, segments: &[&str], query: &[(&str, &str)]) -> Result<Url, HandError> {
@@ -499,16 +579,32 @@ impl JsonHttp {
         if let Some(payload) = payload {
             request = request.json(payload);
         }
-        let response = self.send(request).await?;
+        let response = self
+            .send(request)
+            .await
+            .map_err(|e| self.provisioning_error(e, None, None))?;
         let status = response.status();
-        if status.as_u16() == 401 {
-            return Err(HandError::Unauthorized);
-        }
-        if status.as_u16() == 403 {
-            return Err(HandError::Forbidden);
-        }
+        let observation = self.provisioning.map(|_| Self::observation(&response));
         if !status.is_success() {
-            return Err(HandError::UpstreamStatus(status.as_u16()));
+            let error = match status.as_u16() {
+                401 => HandError::Unauthorized,
+                403 => HandError::Forbidden,
+                status => HandError::UpstreamStatus(status),
+            };
+            // Only classify a small, bounded provider JSON body. No message,
+            // URL, token or arbitrary provider field is copied into the error.
+            let category = if self.provisioning.is_some()
+                && response.content_length().is_some_and(|n| n <= 16 * 1024)
+            {
+                crate::download::bounded_bytes(response, 16 * 1024)
+                    .await
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .and_then(|body| provisioning_category(&body))
+            } else {
+                None
+            };
+            return Err(self.provisioning_error(error, observation.as_ref(), category));
         }
         let pagination = |name| {
             response
@@ -521,11 +617,15 @@ impl JsonHttp {
         let next_page = pagination("x-next-page");
         let total = pagination("x-total").trim().parse().ok();
         let total_pages = pagination("x-total-pages").trim().parse().ok();
-        let bytes = crate::download::bounded_bytes(response, MAX_RESPONSE_BYTES).await?;
+        let bytes = crate::download::bounded_bytes(response, MAX_RESPONSE_BYTES)
+            .await
+            .map_err(|e| self.provisioning_error(e, observation.as_ref(), None))?;
         let body = if bytes.is_empty() {
             serde_json::json!({})
         } else {
-            serde_json::from_slice(&bytes).map_err(|_| HandError::InvalidResponse)?
+            serde_json::from_slice(&bytes).map_err(|_| {
+                self.provisioning_error(HandError::InvalidResponse, observation.as_ref(), None)
+            })?
         };
         Ok(JsonResponse {
             status: status.as_u16(),
@@ -534,6 +634,21 @@ impl JsonHttp {
             total,
             total_pages,
         })
+    }
+}
+
+// Only fixed categories are exported. A provider assertion is not
+// independent evidence of the ultimate authorization or rate-limit cause.
+fn provisioning_category(body: &Value) -> Option<&'static str> {
+    let message = body.get("message")?.as_str()?.to_ascii_lowercase();
+    if message == "resource not accessible by integration" {
+        Some("integration_access_denied")
+    } else if message.contains("secondary rate limit") {
+        Some("reported_secondary_rate_limit")
+    } else if message.contains("rate limit exceeded") {
+        Some("reported_rate_limit")
+    } else {
+        None
     }
 }
 
