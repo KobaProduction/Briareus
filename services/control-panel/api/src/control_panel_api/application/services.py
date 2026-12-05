@@ -23,6 +23,7 @@ from control_panel_api.domain.events import (
     EventPublisher,
     RetentionApplied,
 )
+from control_panel_api.domain.grafana_policy import GrafanaPolicy
 from control_panel_api.domain.snapshots import (
     CachedSnapshot,
     SnapshotCategory,
@@ -458,6 +459,13 @@ class RuntimeSettingsService:
                 ttl_seconds=self.cache_settings.policy_ttl_seconds,
             )
         return result
+
+    def grafana_policy(self) -> GrafanaPolicy:
+        # Authorization is read from the durable authority, not a TTL cache.
+        return self.repository.get_grafana_policy()
+
+    def update_grafana_policy(self, policy: GrafanaPolicy) -> GrafanaPolicy:
+        return self.repository.save_grafana_policy(policy)
 
     def browser_policy(self) -> BrowserRuntimePolicy:
         if self.cache is not None and self.cache_keys is not None:

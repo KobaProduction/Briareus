@@ -657,6 +657,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
             "services/hands/svc/github/src/provider/new_provider_action.rs": {"github"},
             "services/hands/svc/gitlab/src/provider/new_provider_action.rs": {"gitlab"},
             "services/hands/observability/signoz/src/new_telemetry_action.rs": {"signoz"},
+            "services/hands/observability/grafana/src/new_telemetry_action.rs": {"grafana"},
             "services/hands/server/src/briareus_server/files/new_tools.py": {"server"},
             "services/hands/server/src/briareus_server/terminal/new_tools.py": {"server"},
             "services/dependencies/chromium/new-infrastructure.conf": {"dependencies"},
@@ -672,11 +673,11 @@ class DeploymentIsolationContracts(unittest.TestCase):
     ) -> None:
         from briareus_mcp_resources import MCP_SURFACE_PATHS
 
-        # These native Hands own their Compose and Rust image; they do not depend
+        # Native Hands own their Compose and Rust image; they do not depend
         # on the common Python MCP process template.
         self.assertEqual(
             consumers("deploy/templates/mcp-service.yaml"),
-            set(MCP_SURFACE_PATHS) - {"signoz", "coolify", "serena"},
+            set(MCP_SURFACE_PATHS) - {"signoz", "grafana", "coolify", "serena"},
         )
         self.assertNotIn("dependencies", consumers("deploy/templates/mcp-service.yaml"))
         self.assertNotIn("control-panel-ui", consumers("deploy/templates/mcp-service.yaml"))

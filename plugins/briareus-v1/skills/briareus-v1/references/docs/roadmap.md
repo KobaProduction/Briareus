@@ -4,7 +4,7 @@ This page tracks the **current V1 direction**. It is not the previous MCP Bridge
 
 ## Established in source
 
-- Four independently deployed core applications, eleven optional Hands in the catalog and per-owner Compose/locks.
+- Four independently deployed core applications, twelve optional Hands in the catalog and per-owner Compose/locks.
 - External OIDC authentication/resource verification and node-role access contract; API/Gateway own different surfaces.
 - Provider accounts, encrypted credentials and audit in Control Panel API.
 - Server Hand combines workspace files, terminal execution and persistent jobs; Playwright owns internal/external browser modes.

@@ -10,6 +10,16 @@ import { notifications } from "@/shared/notifications/bus"
 import { i18n } from "@/shared/i18n"
 import type { SettingsUpdatePayload } from "@/shared/settings/payload"
 
+export interface GrafanaPolicy {
+  enabled_categories: string[]
+  writes_enabled: boolean
+  revision: number
+}
+export interface GrafanaPolicySnapshot extends GrafanaPolicy {
+  available_categories: string[]
+  core_categories: string[]
+}
+
 export interface RequestOptions { notifyErrors?: boolean }
 export interface SessionState {
   authenticated: boolean
@@ -39,7 +49,7 @@ export interface DashboardState {
 }
 
 export interface AccountRecord {
-  id: string; alias: string; provider: "github" | "gitlab" | "signoz" | "coolify"; auth_type: string
+  id: string; alias: string; provider: "github" | "gitlab" | "signoz" | "coolify" | "grafana"; auth_type: string
   base_url: string; external_id: string | null; verify_tls: boolean; ca_cert_pem: string | null
   enabled: boolean; created_at: string; updated_at: string
 }
@@ -173,6 +183,7 @@ const previewBootstrap: ControlPanelBootstrap = {
     {id:"server",name:"Server",group:"server",connected:true,mcp_path:"/server/mcp"},
     {id:"github",name:"GitHub",group:"svc",connected:true,mcp_path:"/svc/github/mcp"},
     {id:"gitlab",name:"GitLab",group:"svc",connected:false,mcp_path:"/svc/gitlab/mcp"},
+    {id:"grafana",name:"Grafana",group:"observability",connected:false,mcp_path:"/observability/grafana/mcp"},
     {id:"signoz",name:"SigNoz",group:"observability",connected:true,mcp_path:"/observability/signoz/mcp"},
     {id:"coolify",name:"Coolify",group:"infrastructure",connected:false,mcp_path:"/infrastructure/coolify/mcp"},
     {id:"serena",name:"Serena",group:"server",connected:true,mcp_path:"/server/serena/mcp"},
@@ -264,6 +275,8 @@ async function downloadFile(path: string): Promise<void> {
 }
 
 export const controlPanelApi = {
+  grafanaPolicy: (): Promise<GrafanaPolicySnapshot> => request("/api/settings/grafana"),
+  updateGrafanaPolicy: (payload: GrafanaPolicy): Promise<GrafanaPolicySnapshot> => request("/api/settings/grafana", { method: "PUT", body: jsonBody(payload) }),
   session: (): Promise<SessionState> => runtimeConfig.preview ? Promise.resolve({ authenticated: true, username: "preview", subject: null }) : request("/api/identity", {}, { notifyErrors: false }),
   bootstrap: (options: RequestOptions = {}): Promise<ControlPanelBootstrap> => runtimeConfig.preview ? Promise.resolve(previewBootstrap) : request("/api/bootstrap", {}, options),
   dashboard: (options: RequestOptions = {}): Promise<DashboardState> => request("/api/dashboard", {}, options),

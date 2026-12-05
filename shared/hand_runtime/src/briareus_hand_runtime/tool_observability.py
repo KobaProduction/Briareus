@@ -104,7 +104,7 @@ def invocation_result_payload(module: str, result: object, tool: str = "") -> st
 def management_audit_enabled(module: str, proxy_origin: str) -> bool:
     """Keep the public Analyzer call without duplicating its native backend audit."""
     return not (
-        module.strip().casefold() in {"ghidra", "radare2"}
+        module.strip().casefold() == "ghidra"
         and proxy_origin.strip().casefold() == "analysis"
     )
 

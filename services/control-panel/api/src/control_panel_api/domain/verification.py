@@ -54,6 +54,17 @@ class CoolifyVerification(StrictModel):
     team: JsonObject
 
 
+class GrafanaVerification(StrictModel):
+    ok: Literal[True] = True
+    provider: Literal["grafana"] = "grafana"
+    account: str
+    base_url: str
+
+
 type ConnectionVerification = (
-    GitHubVerification | GitLabVerification | SigNozVerification | CoolifyVerification
+    GitHubVerification
+    | GitLabVerification
+    | SigNozVerification
+    | CoolifyVerification
+    | GrafanaVerification
 )

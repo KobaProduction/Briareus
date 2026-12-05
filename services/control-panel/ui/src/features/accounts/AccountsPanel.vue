@@ -137,6 +137,7 @@ const authOptions = computed(() => ({
     { label: "Bearer token", value: "bearer" },
     { label: "Job token", value: "job_token" },
   ],
+  grafana: [{ label: "Service account token", value: "grafana_service_token" }],
   signoz: [{ label: "API key", value: "signoz_api_key" }],
   coolify: [{ label: "API token", value: "coolify_api_token" }],
 }[form.provider]))
@@ -148,6 +149,7 @@ const authLabel = (value: string) => ({
   private_token: "Private token",
   bearer: "Bearer token",
   job_token: "Job token",
+  grafana_service_token: "Service account token",
   signoz_api_key: "API key",
   coolify_api_token: "API token",
 }[value] ?? value)
@@ -169,7 +171,9 @@ function defaults(provider: AccountRecord["provider"]): void {
       ? "private_token"
       : provider === "signoz"
         ? "signoz_api_key"
-        : "coolify_api_token"
+        : provider === "grafana"
+          ? "grafana_service_token"
+          : "coolify_api_token"
   if (provider === "gitlab" && !form.base_url) form.base_url = "https://gitlab.com"
 }
 

@@ -12,19 +12,19 @@ The active version is maintained on Git branch `v1`; **`v2` is a separate, futur
 | [Documentation index](docs/README.md) | All current owner domains |
 | [Core architecture](docs/core/README.md) | V1 boundaries, security and service ownership |
 | [Core services](docs/services/README.md) | Gateway, Control Panel UI/API and Dependencies |
-| [MCP Hands](docs/hands/README.md) | Server, Playwright, GitHub/GitLab, analyzers, SigNoz/Coolify, Serena |
+| [MCP Hands](docs/hands/README.md) | Server, Playwright, GitHub/GitLab, analyzers, SigNoz/Grafana/Coolify, Serena |
 | [Operations](docs/operations/README.md) | Coolify, configuration, persistence, tests and Git/worktrees |
 | [Architecture decisions](docs/decisions/README.md) | Accepted/superseded choices |
 
 ## What exists in V1
 
-The independent [service directories](https://github.com/KobaProduction/Briareus/blob/v1/services) currently contain **15 independent resources**: 4 core services and 11 **optional** MCP Hands. Not every Hand is deployed on every node; a resource's source presence does not confirm live availability.
+The independent [service directories](https://github.com/KobaProduction/Briareus/blob/v1/services) currently contain **16 independent resources**: 4 core services and 12 **optional** MCP Hands. Not every Hand is deployed on every node; a resource's source presence does not confirm live availability.
 
 - **Control Panel UI** — web frontend at `/admin/*`.
 - **Control Panel API** — node administration, encrypted account credentials, persistence and realtime at `/api/*`.
 - **Gateway** — public HTTPS bearer authorization, protected-resource metadata and independent MCP routes.
 - **Dependencies** — private PostgreSQL, Valkey and persistent Chromium.
-- **Hands** — separately deployed file/terminal/jobs, Playwright, provider source control, program analysis, SigNoz observation and authorized Coolify operations and optional semantic tools.
+- **Hands** — separately deployed file/terminal/jobs, Playwright, provider source control, program analysis, SigNoz/Grafana observation and authorized Coolify operations and optional semantic tools.
 
 There is **no independent Management container, local OAuth issuer, legacy root MCP Bridge, separate Files/Terminal/Curl MCP, or aggregate Web/Observability MCP**. System `curl` can still be used as a Server terminal command. Serena is an optional semantic code-navigation and refactoring Hand; verify its live availability through the [owner contract](docs/hands/semantic.md).
 
@@ -35,7 +35,7 @@ services/
   control-panel/{ui,api}/       # separately deployed Control Panel applications
   gateway/                 # native public routing and bearer resource boundary
   dependencies/                 # PostgreSQL / Valkey / Chromium
-  hands/                        # 11 independently built optional MCP services
+  hands/                        # 12 independently built optional MCP services
 shared/                         # focused consumer-imported capabilities
 deploy/templates/               # shared MCP Compose inputs
 docs/{core,services,hands,operations,history}/

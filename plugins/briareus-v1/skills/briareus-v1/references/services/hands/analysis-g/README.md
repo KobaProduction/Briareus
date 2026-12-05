@@ -35,8 +35,8 @@ Ghidra Hand are unchanged.
   worker without claiming Java stopped. Restart reconciliation requires
   a different supervisor PID generation before an unknown job is released.
 - `mcp.rs`, `config.rs`, `main.rs`: shared Rust private MCP runtime, audit and
-  telemetry and standard V1 service discovery. Discovery is explicitly disabled in
-  candidate Compose until cutover approval; isolated local fixtures disable it too.
+  telemetry and standard V1 service discovery. The deployed runtime registers
+  only after worker and listener readiness; isolated local fixtures disable discovery.
 
 The native worker contract is `GHIDRA_MCP_WORKER_URLS` (ordered comma-separated
 HTTP origins), `GHIDRA_MCP_TRUSTED_HOSTS` and `GHIDRA_MCP_AUTH_TOKEN`. Non-loopback
@@ -180,16 +180,18 @@ confirmed remains blocked for operator inspection. The normal startup
 still requires idle, available workers and never adopts an old session
 by project name alone.
 
-## Cutover remains blocked
+## Runtime cutover and remaining acceptance
 
-Do not deploy this branch to the production pool yet. The candidate routes
+For the operator-authorized runtime cutover, drain and stop the former Python
+bridge before starting this exclusive router. The native runtime routes
 both consumers to the same native process, provides managed inline and
 stored scripts, retention administration, and durable operation fencing.
-Remaining public contract parity, actual container/Coolify acceptance,
-and deployed supervisor recovery acceptance are not complete. The native
+Container/Coolify and real consumer acceptance must still be verified during
+the coordinated cutover; do not treat source validation as production proof.
+The broader #576 firmware/project-wide job acceptance remains separate and open. The native
 catalog is eager; group listing/loading reports implemented tools, and
 global unload is not implemented. The native runtime now supports standard
-V1 discovery; candidate Compose deliberately disables announcement pending acceptance.
+V1 discovery; isolated acceptance fixtures explicitly disable announcement.
 
 The live legacy catalog comparison (251 names) and disposable Ghidra
 acceptance catalog (226 names) share 217 names. Name overlap alone is

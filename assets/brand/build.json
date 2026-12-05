@@ -109,6 +109,9 @@
       "source": "sources/radare2.svg",
       "viewBox": "42 134 78 53",
       "scale": 1.05
+    },
+    "grafana": {
+      "source": "sources/grafana.svg"
     }
   },
   "frontendLogo": "../../services/control-panel/ui/public/briareus.svg",

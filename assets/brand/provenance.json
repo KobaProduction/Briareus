@@ -63,5 +63,12 @@
     "sha256": "1338ab552e1f5fc42619b5213af383ccd7399bf526b4c01bfdadbc071ea2497e",
     "file": "sources/radare2.svg",
     "build_adjustments": "Normalize upstream SVG namespace to the W3C SVG namespace; crop to the original emblem."
+  },
+  "grafana.svg": {
+    "source_url": "https://raw.githubusercontent.com/grafana/grafana/main/public/img/grafana_icon.svg",
+    "retrieved": "2026-12-04",
+    "sha256": "50806d5a65779e79f746398570e0fc322d5de55e19f0be87a275963f0947bb5e",
+    "file": "sources/grafana.svg",
+    "build_adjustments": "Frame the original Grafana emblem; use solely to identify the Grafana integration."
   }
 }

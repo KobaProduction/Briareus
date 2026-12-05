@@ -23,7 +23,6 @@ services:
       OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"
       OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
       OTEL_SERVICE_NAME: briareus-analysis-g
-      RUST_MCP_DISCOVERY_ENABLED: "false"
       SERVER_MOUNT_PATH: /workspace
       TZ: "${TZ:-Europe/Moscow}"
       VALKEY_NAMESPACE: "briareus:v1"

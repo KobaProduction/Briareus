@@ -17,8 +17,23 @@ from control_panel_api.domain.verification import (
     GitHubVerification,
     GitLabIdentity,
     GitLabVerification,
+    GrafanaVerification,
     SigNozVerification,
 )
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: object,
+        code: int,
+        msg: str,
+        headers: object,
+        newurl: str,
+    ) -> None:
+        del req, fp, code, msg, headers, newurl
+        return
 
 
 class ProviderConnectionVerifier:
@@ -29,6 +44,8 @@ class ProviderConnectionVerifier:
             return self._verify_gitlab(account, credential)
         if account.provider is Provider.SIGNOZ:
             return self._verify_signoz(account, credential)
+        if account.provider is Provider.GRAFANA:
+            return self._verify_grafana(account, credential)
         return self._verify_coolify(account, credential)
 
     @staticmethod
@@ -115,6 +132,30 @@ class ProviderConnectionVerifier:
         return SigNozVerification(
             account=account.alias, base_url=account.base_url, service_account=data
         )
+
+    @classmethod
+    def _verify_grafana(cls, account: Account, token: str) -> GrafanaVerification:
+        # A health endpoint is often public: verify authenticated dashboard search.
+        request = urllib.request.Request(
+            account.base_url.rstrip("/") + "/api/search?limit=1",
+            method="GET",
+            headers={"Accept": "application/json", "Authorization": f"Bearer {token.strip()}"},
+        )
+        opener = urllib.request.build_opener(
+            _NoRedirect(), urllib.request.HTTPSHandler(context=cls._context(account))
+        )
+        try:
+            with opener.open(request, timeout=15) as response:
+                raw = response.read(1024 * 1024 + 1)
+        except urllib.error.HTTPError as exc:
+            raise ValueError(f"Grafana verification failed HTTP {exc.code}") from exc
+        except urllib.error.URLError as exc:
+            raise ValueError("Grafana verification transport error") from exc
+        if len(raw) > 1024 * 1024 or not isinstance(
+            json_loads(raw, context="Grafana verification"), list
+        ):
+            raise ValueError("Grafana verification returned invalid search results")
+        return GrafanaVerification(account=account.alias, base_url=account.base_url)
 
     @classmethod
     def _verify_coolify(cls, account: Account, token: str) -> CoolifyVerification:

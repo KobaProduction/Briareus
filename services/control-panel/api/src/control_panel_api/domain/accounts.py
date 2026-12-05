@@ -19,6 +19,7 @@ class Provider(StrEnum):
     GITLAB = "gitlab"
     SIGNOZ = "signoz"
     COOLIFY = "coolify"
+    GRAFANA = "grafana"
 
 
 class AuthType(StrEnum):
@@ -29,6 +30,7 @@ class AuthType(StrEnum):
     JOB_TOKEN = "job_token"
     SIGNOZ_API_KEY = "signoz_api_key"
     COOLIFY_API_TOKEN = "coolify_api_token"
+    GRAFANA_SERVICE_TOKEN = "grafana_service_token"
 
 
 class Account(StrictModel):
@@ -118,6 +120,10 @@ class Account(StrictModel):
         elif self.provider is Provider.SIGNOZ:
             if self.auth_type is not AuthType.SIGNOZ_API_KEY:
                 raise ValueError("SigNoz auth_type must be signoz_api_key")
+            default_url = ""
+        elif self.provider is Provider.GRAFANA:
+            if self.auth_type is not AuthType.GRAFANA_SERVICE_TOKEN:
+                raise ValueError("Grafana auth_type must be grafana_service_token")
             default_url = ""
         elif self.provider is Provider.COOLIFY:
             if self.auth_type is not AuthType.COOLIFY_API_TOKEN:

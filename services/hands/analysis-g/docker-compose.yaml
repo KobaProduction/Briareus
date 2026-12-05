@@ -18,7 +18,6 @@ services:
       GHIDRA_PROJECTS_ROOT: /projects
       GHIDRA_WORKER_CONTROL_DIR: /run/ghidra-control
       ANALYZER_G_ALLOW_SCRIPTS: ${ANALYZER_G_ALLOW_SCRIPTS:-false}
-      RUST_MCP_DISCOVERY_ENABLED: 'false'
     volumes:
     - type: volume
       source: workspace

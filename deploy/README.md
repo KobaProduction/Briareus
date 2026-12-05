@@ -10,7 +10,7 @@ For specific tasks:
 - [Services](../docs/services/README.md) and [Hands](../docs/hands/README.md).
 - [Independent directory ownership and Watch Paths](../docs/operations/build-and-watch-paths.md) and [MCP Compose template](templates/mcp-service.yaml).
 
-Briareus V1 deploys **four independent core resources** and up to **eleven independently deployed Hands**, discovered from their own directories under `services/`. Each owner has `docker-compose.yaml` and `docker-compose.coolify.yaml`. A source update does not modify Coolify's saved Watch Paths or configuration automatically. The required external OIDC provider and native Ghidra MCP are not part of Dependencies.
+Briareus V1 deploys **four independent core resources** and up to **twelve independently deployed Hands**, discovered from their own directories under `services/`. Each owner has `docker-compose.yaml` and `docker-compose.coolify.yaml`. A source update does not modify Coolify's saved Watch Paths or configuration automatically. The required external OIDC provider and native Ghidra MCP are not part of Dependencies.
 
 ## Local developer commands
 

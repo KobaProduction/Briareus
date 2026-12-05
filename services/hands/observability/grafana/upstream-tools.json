@@ -1,0 +1,868 @@
+{
+  "upstream": {
+    "repository": "https://github.com/grafana/mcp-grafana",
+    "release": "v2.5.0",
+    "commit": "102adbb29e4bd8d57323d8df6f33aaa7d91b01bf",
+    "license": "Apache-2.0",
+    "inventory_source": "README.md Tools table"
+  },
+  "tools": [
+    {
+      "name": "list_teams",
+      "category": "Admin*",
+      "briareus_tool": "grafana_list_teams",
+      "status": "adapted"
+    },
+    {
+      "name": "list_users_by_org",
+      "category": "Admin*",
+      "briareus_tool": "grafana_list_users_by_org",
+      "status": "adapted"
+    },
+    {
+      "name": "list_all_roles",
+      "category": "Admin*",
+      "briareus_tool": "grafana_list_all_roles",
+      "status": "adapted"
+    },
+    {
+      "name": "get_role_details",
+      "category": "Admin*",
+      "briareus_tool": "grafana_get_role_details",
+      "status": "adapted"
+    },
+    {
+      "name": "get_role_assignments",
+      "category": "Admin*",
+      "briareus_tool": "grafana_get_role_assignments",
+      "status": "adapted"
+    },
+    {
+      "name": "list_user_roles",
+      "category": "Admin*",
+      "briareus_tool": "grafana_list_user_roles",
+      "status": "adapted"
+    },
+    {
+      "name": "list_team_roles",
+      "category": "Admin*",
+      "briareus_tool": "grafana_list_team_roles",
+      "status": "adapted"
+    },
+    {
+      "name": "get_resource_permissions",
+      "category": "Admin*",
+      "briareus_tool": "grafana_get_resource_permissions",
+      "status": "adapted"
+    },
+    {
+      "name": "get_resource_description",
+      "category": "Admin*",
+      "briareus_tool": "grafana_get_resource_description",
+      "status": "adapted"
+    },
+    {
+      "name": "user_info",
+      "category": "User",
+      "briareus_tool": "grafana_user_info",
+      "status": "adapted"
+    },
+    {
+      "name": "search_dashboards",
+      "category": "Search",
+      "briareus_tool": "grafana_search_dashboards",
+      "status": "adapted"
+    },
+    {
+      "name": "search_folders",
+      "category": "Search",
+      "briareus_tool": "grafana_search_folders",
+      "status": "adapted"
+    },
+    {
+      "name": "get_dashboard_by_uid",
+      "category": "Dashboard",
+      "briareus_tool": "grafana_get_dashboard_by_uid",
+      "status": "adapted"
+    },
+    {
+      "name": "list_dashboard_versions",
+      "category": "Dashboard",
+      "briareus_tool": "grafana_list_dashboard_versions",
+      "status": "adapted"
+    },
+    {
+      "name": "update_dashboard",
+      "category": "Dashboard",
+      "briareus_tool": "grafana_update_dashboard",
+      "status": "adapted"
+    },
+    {
+      "name": "get_dashboard_panel_queries",
+      "category": "Dashboard",
+      "briareus_tool": "grafana_get_dashboard_panel_queries",
+      "status": "adapted"
+    },
+    {
+      "name": "run_panel_query",
+      "category": "RunPanelQuery*",
+      "briareus_tool": "grafana_run_panel_query",
+      "status": "adapted"
+    },
+    {
+      "name": "get_dashboard_property",
+      "category": "Dashboard",
+      "briareus_tool": "grafana_get_dashboard_property",
+      "status": "adapted"
+    },
+    {
+      "name": "get_dashboard_summary",
+      "category": "Dashboard",
+      "briareus_tool": "grafana_get_dashboard_summary",
+      "status": "adapted"
+    },
+    {
+      "name": "create_folder",
+      "category": "Dashboard",
+      "briareus_tool": "grafana_create_folder",
+      "status": "adapted"
+    },
+    {
+      "name": "list_notebooks",
+      "category": "Notebook*",
+      "briareus_tool": "grafana_list_notebooks",
+      "status": "adapted"
+    },
+    {
+      "name": "search_notebooks",
+      "category": "Notebook*",
+      "briareus_tool": "grafana_search_notebooks",
+      "status": "adapted"
+    },
+    {
+      "name": "get_notebook_by_uid",
+      "category": "Notebook*",
+      "briareus_tool": "grafana_get_notebook_by_uid",
+      "status": "adapted"
+    },
+    {
+      "name": "render_notebook_pdf",
+      "category": "Notebook*",
+      "briareus_tool": "grafana_render_notebook_pdf",
+      "status": "adapted"
+    },
+    {
+      "name": "create_notebook",
+      "category": "Notebook*",
+      "briareus_tool": "grafana_create_notebook",
+      "status": "adapted"
+    },
+    {
+      "name": "update_notebook",
+      "category": "Notebook*",
+      "briareus_tool": "grafana_update_notebook",
+      "status": "adapted"
+    },
+    {
+      "name": "delete_notebook",
+      "category": "Notebook*",
+      "briareus_tool": "grafana_delete_notebook",
+      "status": "adapted"
+    },
+    {
+      "name": "list_datasources",
+      "category": "Datasources",
+      "briareus_tool": "grafana_list_datasources",
+      "status": "adapted"
+    },
+    {
+      "name": "get_datasource",
+      "category": "Datasources",
+      "briareus_tool": "grafana_get_datasource",
+      "status": "adapted"
+    },
+    {
+      "name": "check_datasources_health",
+      "category": "Datasources",
+      "briareus_tool": "grafana_check_datasources_health",
+      "status": "adapted"
+    },
+    {
+      "name": "create_datasource",
+      "category": "Datasources",
+      "briareus_tool": "grafana_create_datasource",
+      "status": "adapted"
+    },
+    {
+      "name": "update_datasource",
+      "category": "Datasources",
+      "briareus_tool": "grafana_update_datasource",
+      "status": "adapted"
+    },
+    {
+      "name": "get_query_examples",
+      "category": "Examples*",
+      "briareus_tool": "grafana_get_query_examples",
+      "status": "adapted"
+    },
+    {
+      "name": "query_prometheus",
+      "category": "Prometheus",
+      "briareus_tool": "grafana_query_prometheus",
+      "status": "adapted"
+    },
+    {
+      "name": "render_grafana_app",
+      "category": "Rendering",
+      "briareus_tool": "grafana_render_grafana_app",
+      "status": "adapted"
+    },
+    {
+      "name": "list_prometheus_metric_metadata",
+      "category": "Prometheus",
+      "briareus_tool": "grafana_list_prometheus_metric_metadata",
+      "status": "adapted"
+    },
+    {
+      "name": "list_prometheus_metric_names",
+      "category": "Prometheus",
+      "briareus_tool": "grafana_list_prometheus_metric_names",
+      "status": "adapted"
+    },
+    {
+      "name": "list_prometheus_label_names",
+      "category": "Prometheus",
+      "briareus_tool": "grafana_list_prometheus_label_names",
+      "status": "adapted"
+    },
+    {
+      "name": "list_prometheus_label_values",
+      "category": "Prometheus",
+      "briareus_tool": "grafana_list_prometheus_label_values",
+      "status": "adapted"
+    },
+    {
+      "name": "query_prometheus_histogram",
+      "category": "Prometheus",
+      "briareus_tool": "grafana_query_prometheus_histogram",
+      "status": "adapted"
+    },
+    {
+      "name": "list_incidents",
+      "category": "Incident",
+      "briareus_tool": "grafana_list_incidents",
+      "status": "adapted"
+    },
+    {
+      "name": "create_incident",
+      "category": "Incident",
+      "briareus_tool": "grafana_create_incident",
+      "status": "adapted"
+    },
+    {
+      "name": "add_activity_to_incident",
+      "category": "Incident",
+      "briareus_tool": "grafana_add_activity_to_incident",
+      "status": "adapted"
+    },
+    {
+      "name": "update_incident",
+      "category": "Incident",
+      "briareus_tool": "grafana_update_incident",
+      "status": "adapted"
+    },
+    {
+      "name": "get_incident",
+      "category": "Incident",
+      "briareus_tool": "grafana_get_incident",
+      "status": "adapted"
+    },
+    {
+      "name": "list_incident_custom_fields",
+      "category": "Incident",
+      "briareus_tool": "grafana_list_incident_custom_fields",
+      "status": "adapted"
+    },
+    {
+      "name": "query_loki_logs",
+      "category": "Loki",
+      "briareus_tool": "grafana_query_loki_logs",
+      "status": "adapted"
+    },
+    {
+      "name": "list_loki_label_names",
+      "category": "Loki",
+      "briareus_tool": "grafana_list_loki_label_names",
+      "status": "adapted"
+    },
+    {
+      "name": "list_loki_label_values",
+      "category": "Loki",
+      "briareus_tool": "grafana_list_loki_label_values",
+      "status": "adapted"
+    },
+    {
+      "name": "query_loki_stats",
+      "category": "Loki",
+      "briareus_tool": "grafana_query_loki_stats",
+      "status": "adapted"
+    },
+    {
+      "name": "query_loki_patterns",
+      "category": "Loki",
+      "briareus_tool": "grafana_query_loki_patterns",
+      "status": "adapted"
+    },
+    {
+      "name": "analyze_loki_labels",
+      "category": "Loki",
+      "briareus_tool": "grafana_analyze_loki_labels",
+      "status": "adapted"
+    },
+    {
+      "name": "suggest_loki_alloy_label_config",
+      "category": "Config",
+      "briareus_tool": "grafana_suggest_loki_alloy_label_config",
+      "status": "adapted"
+    },
+    {
+      "name": "query_influxdb",
+      "category": "InfluxDB*",
+      "briareus_tool": "grafana_query_influxdb",
+      "status": "adapted"
+    },
+    {
+      "name": "list_sql_databases",
+      "category": "SQL*",
+      "briareus_tool": "grafana_list_sql_databases",
+      "status": "adapted"
+    },
+    {
+      "name": "list_sql_tables",
+      "category": "SQL*",
+      "briareus_tool": "grafana_list_sql_tables",
+      "status": "adapted"
+    },
+    {
+      "name": "describe_sql_table",
+      "category": "SQL*",
+      "briareus_tool": "grafana_describe_sql_table",
+      "status": "adapted"
+    },
+    {
+      "name": "query_sql",
+      "category": "SQL*",
+      "briareus_tool": "grafana_query_sql",
+      "status": "adapted"
+    },
+    {
+      "name": "list_cloudwatch_namespaces",
+      "category": "CloudWatch*",
+      "briareus_tool": "grafana_list_cloudwatch_namespaces",
+      "status": "adapted"
+    },
+    {
+      "name": "list_cloudwatch_metrics",
+      "category": "CloudWatch*",
+      "briareus_tool": "grafana_list_cloudwatch_metrics",
+      "status": "adapted"
+    },
+    {
+      "name": "list_cloudwatch_dimensions",
+      "category": "CloudWatch*",
+      "briareus_tool": "grafana_list_cloudwatch_dimensions",
+      "status": "adapted"
+    },
+    {
+      "name": "list_cloudwatch_dimension_values",
+      "category": "CloudWatch*",
+      "briareus_tool": "grafana_list_cloudwatch_dimension_values",
+      "status": "adapted"
+    },
+    {
+      "name": "query_cloudwatch",
+      "category": "CloudWatch*",
+      "briareus_tool": "grafana_query_cloudwatch",
+      "status": "adapted"
+    },
+    {
+      "name": "list_cloudwatch_log_groups",
+      "category": "CloudWatch*",
+      "briareus_tool": "grafana_list_cloudwatch_log_groups",
+      "status": "adapted"
+    },
+    {
+      "name": "list_cloudwatch_log_group_fields",
+      "category": "CloudWatch*",
+      "briareus_tool": "grafana_list_cloudwatch_log_group_fields",
+      "status": "adapted"
+    },
+    {
+      "name": "query_cloudwatch_logs",
+      "category": "CloudWatch*",
+      "briareus_tool": "grafana_query_cloudwatch_logs",
+      "status": "adapted"
+    },
+    {
+      "name": "search_xray_traces",
+      "category": "X-Ray*",
+      "briareus_tool": "grafana_search_xray_traces",
+      "status": "adapted"
+    },
+    {
+      "name": "get_xray_trace",
+      "category": "X-Ray*",
+      "briareus_tool": "grafana_get_xray_trace",
+      "status": "adapted"
+    },
+    {
+      "name": "list_cloud_logging_projects",
+      "category": "Cloud Logging*",
+      "briareus_tool": "grafana_list_cloud_logging_projects",
+      "status": "adapted"
+    },
+    {
+      "name": "list_cloud_logging_buckets",
+      "category": "Cloud Logging*",
+      "briareus_tool": "grafana_list_cloud_logging_buckets",
+      "status": "adapted"
+    },
+    {
+      "name": "list_cloud_logging_views",
+      "category": "Cloud Logging*",
+      "briareus_tool": "grafana_list_cloud_logging_views",
+      "status": "adapted"
+    },
+    {
+      "name": "query_cloud_logging",
+      "category": "Cloud Logging*",
+      "briareus_tool": "grafana_query_cloud_logging",
+      "status": "adapted"
+    },
+    {
+      "name": "query_azure_log_analytics",
+      "category": "Azure Monitor*",
+      "briareus_tool": "grafana_query_azure_log_analytics",
+      "status": "adapted"
+    },
+    {
+      "name": "query_azure_resource_graph",
+      "category": "Azure Monitor*",
+      "briareus_tool": "grafana_query_azure_resource_graph",
+      "status": "adapted"
+    },
+    {
+      "name": "query_azure_monitor_metrics",
+      "category": "Azure Monitor*",
+      "briareus_tool": "grafana_query_azure_monitor_metrics",
+      "status": "adapted"
+    },
+    {
+      "name": "query_elasticsearch",
+      "category": "Elasticsearch/OpenSearch*",
+      "briareus_tool": "grafana_query_elasticsearch",
+      "status": "adapted"
+    },
+    {
+      "name": "query_quickwit",
+      "category": "Quickwit*",
+      "briareus_tool": "grafana_query_quickwit",
+      "status": "adapted"
+    },
+    {
+      "name": "alerting_rules_read",
+      "category": "Alerting",
+      "briareus_tool": "grafana_alerting_rules_read",
+      "status": "adapted"
+    },
+    {
+      "name": "alerting_rules_write",
+      "category": "Alerting",
+      "briareus_tool": "grafana_alerting_rules_write",
+      "status": "adapted"
+    },
+    {
+      "name": "alerting_manage_routing",
+      "category": "Alerting",
+      "briareus_tool": "grafana_alerting_manage_routing",
+      "status": "adapted"
+    },
+    {
+      "name": "alerting_routing_write",
+      "category": "Alerting",
+      "briareus_tool": "grafana_alerting_routing_write",
+      "status": "adapted"
+    },
+    {
+      "name": "alerting_silences_read",
+      "category": "Alerting",
+      "briareus_tool": "grafana_alerting_silences_read",
+      "status": "adapted"
+    },
+    {
+      "name": "alerting_silences_write",
+      "category": "Alerting",
+      "briareus_tool": "grafana_alerting_silences_write",
+      "status": "adapted"
+    },
+    {
+      "name": "list_oncall_schedules",
+      "category": "OnCall",
+      "briareus_tool": "grafana_list_oncall_schedules",
+      "status": "adapted"
+    },
+    {
+      "name": "get_oncall_shift",
+      "category": "OnCall",
+      "briareus_tool": "grafana_get_oncall_shift",
+      "status": "adapted"
+    },
+    {
+      "name": "get_current_oncall_users",
+      "category": "OnCall",
+      "briareus_tool": "grafana_get_current_oncall_users",
+      "status": "adapted"
+    },
+    {
+      "name": "list_oncall_teams",
+      "category": "OnCall",
+      "briareus_tool": "grafana_list_oncall_teams",
+      "status": "adapted"
+    },
+    {
+      "name": "list_oncall_users",
+      "category": "OnCall",
+      "briareus_tool": "grafana_list_oncall_users",
+      "status": "adapted"
+    },
+    {
+      "name": "list_alert_groups",
+      "category": "OnCall",
+      "briareus_tool": "grafana_list_alert_groups",
+      "status": "adapted"
+    },
+    {
+      "name": "get_alert_group",
+      "category": "OnCall",
+      "briareus_tool": "grafana_get_alert_group",
+      "status": "adapted"
+    },
+    {
+      "name": "update_alert_group",
+      "category": "OnCall",
+      "briareus_tool": "grafana_update_alert_group",
+      "status": "adapted"
+    },
+    {
+      "name": "list_pyroscope_label_names",
+      "category": "Pyroscope",
+      "briareus_tool": "grafana_list_pyroscope_label_names",
+      "status": "adapted"
+    },
+    {
+      "name": "list_pyroscope_label_values",
+      "category": "Pyroscope",
+      "briareus_tool": "grafana_list_pyroscope_label_values",
+      "status": "adapted"
+    },
+    {
+      "name": "list_pyroscope_profile_types",
+      "category": "Pyroscope",
+      "briareus_tool": "grafana_list_pyroscope_profile_types",
+      "status": "adapted"
+    },
+    {
+      "name": "query_pyroscope",
+      "category": "Pyroscope",
+      "briareus_tool": "grafana_query_pyroscope",
+      "status": "adapted"
+    },
+    {
+      "name": "get_assertions",
+      "category": "Asserts",
+      "briareus_tool": "grafana_get_assertions",
+      "status": "adapted"
+    },
+    {
+      "name": "agento11y_manage_conversations",
+      "category": "Agent Observability*",
+      "briareus_tool": "grafana_agento11y_manage_conversations",
+      "status": "adapted"
+    },
+    {
+      "name": "agento11y_manage_generations",
+      "category": "Agent Observability*",
+      "briareus_tool": "grafana_agento11y_manage_generations",
+      "status": "adapted"
+    },
+    {
+      "name": "agento11y_manage_agents",
+      "category": "Agent Observability*",
+      "briareus_tool": "grafana_agento11y_manage_agents",
+      "status": "adapted"
+    },
+    {
+      "name": "agento11y_manage_evaluators",
+      "category": "Agent Observability*",
+      "briareus_tool": "grafana_agento11y_manage_evaluators",
+      "status": "adapted"
+    },
+    {
+      "name": "agento11y_manage_eval_rules",
+      "category": "Agent Observability*",
+      "briareus_tool": "grafana_agento11y_manage_eval_rules",
+      "status": "adapted"
+    },
+    {
+      "name": "agento11y_manage_eval_collections",
+      "category": "Agent Observability*",
+      "briareus_tool": "grafana_agento11y_manage_eval_collections",
+      "status": "adapted"
+    },
+    {
+      "name": "agento11y_manage_experiments",
+      "category": "Agent Observability*",
+      "briareus_tool": "grafana_agento11y_manage_experiments",
+      "status": "adapted"
+    },
+    {
+      "name": "agento11y_manage_test_suites",
+      "category": "Agent Observability*",
+      "briareus_tool": "grafana_agento11y_manage_test_suites",
+      "status": "adapted"
+    },
+    {
+      "name": "ask_assistant",
+      "category": "Assistant*",
+      "briareus_tool": "grafana_ask_assistant",
+      "status": "adapted"
+    },
+    {
+      "name": "list_dbo11y_instances",
+      "category": "Database Observability*",
+      "briareus_tool": "grafana_list_dbo11y_instances",
+      "status": "adapted"
+    },
+    {
+      "name": "get_dbo11y_instance",
+      "category": "Database Observability*",
+      "briareus_tool": "grafana_get_dbo11y_instance",
+      "status": "adapted"
+    },
+    {
+      "name": "get_dbo11y_instance_detail",
+      "category": "Database Observability*",
+      "briareus_tool": "grafana_get_dbo11y_instance_detail",
+      "status": "adapted"
+    },
+    {
+      "name": "list_dbo11y_top_queries",
+      "category": "Database Observability*",
+      "briareus_tool": "grafana_list_dbo11y_top_queries",
+      "status": "adapted"
+    },
+    {
+      "name": "get_dbo11y_query_detail",
+      "category": "Database Observability*",
+      "briareus_tool": "grafana_get_dbo11y_query_detail",
+      "status": "adapted"
+    },
+    {
+      "name": "list_dbo11y_recommendations",
+      "category": "Database Observability*",
+      "briareus_tool": "grafana_list_dbo11y_recommendations",
+      "status": "adapted"
+    },
+    {
+      "name": "generate_deeplink",
+      "category": "Navigation",
+      "briareus_tool": "grafana_generate_deeplink",
+      "status": "adapted"
+    },
+    {
+      "name": "get_annotations",
+      "category": "Annotations",
+      "briareus_tool": "grafana_get_annotations",
+      "status": "adapted"
+    },
+    {
+      "name": "create_annotation",
+      "category": "Annotations",
+      "briareus_tool": "grafana_create_annotation",
+      "status": "adapted"
+    },
+    {
+      "name": "update_annotation",
+      "category": "Annotations",
+      "briareus_tool": "grafana_update_annotation",
+      "status": "adapted"
+    },
+    {
+      "name": "delete_annotation",
+      "category": "Annotations",
+      "briareus_tool": "grafana_delete_annotation",
+      "status": "adapted"
+    },
+    {
+      "name": "get_annotation_tags",
+      "category": "Annotations",
+      "briareus_tool": "grafana_get_annotation_tags",
+      "status": "adapted"
+    },
+    {
+      "name": "list_snapshots",
+      "category": "Snapshot",
+      "briareus_tool": "grafana_list_snapshots",
+      "status": "adapted"
+    },
+    {
+      "name": "get_snapshot",
+      "category": "Snapshot",
+      "briareus_tool": "grafana_get_snapshot",
+      "status": "adapted"
+    },
+    {
+      "name": "create_snapshot",
+      "category": "Snapshot",
+      "briareus_tool": "grafana_create_snapshot",
+      "status": "adapted"
+    },
+    {
+      "name": "delete_snapshot",
+      "category": "Snapshot",
+      "briareus_tool": "grafana_delete_snapshot",
+      "status": "adapted"
+    },
+    {
+      "name": "get_panel_image",
+      "category": "Rendering",
+      "briareus_tool": "grafana_get_panel_image",
+      "status": "adapted"
+    },
+    {
+      "name": "list_provisioning_repositories",
+      "category": "Provisioning",
+      "briareus_tool": "grafana_list_provisioning_repositories",
+      "status": "adapted"
+    },
+    {
+      "name": "validate_provisioning_file",
+      "category": "Provisioning",
+      "briareus_tool": "grafana_validate_provisioning_file",
+      "status": "adapted"
+    },
+    {
+      "name": "search_docs",
+      "category": "Docs",
+      "briareus_tool": "grafana_search_docs",
+      "status": "adapted"
+    },
+    {
+      "name": "get_doc",
+      "category": "Docs",
+      "briareus_tool": "grafana_get_doc",
+      "status": "adapted"
+    },
+    {
+      "name": "search_tempo_traces",
+      "category": "Tempo",
+      "briareus_tool": "grafana_search_tempo_traces",
+      "status": "adapted"
+    },
+    {
+      "name": "query_tempo_metrics",
+      "category": "Tempo",
+      "briareus_tool": "grafana_query_tempo_metrics",
+      "status": "adapted"
+    },
+    {
+      "name": "get_tempo_trace",
+      "category": "Tempo",
+      "briareus_tool": "grafana_get_tempo_trace",
+      "status": "adapted"
+    },
+    {
+      "name": "diff_tempo_traces",
+      "category": "Tempo",
+      "briareus_tool": "grafana_diff_tempo_traces",
+      "status": "adapted"
+    },
+    {
+      "name": "query_tempo_exceptions",
+      "category": "Tempo",
+      "briareus_tool": "grafana_query_tempo_exceptions",
+      "status": "adapted"
+    },
+    {
+      "name": "list_tempo_attribute_names",
+      "category": "Tempo",
+      "briareus_tool": "grafana_list_tempo_attribute_names",
+      "status": "adapted"
+    },
+    {
+      "name": "list_tempo_attribute_values",
+      "category": "Tempo",
+      "briareus_tool": "grafana_list_tempo_attribute_values",
+      "status": "adapted"
+    },
+    {
+      "name": "get_tempo_traceql_docs",
+      "category": "Tempo",
+      "briareus_tool": "grafana_get_tempo_traceql_docs",
+      "status": "adapted"
+    },
+    {
+      "name": "query_graphite",
+      "category": "Graphite*",
+      "briareus_tool": "grafana_query_graphite",
+      "status": "adapted"
+    },
+    {
+      "name": "query_graphite_density",
+      "category": "Graphite*",
+      "briareus_tool": "grafana_query_graphite_density",
+      "status": "adapted"
+    },
+    {
+      "name": "list_graphite_metrics",
+      "category": "Graphite*",
+      "briareus_tool": "grafana_list_graphite_metrics",
+      "status": "adapted"
+    },
+    {
+      "name": "list_graphite_tags",
+      "category": "Graphite*",
+      "briareus_tool": "grafana_list_graphite_tags",
+      "status": "adapted"
+    },
+    {
+      "name": "get_plugin",
+      "category": "Plugins",
+      "briareus_tool": "grafana_get_plugin",
+      "status": "adapted"
+    },
+    {
+      "name": "search_plugin_information",
+      "category": "Plugins",
+      "briareus_tool": "grafana_search_plugin_information",
+      "status": "adapted"
+    },
+    {
+      "name": "install_plugin",
+      "category": "Plugins",
+      "briareus_tool": "grafana_install_plugin",
+      "status": "adapted"
+    },
+    {
+      "name": "grafana_api_request",
+      "category": "API",
+      "briareus_tool": "grafana_api_request",
+      "status": "adapted"
+    }
+  ],
+  "briareus_only": [
+    "grafana_connection",
+    "grafana_list_alert_rules",
+    "grafana_sources"
+  ]
+}

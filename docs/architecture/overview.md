@@ -17,7 +17,7 @@ Browser / MCP clients --> external OIDC authority
                   | Playwright --> persistent Chromium (Dependencies)
                   | GitHub / GitLab
                   | Analyzer-R / Analyzer-G / radare2 / Ghidra adapter
-                  | SigNoz (read) / Coolify (scoped operations)
+                  | SigNoz (read) / Grafana (port in progress) / Coolify (scoped operations)
                   | Serena (semantic navigation/refactoring)
 ```
 

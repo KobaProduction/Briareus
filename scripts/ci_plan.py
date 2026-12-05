@@ -70,7 +70,7 @@ CONTRACTS: dict[str, tuple[str, ...]] = {
     "github": (),
     "gitlab": (),
     **dict.fromkeys(
-        ("radare2", "serena", "signoz", "coolify"),
+        ("radare2", "serena", "signoz", "grafana", "coolify"),
         ("test_briareus_operational_integrity",),
     ),
 }

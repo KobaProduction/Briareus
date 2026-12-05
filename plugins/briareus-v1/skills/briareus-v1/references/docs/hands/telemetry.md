@@ -1,6 +1,6 @@
-# SigNoz and Coolify Hands — observability and controlled operations
+# SigNoz, Grafana and Coolify Hands — observability and controlled operations
 
-**Catalog:** `signoz`, `coolify`. **Sources:** [SigNoz](../../services/hands/observability/signoz/README.md) and [Coolify](../../services/hands/infrastructure/coolify/README.md).
+**Catalog:** `signoz`, `grafana`, `coolify`. **Sources:** [SigNoz](../../services/hands/observability/signoz/README.md), [Grafana](../../services/hands/observability/grafana/README.md) and [Coolify](../../services/hands/infrastructure/coolify/README.md).
 
 SigNoz remains a read-only telemetry provider at `/observability/signoz/mcp`.
 Coolify is a separate infrastructure Hand at `/infrastructure/coolify/mcp`,
@@ -53,3 +53,7 @@ Keep only one active resource owning the private `signoz-mcp-hand` alias.
 Verify the saved branch, base directory, Compose path, private network and
 authenticated calls after changing a deployment. Check OTLP delivery and
 audit persistence independently of MCP availability.
+
+## Grafana
+
+The [Grafana Hand](../../services/hands/observability/grafana/README.md) provides dashboard and datasource inspection, PromQL/LogQL, alert-rule reads and native dashboard/folder, annotation and snapshot operations. The Rust upstream port is incomplete; administrator runtime controls must be implemented before deployment. No provider-specific environment flags are used.

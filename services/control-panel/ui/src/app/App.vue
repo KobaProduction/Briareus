@@ -75,6 +75,9 @@ const providerPages: Record<string, ReturnType<typeof defineAsyncComponent>> = {
   gitlab: defineAsyncComponent(
     () => import("@/pages/services/svc/gitlab/GitLabPage.vue"),
   ),
+  grafana: defineAsyncComponent(
+    () => import("@/pages/services/observability/grafana/GrafanaPage.vue"),
+  ),
   signoz: defineAsyncComponent(
     () => import("@/pages/services/observability/signoz/SigNozPage.vue"),
   ),

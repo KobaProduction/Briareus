@@ -22,6 +22,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from control_panel_api.domain.accounts import Account, AccountConflictError, AuthType, Provider
 from control_panel_api.domain.admin_data import AnalysisOverview, CoverageResult, FileStats
 from control_panel_api.domain.configuration import ControlPanelConfig
+from control_panel_api.domain.grafana_policy import GrafanaPolicy, GrafanaPolicyConflict
 from control_panel_api.domain.snapshots import (
     CachedSnapshot,
     CoverageSnapshotParameters,
@@ -47,6 +48,8 @@ from .database import (
     GitHubRuntimeSettingsRecord,
     GitLabAccountRecord,
     GitLabRuntimeSettingsRecord,
+    GrafanaAccountRecord,
+    GrafanaRuntimeSettingsRecord,
     InvocationRecord,
     McpRuntimeSettingsRecord,
     RuntimeSettingsRecord,
@@ -90,7 +93,11 @@ def _db_span(operation: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
 
 
 AccountRecord = (
-    GitHubAccountRecord | GitLabAccountRecord | SigNozAccountRecord | CoolifyAccountRecord
+    GitHubAccountRecord
+    | GitLabAccountRecord
+    | SigNozAccountRecord
+    | CoolifyAccountRecord
+    | GrafanaAccountRecord
 )
 
 
@@ -159,6 +166,21 @@ class SqlAlchemyAccountRepository:
             updated_at=record.updated_at,
         )
 
+    @staticmethod
+    def _grafana_domain(record: GrafanaAccountRecord) -> Account:
+        return Account(
+            id=record.id,
+            alias=record.alias,
+            provider=Provider.GRAFANA,
+            auth_type=AuthType(record.auth_type),
+            base_url=record.base_url,
+            verify_tls=record.verify_tls,
+            ca_cert_pem=record.ca_cert_pem,
+            enabled=record.enabled,
+            created_at=record.created_at,
+            updated_at=record.updated_at,
+        )
+
     @_db_span("accounts.list")
     def list(
         self, *, provider: Provider | None = None, enabled_only: bool = True
@@ -171,6 +193,8 @@ class SqlAlchemyAccountRepository:
                 accounts.extend(self._list_gitlab(session, enabled_only))
             if provider in {None, Provider.SIGNOZ}:
                 accounts.extend(self._list_signoz(session, enabled_only))
+            if provider in {None, Provider.GRAFANA}:
+                accounts.extend(self._list_grafana(session, enabled_only))
             if provider in {None, Provider.COOLIFY}:
                 accounts.extend(self._list_coolify(session, enabled_only))
         return sorted(accounts, key=lambda item: (item.provider.value, item.alias))
@@ -187,6 +211,8 @@ class SqlAlchemyAccountRepository:
                 return self._find_gitlab(session, value, selector, enabled_only)
             if provider is Provider.SIGNOZ:
                 return self._find_signoz(session, value, selector, enabled_only)
+            if provider is Provider.GRAFANA:
+                return self._find_grafana(session, value, selector, enabled_only)
             return self._find_coolify(session, value, selector, enabled_only)
 
     @_db_span("accounts.save")
@@ -223,6 +249,14 @@ class SqlAlchemyAccountRepository:
                 record.base_url = account.base_url
                 record.verify_tls = account.verify_tls
                 record.ca_cert_pem = account.ca_cert_pem
+            elif account.provider is Provider.GRAFANA:
+                record = session.get(GrafanaAccountRecord, account.id) or GrafanaAccountRecord(
+                    id=account.id
+                )
+                session.add(record)
+                record.base_url = account.base_url
+                record.verify_tls = account.verify_tls
+                record.ca_cert_pem = account.ca_cert_pem
             else:
                 record = session.get(CoolifyAccountRecord, account.id) or CoolifyAccountRecord(
                     id=account.id
@@ -250,6 +284,8 @@ class SqlAlchemyAccountRepository:
                 record = session.get(GitLabAccountRecord, account_id)
             elif provider is Provider.SIGNOZ:
                 record = session.get(SigNozAccountRecord, account_id)
+            elif provider is Provider.GRAFANA:
+                record = session.get(GrafanaAccountRecord, account_id)
             else:
                 record = session.get(CoolifyAccountRecord, account_id)
             if record is not None:
@@ -265,6 +301,8 @@ class SqlAlchemyAccountRepository:
                 record = session.get(GitLabAccountRecord, account_id)
             elif provider is Provider.SIGNOZ:
                 record = session.get(SigNozAccountRecord, account_id)
+            elif provider is Provider.GRAFANA:
+                record = session.get(GrafanaAccountRecord, account_id)
             else:
                 record = session.get(CoolifyAccountRecord, account_id)
             if record is None:
@@ -282,6 +320,8 @@ class SqlAlchemyAccountRepository:
                 record = session.get(GitLabAccountRecord, account_id)
             elif provider is Provider.SIGNOZ:
                 record = session.get(SigNozAccountRecord, account_id)
+            elif provider is Provider.GRAFANA:
+                record = session.get(GrafanaAccountRecord, account_id)
             else:
                 record = session.get(CoolifyAccountRecord, account_id)
             if record is None or not record.encrypted_credential:
@@ -340,6 +380,19 @@ class SqlAlchemyAccountRepository:
             raise KeyError(f"Coolify account not found: {selector}")
         return self._coolify_domain(record)
 
+    def _find_grafana(
+        self, session: Session, value: str, selector: str, enabled_only: bool
+    ) -> Account:
+        stmt = select(GrafanaAccountRecord).where(
+            or_(GrafanaAccountRecord.id == value, GrafanaAccountRecord.alias == value.casefold())
+        )
+        if enabled_only:
+            stmt = stmt.where(GrafanaAccountRecord.enabled.is_(True))
+        record = session.scalar(stmt)
+        if record is None:
+            raise KeyError(f"Grafana account not found: {selector}")
+        return self._grafana_domain(record)
+
     def _save_expected(
         self, account: Account, encrypted_credential: str | None, expected_updated_at: datetime
     ) -> Account:
@@ -348,6 +401,7 @@ class SqlAlchemyAccountRepository:
             | type[GitLabAccountRecord]
             | type[SigNozAccountRecord]
             | type[CoolifyAccountRecord]
+            | type[GrafanaAccountRecord]
         )
         values: AccountUpdateValues = {
             "alias": account.alias,
@@ -365,6 +419,11 @@ class SqlAlchemyAccountRepository:
             values["ca_cert_pem"] = account.ca_cert_pem
         elif account.provider is Provider.SIGNOZ:
             model = SigNozAccountRecord
+            values["base_url"] = account.base_url
+            values["verify_tls"] = account.verify_tls
+            values["ca_cert_pem"] = account.ca_cert_pem
+        elif account.provider is Provider.GRAFANA:
+            model = GrafanaAccountRecord
             values["base_url"] = account.base_url
             values["verify_tls"] = account.verify_tls
             values["ca_cert_pem"] = account.ca_cert_pem
@@ -411,6 +470,12 @@ class SqlAlchemyAccountRepository:
         if enabled_only:
             coolify_stmt = coolify_stmt.where(CoolifyAccountRecord.enabled.is_(True))
         return [self._coolify_domain(row) for row in session.scalars(coolify_stmt).all()]
+
+    def _list_grafana(self, session: Session, enabled_only: bool) -> Sequence[Account]:
+        grafana_stmt = select(GrafanaAccountRecord)
+        if enabled_only:
+            grafana_stmt = grafana_stmt.where(GrafanaAccountRecord.enabled.is_(True))
+        return [self._grafana_domain(row) for row in session.scalars(grafana_stmt).all()]
 
 
 class SqlAlchemyInvocationRepository:
@@ -853,6 +918,43 @@ class SqlAlchemyRuntimeSettingsRepository:
                 session.add(record)
             record.call_timeout_seconds = policy.call_timeout_seconds
         return policy
+
+    @_db_span("runtime.grafana.get")
+    def get_grafana_policy(self) -> GrafanaPolicy:
+        with self.sessions.begin() as session:
+            record = session.get(GrafanaRuntimeSettingsRecord, 1)
+            if record is None:
+                # Missing authority must never silently enable tools.
+                raise RuntimeError("Grafana policy row missing")
+            return GrafanaPolicy.model_validate(
+                {
+                    "enabled_categories": json_loads(record.enabled_categories_json),
+                    "writes_enabled": record.writes_enabled,
+                    "revision": record.revision,
+                }
+            )
+
+    @_db_span("runtime.grafana.save")
+    def save_grafana_policy(self, policy: GrafanaPolicy) -> GrafanaPolicy:
+        import json
+
+        with self.sessions.begin() as session:
+            result = session.execute(
+                update(GrafanaRuntimeSettingsRecord)
+                .where(
+                    GrafanaRuntimeSettingsRecord.id == 1,
+                    GrafanaRuntimeSettingsRecord.revision == policy.revision,
+                )
+                .values(
+                    enabled_categories_json=json.dumps(policy.enabled_categories),
+                    writes_enabled=policy.writes_enabled,
+                    revision=policy.revision + 1,
+                )
+                .returning(GrafanaRuntimeSettingsRecord.revision)
+            )
+            if result.scalar_one_or_none() != policy.revision + 1:
+                raise GrafanaPolicyConflict("Grafana policy revision changed")
+        return policy.model_copy(update={"revision": policy.revision + 1})
 
     @_db_span("runtime.github.get")
     def get_github_policy(self) -> GitHubRuntimePolicy:

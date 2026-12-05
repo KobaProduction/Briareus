@@ -106,6 +106,30 @@ class CoolifyAccountRecord(Base):
         self._credential_input = value
 
 
+class GrafanaAccountRecord(Base):
+    __tablename__ = "grafana_accounts"
+    __allow_unmapped__ = True
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    alias: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    auth_type: Mapped[str] = mapped_column(String(32), default="grafana_service_token")
+    base_url: Mapped[str] = mapped_column(String(2048))
+    verify_tls: Mapped[bool] = mapped_column(Boolean, default=True)
+    ca_cert_pem: Mapped[str] = mapped_column(Text, default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    encrypted_credential: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+    _credential_input: str = ""
+
+    @property
+    def credential_input(self) -> str:
+        return ""
+
+    @credential_input.setter
+    def credential_input(self, value: str) -> None:
+        self._credential_input = value
+
+
 class InvocationRecord(Base):
     __tablename__ = "invocations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
@@ -176,6 +200,14 @@ class GitLabRuntimeSettingsRecord(Base):
     local_first_guidance: Mapped[bool] = mapped_column(Boolean, default=True)
     local_git_transport_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     remote_source_mutations_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class GrafanaRuntimeSettingsRecord(Base):
+    __tablename__ = "grafana_runtime_settings"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enabled_categories_json: Mapped[str] = mapped_column(Text)
+    writes_enabled: Mapped[bool] = mapped_column(Boolean)
+    revision: Mapped[int] = mapped_column(Integer)
 
 
 class BrowserRuntimeSettingsRecord(Base):

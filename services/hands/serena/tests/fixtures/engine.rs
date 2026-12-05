@@ -66,7 +66,20 @@ fn call(folder: &Path, params: &Value) -> Value {
                 "ambiguous" => {
                     "Error calling tool 'replace_content': Error: Expression matches 2 occurrences. Please revise the expression to be more specific or enable allow_multiple_occurrences if this is expected."
                 }
+                "ambiguous_current" => {
+                    "Error executing tool replace_content: ValueError: Expression matches 2 occurrences. Please revise the expression to be more specific or enable allow_multiple_occurrences if this is expected."
+                }
                 "failure" => "backend process crashed",
+                _ => return text("replaced"),
+            };
+            json!({"content":[{"type":"text","text":message}],"isError":true})
+        }
+        "replace_in_files" => {
+            let message = match args["scenario"].as_str().unwrap() {
+                "count_mismatch" => {
+                    "Error executing tool replace_in_files: ValueError: expected_count=3, but the pattern matches 2 occurrence(s) - NO changes were applied. Review the prospective changes below; re-issue with the corrected expectation, a refined pattern, or occurrence_ids selecting the intended subset.\nFound 2 occurrence(s) in 1 file(s).\n\nmarker.txt (2 occurrence(s)):\n  - verified\n  + unexpected"
+                }
+                "failure" => "Error executing tool replace_in_files: ValueError: writing failed",
                 _ => return text("replaced"),
             };
             json!({"content":[{"type":"text","text":message}],"isError":true})
@@ -86,10 +99,10 @@ fn main() {
         .find(|a| a[0] == "--project")
         .map(|a| Path::new(&a[1]));
     let tools: Vec<_> = [
-        "marker", "wait_for_release", "replace_content", "interrupt", "spawn_descendant",
+        "marker", "wait_for_release", "replace_content", "replace_in_files", "interrupt", "spawn_descendant",
         "execute_shell_command", "activate_project", "register_project",
     ].iter().map(|name| json!({"name":name,"inputSchema":{"type":"object","properties":
-        if *name == "replace_content" { json!({"scenario":{"type":"string"}}) } else { json!({}) }
+        if ["replace_content", "replace_in_files"].contains(name) { json!({"scenario":{"type":"string"}}) } else { json!({}) }
     }})).collect();
     let mut stdout = io::stdout().lock();
     for line in io::stdin().lock().lines() {
