@@ -47,6 +47,20 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn browser_viewport_revision_is_optional_nonnegative_integer() {
+        let mut response = json!({"page_id":"fixture","viewport":{"width":913,"height":517},"requested_viewport":{"width":913,"height":517}});
+        assert!(valid("BrowserViewportResult", &response));
+        response["viewport_revision"] = json!(1);
+        assert!(valid("BrowserViewportResult", &response));
+        for invalid in [json!(-1), json!(1.5), json!("1"), json!(null)] {
+            response["viewport_revision"] = invalid;
+            assert!(!valid("BrowserViewportResult", &response));
+        }
+        response["viewport_revision"] = json!(0);
+        response["unexpected"] = json!(true);
+        assert!(!valid("BrowserViewportResult", &response));
+    }
+    #[test]
     fn known_fields_are_strict_and_optional_fields_stay_optional() {
         assert!(valid(
             "BrowserStatus",

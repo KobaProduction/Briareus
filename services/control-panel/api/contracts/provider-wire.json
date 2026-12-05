@@ -683,6 +683,11 @@
       },
       "viewport": {
         "$ref": "#/$defs/BrowserViewport"
+      },
+      "viewport_revision": {
+        "minimum": 0,
+        "title": "Viewport Revision",
+        "type": "integer"
       }
     },
     "required": [

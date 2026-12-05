@@ -139,7 +139,7 @@ impl ServerHandler for ProviderFixture {
             "browser_set_theme" => json!({"running":true,"color_scheme":args["color_scheme"]}),
             "browser_set_tab_policy" => json!({"running":true,"tab_policy":args}),
             "browser_set_viewport" => {
-                json!({"page_id":args["page_id"],"viewport":{"width":args["width"],"height":args["height"]},"requested_viewport":{"width":args["width"],"height":args["height"]}})
+                json!({"page_id":args["page_id"],"viewport":{"width":args["width"],"height":args["height"]},"requested_viewport":{"width":args["width"],"height":args["height"]},"viewport_revision":1})
             }
             "browser_debug_target" => {
                 json!({"page_id":args["page_id"],"target_id":"fixture-target","title":"Fixture","url":"https://example.test/"})
@@ -611,13 +611,15 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;
-    f.mutate(
-        put.clone(),
-        "/browser/viewport",
-        json!({"page_id":"fixture-page","width":800,"height":600}),
-        StatusCode::OK,
-    )
-    .await;
+    let viewport = f
+        .mutate(
+            put.clone(),
+            "/browser/viewport",
+            json!({"page_id":"fixture-page","width":800,"height":600}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(viewport["viewport_revision"], 1);
     let debug = f
         .mutate(
             post.clone(),
