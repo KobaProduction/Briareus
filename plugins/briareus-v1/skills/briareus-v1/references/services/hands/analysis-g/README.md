@@ -4,12 +4,13 @@ Native Rust MCP facade for the external Java Ghidra engine. Analyzer-G owns
 project routing, public MCP tools, transfers, audit and telemetry; Ghidra
 remains the only writer of its persistent analysis databases.
 
-## Native migration candidate
+## Native runtime
 
-The service's Dockerfile and both Compose definitions in this development
-branch use Rust only. The previous Analyzer-G Python package and its
-dependency lock are removed. The external Ghidra repository and its separate
-Ghidra Hand are unchanged.
+The service's Dockerfile and both Compose definitions use Rust only. The
+previous Analyzer-G Python package and its dependency lock are removed.
+The external Java engine remains unchanged; the former deployed Python Bridge
+is removed from the Briareus-specific external engine Compose. Ghidra Hand
+is a compatibility adapter to the same Rust router.
 
 - `engine.rs`, `dispatch.rs`, `catalog.rs`, `vocabulary.rs`: direct typed REST
   descriptors, explicit program selection, existing public tool aliases,
@@ -42,7 +43,7 @@ The native worker contract is `GHIDRA_MCP_WORKER_URLS` (ordered comma-separated
 HTTP origins), `GHIDRA_MCP_TRUSTED_HOSTS` and `GHIDRA_MCP_AUTH_TOKEN`. Non-loopback
 deployment also requires `BRIAREUS_SERVICE_TOKEN` and explicit
 `GHIDRA_MCP_EXCLUSIVE_WORKERS=true`. That flag is an operator assertion, not a
-distributed lock. The old Python bridge and this candidate must never route
+distributed lock. The retired Python bridge and the native router must never route
 the same workers concurrently. Startup requires an idle worker pool.
 
 `SERVER_MOUNT_PATH` enables transfers. `FILE_UPLOAD_MAX_BYTES` defaults to 8 GiB.
@@ -54,7 +55,8 @@ volume's `bridge` subdirectory (`GHIDRA_DATA_VOLUME`) is mounted at
 `/run/ghidra-control` for the established supervisor protocol. No new project
 storage is created by the Compose definition. Verify those volume identities,
 the supported Compose subpath syntax and worker order before starting the
-candidate.
+router. Coolify external volume names use plain variable references; the
+required inputs are declared in the service environment.
 
 ## Validation
 
@@ -84,12 +86,17 @@ The Control Panel uses the semantic Analyzer-G MCP interface. The separate
 Ghidra Hand uses the native-name compatibility view at `/native/mcp`.
 Both views share the same project pool, leases, transfers and supervisor
 state; the native-name view is restricted to the same implemented endpoints.
-The candidate external dependency Compose retains only the Java engine and
+The external dependency Compose retains only the Java engine and
 its existing data volumes, removing the Python Bridge service. The external
 Ghidra source tree is unchanged.
 
 Session timeout settings use the existing
 `project_session_settings.json` in the mounted supervisor directory.
+During a legacy cutover, inspect that exact regular JSON file before startup.
+The retired bridge could create it as root with mode 0600; the native Hand
+runs as UID/GID 1000:1000. With the old writer stopped, verify the existing
+settings and transfer only that file's ownership if necessary. Preserve its
+contents and restrictive mode; never recursively change volume ownership.
 Idle release saves all open programs first and closes only a confirmed
 idle, successfully saved project. A failed save or ambiguous operation
 does not release worker ownership.
@@ -186,9 +193,16 @@ For the operator-authorized runtime cutover, drain and stop the former Python
 bridge before starting this exclusive router. The native runtime routes
 both consumers to the same native process, provides managed inline and
 stored scripts, retention administration, and durable operation fencing.
-Container/Coolify and real consumer acceptance must still be verified during
-the coordinated cutover; do not treat source validation as production proof.
-The broader #576 firmware/project-wide job acceptance remains separate and open. The native
+Container/Coolify and real consumer acceptance are separate from source checks.
+On 2026-12-05, Tambov's existing Analyzer-G resource was replaced with the Rust
+image from Briareus `0f929022`, with the engine-only external stack from
+`6108cb3`. Both worker sessions, ELF import/analysis/decompilation, annotation
+save/reopen, GZF export/import, GAR archive/restore and idle JVM recovery with
+persistent readback passed through the connected Analyzer-G MCP. The semantic
+router, native view and Ghidra adapter each advertised 226 tools. The three
+disposable projects and four temporary workspace files were removed.
+The broader #576 firmware/project-wide job acceptance remains separate and open.
+Live execution of newly added job tools requires a refreshed client catalog. The native
 catalog is eager; group listing/loading reports implemented tools, and
 global unload is not implemented. The native runtime now supports standard
 V1 discovery; isolated acceptance fixtures explicitly disable announcement.
@@ -203,9 +217,14 @@ durable jobs instead of direct scripts, and worker management instead
 of global process shutdown. GUI cursor operations do not have a
 headless equivalent. Shared repository server operations (including
 check-in and repository administration) and cross-version archive
-ingestion remain unverified and are not exposed by the candidate.
+ingestion remain unverified and are not exposed by the native router.
+After importing a GZF under a different project-file name, some Java
+program-scoped endpoints require the actual internal program name returned by
+`list_active_programs`, rather than the project-file path. Do not infer
+a missing program from that selector rejection.
 
 Ambiguous operations may leave native stages until explicit recovery.
-Worker supervisor recovery acceptance currently uses deterministic
-protocol fixtures, not the deployed supervisor. No production service or
-project database has been modified by the migration.
+Worker supervisor recovery is covered by deterministic protocol fixtures
+and the deployed idle-worker restart/readback test above. The existing
+physical production volumes were retained. No existing analyst project was
+used for the cutover acceptance.

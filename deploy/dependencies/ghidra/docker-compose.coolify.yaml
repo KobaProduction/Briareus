@@ -1,7 +1,7 @@
-# Source: ArthurKoba/ghidra-mcp at 07577ecbddd6c76acc3795622fc08ec2dc73044c.
+# Source: ArthurKoba/ghidra-mcp at 6108cb39367b60274ad135820df050797b607fe0.
 # Coolify checks out that repository; these build contexts refer to its root.
-# Native migration candidate: Analyzer-G owns routing; no Python MCP Bridge.
-# Do not deploy until the coordinated migration acceptance has passed.
+# Analyzer-G owns routing; no Python MCP Bridge.
+# Coordinate legacy cutovers using services/hands/analysis-g/README.md.
 # Use the node private Destination; existing data volumes are explicitly selected.
 services:
   ghidra-engine:

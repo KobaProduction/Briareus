@@ -20,7 +20,7 @@ methodology belongs exclusively to the independent AI Agent Workflow
    Losing a worker handle is **not** evidence that the saved program is gone.
    Reimport only on actual missing/corrupt persistent program evidence.
 4. Use `list_tool_groups` and discover schemas at call time. The native
-   migration candidate publishes implemented categories eagerly;
+   Rust runtime publishes implemented categories eagerly;
    `load_tool_group(group)` reports already available tools. Older deployed
    versions may lazy-load groups. Do not invent unavailable tools.
 
