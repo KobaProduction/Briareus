@@ -133,6 +133,7 @@ impl Ghidra {
             }
             LocalTool::StartScriptJob
             | LocalTool::StartBehaviorJob
+            | LocalTool::StartProjectAnalysisJob
             | LocalTool::JobStatus
             | LocalTool::JobRead
             | LocalTool::JobCancel => {
@@ -154,6 +155,30 @@ impl Ghidra {
                         jobs.start_behavior(
                             &self.projects,
                             serde_json::from_value(Value::Object(args)).map_err(decode)?,
+                        )
+                        .await
+                    }
+                    LocalTool::StartProjectAnalysisJob => {
+                        if args.get("recover_direct_calls").and_then(Value::as_bool) == Some(true)
+                            && !self.catalog.get("start_project_analysis_job").is_some_and(
+                                |entry| {
+                                    entry
+                                        .tool
+                                        .input_schema
+                                        .get("properties")
+                                        .and_then(Value::as_object)
+                                        .is_some_and(|p| p.contains_key("recover_direct_calls"))
+                                },
+                            )
+                        {
+                            return Err(EngineError::Invalid(
+                                "Native direct-call recovery is unavailable",
+                            ));
+                        }
+                        jobs.start_project_analysis_with_export(
+                            &self.projects,
+                            serde_json::from_value(Value::Object(args)).map_err(decode)?,
+                            self.transfers.clone(),
                         )
                         .await
                     }
@@ -432,6 +457,7 @@ impl Ghidra {
                         | LocalTool::JobCancel
                         | LocalTool::StartScriptJob
                         | LocalTool::StartBehaviorJob
+                        | LocalTool::StartProjectAnalysisJob
                         | LocalTool::StartStoredScriptJob
                         | LocalTool::JobList
                         | LocalTool::ListScripts

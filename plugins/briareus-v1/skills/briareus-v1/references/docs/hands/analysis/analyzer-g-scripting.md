@@ -12,16 +12,11 @@ records a direct `run_analysis_script_inline` call timing out while
 the analysis worker still had an in-flight operation. No durable
 `job_id` was returned, so repeating the call risked duplicate heavy work.
 
-The Ghidra Hand owns and implements `start_script_job` (inline Java)
-and `start_behavior_job` with durable UUID-based status/output/cancel.
-Confirm availability in the actual deployed tool list; the old deployed
-surface did not provide these managed tools. Do **not** invent availability or
-claim that synchronous calls returned tracked job identities.
-
-For older deployments, use an authorized **Server Terminal persistent job**
-that makes one real Analyzer-G MCP request and preserves logs. Do not
-create ad-hoc Python wrappers or duplicate analysis databases. If an
-approved runner is unavailable, report the missing capability.
+Ghidra Hand owns `start_script_job` and `start_behavior_job` with
+durable UUID/status/output/cancel. Confirm actual catalog availability.
+For older deployments use an authorized Server persistent job making
+one real MCP request with retained logs. Do **not** invent job IDs or
+create ad-hoc wrappers or duplicate databases.
 
 ## Exact public tools and permissions
 
@@ -61,6 +56,11 @@ execution, in UTF-8 byte-cursor chunks, rather than a live stdout stream.
 unknown native outcome, not a confirmed Java interrupt. Recovery of the
 worker requires explicit authorization. A journal reopened after a crash
 does not dispatch the prior request again.
+When advertised, `start_project_analysis_job` supports
+`recover_direct_calls`, `export_c` and `resume_from` (new UUID).
+See [Ghidra project jobs](../../../services/hands/ghidra/README.md#project-wide-native-analysis-sweep)
+for prerequisites, limits and checkpoint rules.
+
 Use `job_list(project_id, offset, limit)` to discover retained records.
 Only after exporting or otherwise preserving needed output, explicitly
 call `job_discard_output(job_id, output_sha256)` for a confirmed terminal

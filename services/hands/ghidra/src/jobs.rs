@@ -4,7 +4,8 @@
 use crate::{
     dispatch::NativeRequest,
     engine::{Arguments, EngineError},
-    projects::ProjectPool,
+    project_analysis::{self, ExportContext, Progress, ProjectAnalysisJob, ResumePlan},
+    projects::{ProjectLease, ProjectPool},
 };
 use cap_std::{
     ambient_authority,
@@ -67,6 +68,10 @@ struct Record {
     output_discarded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     script_source: Option<crate::scripts::ScriptIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_progress: Option<Progress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_spec: Option<ProjectAnalysisJob>,
     native_termination_confirmed: bool,
     error: Option<String>,
 }
@@ -117,7 +122,7 @@ fn now() -> u64 {
         .as_millis()
         .min(u64::MAX as u128) as u64
 }
-fn sync_directory(dir: &Dir) -> Result<(), EngineError> {
+pub(crate) fn sync_directory(dir: &Dir) -> Result<(), EngineError> {
     // cap-std may retain an O_PATH descriptor; open an ordinary directory
     // descriptor relative to that capability for the fsync.
     #[cfg(unix)]
@@ -357,6 +362,9 @@ struct Work {
     request: NativeRequest,
     script: bool,
     source: Option<crate::scripts::ScriptIdentity>,
+    project_analysis: Option<ProjectAnalysisJob>,
+    transfers: Option<crate::transfer::Transfers>,
+    resume: Option<ResumePlan>,
 }
 impl Work {
     fn fingerprint(&self) -> Result<String, EngineError> {
@@ -364,6 +372,9 @@ impl Work {
             "project":self.project,"program":self.program,"path":self.request.path,"query":self.request.query,
             "body":self.request.body,"timeout":self.request.timeout.as_secs()
         });
+        if let Some(spec) = &self.project_analysis {
+            identity["project_analysis"] = serde_json::to_value(spec).map_err(|_| storage())?;
+        }
         if let Some(source) = &self.source {
             identity["script_source"] = serde_json::to_value(source).map_err(|_| storage())?;
             if let Some(body) = identity["body"].as_object_mut() {
@@ -485,6 +496,7 @@ impl Jobs {
         let count = records.len();
         let jobs: Vec<_> = records
             .into_iter()
+            .skip(offset)
             .take(limit)
             .map(Record::public)
             .collect();
@@ -580,6 +592,9 @@ impl Jobs {
             program: args.program.clone(),
             script: true,
             source: Some(source.clone()),
+            project_analysis: None,
+            transfers: None,
+            resume: None,
             request: NativeRequest {
                 method: Method::POST,
                 path: "/run_script_inline".into(),
@@ -658,6 +673,9 @@ impl Jobs {
                 request,
                 script: true,
                 source,
+                project_analysis: None,
+                transfers: None,
+                resume: None,
             },
         )
         .await
@@ -706,14 +724,120 @@ impl Jobs {
                 request,
                 script: false,
                 source: None,
+                project_analysis: None,
+                transfers: None,
+                resume: None,
             },
         )
         .await
     }
 
+    pub async fn start_project_analysis(
+        &self,
+        pool: &ProjectPool,
+        args: ProjectAnalysisJob,
+    ) -> Result<Value, EngineError> {
+        self.start_project_analysis_with_export(pool, args, None)
+            .await
+    }
+
+    pub async fn start_project_analysis_with_export(
+        &self,
+        pool: &ProjectPool,
+        args: ProjectAnalysisJob,
+        transfers: Option<crate::transfer::Transfers>,
+    ) -> Result<Value, EngineError> {
+        args.validate()?;
+        if args.export_c && transfers.is_none() {
+            return Err(EngineError::Invalid(
+                "Project C export requires a configured Server workspace",
+            ));
+        }
+        let id = job_id(&args.job_id)?;
+        if args
+            .resume_from
+            .as_ref()
+            .is_some_and(|p| job_id(p).ok() == Some(id))
+        {
+            return Err(EngineError::Invalid("Resume requires a new job UUID"));
+        }
+        let request = NativeRequest {
+            method: Method::GET,
+            path: "/list_project_files".into(),
+            query: BTreeMap::from([("folder".into(), args.folder.clone())]),
+            body: None,
+            timeout: Duration::from_secs(args.timeout_seconds),
+        };
+        let mut work = Work {
+            id,
+            project: args.project_id.clone(),
+            program: String::new(),
+            request,
+            script: false,
+            source: None,
+            project_analysis: Some(args.clone()),
+            transfers,
+            resume: None,
+        };
+        // Identical retries remain lookups even if a prior job's output was
+        // subsequently discarded.
+        {
+            let journal = self.journal.lock().map_err(|_| storage())?;
+            if journal.failed {
+                return Err(storage());
+            }
+            if let Some(existing) = journal.records.get(&id) {
+                if existing.fingerprint != work.fingerprint()? {
+                    return Err(EngineError::Invalid(
+                        "job_id already belongs to different arguments",
+                    ));
+                }
+                return Ok(existing.public());
+            }
+            if let Some(prior) = &args.resume_from {
+                let previous = journal
+                    .records
+                    .get(&job_id(prior)?)
+                    .ok_or(EngineError::Invalid("Unknown resume job"))?;
+                if previous.project_id != args.project_id
+                    || !previous.state.terminal()
+                    || !previous.native_termination_confirmed
+                    || previous.output_discarded
+                    || !previous
+                        .project_spec
+                        .as_ref()
+                        .is_some_and(|s| s.export_c && s.folder == args.folder)
+                {
+                    return Err(EngineError::Invalid(
+                        "Resume requires a confirmed terminal C-export job of the same project and scope",
+                    ));
+                }
+                let mut scope = None;
+                let mut programs = BTreeMap::new();
+                for line in previous.output.lines() {
+                    let event: Value = serde_json::from_str(line).map_err(|_| storage())?;
+                    if event["event"] == "inventory" {
+                        scope = event["scope_sha256"].as_str().map(str::to_owned);
+                    } else if event["event"] == "program_verified" && event["export"].is_object() {
+                        let path = event["path"].as_str().ok_or_else(storage)?.to_owned();
+                        if programs.insert(path, event["export"].clone()).is_some() {
+                            return Err(storage());
+                        }
+                    }
+                }
+                work.resume = Some(ResumePlan {
+                    scope_sha256: scope
+                        .ok_or(EngineError::Invalid("Resume inventory not available"))?,
+                    programs,
+                });
+            }
+        }
+        self.start(pool, work).await
+    }
+
     async fn start(&self, pool: &ProjectPool, work: Work) -> Result<Value, EngineError> {
         if work.project.trim().is_empty()
-            || work.program.trim().is_empty()
+            || (work.project_analysis.is_none() && work.program.trim().is_empty())
             || work.program.len() > 4096
         {
             return Err(EngineError::Invalid("project_id and program required"));
@@ -770,7 +894,14 @@ impl Jobs {
                 fingerprint,
                 project_id: work.project.clone(),
                 program: work.program.clone(),
-                operation: if work.script { "script" } else { "behavior" }.into(),
+                operation: if work.project_analysis.is_some() {
+                    "project_analysis"
+                } else if work.script {
+                    "script"
+                } else {
+                    "behavior"
+                }
+                .into(),
                 state: State::Accepted,
                 created_at_ms: now(),
                 updated_at_ms: now(),
@@ -782,6 +913,11 @@ impl Jobs {
                 output_truncated: false,
                 output_discarded: false,
                 script_source: work.source.clone(),
+                project_spec: work.project_analysis.clone(),
+                project_progress: work.project_analysis.as_ref().map(|_| Progress {
+                    stage: "accepted".into(),
+                    ..Default::default()
+                }),
                 native_termination_confirmed: false,
                 error: None,
             };
@@ -811,13 +947,16 @@ impl Jobs {
                 let failed = value.get("success") == Some(&Value::Bool(false))
                     || value.get("error").is_some()
                     || (work.script && value.get("success") != Some(&Value::Bool(true)));
+                let project_job = work.project_analysis.is_some();
                 record.finish(
-                    if failed {
+                    if project_job && value["cancelled"] == true {
+                        State::Cancelled
+                    } else if failed {
                         State::Failed
                     } else {
                         State::Succeeded
                     },
-                    Some(value),
+                    if project_job { None } else { Some(value) },
                     None,
                     true,
                 );
@@ -837,6 +976,21 @@ impl Jobs {
                     Some(error.to_string()),
                     !ambiguous,
                 );
+            }
+        }
+        if let Some(progress) = record.project_progress.as_mut() {
+            if record.state == State::OutcomeUnknown {
+                progress.stage = "outcome_unknown".into();
+            } else if record.error.is_some() {
+                progress.stage = if record.state == State::Cancelled {
+                    "cancelled"
+                } else {
+                    "failed"
+                }
+                .into();
+                if progress.current_program.is_some() {
+                    progress.failed += 1;
+                }
             }
         }
         // If final journal publication fails, keep the old running record on
@@ -865,6 +1019,29 @@ impl Jobs {
             None
         };
         let mut lease = pool.lease(&work.project).await?;
+        if let Some(spec) = &work.project_analysis {
+            self.mark_running(work.id, &lease)?;
+            let export = if spec.export_c {
+                Some(ExportContext {
+                    transfers: work.transfers.as_ref().ok_or(EngineError::Configuration)?,
+                    job_id: work.id,
+                    resume: work.resume.as_ref(),
+                    cancel,
+                })
+            } else {
+                None
+            };
+            let result =
+                project_analysis::run(&mut lease, spec, cancel, export, |progress, event| {
+                    self.checkpoint(work.id, progress, event)
+                })
+                .await;
+            return if lease.confirmed() {
+                result
+            } else {
+                Err(EngineError::OutcomeUnknown)
+            };
+        }
         // Verify the exact selected program while holding the same lease.
         let programs = lease
             .request(
@@ -892,21 +1069,7 @@ impl Jobs {
         if *cancel.borrow() {
             return Err(EngineError::Invalid("job cancelled before dispatch"));
         }
-        {
-            let mut journal = self.journal.lock().map_err(|_| storage())?;
-            let mut record = journal.records.get(&work.id).cloned().ok_or_else(storage)?;
-            record.worker_index = Some(lease.worker_index());
-            record.worker_pid = match &self.supervisor {
-                Some(s) => Some(
-                    s.pid(lease.worker_index())?
-                        .ok_or(EngineError::OutcomeUnknown)?,
-                ),
-                None => None,
-            };
-            record.state = State::Running;
-            record.updated_at_ms = now();
-            journal.put(record)?;
-        }
+        self.mark_running(work.id, &lease)?;
         // Once the journal says running, even a dropped HTTP future may
         // represent an executing Java operation. ProjectLease quarantines it.
         tokio::select! {
@@ -914,6 +1077,48 @@ impl Jobs {
             result=lease.job_request(&work.request)=>result,
             _=cancel.changed()=>Err(EngineError::OutcomeUnknown),
         }
+    }
+
+    fn mark_running(&self, id: Uuid, lease: &ProjectLease<'_>) -> Result<(), EngineError> {
+        let mut journal = self.journal.lock().map_err(|_| storage())?;
+        let mut record = journal.records.get(&id).cloned().ok_or_else(storage)?;
+        record.worker_index = Some(lease.worker_index());
+        record.worker_pid = match &self.supervisor {
+            Some(s) => Some(
+                s.pid(lease.worker_index())?
+                    .ok_or(EngineError::OutcomeUnknown)?,
+            ),
+            None => None,
+        };
+        record.state = State::Running;
+        record.updated_at_ms = now();
+        journal.put(record)
+    }
+
+    // Append-only NDJSON: readers may retain a byte cursor across checkpoints.
+    // The existing one-shot job output contract remains unchanged.
+    fn checkpoint(&self, id: Uuid, progress: &Progress, event: Value) -> Result<(), EngineError> {
+        let mut journal = self.journal.lock().map_err(|_| storage())?;
+        let mut record = journal.records.get(&id).cloned().ok_or_else(storage)?;
+        let text = serde_json::to_string(&event).map_err(|_| storage())?;
+        if record
+            .output
+            .len()
+            .saturating_add(text.len())
+            .saturating_add(1)
+            > MAX_OUTPUT
+        {
+            return Err(EngineError::Rejected(
+                "Project checkpoint output capacity reached; prior records retained".into(),
+            ));
+        }
+        record.output.push_str(&text);
+        record.output.push('\n');
+        record.output_bytes = record.output.len();
+        record.output_sha256 = format!("{:x}", Sha256::digest(record.output.as_bytes()));
+        record.project_progress = Some(progress.clone());
+        record.updated_at_ms = now();
+        journal.put(record)
     }
 
     /// Called only after the existing supervisor proved replacement generation.

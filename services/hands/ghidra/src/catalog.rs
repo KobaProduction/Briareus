@@ -25,6 +25,7 @@ pub enum LocalTool {
     SetIdleTimeout,
     StartScriptJob,
     StartBehaviorJob,
+    StartProjectAnalysisJob,
     JobStatus,
     JobRead,
     JobCancel,
@@ -770,7 +771,7 @@ impl Catalog {
             local_entry(
                 LocalTool::JobRead,
                 "job_read",
-                "Read retained JSON result/output from a byte cursor; the native engine returns output after execution.",
+                "Read retained output from a byte cursor. One-shot jobs return native JSON after execution; project analysis jobs append NDJSON checkpoints.",
                 &[
                     ("job_id", "string", true),
                     ("cursor", "integer", false),
@@ -780,10 +781,30 @@ impl Catalog {
             local_entry(
                 LocalTool::JobCancel,
                 "job_cancel",
-                "Cancel a job before dispatch or stop waiting after dispatch. An uncertain native outcome requires explicit worker recovery.",
+                "Request cancellation. One-shot jobs may stop waiting after dispatch; project analysis jobs stop cooperatively at safe boundaries. An uncertain native outcome requires explicit worker recovery.",
                 &[("job_id", "string", true)],
             ),
         ];
+        if crate::project_analysis::available(schema) {
+            let mut fields = vec![
+                ("job_id", "string", true),
+                ("project_id", "string", true),
+                ("folder", "string", false),
+                ("max_programs", "integer", false),
+                ("timeout_seconds", "integer", false),
+                ("export_c", "boolean", false),
+                ("resume_from", "string", false),
+            ];
+            if crate::project_analysis::recovery_available(schema) {
+                fields.push(("recover_direct_calls", "boolean", false));
+            }
+            additions.push(local_entry(
+                LocalTool::StartProjectAnalysisJob,
+                "start_project_analysis_job",
+                "Submit a tracked native analysis sweep of saved programs in a project folder. Requires an open project with no open program handles. Analyzes programs whose native analyzed flag is false, saves and reopens for verification; Optional export_c writes native C artifacts to the Server workspace; resume_from reuses confirmed matching exports from a prior job. Optional recover_direct_calls uses bounded decoded direct-call evidence when supported. This is not complete function recovery. Identical UUID retries return the existing job. Cancellation is cooperative between programs.",
+                &fields,
+            ));
+        }
         additions.push(local_entry(
             LocalTool::JobList,
             "job_list",

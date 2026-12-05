@@ -127,6 +127,63 @@ not succeeded or cancelled. An unconfirmed worker must be recovered explicitly;
 startup refuses unknown jobs until recovery is confirmed and separately
 verifies the pool is idle.
 
+## Project-wide native analysis sweep
+
+With a compatible native catalog and durable job storage, use
+`start_project_analysis_job(job_id, project_id, folder, max_programs,
+timeout_seconds, recover_direct_calls, export_c, resume_from)` on an
+open project with **no open program handles**. The folder defaults to
+`/` and includes its descendants. The program limit defaults to 512
+(maximum 512); larger inventories are rejected before opening programs.
+Timeout (1–1800 seconds, default 300) bounds each analysis/recovery or
+decompile request, not the entire project; decompile transport allows
+15 extra seconds. Metadata/save/close have separate 60-second bounds.
+
+The job inventories canonical program paths, opens one program at a
+time, and runs analysis when its native analyzed flag is false.
+Optional `recover_direct_calls=true` is exposed only when the native
+descriptor matches. It recovers already-decoded direct-call targets
+with bounded passes and overlap checks, before save and reopen. It
+does not infer indirect/callback targets or arbitrary pointer values.
+Recovery counters distinguish convergence from exhausted bounds.
+
+The job explicitly saves changed analysis, closes, reopens and checks
+the flag and function count. It never closes pre-existing caller
+handles. A failed save or unverified release stops the sweep and
+preserves the handle. Confirmed open failures without remaining
+handles are reported and independent programs continue. Read-only
+programs are skipped and non-program files counted separately.
+A timeout or non-object response fences the worker; no replay.
+
+With `export_c=true` and configured Server workspace, the job inventories
+functions by exact native address and writes each program's C output to
+an immutable NDJSON artifact under `analysis-results/<job UUID>/`.
+The manifest includes source SHA-256, DomainFile identity, mapping,
+engine build, inventory digest, size, SHA-256 and per-function outcome.
+External functions without local bodies are counted separately. Unknown
+count discrepancies or failed/unattempted functions prevent full
+coverage. Each program is limited to 100,000 listed functions and 256 MiB
+(or the configured transfer limit, if lower); a job has a 2 GiB total
+artifact budget. These are outputs, not another analysis database.
+
+`job_status` exposes project_progress; `job_read` reads append-only
+NDJSON inventory, per-program and summary checkpoints. Cancellation is
+cooperative at inventory/program/function boundaries, not a JVM
+interrupt. Identical UUID retries return the existing job. With a
+new UUID and `resume_from` referencing a confirmed terminal C-export
+job of the same project and scope, matching completed exports are
+reused only after verifying program identity, function inventory and
+artifact SHA-256. Missing or modified outputs are regenerated;
+changed scope is rejected. Incomplete programs are processed again.
+An uncertain job is never automatically resumed or replayed.
+
+A verified native analyzed flag is **not** proof of complete analysis.
+This stage does not implement full missed-function recovery beyond
+decoded direct calls, per-function resume within an incomplete
+program, forced reanalysis, firmware import or persistent UEFI
+cross-program links (#574, #572, #576). Production firmware acceptance
+remains separate.
+
 ## Stored scripts and job retention
 
 Ghidra Hand reads stored Java source from the existing Server workspace:
