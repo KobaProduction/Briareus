@@ -20,6 +20,13 @@ ENV CARGO_BUILD_JOBS=2
 RUN cargo build --locked --release --bin briareus-radare2 --manifest-path services/hands/radare2/Cargo.toml
 
 
+# Build the independent engine regression runner; never copy it into runtime.
+FROM rust:1.95.0-slim-bookworm AS engine-contracts-build
+WORKDIR /tests
+COPY services/hands/radare2/tests/native-engine/Cargo.toml services/hands/radare2/tests/native-engine/Cargo.lock ./
+COPY services/hands/radare2/tests/native-engine/src/ src/
+RUN cargo build --locked --release
+
 # Resolve the maintained branch on every build, including cache-key changes.
 FROM scratch AS radare2-source
 ADD --keep-git-dir=true https://github.com/KobaProduction/radare2.git#briareus /radare2
@@ -34,8 +41,8 @@ RUN install -d -o 1000 -g 1000 -m 0755 /home/briareus /workspace
 RUN install -d -o 1000 -g 1000 -m 0700 /var/lib/briareus/analysis-state /var/lib/briareus/analysis-state/.checkpoints
 RUN --mount=type=bind,from=radare2-source,source=/radare2,target=/tmp/radare2,rw cd /tmp/radare2 && ./configure --prefix=/usr/local && make -j2 && make install && ldconfig && install -d /usr/local/share/licenses && printf 'radare2 KobaProduction/radare2 %s\n' "$(git rev-parse HEAD)" > /usr/local/share/licenses/radare2-package-revisions.txt
 
-COPY services/hands/radare2/native-patches/test_pe_relocations.py /tmp/test_pe_relocations.py
-RUN gosu 1000:1000 python3 /tmp/test_pe_relocations.py -v && rm /tmp/test_pe_relocations.py
+COPY --from=engine-contracts-build /tests/target/release/briareus-radare2-engine-contracts /tmp/briareus-radare2-engine-contracts
+RUN gosu 1000:1000 /tmp/briareus-radare2-engine-contracts loader
 
 # Install packages through the official r2pm recipes, pinned and offline.
 # Build matching SLEIGH data instead of the database's older 6.1.4 data.
@@ -143,13 +150,11 @@ RUN set -eu; \
     grep -Eq 'for \(|while \(' "$probe/r2dec"; \
     grep -q 'if (' "$probe/r2dec"; \
     echo 'Both native decompiler build smokes passed'
-# Preserve exact memory access widths in C and native p-code.
-COPY services/hands/radare2/native-patches/test_decompiler_widths.py services/hands/radare2/native-patches/test_pe_relocations.py /tmp/decompiler-tests/
-RUN gosu 1000:1000 python3 /tmp/decompiler-tests/test_decompiler_widths.py -v && rm -rf /tmp/decompiler-tests
-# Verify persistent static contexts using the installed native worker and plugins.
-COPY services/hands/radare2/native-patches/test_pe_relocations.py services/hands/radare2/native-patches/test_checkpoints.py /tmp/checkpoint-tests/
-RUN gosu 1000:1000 python3 /tmp/checkpoint-tests/test_checkpoints.py -v && rm -rf /tmp/checkpoint-tests
-# The compiler, Meson and native regression scripts stay in the build stage.
+# Check native P-code, compiler profiles, and managed checkpoint persistence.
+RUN gosu 1000:1000 /tmp/briareus-radare2-engine-contracts decompiler
+RUN gosu 1000:1000 /tmp/briareus-radare2-engine-contracts checkpoint \
+    && rm /tmp/briareus-radare2-engine-contracts
+# The compiler, upstream Meson and Rust regression runner stay in build stages.
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netcat-openbsd curl libstdc++6 libgcc-s1 libssl3 \
     && rm -rf /var/lib/apt/lists/*
