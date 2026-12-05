@@ -266,6 +266,136 @@ async fn real_chromium_native_interactions_and_transfers() {
             assert_eq!(frame["metadata"]["deviceHeight"].as_f64(), Some(768.));
         }
     }
+    eprintln!(
+        "isolated New Tab committed URL: {}",
+        browser.summary(&second_id, true).await.unwrap()["url"]
+    );
+    browser
+        .set_label(&second_id, "Locked new tab", true)
+        .await
+        .unwrap();
+    browser
+        .policy()
+        .update(|p| {
+            p.blocked_target_ids.insert(second_id.clone());
+        })
+        .unwrap();
+    // Closing a selected tab must stop its frame stream before destruction.
+    socket
+        .send(Message::Text(
+            serde_json::json!({"type":"select_page","page_id":second_id})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                assert_ne!(v["type"], "error");
+                if v["type"] == "frame" && v["page_id"] == second_id {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    socket
+        .send(Message::Text(
+            serde_json::json!({"type":"close_page","page_id":second_id})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                assert_ne!(v["type"], "error", "unexpected close error: {v}");
+                if v["type"] == "state" {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        !closed["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["page_id"] == second_id)
+    );
+    assert_eq!(closed["can_reopen_closed_tab"], true);
+    socket
+        .send(Message::Text(
+            serde_json::json!({"type":"reopen_closed_page","request_id":"restore-test"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let restored = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                assert_ne!(v["type"], "error", "unexpected restore error: {v}");
+                if v["type"] == "state" && v["request_id"] == "restore-test" {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let restored_id = restored["selected_page_id"].as_str().unwrap().to_owned();
+    assert_ne!(restored_id, second_id);
+    let restored_page = restored["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["page_id"] == restored_id)
+        .unwrap();
+    assert_eq!(restored_page["label"], "Locked new tab");
+    assert_eq!(restored_page["page_agent_access"], false);
+    assert!(
+        browser
+            .snapshot(restored_id.clone(), None, None)
+            .await
+            .is_err()
+    );
+    eprintln!("operator close and correlated locked New Tab restore succeeded");
+    socket
+        .send(Message::Text(
+            serde_json::json!({"type":"close_page","page_id":restored_id})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                assert_ne!(v["type"], "error");
+                if v["type"] == "state"
+                    && !v["pages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|p| p["page_id"] == restored_id)
+                {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
     socket
         .send(Message::Text(r#"{"type":"release"}"#.into()))
         .await
@@ -279,7 +409,6 @@ async fn real_chromium_native_interactions_and_transfers() {
     .await
     .unwrap();
     server.abort();
-    browser.close_page(second_id, false).await.unwrap();
     browser.close_page(id, false).await.unwrap();
     browser.shutdown().await;
     assert!(browser.lifecycle().process_state().await.unwrap().running);

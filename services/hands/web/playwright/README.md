@@ -98,6 +98,11 @@ without a working observer remain protected from idle closure. New Tab
 creation uses Chromium's native target creation rather than a second
 provisional navigation from about:blank.
 
+A close is not complete until the target is absent from Chromium's inventory.
+Closing the selected tab stops its own stream before target destruction.
+The native New Tab aliases reported by Chromium are normalized on restore;
+a locked restored tab is registered only after its access policy is persisted.
+
 ## Native validation and rollout
 
 From the repository root:

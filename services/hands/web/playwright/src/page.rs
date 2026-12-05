@@ -300,10 +300,14 @@ impl PageSession {
                     let tree = self
                         .call_until("Page.getFrameTree", json!({}), check_until)
                         .await?;
-                    if tree["frameTree"]["frame"]["url"]
-                        .as_str()
-                        .is_some_and(|s| matches!(s, "chrome://newtab/" | "chrome://new-tab-page/"))
-                    {
+                    if tree["frameTree"]["frame"]["url"].as_str().is_some_and(|s| {
+                        matches!(
+                            s,
+                            "chrome://newtab/"
+                                | "chrome://new-tab-page/"
+                                | "chrome://new-tab-page-third-party/"
+                        )
+                    }) {
                         return Ok(None);
                     }
                     if Instant::now() + Duration::from_millis(50) >= check_until {

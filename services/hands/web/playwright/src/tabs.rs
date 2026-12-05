@@ -162,6 +162,11 @@ impl Tabs {
     pub fn viewport(&self, id: &str) -> Option<(u32, u32)> {
         self.0.lock().ok()?.tabs.get(id)?.viewport
     }
+    pub fn is_closing_or_missing(&self, id: &str) -> bool {
+        self.0
+            .lock()
+            .map_or(true, |state| state.tabs.get(id).is_none_or(|t| t.closing))
+    }
     pub fn contains(&self, id: &str) -> bool {
         self.0.lock().is_ok_and(|state| state.tabs.contains_key(id))
     }
