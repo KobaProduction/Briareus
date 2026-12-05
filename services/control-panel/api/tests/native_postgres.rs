@@ -8,6 +8,8 @@ mod audit_contract;
 mod internal_contract;
 #[path = "native/policy_contract.rs"]
 mod policy_contract;
+#[path = "native/snapshot_contract.rs"]
+mod snapshot_contract;
 
 use briareus_control_panel_api::{crypto::CredentialCipher, database::Database, migrations::HEAD};
 use sqlx::{
@@ -163,6 +165,7 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
     policy_contract::exercise(db.clone()).await;
     audit_contract::exercise(db.clone()).await;
     internal_contract::exercise(db.clone()).await;
+    snapshot_contract::exercise(db.clone()).await;
     db.close().await;
 
     let pool = postgres.database("briareus_native_test_adopt").await;

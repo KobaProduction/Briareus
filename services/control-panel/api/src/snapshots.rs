@@ -184,10 +184,12 @@ impl Snapshots {
     pub async fn claim(&self, key: &str, seconds: i64) -> Result<bool, SnapshotError> {
         let t = now();
         let cutoff = t - chrono::Duration::seconds(seconds);
+        // Successful snapshots follow their normal refresh cadence.
+        // Back off only failed or interrupted attempts, not ready data.
         let retry = t - chrono::Duration::seconds(60);
         let changed = exec!(
             &self.db,
-            "UPDATE cached_snapshots SET status='refreshing',attempted_at=$1 WHERE key=$2 AND (updated_at IS NULL OR updated_at<$3) AND (attempted_at IS NULL OR attempted_at<$4)",
+            "UPDATE cached_snapshots SET status='refreshing',attempted_at=$1 WHERE key=$2 AND (updated_at IS NULL OR updated_at<=$3) AND (status='ready' OR attempted_at IS NULL OR attempted_at<=$4)",
             t,
             key,
             cutoff,

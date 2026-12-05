@@ -37,6 +37,10 @@ use std::{
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
+// Refresh before the existing freshness deadline to allow for provider latency.
+const OVERVIEW_FRESH_SECONDS: i32 = 30;
+const WORKSPACE_FRESH_SECONDS: i32 = 300;
+
 fn env(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.into())
 }
@@ -128,10 +132,20 @@ impl Runtime {
         let audit = Audit::new(db.clone(), policies.clone());
         let snapshots = Snapshots::new(db.clone());
         snapshots
-            .ensure(WORKSPACE, "workspace_stats", json!({}), 300)
+            .ensure(
+                WORKSPACE,
+                "workspace_stats",
+                json!({}),
+                WORKSPACE_FRESH_SECONDS,
+            )
             .await?;
         snapshots
-            .ensure(OVERVIEW, "reverse_overview", json!({}), 30)
+            .ensure(
+                OVERVIEW,
+                "reverse_overview",
+                json!({}),
+                OVERVIEW_FRESH_SECONDS,
+            )
             .await?;
         let admin = AdminState::new(
             InternalState {
@@ -202,7 +216,11 @@ impl Runtime {
         tasks.push(tokio::spawn(async move {
             loop {
                 if state.hands.connected("ghidra").await
-                    && state.snapshots.claim(OVERVIEW, 30).await.is_ok_and(|v| v)
+                    && state
+                        .snapshots
+                        .claim(OVERVIEW, i64::from(OVERVIEW_FRESH_SECONDS) - 10)
+                        .await
+                        .is_ok_and(|v| v)
                 {
                     match snapshots::overview(&state.hands).await {
                         Ok(v) => {
@@ -213,14 +231,18 @@ impl Runtime {
                         }
                     }
                 }
-                tokio::time::sleep(Duration::from_secs(30)).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
             }
         }));
         let state = s.clone();
         tasks.push(tokio::spawn(async move {
             loop {
                 if state.hands.connected("server").await
-                    && state.snapshots.claim(WORKSPACE, 300).await.is_ok_and(|v| v)
+                    && state
+                        .snapshots
+                        .claim(WORKSPACE, i64::from(WORKSPACE_FRESH_SECONDS) - 30)
+                        .await
+                        .is_ok_and(|v| v)
                 {
                     let f = state.files.clone();
                     match tokio::task::spawn_blocking(move || f.stats()).await {
@@ -232,7 +254,7 @@ impl Runtime {
                         }
                     }
                 }
-                tokio::time::sleep(Duration::from_secs(60)).await;
+                tokio::time::sleep(Duration::from_secs(15)).await;
             }
         }));
         let state = s.clone();
