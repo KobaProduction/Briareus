@@ -14,6 +14,9 @@ host filesystem root. A repeated mount prefix (`workspace/projects/example` or
 `/workspace/workspace/projects/example`) is rejected, including on writes and
 parent creation. Traversal and symlink escapes remain forbidden. Native Git
 checkout/publication destinations retain their explicit mount-relative contract.
+Server Files API excludes private `.state` and `caches/server` paths and
+does not recursively transfer or delete the protected cache ancestor.
+The terminal is still an authorized shell, not a separate filesystem sandbox.
 
 A canonical Git repository belongs in `/workspace/projects/<repository-name>`. Parallel worktrees are inside the checkout's ignored `.worktrees/` rather than new independent project folders; see [workspaces and Git](operations/git-and-worktrees.md). File operations are not an independent Git workflow authority.
 

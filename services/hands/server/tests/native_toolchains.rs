@@ -1,0 +1,350 @@
+use serde_json::Value;
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+};
+
+struct Fixture {
+    _root: tempfile::TempDir,
+    workspace: PathBuf,
+    cache: PathBuf,
+    project: PathBuf,
+    decorators: PathBuf,
+    originals: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let project = workspace.join("projects/example");
+        let cache = workspace.join("caches/server/data");
+        let decorators = root.path().join("decorators");
+        let originals = root.path().join("originals");
+        for path in [&project, &cache, &decorators, &originals] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let fixture = Self {
+            _root: root,
+            workspace,
+            cache,
+            project,
+            decorators,
+            originals,
+        };
+        let executable = option_env!("CARGO_BIN_EXE_briareus-toolchain")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("CARGO_BIN_EXE_briareus-toolchain").map(PathBuf::from))
+            .unwrap_or_else(|| {
+                std::env::current_exe()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("briareus-toolchain")
+            });
+        assert!(
+            executable.is_file(),
+            "Cargo must build the native decorator fixture"
+        );
+        for tool in ["bun", "uv", "cargo", "npm", "go", "cmake"] {
+            symlink(&executable, fixture.decorators.join(tool)).unwrap();
+            fixture.script(tool, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
+        }
+        fixture
+    }
+
+    fn script(&self, tool: &str, body: &str) {
+        let path = self.originals.join(tool);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn command(&self, tool: &str, args: &[&str]) -> Command {
+        let mut command = Command::new(self.decorators.join(tool));
+        command
+            .args(args)
+            .current_dir(&self.project)
+            .env_clear()
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}:/usr/bin:/bin",
+                    self.decorators.display(),
+                    self.originals.display()
+                ),
+            )
+            .env("HOME", self._root.path())
+            .env("BRIAREUS_SERVER_WORKSPACE", &self.workspace)
+            .env("BRIAREUS_SERVER_CACHE_ROOT", &self.cache)
+            .env("BUN_INSTALL_CACHE_DIR", self.cache.join("bun"))
+            .env("UV_CACHE_DIR", self.cache.join("uv"))
+            .env("npm_config_cache", self.cache.join("npm"))
+            .env("GOCACHE", self.cache.join("go-build"))
+            .env("GOMODCACHE", self.cache.join("go-mod"));
+        command
+    }
+
+    fn fake_cargo(&self) {
+        self.script("cargo", r#"#!/bin/sh
+for a in "$@"; do
+    if [ "$a" = metadata ]; then
+        printf '{"workspace_root":"%s","target_directory":"%s/target","build_directory":"%s/target"}\n' "$PWD" "$PWD" "$PWD"
+        exit 0
+    fi
+done
+printf '%s\n' "${CARGO_BUILD_BUILD_DIR:-native}"
+printf '%s\n' "$@"
+"#);
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+fn stderr(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+#[test]
+fn standard_command_passthrough_preserves_output_arguments_and_exit() {
+    let f = Fixture::new();
+    f.script("bun", "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 23\n");
+    let result = f
+        .command("bun", &["--version", "with spaces", "", "--", "$literal"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(23));
+    assert_eq!(stdout(&result), "--version\nwith spaces\n\n--\n$literal\n");
+    assert_eq!(stderr(&result), "");
+}
+
+#[test]
+fn package_install_uses_shared_store_and_preserves_explicit_overrides() {
+    let f = Fixture::new();
+    for (tool, args, var) in [
+        (
+            "bun",
+            vec!["install", "--frozen-lockfile"],
+            "BUN_INSTALL_CACHE_DIR",
+        ),
+        ("uv", vec!["sync", "--locked"], "UV_CACHE_DIR"),
+        ("npm", vec!["ci"], "npm_config_cache"),
+        ("go", vec!["build", "./..."], "GOCACHE"),
+    ] {
+        let result = f.command(tool, &args).output().unwrap();
+        assert!(result.status.success());
+        assert_eq!(stdout(&result), args.join("\n") + "\n");
+        assert!(
+            stderr(&result).contains("[Server Hand]"),
+            "{tool}: {:?}",
+            result
+        );
+        let mut explicit = f.command(tool, &args);
+        explicit.env(var, f._root.path().join("custom"));
+        if tool == "go" {
+            explicit.env("GOMODCACHE", f._root.path().join("other-modules"));
+        }
+        let explicit = explicit.output().unwrap();
+        assert!(explicit.status.success());
+        assert_eq!(stderr(&explicit), "", "{tool}");
+    }
+}
+
+#[test]
+fn cargo_build_uses_native_separate_build_dir_without_redirecting_target() {
+    let f = Fixture::new();
+    f.fake_cargo();
+    let result = f
+        .command("cargo", &["build", "--release"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", stderr(&result));
+    let expected = f.cache.join("builds/cargo/{workspace-path-hash}");
+    assert_eq!(
+        stdout(&result),
+        format!("{}\nbuild\n--release\n", expected.display())
+    );
+    assert!(stderr(&result).contains("managed build"));
+    for args in [
+        vec!["build", "--target-dir", "/custom"],
+        vec!["build", "--config", "build.target-dir='custom'"],
+        vec!["build", "--help"],
+    ] {
+        let result = f.command("cargo", &args).output().unwrap();
+        assert!(stdout(&result).starts_with("native\n"));
+        assert_eq!(stderr(&result), "");
+    }
+    let result = f
+        .command("cargo", &["build"])
+        .env("CARGO_TARGET_DIR", "/custom")
+        .output()
+        .unwrap();
+    assert!(stdout(&result).starts_with("native\n"));
+}
+
+#[test]
+fn metadata_stdout_is_native_json() {
+    let f = Fixture::new();
+    f.fake_cargo();
+    let result = f
+        .command("cargo", &["metadata", "--format-version", "1", "--no-deps"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let json: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        json["target_directory"],
+        f.project.join("target").to_string_lossy().as_ref()
+    );
+}
+
+#[test]
+fn managed_cleanup_refuses_active_package_store() {
+    let f = Fixture::new();
+    f.script(
+        "bun",
+        "#!/bin/sh\nif [ \"$1\" = install ]; then printf 'ready\\n'; exec sleep 30; fi\n",
+    );
+    let mut active = f
+        .command("bun", &["install"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    use std::io::{BufRead, BufReader};
+    let mut line = String::new();
+    BufReader::new(active.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "ready\n");
+    let blocked = f.command("bun", &["pm", "cache", "rm"]).output().unwrap();
+    let _ = active.kill();
+    let _ = active.wait();
+    assert!(!blocked.status.success());
+    assert!(stderr(&blocked).contains("active"));
+}
+
+#[test]
+fn outside_workspace_and_native_config_are_not_redirected() {
+    let f = Fixture::new();
+    f.fake_cargo();
+    let other = f._root.path().join("outside");
+    fs::create_dir_all(&other).unwrap();
+    let result = f
+        .command("cargo", &["build"])
+        .current_dir(other)
+        .output()
+        .unwrap();
+    assert!(stdout(&result).starts_with("native\n"));
+    fs::create_dir_all(f.project.join(".cargo")).unwrap();
+    fs::write(
+        f.project.join(".cargo/config.toml"),
+        "[build]\ntarget-dir='target'\n",
+    )
+    .unwrap();
+    let result = f.command("cargo", &["build"]).output().unwrap();
+    assert!(stdout(&result).starts_with("native\n"));
+}
+
+#[test]
+fn explicit_managed_cache_path_cannot_bypass_active_lease() {
+    let f = Fixture::new();
+    f.script(
+        "uv",
+        "#!/bin/sh\nif [ \"$1\" = sync ]; then printf 'ready\\n'; exec sleep 30; fi\n",
+    );
+    let mut active = f
+        .command("uv", &["sync"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    use std::io::{BufRead, BufReader};
+    let mut line = String::new();
+    BufReader::new(active.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "ready\n");
+    let cache = f.cache.join("uv");
+    let blocked = f
+        .command(
+            "uv",
+            &["--cache-dir", cache.to_str().unwrap(), "cache", "clean"],
+        )
+        .current_dir(&f.workspace)
+        .output()
+        .unwrap();
+    let _ = active.kill();
+    let _ = active.wait();
+    assert!(!blocked.status.success());
+    assert!(stderr(&blocked).contains("active"));
+    let released = f.command("uv", &["cache", "clean"]).output().unwrap();
+    assert!(released.status.success());
+}
+
+#[test]
+fn nested_cargo_explicit_paths_do_not_inherit_the_managed_default() {
+    let f = Fixture::new();
+    f.fake_cargo();
+    let managed = f.cache.join("builds/cargo/{workspace-path-hash}");
+    let result = f
+        .command("cargo", &["build", "--target-dir", "/custom"])
+        .env("CARGO_BUILD_BUILD_DIR", &managed)
+        .env("BRIAREUS_SERVER_CARGO_DEFAULT", &managed)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert!(stdout(&result).starts_with("native\n"));
+}
+
+#[test]
+fn native_non_build_operations_do_not_emit_decorator_noise() {
+    let f = Fixture::new();
+    for (tool, args) in [
+        ("cmake", vec!["-S", ".", "-B", "explicit build"]),
+        ("bun", vec!["run", "build", "--", "--help"]),
+        ("go", vec!["version"]),
+        ("uv", vec!["--version"]),
+    ] {
+        let result = f.command(tool, &args).output().unwrap();
+        assert!(result.status.success());
+        assert_eq!(stdout(&result), args.join("\n") + "\n");
+        assert_eq!(stderr(&result), "");
+    }
+}
+
+#[test]
+fn files_api_does_not_expose_private_cache_through_direct_or_canonical_paths() {
+    use briareus_server::workspace::Workspace;
+    let f = Fixture::new();
+    fs::write(f.cache.join("private-package"), b"private").unwrap();
+    fs::create_dir_all(f.workspace.join(".state/server")).unwrap();
+    fs::write(f.workspace.join(".state/server/private"), b"state").unwrap();
+    fs::create_dir_all(f.workspace.join("caches/public")).unwrap();
+    fs::write(f.workspace.join("caches/public/data"), b"public").unwrap();
+    symlink(&f.cache, f.project.join("cache-alias")).unwrap();
+    let w = Workspace::new(&f.workspace).unwrap();
+    for path in [
+        "caches/server/data/private-package",
+        "/caches/server/data/private-package",
+        "projects/example/cache-alias/private-package",
+        ".state/server/private",
+    ] {
+        assert!(w.read(path, 0, 64).is_err(), "{path}");
+        assert!(w.info(path).is_err(), "{path}");
+    }
+    let list = w.list("caches", 0, 100).unwrap();
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["entries"][0]["name"], "public");
+    assert!(
+        w.transfer("caches", "projects/example/copied", false, false)
+            .is_err()
+    );
+    assert!(w.delete("caches", true).is_err());
+    assert!(f.cache.join("private-package").is_file());
+    assert!(w.read("caches/public/data", 0, 64).is_ok());
+}

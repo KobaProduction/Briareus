@@ -87,6 +87,14 @@ impl ProcessRuntime {
             ("TERM".into(), self.settings.term.clone()),
         ]);
         if let Some(root) = &self.settings.cache_root {
+            env.insert(
+                "BRIAREUS_SERVER_WORKSPACE".into(),
+                self.workspace.root().to_string_lossy().into_owned(),
+            );
+            env.insert(
+                "BRIAREUS_SERVER_CACHE_ROOT".into(),
+                root.to_string_lossy().into_owned(),
+            );
             for (key, name) in [
                 ("UV_CACHE_DIR", "uv"),
                 ("PIP_CACHE_DIR", "pip"),
@@ -94,6 +102,8 @@ impl ProcessRuntime {
                 ("npm_config_cache", "npm"),
                 ("GOCACHE", "go-build"),
                 ("GOMODCACHE", "go-mod"),
+                ("CCACHE_DIR", "ccache"),
+                ("SCCACHE_DIR", "sccache"),
                 ("PLATFORMIO_CACHE_DIR", "platformio"),
             ] {
                 env.insert(key.into(), root.join(name).to_string_lossy().into_owned());

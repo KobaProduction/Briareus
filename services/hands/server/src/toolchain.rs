@@ -1,0 +1,561 @@
+//! Transparent terminal toolchain decorators. Package resolution and compilation
+//! remain native; only managed defaults and advisory lifecycle leases are added.
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    fs::{self, File, OpenOptions},
+    io,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        io::AsRawFd,
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+const TOOLS: &[&str] = &[
+    "cargo",
+    "rustc",
+    "bun",
+    "uv",
+    "npm",
+    "pip",
+    "pip3",
+    "go",
+    "cmake",
+    "ninja",
+    "ccache",
+    "sccache",
+    "platformio",
+    "pio",
+];
+
+fn original(tool: &OsStr) -> Result<PathBuf> {
+    let own = fs::metadata(env::current_exe()?)?;
+    let cwd = env::current_dir()?;
+    for directory in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
+        // Preserve the basename of a rustup proxy or other native symlink.
+        let path = cwd.join(directory).join(tool);
+        if let Ok(meta) = path.metadata()
+            && meta.is_file()
+            && meta.permissions().mode() & 0o111 != 0
+            && (meta.dev(), meta.ino()) != (own.dev(), own.ino())
+        {
+            return Ok(path);
+        }
+    }
+    anyhow::bail!("original tool is not installed")
+}
+
+struct Native {
+    path: PathBuf,
+    rust_root: Option<PathBuf>,
+}
+
+impl Native {
+    fn resolve(name: &str) -> Result<Self> {
+        let path = original(OsStr::new(name))?;
+        let rust_root = env::var_os("BRIAREUS_SERVER_WORKSPACE")
+            .map(PathBuf::from)
+            .map(|p| p.join("toolchains"));
+        // The existing shared Rust launchers bootstrap the node's rustup
+        // proxies. Select that same proxy in Server, without their PATH
+        // prepend (which would hide decorators from nested build scripts).
+        if let Some(root) = rust_root
+            && matches!(name, "cargo" | "rustc")
+            && path == root.join("bin").join(name)
+            && root.join("rust/cargo/bin").join(name).is_file()
+        {
+            return Ok(Self {
+                path: root.join("rust/cargo/bin").join(name),
+                rust_root: Some(root),
+            });
+        }
+        Ok(Self {
+            path,
+            rust_root: None,
+        })
+    }
+
+    fn cargo_home(&self) -> Option<PathBuf> {
+        env::var_os("CARGO_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                self.rust_root
+                    .as_ref()
+                    .and_then(|root| root.parent())
+                    .map(|root| root.join("caches/cargo"))
+            })
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.path);
+        if let Some(root) = &self.rust_root {
+            command
+                .env("RUSTUP_HOME", root.join("rust/rustup"))
+                .env("RUSTUP_AUTO_INSTALL", "0");
+            if let Some(home) = self.cargo_home() {
+                command.env("CARGO_HOME", home);
+            }
+        }
+        command
+    }
+}
+
+struct Managed {
+    projects: PathBuf,
+    cache: PathBuf,
+    cwd: PathBuf,
+}
+
+impl Managed {
+    fn current() -> Option<Self> {
+        let workspace = PathBuf::from(env::var_os("BRIAREUS_SERVER_WORKSPACE")?)
+            .canonicalize()
+            .ok()?;
+        let projects = workspace.join("projects").canonicalize().ok()?;
+        let cwd = env::current_dir().ok()?.canonicalize().ok()?;
+        let cache = PathBuf::from(env::var_os("BRIAREUS_SERVER_CACHE_ROOT")?);
+        if !cache.is_absolute() || !cache.is_dir() {
+            return None;
+        }
+        // Package leases follow the effective shared store even when a
+        // command runs outside projects. Cargo build routing is scoped below.
+        Some(Self {
+            projects,
+            cache: cache.canonicalize().ok()?,
+            cwd,
+        })
+    }
+}
+
+struct Args<'a> {
+    words: Vec<&'a OsStr>,
+}
+
+impl<'a> Args<'a> {
+    fn new(args: &'a [OsString]) -> Self {
+        Self {
+            words: args
+                .iter()
+                .map(OsString::as_os_str)
+                .take_while(|v| *v != "--")
+                .collect(),
+        }
+    }
+
+    fn has(&self, flag: &str) -> bool {
+        self.words.iter().any(|word| {
+            *word == flag
+                || word.to_str().is_some_and(|s| {
+                    s.strip_prefix(flag)
+                        .is_some_and(|rest| rest.starts_with('='))
+                })
+        })
+    }
+
+    fn has_prefix(&self, prefix: &str) -> bool {
+        self.words
+            .iter()
+            .any(|word| word.to_str().is_some_and(|s| s.starts_with(prefix)))
+    }
+
+    fn value(&self, flag: &str) -> Option<OsString> {
+        let mut words = self.words.iter();
+        while let Some(word) = words.next() {
+            if *word == flag {
+                return words.next().map(|value| value.to_os_string());
+            }
+            if let Some(s) = word.to_str()
+                && let Some(value) = s.strip_prefix(flag).and_then(|rest| rest.strip_prefix('='))
+            {
+                return Some(value.into());
+            }
+        }
+        None
+    }
+
+    fn verb(&self) -> Option<&str> {
+        let mut words = self.words.iter();
+        while let Some(word) = words.next() {
+            let word = word.to_str()?;
+            if matches!(
+                word,
+                "--cwd"
+                    | "--directory"
+                    | "--project"
+                    | "--cache-dir"
+                    | "--cache"
+                    | "--registry"
+                    | "--config-file"
+                    | "--config"
+                    | "--python"
+                    | "--index-url"
+                    | "--color"
+                    | "--loglevel"
+                    | "--prefix"
+                    | "--globalconfig"
+                    | "--userconfig"
+                    | "-C"
+            ) {
+                words.next()?;
+            } else if !word.starts_with(['-', '+']) {
+                return Some(word);
+            }
+        }
+        None
+    }
+
+    fn quiet_or_help(&self) -> bool {
+        ["--help", "-h", "--version", "-V"]
+            .iter()
+            .any(|flag| self.has(flag))
+            || self
+                .verb()
+                .is_some_and(|verb| matches!(verb, "help" | "version"))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LeaseSpec {
+    key: &'static str,
+    exclusive: bool,
+}
+
+struct PackagePolicy {
+    key: &'static str,
+    vars: &'static [(&'static str, &'static str)],
+    verbs: &'static [&'static str],
+}
+
+fn package_policy(tool: &str) -> Option<PackagePolicy> {
+    let (key, vars, verbs): (&str, &[(&str, &str)], &[&str]) = match tool {
+        "bun" => (
+            "bun",
+            &[("BUN_INSTALL_CACHE_DIR", "bun")],
+            &[
+                "install", "i", "add", "remove", "update", "link", "unlink", "pm", "x",
+            ],
+        ),
+        "uv" => (
+            "uv",
+            &[("UV_CACHE_DIR", "uv")],
+            &[
+                "sync", "run", "pip", "tool", "cache", "lock", "add", "remove", "build", "python",
+            ],
+        ),
+        "npm" => (
+            "npm",
+            &[("npm_config_cache", "npm")],
+            &[
+                "install",
+                "i",
+                "ci",
+                "update",
+                "exec",
+                "cache",
+                "rebuild",
+                "pack",
+                "uninstall",
+            ],
+        ),
+        "pip" | "pip3" => (
+            "pip",
+            &[("PIP_CACHE_DIR", "pip")],
+            &["install", "download", "wheel", "cache"],
+        ),
+        "go" => (
+            "go",
+            &[("GOCACHE", "go-build"), ("GOMODCACHE", "go-mod")],
+            &[
+                "build", "test", "run", "install", "mod", "get", "clean", "list", "vet", "generate",
+            ],
+        ),
+        "ccache" => ("ccache", &[("CCACHE_DIR", "ccache")], &[]),
+        "sccache" => ("sccache", &[("SCCACHE_DIR", "sccache")], &[]),
+        "platformio" | "pio" => (
+            "platformio",
+            &[("PLATFORMIO_CACHE_DIR", "platformio")],
+            &["run", "pkg", "platform", "lib", "system", "test"],
+        ),
+        _ => return None,
+    };
+    Some(PackagePolicy { key, vars, verbs })
+}
+
+fn is_cache_cleanup(tool: &str, args: &Args<'_>) -> bool {
+    match tool {
+        "bun" => args.verb() == Some("pm") && args.has("cache") && args.has("rm"),
+        "uv" => args.verb() == Some("cache") && (args.has("clean") || args.has("prune")),
+        "npm" => args.verb() == Some("cache") && args.has("clean"),
+        "pip" | "pip3" => args.verb() == Some("cache") && (args.has("purge") || args.has("remove")),
+        "go" => {
+            args.verb() == Some("clean")
+                && (args.has("-cache")
+                    || args.has("-modcache")
+                    || args.has("-testcache")
+                    || args.has("-fuzzcache"))
+        }
+        "ccache" => {
+            args.has("--clear") || args.has("-C") || args.has("--cleanup") || args.has("-c")
+        }
+        "platformio" | "pio" => args.verb() == Some("system") && args.has("prune"),
+        _ => false,
+    }
+}
+
+fn same_cache(path: &Path, expected: &Path, cwd: &Path) -> bool {
+    let path = cwd.join(path);
+    path == expected
+        || path
+            .metadata()
+            .ok()
+            .zip(expected.metadata().ok())
+            .is_some_and(|(a, b)| (a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+fn package_cache_path(tool: &str, var: &str, args: &Args<'_>) -> Option<PathBuf> {
+    let explicit = match tool {
+        "bun" | "uv" | "pip" | "pip3" => args.value("--cache-dir"),
+        "npm" => args
+            .value("--cache")
+            .or_else(|| env::var_os("NPM_CONFIG_CACHE")),
+        _ => None,
+    };
+    explicit.or_else(|| env::var_os(var)).map(PathBuf::from)
+}
+
+fn package_lease(tool: &str, args: &Args<'_>, context: &Managed) -> Option<LeaseSpec> {
+    let policy = package_policy(tool)?;
+    if !policy.verbs.is_empty() && !args.verb().is_some_and(|verb| policy.verbs.contains(&verb)) {
+        return None;
+    }
+    if matches!(tool, "uv" | "pip" | "pip3")
+        && (args.has("--no-cache") || args.has("--no-cache-dir"))
+    {
+        return None;
+    }
+    // Explicit overrides remain native. Still protect the same shared
+    // store if a caller spells its path explicitly or through a mount alias.
+    let managed = policy.vars.iter().any(|(var, name)| {
+        package_cache_path(tool, var, args)
+            .is_some_and(|p| same_cache(&p, &context.cache.join(name), &context.cwd))
+    });
+    managed.then_some(LeaseSpec {
+        key: policy.key,
+        exclusive: is_cache_cleanup(tool, args),
+    })
+}
+
+#[derive(Deserialize)]
+struct CargoPaths {
+    workspace_root: PathBuf,
+    target_directory: PathBuf,
+    build_directory: PathBuf,
+}
+
+struct CargoPlan {
+    build_dir: PathBuf,
+    lease_key: String,
+    exclusive: bool,
+}
+
+fn cargo_config_present(context: &Managed, native: &Native) -> bool {
+    context
+        .cwd
+        .ancestors()
+        .any(|dir| dir.join(".cargo/config").exists() || dir.join(".cargo/config.toml").exists())
+        || native
+            .cargo_home()
+            .is_some_and(|home| home.join("config").exists() || home.join("config.toml").exists())
+}
+
+fn cargo_probe(native: &Native, args: &Args<'_>) -> Option<CargoPaths> {
+    let mut command = native.command();
+    if let Some(selector) = args
+        .words
+        .first()
+        .filter(|v| v.to_str().is_some_and(|s| s.starts_with('+')))
+    {
+        command.arg(selector);
+    }
+    command.args([
+        "metadata",
+        "--offline",
+        "--format-version",
+        "1",
+        "--no-deps",
+    ]);
+    if let Some(manifest) = args.value("--manifest-path") {
+        command.arg("--manifest-path").arg(manifest);
+    }
+    let output = command
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| serde_json::from_slice(&output.stdout).ok())
+        .flatten()
+}
+
+fn cargo_plan(native: &Native, args: &Args<'_>, context: &Managed) -> Option<CargoPlan> {
+    let verb = args.verb()?;
+    if !context.cwd.starts_with(&context.projects) {
+        return None;
+    }
+    if ![
+        "build", "b", "check", "c", "test", "t", "run", "r", "bench", "doc", "rustdoc", "rustc",
+        "clippy", "metadata", "clean",
+    ]
+    .contains(&verb)
+    {
+        return None;
+    }
+    let build_dir = context.cache.join("builds/cargo/{workspace-path-hash}");
+    let inherited = env::var_os("CARGO_BUILD_BUILD_DIR")
+        .map(PathBuf::from)
+        .is_some_and(|p| p == build_dir);
+    if ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"]
+        .iter()
+        .any(|var| env::var_os(var).is_some())
+        || (env::var_os("CARGO_BUILD_BUILD_DIR").is_some() && !inherited)
+        || ["--target-dir", "--build-dir", "--config"]
+            .iter()
+            .any(|flag| args.has(flag))
+        || args.has_prefix("-Z")
+        || args.has_prefix("-C")
+        || cargo_config_present(context, native)
+    {
+        return None;
+    }
+    let paths = cargo_probe(native, args)?;
+    let root = paths.workspace_root.canonicalize().ok()?;
+    if !root.starts_with(&context.projects)
+        || paths.target_directory != root.join("target")
+        || !(paths.build_directory == paths.target_directory
+            || (inherited
+                && paths
+                    .build_directory
+                    .starts_with(context.cache.join("builds/cargo"))))
+    {
+        return None;
+    }
+    let digest = Sha256::digest(root.as_os_str().as_bytes());
+    Some(CargoPlan {
+        build_dir,
+        lease_key: format!("cargo-{digest:x}"),
+        exclusive: verb == "clean",
+    })
+}
+
+fn lease(root: &Path, key: &str, exclusive: bool) -> Result<File> {
+    let directory = root.join(".leases");
+    fs::create_dir_all(&directory)?;
+    ensure!(
+        !directory.symlink_metadata()?.file_type().is_symlink(),
+        "invalid cache lease directory"
+    );
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(directory.join(format!("{key}.lock")))?;
+    let fd = file.as_raw_fd();
+    let mode = if exclusive {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_SH
+    };
+    // SAFETY: fd belongs to the live File; the advisory lock follows the
+    // same open file description through exec and is released on process exit.
+    if unsafe { libc::flock(fd, mode | libc::LOCK_NB) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::WouldBlock {
+            anyhow::bail!("managed cache has an active operation; retry after it finishes");
+        }
+        return Err(error.into());
+    }
+    // Keep the lock across native exec, including normal signal termination.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(file)
+}
+
+fn route(
+    name: &str,
+    argv: &[OsString],
+    native: &Native,
+    command: &mut Command,
+) -> Result<Option<File>> {
+    let args = Args::new(argv);
+    if args.quiet_or_help() {
+        return Ok(None);
+    }
+    let Some(context) = Managed::current() else {
+        return Ok(None);
+    };
+    if name == "cargo" {
+        if let Some(plan) = cargo_plan(native, &args, &context) {
+            let guard = lease(&context.cache, &plan.lease_key, plan.exclusive)?;
+            command
+                .env("CARGO_BUILD_BUILD_DIR", &plan.build_dir)
+                .env("BRIAREUS_SERVER_CARGO_DEFAULT", &plan.build_dir);
+            if !args.has("-q") && !args.has("--quiet") && args.verb() != Some("metadata") {
+                eprintln!("[Server Hand] cargo: managed build directory (native target preserved)");
+            }
+            return Ok(Some(guard));
+        }
+        // A nested invocation with explicit native paths/configuration
+        // must not inherit the previous decorator's injected default.
+        let inherited = env::var_os("BRIAREUS_SERVER_CARGO_DEFAULT");
+        if inherited.is_some() && inherited == env::var_os("CARGO_BUILD_BUILD_DIR") {
+            command.env_remove("CARGO_BUILD_BUILD_DIR");
+            command.env_remove("BRIAREUS_SERVER_CARGO_DEFAULT");
+        }
+    } else if let Some(spec) = package_lease(name, &args, &context) {
+        let guard = lease(&context.cache, spec.key, spec.exclusive)?;
+        if !args.has("-q") && !args.has("--quiet") {
+            eprintln!("[Server Hand] {name}: managed package/cache store");
+        }
+        return Ok(Some(guard));
+    }
+    Ok(None)
+}
+
+fn run() -> Result<()> {
+    let mut args = env::args_os();
+    let invocation = PathBuf::from(args.next().context("missing invocation")?);
+    let name = invocation
+        .file_name()
+        .and_then(OsStr::to_str)
+        .context("missing tool name")?;
+    ensure!(TOOLS.contains(&name), "invoke using the original tool name");
+    let argv: Vec<OsString> = args.collect();
+    let native = Native::resolve(name)?;
+    let mut command = native.command();
+    let _guard = route(name, &argv, &native, &mut command)?;
+    // No shell interpolation, parent proxy, or stdout rewriting.
+    let error = command.args(argv).exec();
+    Err(error.into())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("[Server Hand] {error}");
+        std::process::exit(1);
+    }
+}

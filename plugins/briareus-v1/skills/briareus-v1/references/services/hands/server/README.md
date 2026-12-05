@@ -58,28 +58,66 @@ uv remain available as project toolchain utilities, not as the MCP runtime.
 Durable job metadata and private terminal configuration live in `.state/server`
 inside the same physical workspace volume as the projects. The mount at
 `/home/agent` preserves existing absolute paths; it is not a second project
-root. Reproducible terminal caches use the separate protected subpath
-`caches/server/data`, mounted at `/var/cache/briareus`. Both protected parent
-directories are root-owned mode `0700`; the mounted leaf directories are
-UID/GID 1000 mode `0700`. Provision both before starting Server, and migrate
-existing terminal state with writers stopped. Follow the [storage and recovery
-procedure](../../../docs/operations/storage-and-browser.md); never start a
-blank replacement over existing state.
+root. Reproducible terminal caches use the protected subpath
+`caches/server/data` reached through the workspace mount, not a second
+physical copy. The `/var/cache/briareus` submount remains an absolute-path
+compatibility alias. Server alone has supplementary group 41001 for
+traversal of the root-owned cache parent (0710); the data leaf remains
+UID/GID 1000 mode 0700. Other Hands must not receive this group. Private home
+state remains under the root-owned mode-0700 parent. The Server entrypoint
+validates the old/new cache layout and both mount identities before dropping
+privileges. Follow the [storage and recovery procedure](../../../docs/operations/storage-and-browser.md).
 
-`TERMINAL_CACHE_ROOT` (set to `/var/cache/briareus` in the Compose entrypoints)
-configures terminal defaults for `UV_CACHE_DIR`, `PIP_CACHE_DIR`,
-`BUN_INSTALL_CACHE_DIR`, `npm_config_cache`, `GOCACHE`, `GOMODCACHE` and
-`PLATFORMIO_CACHE_DIR`. Without that setting, existing tool defaults apply.
-Explicit per-command environment overrides take precedence. These caches are
-private to Server, because package caches may contain nonpublic dependencies;
-other authorized Hands still share the normal workspace and common toolchains.
-Do not redirect all of `HOME`, `XDG_CONFIG_HOME`, `CARGO_HOME` or
-`GRADLE_USER_HOME` to a public cache path. Project-local environments remain
-project-owned. If the managed `toolchains/platformio/packages` or `platforms`
-directory exists under the workspace root, terminal defaults select it via
-`PLATFORMIO_PACKAGES_DIR` or `PLATFORMIO_PLATFORMS_DIR`, respectively.
-Existing absolute-path consumers must be migrated before removing any
-compatibility aliases. No new standalone workspace or agent checkout is needed.
+### Managed toolchains and cache lifecycle
+
+Ordinary commands remain the interface: `cargo build`, `bun install`,
+`uv sync`, etc. The image-owned native decorator is installed ahead of the
+selected terminal PATH under the original tool names, only when their original
+executables are present. The existing shared toolchain installation is not
+rewritten. The decorator execs the native executable with the original argv,
+preserving output, exit status, stdin, signals and process-group ownership.
+Help/version and unrelated operations pass through without decoration noise.
+A managed operation may emit a short stderr diagnostic; stdout remains native.
+
+`TERMINAL_CACHE_ROOT` selects the canonical cache path in Compose.
+Server supplies `UV_CACHE_DIR`, `PIP_CACHE_DIR`, `BUN_INSTALL_CACHE_DIR`,
+`npm_config_cache`, `GOCACHE`, `GOMODCACHE`, `CCACHE_DIR`, `SCCACHE_DIR`
+and `PLATFORMIO_CACHE_DIR`. Existing per-command environment and native
+CLI overrides remain available. Bun/uv can now hardlink compatible package
+files into ordinary project-local node_modules/.venv; do not combine all
+installed environments. Use native copy mode for dependencies that mutate
+installed files or do not share the same trust domain. npm's download cache
+does not by itself deduplicate installed files. Caches are not credentials
+stores; do not relocate whole HOME, Cargo credentials or Gradle configuration.
+
+For Cargo versions exposing `build_directory` in native metadata, supported
+build/test/check/run/doc/clippy/metadata/clean commands with default paths
+use `CARGO_BUILD_BUILD_DIR=<cache>/builds/cargo/{workspace-path-hash}`.
+The native target directory and final artifacts stay at their ordinary
+project path. Workspace roots remain isolated across checkouts/worktrees.
+Explicit target/build directories, Cargo config files, unsupported versions
+or ambiguous invocation options retain native behavior. This conservative
+fallback is intentional; it does not pretend to cover every custom toolchain.
+Cargo's existing registry and rustup toolchain are reused. CMake/Ninja
+retain native build-directory selection; their callers may use shared
+compiler caches when explicitly configured. Compiler-cache installation,
+cross-worktree hit rates and wider embedded/Java integration are follow-ups
+under issue #570.
+
+Managed package operations hold a shared advisory file lease; recognized
+native cache-clean operations require an exclusive lease. Managed Cargo
+build/clean commands use a workspace-scoped lease. Locks survive native
+exec and are released when the owning process exits. These leases guard
+participating launchers, not arbitrary absolute-path invocations or shell
+filesystem mutations. No new automatic artifact eviction is enabled. Keep
+release artifacts separate from disposable scratch and retain existing
+job-log retention semantics.
+
+If the managed `toolchains/platformio/packages` or `platforms` directory
+exists, terminal defaults select it via `PLATFORMIO_PACKAGES_DIR` or
+`PLATFORMIO_PLATFORMS_DIR`, respectively. Existing absolute-path consumers
+must be migrated before removing any compatibility aliases. No new
+standalone workspace or agent checkout is needed.
 
 ## Private Git execution
 

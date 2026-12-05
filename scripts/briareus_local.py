@@ -402,7 +402,10 @@ if [ ! -e /workspace/caches/server ]; then
     install -d -o 1000 -g 1000 -m 0700 /workspace/caches/server/data
 fi
 [ -d /workspace/caches/server ] && [ -d /workspace/caches/server/data ]
-[ "$(stat -c '%u:%g:%a' /workspace/caches/server)" = 0:0:700 ]
+case "$(stat -c '%u:%g:%a' /workspace/caches/server)" in
+    0:0:700|0:41001:710) ;;
+    *) echo 'Unexpected Server cache parent ownership' >&2; exit 1 ;;
+esac
 [ "$(stat -c '%u:%g:%a' /workspace/caches/server/data)" = 1000:1000:700 ]
 """
     run(

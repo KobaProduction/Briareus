@@ -22,12 +22,14 @@ RUN cargo build --locked --release --manifest-path services/hands/server/Cargo.t
 # Python/uv remain project tools, not the Server MCP runtime.
 FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates gosu netcat-openbsd && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates gosu netcat-openbsd util-linux && rm -rf /var/lib/apt/lists/*
 COPY services/hands/server/system-packages.txt /tmp/service-packages.txt
 RUN apt-get update && xargs -r apt-get install -y --no-install-recommends < /tmp/service-packages.txt && rm -rf /var/lib/apt/lists/* /tmp/service-packages.txt
 RUN mkdir -p /var/lib/briareus/control-panel /workspace /browser/profile /home/agent /home/briareus && chown -R 1000:1000 /var/lib/briareus /workspace /browser /home/agent /home/briareus
 COPY --from=build /src/services/hands/server/target/release/briareus-server /usr/local/bin/briareus-server
+COPY --from=build /src/services/hands/server/target/release/briareus-toolchain /usr/local/bin/briareus-toolchain
+COPY services/hands/server/entrypoint.sh /usr/local/bin/briareus-server-entrypoint
 ENV HOME=/home/briareus PORT=8000 BIND_HOST=0.0.0.0
 EXPOSE 8000
-ENTRYPOINT ["/usr/sbin/gosu", "1000:1000"]
+ENTRYPOINT ["/usr/local/bin/briareus-server-entrypoint"]
 CMD ["/usr/local/bin/briareus-server"]

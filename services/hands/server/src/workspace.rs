@@ -70,7 +70,9 @@ impl Workspace {
             .map_err(|_| invalid("workspace write lock unavailable"))
     }
     pub fn resolve(&self, value: &str, allow_root: bool) -> Result<PathBuf> {
-        resolve_under(&self.root, value, allow_root)
+        let path = resolve_under(&self.root, value, allow_root)?;
+        self.relative_path(&path)?;
+        Ok(path)
     }
     pub fn project_path(&self, id: &str) -> Result<PathBuf> {
         let id = project_identifier(id)?;
@@ -93,6 +95,9 @@ impl Workspace {
         let path = target
             .strip_prefix(&self.root)
             .map_err(|_| invalid("path escapes workspace root"))?;
+        if protected_path(path) {
+            return Err(invalid("private Server storage is not a Files API path"));
+        }
         Ok(if path.as_os_str().is_empty() {
             Path::new(".")
         } else {
@@ -166,11 +171,12 @@ impl Workspace {
         for item in self.directory.read_dir(self.relative_path(&directory)?)? {
             let item = item?;
             let kind = item.file_type()?;
-            if !kind.is_symlink() {
+            let target = directory.join(item.file_name());
+            if !kind.is_symlink() && self.relative_path(&target).is_ok() {
                 entries.push((
                     !kind.is_dir(),
                     item.file_name().to_string_lossy().to_lowercase(),
-                    directory.join(item.file_name()),
+                    target,
                 ));
             }
         }
@@ -378,6 +384,7 @@ impl Workspace {
     }
     fn remove(&self, target: &Path, recursive: bool) -> Result<bool> {
         let relative = self.relative_path(target)?;
+        reject_protected_ancestor(relative)?;
         remove_entry(&self.directory, relative, recursive)
     }
     pub fn delete(&self, path: &str, recursive: bool) -> Result<Value> {
@@ -451,6 +458,8 @@ impl Workspace {
         let _guard = self.write_guard()?;
         let source = self.resolve(source, false)?;
         let target = self.resolve(destination, false)?;
+        reject_protected_ancestor(self.relative_path(&source)?)?;
+        reject_protected_ancestor(self.relative_path(&target)?)?;
         if !self.exists(&source)? {
             return Err(invalid("source not found"));
         }
@@ -641,6 +650,20 @@ pub fn project_identifier(id: &str) -> Result<&str> {
         ));
     }
     Ok(id)
+}
+
+// Server's terminal has a supplementary cache traversal group; ordinary
+// Files requests must not accidentally enumerate or transfer private state.
+// This is an API path rule, not a sandbox for authorized shell commands.
+fn protected_path(relative: &Path) -> bool {
+    relative.starts_with(".state") || relative.starts_with("caches/server")
+}
+
+fn reject_protected_ancestor(relative: &Path) -> Result<()> {
+    if relative == Path::new("caches") {
+        return Err(invalid("operation includes private Server storage"));
+    }
+    Ok(())
 }
 
 fn resolve_under(root: &Path, value: &str, allow_root: bool) -> Result<PathBuf> {

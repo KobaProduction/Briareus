@@ -38,5 +38,15 @@ against the Rust endpoint, including overview, job status/tail, cancellation,
 deletion, cleanup and workspace deletion. The legacy Python runtime and its
 service-local tests have been retired; their recoverable source remains in
 Git history. The native regression suite is the Server acceptance authority.
+`native_toolchains.rs` exercises the compiled original-name decorator with
+isolated native executable fixtures: argv/exit/JSON passthrough, explicit
+overrides, managed Cargo build-dir, cleanup leases, and private Files paths.
+Real toolchain hardlink/build and container mount/group checks remain
+separate live acceptance; mock fixtures alone do not prove physical deduplication.
+Run `services/hands/server/tests/cache_mounts.sh <built-server-image>` for
+opt-in Docker acceptance. It creates a disposable volume, verifies the
+actual image entrypoint, repeated startup, same-mount hardlinks, native
+decorator output and rejection of an unsafe cache parent. It never uses the
+production workspace or network.
 The canonical route is `/infrastructure/server/mcp`; keep the stable service
 ID, private endpoint and existing volume mounts across the cutover.

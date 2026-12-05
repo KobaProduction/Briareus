@@ -483,7 +483,8 @@ class DeploymentIsolationContracts(unittest.TestCase):
                     caches[0]["volume"], {"subpath": "caches/server/data", "nocopy": True}
                 )
                 self.assertEqual(
-                    mapping(service["environment"])["TERMINAL_CACHE_ROOT"], "/var/cache/briareus"
+                    mapping(service["environment"])["TERMINAL_CACHE_ROOT"],
+                    "${SERVER_MOUNT_PATH:-/workspace}/caches/server/data",
                 )
         self.assertNotIn("terminal-home", (owner / "docker-compose.local.yaml").read_text())
 

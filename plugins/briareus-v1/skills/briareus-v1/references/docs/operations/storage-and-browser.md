@@ -31,11 +31,15 @@ workspace volume (not in a new physical volume):
 | `.state` | root:root | `0700` | protected parent |
 | `.state/server` | 1000:1000 | `0700` | `/home/agent` |
 | `caches` | root:root | `0755` | shared cache parent |
-| `caches/server` | root:root | `0700` | protected parent |
-| `caches/server/data` | 1000:1000 | `0700` | `/var/cache/briareus` |
+| `caches/server` | root:41001 | `0710` | Server-only traversal parent |
+| `caches/server/data` | 1000:1000 | `0700` | canonical workspace path; `/var/cache/briareus` alias |
 
 Docker Engine `volume.subpath` requires pre-existing real directories.
-The root-owned, non-traversable parents preserve the previous privacy boundary.
+The root-owned parents preserve privacy. The cache parent is traversable
+only by root and Server's dedicated supplementary group 41001; no other
+workspace Hand receives it. An existing root:root mode-0700 cache parent
+is accepted and converted by the Server entrypoint after checking the leaf,
+mount inode identity and parent ownership. The private home parent is unchanged.
 The local launcher provisions a fresh installation and refuses to bypass an
 existing `home/agent` or separate terminal-home volume. Standalone/Coolify
 operators provision the actual node's volume before deploying.
@@ -53,11 +57,17 @@ subpath if the deployment must be reverted. Do not remove private state,
 credentials or retained job records as part of cache cleanup.
 
 Verify the persisted Coolify Compose has three mounts of the same workspace
-volume: the root, `.state/server`, and `caches/server/data`. Validate the
-actual mount sources, owner/modes and authenticated terminal/job calls;
-ordinary UID 1000 access through `/workspace/.state` and
-`/workspace/caches/server` must remain denied. See the [Server owner](../../services/hands/server/README.md)
-for explicit terminal cache and PlatformIO environment defaults.
+volume: the root, `.state/server`, and `caches/server/data`. The latter
+submount is a compatibility alias, not the managed package-cache path.
+Use the workspace mount for both package store and installed dependencies:
+Linux rejects hardlinks between separate bind mounts even on the same ext4
+filesystem. Validate actual mount identity, owner/modes, effective groups,
+real package hardlinks and authenticated terminal/job calls. Ordinary UID
+1000 without group 41001 must still be denied access to protected cache
+and home paths. Server Files API excludes private paths and recursive
+operations on their protected ancestor; authorized shell commands are not
+a filesystem sandbox. See the [Server owner](../../services/hands/server/README.md)
+for decorator, cache and PlatformIO contracts.
 
 ## Browser resource ownership
 

@@ -4,6 +4,11 @@ version = "1.0.0"
 edition = "2024"
 rust-version = "1.88"
 publish = false
+default-run = "briareus-server"
+
+[[bin]]
+name = "briareus-toolchain"
+path = "src/toolchain.rs"
 
 [dependencies]
 anyhow = "1"
