@@ -13,7 +13,7 @@ same strict response shape tested by the Rust producer.
 
 `real_chromium.rs` is an opt-in acceptance test of real Chromium, including
 navigation, snapshot/ref actions, form input, overlay refusal, upload,
-screenshot, download, viewport, network-idle, reload and independent process
+screenshot, download, viewport, network-idle, reload, native New Tab creation, repeated operator selections, first JPEG and measured viewport metadata, and independent process
 ownership. Build it with `cargo test --locked --test real_chromium --no-run`.
 Run the executable using `fixtures/run-isolated-chromium.sh` inside a disposable
 Chromium dependency image with network disabled, empty tmpfs mounts at

@@ -12,14 +12,18 @@ use crate::{
     settings::Settings,
     tabs::{Activity, ClosedTab, TabError, Tabs, TargetInfo},
 };
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use thiserror::Error;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 use url::Url;
 
 #[derive(Debug, Error)]
@@ -62,6 +66,29 @@ struct DeveloperState {
     error: String,
 }
 
+// A stalled renderer may delay only its own attachment, never the global
+// inventory mutex or another operator's selected target.
+struct PageSlot {
+    client: Cdp,
+    connection: OnceCell<Arc<PageConnection>>,
+    gone: AtomicBool,
+}
+impl PageSlot {
+    fn new(client: Cdp) -> Self {
+        Self {
+            client,
+            connection: OnceCell::new(),
+            gone: AtomicBool::new(false),
+        }
+    }
+    fn target_closed(&self) {
+        self.gone.store(true, Ordering::Release);
+        if let Some(connection) = self.connection.get() {
+            connection.target_closed();
+        }
+    }
+}
+
 struct Inner {
     settings: Settings,
     workspace: Workspace,
@@ -72,7 +99,7 @@ struct Inner {
     tabs: Tabs,
     inventory: Mutex<()>,
     tab_changes: Mutex<()>,
-    sessions: Mutex<BTreeMap<String, Arc<PageConnection>>>,
+    sessions: Mutex<BTreeMap<String, Arc<PageSlot>>>,
     operator_changes: Mutex<()>,
     developer: Mutex<DeveloperState>,
 }
@@ -203,7 +230,7 @@ impl Browser {
                 connection.target_closed();
                 false
             } else {
-                connection.matches(client)
+                connection.client.same_connection(client)
             }
         });
         Ok(())
@@ -213,15 +240,6 @@ impl Browser {
         self.refresh(&client).await?;
         self.ensure_downloads(&client).await?;
         self.initialize_developer(&client).await;
-        // Observe pre-existing and user-created pages, not only MCP targets.
-        let policy = self.0.policy.snapshot()?;
-        for item in self.0.tabs.summaries(&policy, true)? {
-            if let Some(id) = item["page_id"].as_str()
-                && self.attach_page(&client, id).await.is_err()
-            {
-                self.0.tabs.touch(id);
-            }
-        }
         Ok(client)
     }
 
@@ -321,7 +339,14 @@ impl Browser {
         else {
             return json!({});
         };
-        let connection = self.0.sessions.lock().await.get(id).cloned();
+        let connection = self
+            .0
+            .sessions
+            .lock()
+            .await
+            .get(id)
+            .and_then(|slot| slot.connection.get())
+            .cloned();
         let Some(connection) = connection else {
             return json!({});
         };
@@ -350,27 +375,64 @@ impl Browser {
     }
 
     async fn attach_page(&self, client: &Cdp, id: &str) -> Result<Arc<PageConnection>> {
-        let mut sessions = self.0.sessions.lock().await;
-        if let Some(existing) = sessions.get(id).filter(|c| c.matches(client)) {
-            return Ok(existing.clone());
+        let slot = {
+            let mut sessions = self.0.sessions.lock().await;
+            if let Some(slot) = sessions
+                .get(id)
+                .filter(|s| s.client.same_connection(client) && !s.gone.load(Ordering::Acquire))
+            {
+                slot.clone()
+            } else {
+                let slot = Arc::new(PageSlot::new(client.clone()));
+                sessions.insert(id.into(), slot.clone());
+                slot
+            }
+        };
+        let connection = slot
+            .connection
+            .get_or_try_init(|| async {
+                let connection =
+                    PageConnection::attach(client.clone(), id.into(), self.0.settings.timeout)
+                        .await?;
+                let session = connection.operation().await;
+                let scheme = self.0.policy.snapshot()?.color_scheme;
+                session
+                    .call(
+                        "Emulation.setEmulatedMedia",
+                        json!({"features":media_features(scheme)}),
+                    )
+                    .await?;
+                drop(session);
+                if slot.gone.load(Ordering::Acquire) {
+                    connection.target_closed();
+                    return Err(BrowserError::Tab(TabError::Missing));
+                }
+                // Optional activity registration cannot block foreground input.
+                // Idle cleanup installs it independently and fails safe if absent.
+                Ok::<_, BrowserError>(connection)
+            })
+            .await?
+            .clone();
+        if slot.gone.load(Ordering::Acquire) {
+            connection.target_closed();
+            return Err(TabError::Missing.into());
         }
-        let connection =
-            PageConnection::attach(client.clone(), id.into(), self.0.settings.timeout).await?;
-        let session = connection.operation().await;
-        let scheme = self.0.policy.snapshot()?.color_scheme;
-        session
-            .call(
-                "Emulation.setEmulatedMedia",
-                json!({"features":media_features(scheme)}),
-            )
-            .await?;
-        drop(session);
-        // Optional observation failure is safe: the idle reaper skips this target.
-        let _ = connection
-            .monitor_activity(self.0.tabs.clone(), id.into())
-            .await;
-        sessions.insert(id.into(), connection.clone());
         Ok(connection)
+    }
+
+    /// The operator has already selected and authorized this target. Avoid
+    /// three browser-wide queries and a scan of all renderers per mouse move.
+    /// A disconnected command fails normally; never retry a dispatched input.
+    pub async fn operator_input_session(&self, page_id: &str) -> Result<(Activity, PageSession)> {
+        if let Some(client) = self.0.lifecycle.attached()
+            && self.0.tabs.contains(page_id)
+        {
+            let activity = self.0.tabs.acquire(page_id)?;
+            let connection = self.attach_page(&client, page_id).await?;
+            let page = connection.operation().await;
+            return Ok((activity, page));
+        }
+        self.page_session(page_id, true).await
     }
 
     pub async fn page_session(
@@ -421,10 +483,18 @@ impl Browser {
             return Ok((id, true));
         }
         let _reserved = self.0.tabs.reserve(&policy.tab_policy)?;
+        // Chromium owns the New Tab document. Starting it directly avoids
+        // aborting a provisional about:blank -> chrome://newtab navigation.
+        let native_new_tab = matches!(url, "chrome://newtab" | "chrome://newtab/");
+        let target_url = if native_new_tab {
+            "chrome://newtab/"
+        } else {
+            "about:blank"
+        };
         let result = client
             .call(
                 "Target.createTarget",
-                json!({"url":"about:blank"}),
+                json!({"url":target_url}),
                 self.0.settings.timeout,
             )
             .await?;
@@ -452,7 +522,9 @@ impl Browser {
                 .await;
             return Err(error.into());
         }
-        Ok((id, false))
+        // The target may be published before internal navigation commits.
+        // Its frame stream displays it; do not dispatch a second goto.
+        Ok((id, native_new_tab))
     }
 
     pub async fn open(&self, url: String, page_id: String) -> Result<Value> {
@@ -550,6 +622,12 @@ impl Browser {
                 }
                 Interaction::Viewport { width, height } => {
                     fields["viewport"] = page.set_viewport(width, height).await?;
+                    if let (Some(w), Some(h)) = (
+                        fields["viewport"]["width"].as_f64(),
+                        fields["viewport"]["height"].as_f64(),
+                    ) {
+                        owner.0.tabs.set_viewport(&page_id, w, h);
+                    }
                     fields["requested_viewport"] = json!({"width":width,"height":height});
                 }
                 Interaction::Wait {
@@ -765,8 +843,42 @@ impl Browser {
         {
             return Ok(0);
         }
-        let _lock = self.0.tab_changes.lock().await;
         let client = self.ensure().await?;
+        // Register observed targets outside the tab-mutation and inventory
+        // locks. A hung background renderer must not stall foreground input.
+        let items = self.0.tabs.summaries(&policy, true)?;
+        stream::iter(items)
+            .for_each_concurrent(4, |item| {
+                let client = client.clone();
+                async move {
+                    let Some(id) = item["page_id"].as_str() else {
+                        return;
+                    };
+                    if let Ok(Ok(connection)) =
+                        tokio::time::timeout(Duration::from_secs(3), self.attach_page(&client, id))
+                            .await
+                        && !connection.activity_monitored()
+                    {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(3),
+                            connection.monitor_activity(self.0.tabs.clone(), id.into()),
+                        )
+                        .await;
+                    }
+                }
+            })
+            .await;
+        let _lock = self.0.tab_changes.lock().await;
+        // A lifecycle transition may have replaced the connection while
+        // background registration ran. Never close targets on an old socket.
+        if !self
+            .0
+            .lifecycle
+            .attached()
+            .is_some_and(|c| c.same_connection(&client))
+        {
+            return Ok(0);
+        }
         let mut removed = 0;
         for lease in self
             .0
@@ -779,6 +891,7 @@ impl Browser {
                 .lock()
                 .await
                 .get(lease.id())
+                .and_then(|slot| slot.connection.get())
                 .is_some_and(|c| c.activity_monitored())
             {
                 continue;
@@ -946,18 +1059,11 @@ impl Browser {
             self.ensure().await?;
             let policy = self.0.policy.snapshot()?;
             let tabs = self.0.tabs.summaries(&policy, true)?;
-            if tabs.iter().all(|t| t["url"] == "about:blank") {
-                let id = if let Some(first) = tabs.first() {
-                    first["page_id"]
-                        .as_str()
-                        .ok_or(BrowserError::Protocol)?
-                        .to_owned()
-                } else {
-                    self.new_target("chrome://newtab/", true).await?.0
-                };
-                let (_activity, mut page) = self.page_session(&id, true).await?;
-                page.navigate("chrome://newtab/").await?;
+            if tabs.is_empty() {
+                self.new_target("chrome://newtab/", true).await?;
             }
+            // An existing blank tab is a valid operator target. Do not
+            // force it through a Chromium-internal navigation on connect.
         }
         let token = uuid::Uuid::new_v4().simple().to_string();
         self.0.tabs.operator_acquire(&token)?;
@@ -984,6 +1090,11 @@ impl Browser {
             self.0.tabs.operator_reselect(token)?
         };
         let policy = self.0.policy.snapshot()?;
+        let (width, height) = self
+            .0
+            .tabs
+            .viewport(&selected)
+            .unwrap_or((launch::VIEWPORT_WIDTH, launch::VIEWPORT_HEIGHT));
         Ok(json!({
             "control":"shared","running":!remote.manually_stopped&&self.0.lifecycle.attached().is_some(),"manually_stopped":remote.manually_stopped,
             "selected_page_id":selected,"pages":items,"page_count":items.len(),"operator_count":self.0.tabs.operator_count()?,
@@ -991,13 +1102,15 @@ impl Browser {
             "developer_access_effective":policy.agent_access_enabled&&policy.developer_access_enabled,"developer_backend":"cdp",
             "can_reopen_closed_tab":self.0.tabs.last_closed()?.is_some(),
             "capabilities":{"set_viewport":true,"set_theme":true,"remote_devtools":true,"correlated_restore":true},
-            "color_scheme":policy.color_scheme,"viewport":{"width":launch::VIEWPORT_WIDTH,"height":launch::VIEWPORT_HEIGHT},
+            "color_scheme":policy.color_scheme,"viewport":{"width":width,"height":height},
             "screen":{"width":launch::SCREEN_WIDTH,"height":launch::SCREEN_HEIGHT}
         }))
     }
     pub async fn operator_select(&self, token: &str, id: &str) -> Result<()> {
         self.0.tabs.selected(token)?;
-        self.ensure().await?;
+        if self.0.lifecycle.attached().is_none() || !self.0.tabs.contains(id) {
+            self.ensure().await?;
+        }
         self.0.tabs.touch(&self.0.tabs.selected(token)?);
         self.0.tabs.operator_select(token, id)?;
         self.0.tabs.touch(id);
@@ -1273,17 +1386,8 @@ impl Browser {
             .await?;
         self.ensure().await?;
         let tabs = self.0.tabs.summaries(&self.0.policy.snapshot()?, true)?;
-        if tabs.iter().all(|t| t["url"] == "about:blank") {
-            let id = if let Some(first) = tabs.first() {
-                first["page_id"]
-                    .as_str()
-                    .ok_or(BrowserError::Protocol)?
-                    .to_owned()
-            } else {
-                self.new_target("chrome://newtab/", true).await?.0
-            };
-            let (_activity, mut page) = self.page_session(&id, true).await?;
-            page.navigate("chrome://newtab/").await?;
+        if tabs.is_empty() {
+            self.new_target("chrome://newtab/", true).await?;
         }
         self.0.tabs.operator_reselect(token)?;
         Ok(())

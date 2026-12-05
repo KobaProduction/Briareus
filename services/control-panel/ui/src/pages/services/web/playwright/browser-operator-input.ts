@@ -54,6 +54,40 @@ export function loadedFrameViewport(
   return pending.viewport
 }
 
+export interface BrowserFrame {
+  pageId: string
+  src: string
+  viewport: BrowserImageViewport
+}
+
+/** One in-flight image plus one latest waiting image. Replacing src on
+ * every WebSocket message can starve the browser's image decoder. */
+export class LatestFrameQueue {
+  pending: BrowserFrame | null = null
+  private latest: BrowserFrame | null = null
+
+  offer(frame: BrowserFrame): BrowserFrame | null {
+    if (this.pending) {
+      this.latest = frame
+      return null
+    }
+    this.pending = frame
+    return frame
+  }
+
+  finish(frame: BrowserFrame): BrowserFrame | null {
+    if (frame !== this.pending) return null
+    this.pending = this.latest
+    this.latest = null
+    return this.pending
+  }
+
+  clear(): void {
+    this.pending = null
+    this.latest = null
+  }
+}
+
 /** A page-navigation failure is browser-local, not a panel or transport failure. */
 export function browserErrorSurface(
   requestId: string | undefined,

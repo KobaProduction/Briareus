@@ -25,8 +25,8 @@ pub enum PageError {
     Cdp(#[from] CdpError),
     #[error("browser page evaluation failed")]
     Evaluation,
-    #[error("browser navigation failed")]
-    Navigation,
+    #[error("browser navigation failed: {0}")]
+    Navigation(String),
     #[error("browser page load deadline exceeded")]
     LoadTimeout,
     #[error("browser event stream lost events; state is unknown")]
@@ -56,6 +56,7 @@ pub struct PageConnection {
     target_gone: AtomicBool,
     monitor: CancellationToken,
     monitored: Arc<AtomicBool>,
+    monitor_started: AtomicBool,
 }
 impl PageConnection {
     pub async fn attach(cdp: Cdp, target_id: String, deadline: Duration) -> Result<Arc<Self>> {
@@ -80,6 +81,7 @@ impl PageConnection {
                 target_gone: AtomicBool::new(false),
                 monitor: CancellationToken::new(),
                 monitored: Arc::new(AtomicBool::new(false)),
+                monitor_started: AtomicBool::new(false),
             });
             let session = connection.operation().await;
             session.call("Page.enable", json!({})).await?;
@@ -96,6 +98,9 @@ impl PageConnection {
     /// Track trusted user interaction without exposing page contents.
     /// A failed or lagged observer must never allow an idle close.
     pub async fn monitor_activity(&self, tabs: Tabs, target: String) -> Result<()> {
+        if self.monitor_started.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
         let binding = format!("__briareusActivity_{}", uuid::Uuid::new_v4().simple());
         let mut events = self.cdp.events();
         let name = json!(binding);
@@ -191,7 +196,12 @@ impl Drop for PageConnection {
         let deadline = self.timeout;
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                if cdp.alive() && cdp.detach(&id, deadline).await.is_err() {
+                if cdp.alive()
+                    && matches!(
+                        cdp.detach(&id, deadline).await,
+                        Err(CdpError::Deadline | CdpError::Disconnected | CdpError::Protocol)
+                    )
+                {
                     cdp.close().await;
                 }
             });
@@ -264,12 +274,45 @@ impl PageSession {
         let reply = self
             .call_until("Page.navigate", json!({"url":url}), until)
             .await?;
-        if reply
+        if let Some(error) = reply
             .get("errorText")
             .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty())
+            .filter(|s| !s.is_empty())
         {
-            return Err(PageError::Navigation);
+            // Retain only Chromium's bounded net error identifier, never
+            // provider text that might contain the navigated URL or secrets.
+            let code = error.strip_prefix("net::ERR_").filter(|s| {
+                s.len() <= 80
+                    && !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            });
+            let error = code
+                .map(|s| format!("net::ERR_{s}"))
+                .unwrap_or_else(|| "Chromium rejected navigation".into());
+            if error == "net::ERR_ABORTED" && matches!(url, "chrome://newtab" | "chrome://newtab/")
+            {
+                // Chromium can replace its internal New Tab document while
+                // aborting the provisional navigation. Require the committed
+                // NTP document; an ordinary aborted URL is still an error.
+                let check_until = until.min(Instant::now() + Duration::from_secs(2));
+                loop {
+                    let tree = self
+                        .call_until("Page.getFrameTree", json!({}), check_until)
+                        .await?;
+                    if tree["frameTree"]["frame"]["url"]
+                        .as_str()
+                        .is_some_and(|s| matches!(s, "chrome://newtab/" | "chrome://new-tab-page/"))
+                    {
+                        return Ok(None);
+                    }
+                    if Instant::now() + Duration::from_millis(50) >= check_until {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            return Err(PageError::Navigation(error));
         }
         let frame = reply
             .get("frameId")

@@ -18,6 +18,8 @@ import {
   browserOperatorShouldShowDialog,
   imageViewportPoint,
   loadedFrameViewport,
+  LatestFrameQueue,
+  type BrowserFrame,
   reconciledAddress,
 } from "./browser-operator-input"
 import {
@@ -79,13 +81,15 @@ const viewportPreset = ref("1280x720")
 const themePreset = ref<"system" | "light" | "dark">("dark")
 const screen = ref<HTMLImageElement | null>(null)
 const dims = ref({ w: 1280, h: 720 })
-let pendingFrame: { pageId: string; src: string; viewport: { w: number; h: number } } | null = null
+const frameQueue = new LatestFrameQueue()
+let frameDeadline = 0
 let ws: WebSocket | null = null
 let connecting = false
 let wsGeneration = 0
 let reconnect = 0
 let activityUnsubscribe: undefined | (() => void)
 let refresh = 0
+let refreshPending = false
 let lastMove = 0
 
 const pages = computed(() => state.value.pages ?? [])
@@ -155,16 +159,49 @@ function finishAddressPointer(): void {
     syncAddress()
   }, 0)
 }
-function frameLoaded(event: Event): void {
-  const image = event.currentTarget as HTMLImageElement
-  const frame = pendingFrame
+function presentFrame(frame: BrowserFrame): void {
+  const image = screen.value
+  if (!image || frame.pageId !== selectedId.value) {
+    frameQueue.clear()
+    return
+  }
+  clearTimeout(frameDeadline)
+  // An identical frame may already be decoded and emit no new load event.
+  if (image.currentSrc === frame.src && image.complete && image.naturalWidth > 0) {
+    acceptFrame(image)
+    return
+  }
+  frameDeadline = window.setTimeout(() => {
+    if (frameQueue.pending === frame) discardFrame(frame)
+  }, 3000)
+  image.src = frame.src
+}
+function acceptFrame(image: HTMLImageElement): void {
+  const frame = frameQueue.pending
   const viewport = loadedFrameViewport(
     frame, selectedId.value, image.currentSrc, image.complete && image.naturalWidth > 0,
   )
   if (!frame || !viewport) return
+  clearTimeout(frameDeadline)
   dims.value = viewport
   framePageId.value = frame.pageId
-  pendingFrame = null
+  const next = frameQueue.finish(frame)
+  if (next) presentFrame(next)
+}
+function discardFrame(frame: BrowserFrame): void {
+  if (frameQueue.pending !== frame) return
+  clearTimeout(frameDeadline)
+  framePageId.value = ""
+  const next = frameQueue.finish(frame)
+  if (next) presentFrame(next)
+}
+function frameLoaded(event: Event): void {
+  acceptFrame(event.currentTarget as HTMLImageElement)
+}
+function frameFailed(event: Event): void {
+  const frame = frameQueue.pending
+  const image = event.currentTarget as HTMLImageElement
+  if (frame && image.src === frame.src) discardFrame(frame)
 }
 
 function scheduleBrowserReconnect(delay: number): void {
@@ -211,6 +248,8 @@ async function connect(): Promise<void> {
       pendingSelection.value = null
       pendingNavigation.value = null
       reopening.value = null
+      refreshPending = false
+      clearFrame()
       clearPendingCopies()
       ws = null
       status.value = "disconnected"
@@ -247,11 +286,14 @@ async function connect(): Promise<void> {
         if (restore && (payload.request_id === restore.requestId ||
           (!restore.correlated && payload.selected_page_id !== restore.selectedId)))
           reopening.value = null
+        refreshPending = false
+        const previousSelection = selectedId.value
         state.value = payload
         runtimeAction.value = ""
         recoveringUntil = 0
         if (payload.selected_page_id === pendingSelection.value || (Array.isArray(payload.pages) && payload.pages.length === 0))
           pendingSelection.value = null
+        if (previousSelection !== selectedId.value) clearFrame()
         if (pendingNavigation.value && payload.selected_page_id !== pendingNavigation.value.pageId) {
           pendingNavigation.value = null
           if (!addressFocused.value) addressUnconfirmed.value = false
@@ -277,18 +319,16 @@ async function connect(): Promise<void> {
       } else if (payload.type === "clipboard") {
         void receiveClipboard(payload)
       } else if (payload.type === "frame") {
-        const target = payload.page_id === selectedId.value ? screen.value : null
-        if (target) {
-          const src = `data:image/jpeg;base64,${payload.data}`
-          pendingFrame = {
+        if (payload.page_id === selectedId.value && screen.value) {
+          const frame = frameQueue.offer({
             pageId: payload.page_id,
-            src,
+            src: `data:image/jpeg;base64,${payload.data}`,
             viewport: {
               w: payload.metadata?.deviceWidth ?? dims.value.w,
               h: payload.metadata?.deviceHeight ?? dims.value.h,
             },
-          }
-          target.src = src
+          })
+          if (frame) presentFrame(frame)
         }
       } else if (payload.type === "navigation_complete") {
         if (pendingNavigation.value?.requestId === payload.request_id) {
@@ -297,6 +337,7 @@ async function connect(): Promise<void> {
           if (!addressFocused.value) addressDraft.value = payload.url
         }
       } else if (payload.type === "error") {
+        refreshPending = false
         const restore = reopening.value
         const failedRestore = restore !== null && (payload.request_id === restore.requestId ||
           (!restore.correlated && !payload.request_id))
@@ -354,7 +395,8 @@ function navigate(): void {
   }
 }
 function clearFrame(): void {
-  pendingFrame = null
+  clearTimeout(frameDeadline)
+  frameQueue.clear()
   framePageId.value = ""
   screen.value?.removeAttribute("src")
 }
@@ -635,11 +677,12 @@ onMounted(() => {
   })
   void connect()
   refresh = window.setInterval(() => {
-    if (pageActivity.isActive() && !pendingSelection.value)
-      send({ type: "refresh_state" })
+    if (pageActivity.isActive() && !pendingSelection.value && !pendingNavigation.value && !refreshPending)
+      refreshPending = send({ type: "refresh_state" })
   }, 1500)
 })
 onBeforeUnmount(() => {
+  clearFrame()
   clearPendingCopies()
   activityUnsubscribe?.()
   clearInterval(refresh)
@@ -995,6 +1038,7 @@ onBeforeUnmount(() => {
           @cut.prevent="copySelection(true)"
           @contextmenu.prevent
           @load="frameLoaded"
+          @error="frameFailed"
         />
         <span
           class="pointer-events-none absolute bottom-2 right-2 rounded bg-black/65 px-2 py-1 text-[10px] text-white/70"

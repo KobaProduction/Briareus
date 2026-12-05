@@ -191,6 +191,95 @@ async fn real_chromium_native_interactions_and_transfers() {
         .await
         .unwrap();
     eprintln!("viewport, networkidle and reload succeeded");
+    // Exercise the real operator page WebSocket on two static/background
+    // tabs, not only the direct MCP page session.
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message, client::IntoClientRequest},
+    };
+    let second = browser
+        .open("chrome://newtab/".into(), String::new())
+        .await
+        .unwrap();
+    let second_id = second["page_id"].as_str().unwrap().to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}/operator/ws", listener.local_addr().unwrap());
+    let app = briareus_playwright::operator::router(browser.clone(), "fixture-operator".into());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut request = endpoint.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer fixture-operator".parse().unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                if v["type"] == "state" {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    for target in [&second_id, &id, &second_id, &id] {
+        let start = tokio::time::Instant::now();
+        socket
+            .send(Message::Text(
+                serde_json::json!({"type":"select_page","page_id":target})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut selected = false;
+            loop {
+                if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
+                    let v: Value = serde_json::from_str(&text).unwrap();
+                    if v["type"] == "error" {
+                        panic!("operator error: {}", v["message"]);
+                    }
+                    if v["type"] == "state" && v["selected_page_id"] == target.as_str() {
+                        selected = true;
+                    }
+                    if selected && v["type"] == "frame" && v["page_id"] == target.as_str() {
+                        return v;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("selected static tab did not receive a frame");
+        let data = frame["data"].as_str().unwrap();
+        assert!(data.starts_with("/9j/"), "expected JPEG");
+        assert!(data.len() > 100);
+        eprintln!(
+            "operator selection to first JPEG: {} ms",
+            start.elapsed().as_millis()
+        );
+        if target == &id {
+            // Exact CSS coordinate mapping matters independently of JPEG DPR.
+            assert_eq!(frame["metadata"]["deviceWidth"].as_f64(), Some(1024.));
+            assert_eq!(frame["metadata"]["deviceHeight"].as_f64(), Some(768.));
+        }
+    }
+    socket
+        .send(Message::Text(r#"{"type":"release"}"#.into()))
+        .await
+        .unwrap();
+    drop(socket);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while browser.tabs().operator_count().unwrap() != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    server.abort();
+    browser.close_page(second_id, false).await.unwrap();
     browser.close_page(id, false).await.unwrap();
     browser.shutdown().await;
     assert!(browser.lifecycle().process_state().await.unwrap().running);

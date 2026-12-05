@@ -207,17 +207,34 @@ impl Cdp {
     pub async fn connect(endpoint: &Endpoint, deadline: Duration) -> Result<Self> {
         timeout(deadline, async {
             let url = endpoint.discover().await?;
-            let config = WebSocketConfig::default()
-                .max_message_size(Some(MAX_MESSAGE))
-                .max_frame_size(Some(MAX_MESSAGE))
-                .max_write_buffer_size(MAX_MESSAGE);
-            let (socket, _) = connect_async_with_config(url.as_str(), Some(config), true)
-                .await
-                .map_err(|_| CdpError::Connect)?;
-            Ok(Self::from_socket(socket))
+            Self::connect_url(&url).await
         })
         .await
         .map_err(|_| CdpError::Deadline)?
+    }
+
+    /// The operator has its own page socket and event queue. A screencast
+    /// burst must not compete with navigation or download events.
+    pub async fn connect_page(
+        endpoint: &Endpoint,
+        target_id: &str,
+        deadline: Duration,
+    ) -> Result<Self> {
+        let url = endpoint.page_ws(target_id)?;
+        timeout(deadline, Self::connect_url(&url))
+            .await
+            .map_err(|_| CdpError::Deadline)?
+    }
+
+    async fn connect_url(url: &Url) -> Result<Self> {
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_MESSAGE))
+            .max_frame_size(Some(MAX_MESSAGE))
+            .max_write_buffer_size(MAX_MESSAGE);
+        let (socket, _) = connect_async_with_config(url.as_str(), Some(config), true)
+            .await
+            .map_err(|_| CdpError::Connect)?;
+        Ok(Self::from_socket(socket))
     }
 
     fn from_socket(socket: Socket) -> Self {

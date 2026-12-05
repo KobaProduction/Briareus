@@ -64,6 +64,7 @@ struct Tab {
     last_used: Instant,
     busy: usize,
     closing: bool,
+    viewport: Option<(u32, u32)>,
 }
 #[derive(Default)]
 struct State {
@@ -118,6 +119,7 @@ impl Tabs {
                         last_used: Instant::now(),
                         busy: 0,
                         closing: false,
+                        viewport: None,
                     },
                 };
                 (id, tab)
@@ -146,6 +148,19 @@ impl Tabs {
             result["locked"] = json!(true);
         }
         result
+    }
+    pub fn set_viewport(&self, id: &str, width: f64, height: f64) {
+        if !(1. ..=32768.).contains(&width) || !(1. ..=32768.).contains(&height) {
+            return;
+        }
+        if let Ok(mut state) = self.0.lock()
+            && let Some(tab) = state.tabs.get_mut(id)
+        {
+            tab.viewport = Some((width.round() as u32, height.round() as u32));
+        }
+    }
+    pub fn viewport(&self, id: &str) -> Option<(u32, u32)> {
+        self.0.lock().ok()?.tabs.get(id)?.viewport
     }
     pub fn contains(&self, id: &str) -> bool {
         self.0.lock().is_ok_and(|state| state.tabs.contains_key(id))

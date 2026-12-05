@@ -5,6 +5,7 @@ import {
   browserOperatorShouldShowDialog,
   imageViewportPoint,
   loadedFrameViewport,
+  LatestFrameQueue,
   reconciledAddress,
 } from "../src/pages/services/web/playwright/browser-operator-input"
 
@@ -114,5 +115,31 @@ describe("Browser-native navigation failures and actionable dialogs", () => {
     expect(browserOperatorShouldShowDialog("browser page not found: TARGET", false)).toBe(true)
     expect(browserOperatorShouldShowDialog("browser page not found: TARGET", true)).toBe(true)
     expect(browserOperatorShouldShowDialog("browser URL must be absolute http(s)", true)).toBe(true)
+  })
+})
+
+describe("bounded latest-frame delivery", () => {
+  const make = (src: string) => ({ pageId: "tab", src, viewport: { w: 1280, h: 720 } })
+  test("a burst never interrupts the first image decode", () => {
+    const queue = new LatestFrameQueue()
+    const first = make("first")
+    const latest = make("latest")
+    expect(queue.offer(first)).toBe(first)
+    expect(queue.offer(make("discarded"))).toBeNull()
+    expect(queue.offer(latest)).toBeNull()
+    expect(queue.pending).toBe(first)
+    expect(queue.finish(first)).toBe(latest)
+    expect(queue.finish(latest)).toBeNull()
+    expect(queue.pending).toBeNull()
+  })
+  test("late completion after switching tabs cannot consume the new frame", () => {
+    const queue = new LatestFrameQueue()
+    const old = make("old")
+    queue.offer(old)
+    queue.clear()
+    const current = { ...make("new"), pageId: "other-tab" }
+    queue.offer(current)
+    expect(queue.finish(old)).toBeNull()
+    expect(queue.pending).toBe(current)
   })
 })

@@ -82,6 +82,22 @@ its recorded URL, not a full Chromium back/forward history or unsaved form state
 The operator state advertises `can_reopen_closed_tab` and `correlated_restore`;
 an optional restore `request_id` is echoed in success/error responses.
 
+## Operator frame delivery
+
+The operator uses a dedicated page CDP socket per selected tab, separate from
+the shared browser control connection. A bounded latest-frame channel keeps
+frame delivery independent of serialized input/navigation commands. If a
+static tab does not produce a screencast event promptly, capture one viewport
+JPEG and then continue the normal stream. Frame metadata follows the selected
+target's effective viewport. Selection cancels only the previous stream; it
+does not disconnect Chromium.
+
+Foreground input reuses an existing authorized target session. Idle activity
+registration is bounded and independent of the global inventory lock; tabs
+without a working observer remain protected from idle closure. New Tab
+creation uses Chromium's native target creation rather than a second
+provisional navigation from about:blank.
+
 ## Native validation and rollout
 
 From the repository root:

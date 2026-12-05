@@ -40,6 +40,9 @@ struct FixtureState {
     first_request: Notify,
     targets: Mutex<Vec<Value>>,
     download_next: AtomicBool,
+    suppress_frames: AtomicBool,
+    navigation_delay: AtomicUsize,
+    frame_on_navigation: Notify,
     transfer: Mutex<Option<std::path::PathBuf>>,
 }
 
@@ -55,6 +58,7 @@ impl Fixture {
         let app = Router::new()
             .route("/json/version", get(discovery))
             .route("/devtools/browser/fixture", get(socket))
+            .route("/devtools/page/{id}", get(socket))
             .route("/RPC2", post(supervisor))
             .route("/internal/runtime-settings/browser",get(||async{
                 axum::Json(json!({"external_enabled":false,"external_mcp_url":"","call_timeout_seconds":300,
@@ -141,7 +145,9 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
             "Target.createTarget" => {
                 let mut targets = state.targets.lock().unwrap();
                 let id = format!("page-{}", targets.len() + 1);
-                targets.push(json!({"targetId":id,"type":"page","title":"","url":"about:blank"}));
+                targets.push(
+                    json!({"targetId":id,"type":"page","title":"","url":req["params"]["url"]}),
+                );
                 reply["result"] = json!({"targetId":id});
             }
             "Target.closeTarget" => {
@@ -150,6 +156,9 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
                 reply["result"] = json!({"success":true});
             }
             "Page.navigate" => {
+                if state.navigation_delay.load(Ordering::Relaxed) > 0 {
+                    state.frame_on_navigation.notify_waiters();
+                }
                 {
                     let mut targets = state.targets.lock().unwrap();
                     targets.last_mut().unwrap()["url"] = req["params"]["url"].clone();
@@ -163,7 +172,19 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
                     json!({"method":"Network.responseReceived","sessionId":req["sessionId"],"params":{"frameId":"root","loaderId":"loader-1","type":"Document","response":{"status":201}}}),
                     json!({"method":"Page.lifecycleEvent","sessionId":req["sessionId"],"params":{"frameId":"root","loaderId":"loader-1","name":"DOMContentLoaded"}}),
                 ] {
-                    let _ = tx.send(Message::Text(event.to_string().into())).await;
+                    let delay = state.navigation_delay.load(Ordering::Relaxed);
+                    if delay > 0
+                        && event["method"] == "Page.lifecycleEvent"
+                        && event["params"]["loaderId"] == "loader-1"
+                    {
+                        let tx = tx.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+                            let _ = tx.send(Message::Text(event.to_string().into())).await;
+                        });
+                    } else {
+                        let _ = tx.send(Message::Text(event.to_string().into())).await;
+                    }
                 }
             }
             "Browser.setDownloadBehavior" => {
@@ -176,9 +197,15 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
             }
             "DOM.getDocument" => reply["result"] = json!({"root":{"nodeId":1}}),
             "DOM.querySelectorAll" => reply["result"] = json!({"nodeIds":[2]}),
-            "Page.captureScreenshot" => reply["result"] = json!({"data":"iVBORw0KGgo="}),
+            "Page.captureScreenshot" => {
+                reply["result"] = if req["params"]["format"] == "jpeg" {
+                    json!({"data":"fixture-fallback-jpeg"})
+                } else {
+                    json!({"data":"iVBORw0KGgo="})
+                }
+            }
             "Page.getLayoutMetrics" => {
-                reply["result"] = json!({"cssContentSize":{"x":0,"y":0,"width":100,"height":200}})
+                reply["result"] = json!({"cssContentSize":{"x":0,"y":0,"width":100,"height":200},"cssVisualViewport":{"clientWidth":1024,"clientHeight":768}})
             }
             "Input.dispatchMouseEvent"
                 if req["params"]["type"] == "mouseReleased"
@@ -194,7 +221,25 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
                 }
             }
             "Page.startScreencast" => {
-                let _=tx.send(Message::Text(json!({"method":"Page.screencastFrame","sessionId":req["sessionId"],"params":{"sessionId":1,"data":"fixture-jpeg","metadata":{"deviceWidth":1280,"deviceHeight":720}}}).to_string().into())).await;
+                if !state.suppress_frames.load(Ordering::Relaxed) {
+                    let _=tx.send(Message::Text(json!({"method":"Page.screencastFrame","sessionId":req["sessionId"],"params":{"sessionId":1,"data":"fixture-jpeg","metadata":{"deviceWidth":1280,"deviceHeight":720}}}).to_string().into())).await;
+                }
+                if state.suppress_frames.load(Ordering::Relaxed) {
+                    let tx = tx.clone();
+                    let state = state.clone();
+                    tokio::spawn(async move {
+                        if tokio::time::timeout(
+                            Duration::from_secs(5),
+                            state.frame_on_navigation.notified(),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            return;
+                        }
+                        let _=tx.send(Message::Text(json!({"method":"Page.screencastFrame","params":{"sessionId":2,"data":"fixture-during-navigation","metadata":{"deviceWidth":1024,"deviceHeight":768}}}).to_string().into())).await;
+                    });
+                }
             }
             "Runtime.evaluate" => {
                 let script = req["params"]["expression"].as_str().unwrap_or("");
@@ -871,4 +916,156 @@ async fn native_http_mcp_and_operator_contract() {
             .iter()
             .any(|r| r["method"] == "Page.screencastFrameAck")
     );
+}
+
+#[tokio::test]
+async fn static_tab_gets_first_frame_and_navigation_does_not_block_stream() {
+    use briareus_playwright::operator;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message as WsMessage, client::IntoClientRequest},
+    };
+    let fixture = Fixture::new().await;
+    fixture.state.suppress_frames.store(true, Ordering::Relaxed);
+    let (_root, browser) = browser_fixture(&fixture);
+    let opened = browser
+        .open("https://fixture.example/page".into(), String::new())
+        .await
+        .unwrap();
+    let id = opened["page_id"].as_str().unwrap().to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}/operator/ws", listener.local_addr().unwrap());
+    let app = operator::router(browser.clone(), "fixture-token".into());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut request = endpoint.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer fixture-token".parse().unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    let start = tokio::time::Instant::now();
+    let mut got_state = false;
+    let fallback = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                if v["type"] == "state" {
+                    got_state = true;
+                }
+                if v["type"] == "frame" {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(got_state, "state must precede selected-target frame");
+    assert_eq!(fallback["data"], "fixture-fallback-jpeg");
+    assert_eq!(fallback["page_id"], id);
+    assert_eq!(fallback["metadata"]["deviceWidth"].as_f64(), Some(1024.));
+    assert_eq!(fallback["metadata"]["deviceHeight"].as_f64(), Some(768.));
+    assert!(start.elapsed() < Duration::from_secs(2));
+    // The operator's current dimensions come from the selected target.
+    socket
+        .send(WsMessage::Text(
+            json!({"type":"refresh_state"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    let state = tokio::time::timeout(WAIT, async {
+        loop {
+            if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                if v["type"] == "state" {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(state["viewport"], json!({"width":1024,"height":768}));
+    fixture
+        .state
+        .navigation_delay
+        .store(1200, Ordering::Relaxed);
+    socket.send(WsMessage::Text(json!({"type":"navigate","url":"https://fixture.example/slow","request_id":"navigation-test"}).to_string().into())).await.unwrap();
+    let during = tokio::time::timeout(Duration::from_millis(800), async {
+        loop {
+            if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                assert_ne!(
+                    v["type"], "navigation_complete",
+                    "frame must not wait for DOMContentLoaded"
+                );
+                if v["type"] == "frame" {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(during["data"], "fixture-during-navigation");
+    assert_eq!(during["page_id"], id);
+    let completed = tokio::time::timeout(WAIT, async {
+        loop {
+            if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                if v["type"] == "navigation_complete" {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(completed["request_id"], "navigation-test");
+    socket
+        .send(WsMessage::Text(
+            json!({"type":"release"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    drop(socket);
+    tokio::time::timeout(WAIT, async {
+        while browser.tabs().operator_count().unwrap() != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    browser.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn selected_operator_input_uses_cached_target_without_global_inventory_queries() {
+    let fixture = Fixture::new().await;
+    let (_root, browser) = browser_fixture(&fixture);
+    let opened = browser
+        .open("https://fixture.example/page".into(), String::new())
+        .await
+        .unwrap();
+    let id = opened["page_id"].as_str().unwrap();
+    let before = fixture.state.requests.lock().unwrap().len();
+    for _ in 0..5 {
+        let (_lease, page) = browser.operator_input_session(id).await.unwrap();
+        page.call(
+            "Input.dispatchMouseEvent",
+            json!({"type":"mouseMoved","x":1,"y":1}),
+        )
+        .await
+        .unwrap();
+    }
+    {
+        let requests = fixture.state.requests.lock().unwrap();
+        assert_eq!(requests.len() - before, 5);
+        assert!(
+            requests[before..]
+                .iter()
+                .all(|v| v["method"] == "Input.dispatchMouseEvent")
+        );
+    }
+    browser.shutdown().await;
 }
