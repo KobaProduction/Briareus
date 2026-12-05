@@ -3,10 +3,9 @@
 Native Rust forwarding layer over the independently deployed radare2 engine.
 The deployment owner directory is `services/hands/analysis-r/`; the runtime
 identity remains `analysis` and the private DNS name `analysis-mcp-hand`.
-The public Analyzer-R identity and MCP route
-(`analysis`, `/analysis/mcp`) forward the native engine tool catalog
-without renaming analysis methods. The package and executable are
-`briareus-analyzer-r`. The engine is selected by
+This migration preserves the existing public Analyzer-R identity and MCP route
+(`analysis`, `/analysis/mcp`) and forwards the existing engine tool catalog
+without renaming or replacing analysis methods. The engine is selected by
 `RADARE2_MCP_URL` (default private radare2 service). The public API redesign,
 native-backend isolation and further semantic analysis improvements belong to later stages of
 [#567](https://github.com/KobaProduction/Briareus/issues/567).
@@ -30,11 +29,12 @@ cargo clippy --locked --all-targets --manifest-path services/hands/analysis-r/Ca
 cargo build --locked --manifest-path services/hands/analysis-r/Cargo.toml
 ```
 
-Analyzer-R and the separate radare2 Hand both use the Rust private MCP runtime.
-The latter owns the native C/C++ engine and its Rust regression suites.
+The former Python forwarding implementation and its obsolete reference tests
+are retired. Rust is the sole Analyzer-R implementation; the separate radare2
+backend retains its own runtime and tests.
 The native audit uses the shared bounded, payload-omitting Rust reporter,
-rather than copying analyzer arguments/results into audit history. The
-proxy does not implement new analysis operations, per-project state,
+rather than copying analyzer arguments/results into audit history. This
+transition does not implement new analysis operations, per-project state,
 a decompiler implementation in the proxy, or migration of Ghidra databases.
 The [radare2 owner](../radare2/README.md) packages both r2ghidra and r2dec;
 use the existing `list_decompilers`, `use_decompiler(name=...)` and

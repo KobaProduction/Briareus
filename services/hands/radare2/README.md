@@ -157,7 +157,9 @@ cargo build --locked --bin briareus-radare2
 ```
 
 The runtime executable is `briareus-radare2`; the native worker is `r2mcp`.
-The deployed image contains no Python, uv or FastMCP. All Briareus-owned
+The deployed image contains no Python, uv or FastMCP. The optional upstream
+r2pipe example is excluded from installation; the runtime contains no Python
+source or bytecode under /usr/local. All Briareus-owned
 radare2 tests are Rust. The independent build-only crate
 `tests/native-engine` runs all 15 PE/ELF, decompiler and checkpoint regression
 scenarios against the installed engine. Its executable

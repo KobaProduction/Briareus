@@ -30,23 +30,7 @@ These Briareus guides are bundled in the single marketplace project Skill.
 They do not require an AI Agent Workflow installation. The former direct
 engine-specific instructions do not authorize bypassing Analyzer-G's facade.
 
-Analyzer-R and radare2 are separate native Rust Hands. Their stable identities are:
-
-| Contract | Analyzer-R | radare2 |
-| --- | --- | --- |
-| Display name | Analyzer-R | radare2 |
-| Service catalog ID | `analysis` | `radare2` |
-| Owner directory | `services/hands/analysis-r` | `services/hands/radare2` |
-| Rust package / executable | `briareus-analyzer-r` | `briareus-radare2` |
-| Private DNS | `analysis-mcp-hand` | `radare2-mcp-hand` |
-| Public MCP path | `/analysis/mcp` | `/analysis/radare2/mcp` |
-| OTLP service name | `briareus-analysis` | `briareus-radare2` |
-
-The public IDs, DNS aliases, routes and telemetry names are stable operational
-contracts, independent of the Rust executable names. Analyzer-R calls
-radare2 at `RADARE2_MCP_URL`; the latter launches the C/C++ `r2mcp` worker.
-The private checkpoint volume is owned by radare2, not by Analyzer-R.
- The native radare2 engine requires `open_file` before file-dependent operations; an early `list_files` rejection is caller state and retains an MCP error response, not a process failure. The proxy must not duplicate an alert already classified by the backend.
+Analyzer-R and radare2 are separate deployments. The native radare2 engine requires `open_file` before file-dependent operations; an early `list_files` rejection is caller state and retains an MCP error response, not a process failure. The proxy must not duplicate an alert already classified by the backend.
 
 The existing external Ghidra MCP engine and its project database are outside the Briareus application source and shared Server files. Configure actual reachable upstream URLs; do not create a second Ghidra engine or infer availability from a running facade. Source catalog and discovered live MCP paths are authoritative; native Hand `/mcp` routes and Gateway public endpoints are distinct.
 

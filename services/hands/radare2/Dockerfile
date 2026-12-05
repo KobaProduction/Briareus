@@ -154,6 +154,9 @@ RUN set -eu; \
 RUN gosu 1000:1000 /tmp/briareus-radare2-engine-contracts decompiler
 RUN gosu 1000:1000 /tmp/briareus-radare2-engine-contracts checkpoint \
     && rm /tmp/briareus-radare2-engine-contracts
+# The optional upstream r2pipe example cannot run in this native image.
+RUN find /usr/local/share/radare2 -type f -path '*/scripts/r2sptrace.py' -delete \
+    && test -z "$(find /usr/local -type f \( -name '*.py' -o -name '*.pyc' \) -print -quit)"
 # The compiler, upstream Meson and Rust regression runner stay in build stages.
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netcat-openbsd curl libstdc++6 libgcc-s1 libssl3 \

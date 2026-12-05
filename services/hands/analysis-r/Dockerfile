@@ -22,8 +22,8 @@ RUN cargo build --locked --release --manifest-path services/hands/analysis-r/Car
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netcat-openbsd \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/services/hands/analysis-r/target/release/briareus-analyzer-r /usr/local/bin/briareus-analyzer-r
+COPY --from=build /src/services/hands/analysis-r/target/release/briareus-analyzer /usr/local/bin/briareus-analyzer
 USER 10001:10001
 ENV PORT=8000 BIND_HOST=0.0.0.0
 EXPOSE 8000
-ENTRYPOINT ["/usr/local/bin/briareus-analyzer-r"]
+ENTRYPOINT ["/usr/local/bin/briareus-analyzer"]
