@@ -69,6 +69,18 @@ operations on their protected ancestor; authorized shell commands are not
 a filesystem sandbox. See the [Server owner](../../services/hands/server/README.md)
 for decorator, cache and PlatformIO contracts.
 
+The Server entrypoint also migrates the default private Gradle and Maven
+cache leaves when the private home mount matches its expected inode.
+Gradle `caches` and wrapper `dists`, plus Maven `repository`, are renamed
+within the physical workspace mount and linked back at their original
+native paths. This preserves existing contents and distribution paths.
+Never run this migration while the old Server or another writer of these
+leaves is active; a nonstandard symlink or conflicting destination is left
+untouched, not merged or deleted. User-home configuration and credentials,
+daemon state and installed JDKs are not moved. Maven's local repository
+may include unpublished locally installed artifacts and must not be
+treated as a disposable download cache.
+
 ## Browser resource ownership
 
 Dependencies owns the running Chromium container, Xvfb/Supervisor and memory cgroup. Playwright owns CDP session/click/reconnect behavior and Browser Operator interaction. A Playwright redeploy does not imply Chromium restart. Changing a `CHROMIUM_MEMORY_LIMIT` deployment variable may require container recreation or a separate live cgroup update; verify the actual memory limit and `oom_kill` counter before claiming an effect.

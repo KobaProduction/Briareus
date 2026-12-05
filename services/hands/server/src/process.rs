@@ -8,7 +8,7 @@ use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    os::unix::process::ExitStatusExt,
+    os::unix::{fs::PermissionsExt, process::ExitStatusExt},
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     sync::{Arc, Mutex},
@@ -20,6 +20,11 @@ use tokio::{
     sync::oneshot,
     time::{Instant, sleep, timeout},
 };
+
+fn executable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
 
 #[derive(Clone, Default)]
 pub struct Admission(Arc<Mutex<usize>>);
@@ -129,6 +134,41 @@ impl ProcessRuntime {
             );
             ensure!(!value.contains('\0'), "invalid environment value for {key}");
             env.insert(key, value);
+        }
+        if self.settings.cache_root.is_some() {
+            // Gradle Wrapper bypasses PATH. Native environment defaults
+            // are therefore the authority for both gradle and ./gradlew.
+            if let Some(home) = env.get("HOME") {
+                let gradle_home = PathBuf::from(home).join(".gradle");
+                env.entry("GRADLE_USER_HOME".into())
+                    .or_insert_with(|| gradle_home.to_string_lossy().into_owned());
+            }
+            let toolchains = self.workspace.root().join("toolchains");
+            let java = toolchains.join("jdk21");
+            if executable(&java.join("bin/java")) && executable(&java.join("bin/javac")) {
+                env.entry("JAVA_HOME".into())
+                    .or_insert_with(|| java.to_string_lossy().into_owned());
+            }
+            if !env.contains_key("ANDROID_HOME") && !env.contains_key("ANDROID_SDK_ROOT") {
+                for sdk in [toolchains.join("android-sdk"), toolchains.join("android")] {
+                    if executable(&sdk.join("platform-tools/adb")) && sdk.join("platforms").is_dir()
+                    {
+                        env.insert("ANDROID_HOME".into(), sdk.to_string_lossy().into_owned());
+                        break;
+                    }
+                }
+            }
+            // Native CMake initializes these variables only on first
+            // configuration. Explicit -D, presets/toolchain variables and
+            // per-command env (including empty disable) retain precedence.
+            if env.get("PATH").is_some_and(|path| {
+                std::env::split_paths(path)
+                    .any(|p| p.is_absolute() && executable(&p.join("ccache")))
+            }) {
+                for key in ["CMAKE_C_COMPILER_LAUNCHER", "CMAKE_CXX_COMPILER_LAUNCHER"] {
+                    env.entry(key.into()).or_insert_with(|| "ccache".into());
+                }
+            }
         }
         Ok(env)
     }
