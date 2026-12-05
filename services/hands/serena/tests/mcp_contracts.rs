@@ -421,6 +421,7 @@ async fn upstream_errors_and_descendant_shutdown() {
     for (scenario, expected) in [
         ("missing", "No matches"),
         ("ambiguous", "Expression matches"),
+        ("ambiguous_current", "ValueError: Expression matches"),
         ("failure", "backend process crashed"),
     ] {
         denied(
@@ -431,12 +432,26 @@ async fn upstream_errors_and_descendant_shutdown() {
         )
         .await;
     }
-    success(
-        &client,
-        "replace_content",
-        json!({"project_id":"alpha","scenario":"normal"}),
-    )
-    .await;
+    for (scenario, expected) in [
+        ("count_mismatch", "NO changes were applied"),
+        ("failure", "writing failed"),
+    ] {
+        denied(
+            &client,
+            "replace_in_files",
+            json!({"project_id":"alpha","scenario":scenario}),
+            expected,
+        )
+        .await;
+    }
+    for name in ["replace_content", "replace_in_files"] {
+        success(
+            &client,
+            name,
+            json!({"project_id":"alpha","scenario":"normal"}),
+        )
+        .await;
+    }
     let result = success(&client, "spawn_descendant", json!({"project_id":"alpha"})).await;
     let pid = result.structured_content.unwrap()["pid"].as_u64().unwrap();
     assert!(running(pid));
@@ -672,6 +687,13 @@ async fn real_upstream_symbols_references_and_edit() {
     assert_eq!(
         fs::read_to_string(rust.join("libcrate/src/lib.rs")).unwrap(),
         "pub fn shared_value() -> u32 { 42 }\n"
+    );
+    file(&rust, "guard.txt", "marker\nmarker\n");
+    denied(&client, "replace_content", json!({"project_id":"alpha","relative_path":"guard.txt","needle":"marker","repl":"changed","mode":"literal"}), "Expression matches 2 occurrences").await;
+    denied(&client, "replace_in_files", json!({"project_id":"alpha","relative_path":"guard.txt","needle":"marker","repl":"changed","mode":"literal","expected_count":3}), "NO changes were applied").await;
+    assert_eq!(
+        fs::read_to_string(rust.join("guard.txt")).unwrap(),
+        "marker\nmarker\n"
     );
     for id in ["alpha", "beta"] {
         success(&client, "stop_project", json!({"project_id":id})).await;

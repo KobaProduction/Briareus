@@ -11,7 +11,7 @@ on:
       - 'services/hands/serena/**'
       - '.github/workflows/serena.yaml'
   push:
-    branches: [v1, feat/v1-serena-rust]
+    branches: [v1]
     paths:
       - 'shared/hand-core/**'
       - 'shared/mcp-runtime/**'

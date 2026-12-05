@@ -122,27 +122,58 @@ fn local_reply(value: Value) -> CallToolResult {
 fn tool_error(message: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(message.into())])
 }
-fn expected_replace_rejection(name: &str, reply: &CallToolResult) -> bool {
-    if name != "replace_content" {
+// Match the pinned upstream's editing precondition failures, not arbitrary
+// ValueErrors or transport loss. Keep the actual upstream reply untouched.
+fn expected_edit_rejection(name: &str, reply: &CallToolResult) -> bool {
+    use std::sync::LazyLock;
+    static AMBIGUOUS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^Expression matches [0-9]+ occurrences\. Please revise the expression to be more specific or enable allow_multiple_occurrences if this is expected\.$").expect("fixed rejection pattern")
+    });
+    static COUNT_MISMATCH: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^expected_count=[0-9]+, but the pattern matches [0-9]+ occurrence\(s\) - NO changes were applied\. Review the prospective changes below; re-issue with the corrected expectation, a refined pattern, or occurrence_ids selecting the intended subset\.$").expect("fixed rejection pattern")
+    });
+    if reply.is_error != Some(true) {
         return false;
     }
-    let pattern = regex::Regex::new(r"^Expression matches [0-9]+ occurrences\. Please revise the expression to be more specific or enable allow_multiple_occurrences if this is expected\.$").expect("fixed rejection pattern");
-    reply.content.iter().any(|content| {
-        let value = serde_json::to_value(content).unwrap_or_default();
-        let Some(text) = value.get("text").and_then(Value::as_str) else {
+    let prefix = match name {
+        "replace_content" => "Error executing tool replace_content: ValueError: ",
+        "replace_in_files" => "Error executing tool replace_in_files: ValueError: ",
+        _ => return false,
+    };
+    reply.content.iter().any(|block| {
+        let Some(text) = block.as_text().map(|text| text.text.as_str()) else {
             return false;
         };
-        [
-            "Error executing tool replace_content: ValueError: Error: ",
-            "Error calling tool 'replace_content': Error: ",
-        ]
-        .iter()
-        .filter_map(|prefix| text.strip_prefix(prefix))
-        .any(|reason| {
-            reason == "No matches of search expression found." || pattern.is_match(reason)
-        })
+        match name {
+            "replace_content" => text
+                .strip_prefix(prefix)
+                .map(|reason| reason.strip_prefix("Error: ").unwrap_or(reason))
+                .or_else(|| text.strip_prefix("Error calling tool 'replace_content': Error: "))
+                .is_some_and(|reason| {
+                    reason == "No matches of search expression found." || AMBIGUOUS.is_match(reason)
+                }),
+            // The upstream attaches a multiline preview after this exact header.
+            "replace_in_files" => text
+                .strip_prefix(prefix)
+                .and_then(|reason| reason.lines().next())
+                .is_some_and(|header| COUNT_MISMATCH.is_match(header)),
+            _ => false,
+        }
     })
 }
+
+fn tool_outcome(name: &str, result: &Result<CallToolResult, HandError>) -> Result<(), HandError> {
+    match result {
+        Ok(reply) if expected_edit_rejection(name, reply) => {
+            Err(HandError::Invalid("replacement precondition failed".into()))
+        }
+        Ok(reply) if reply.is_error == Some(true) => Err(HandError::Transport),
+        Ok(_) => Ok(()),
+        Err(HandError::Invalid(_)) => Err(HandError::Invalid("caller rejected".into())),
+        Err(_) => Err(HandError::Transport),
+    }
+}
+
 fn public_error(error: anyhow::Error) -> HandError {
     if let Some(rejection) = error.downcast_ref::<Rejected>() {
         HandError::Invalid(rejection.0.into())
@@ -242,19 +273,16 @@ impl Hand {
             )),
             Err(_) => Err(HandError::Transport),
         };
-        let outcome = match &result {
-            Ok(reply)
-                if reply.is_error == Some(true) && expected_replace_rejection(name, reply) =>
-            {
-                Err(HandError::Invalid("replacement precondition failed".into()))
-            }
-            Ok(reply) if reply.is_error == Some(true) => Err(HandError::Transport),
-            Ok(_) => Ok(()),
-            Err(HandError::Invalid(_)) => Err(HandError::Invalid("caller rejected".into())),
-            Err(_) => Err(HandError::Transport),
-        };
-        self.telemetry
-            .record_outcome("serena", safe, started, outcome.as_ref().map(|_| ()));
+        let outcome = tool_outcome(name, &result);
+        // Expected caller rejections remain MCP errors and increment the
+        // rejection counter, without emitting an infrastructure-error span.
+        self.telemetry.record_outcome_with_rejection_warning(
+            "serena",
+            safe,
+            started,
+            outcome.as_ref().map(|_| ()),
+            false,
+        );
         self.audit
             .record_outcome("serena", safe, "", started, &outcome);
         let mut reply = result.unwrap_or_else(|error| tool_error(error.to_string()));
@@ -433,18 +461,47 @@ mod tests {
         );
     }
     #[test]
-    fn expected_replace_rejection_is_narrow() {
-        for text in [
-            "Error executing tool replace_content: ValueError: Error: No matches of search expression found.",
-            "Error calling tool 'replace_content': Error: Expression matches 2 occurrences. Please revise the expression to be more specific or enable allow_multiple_occurrences if this is expected.",
+    fn observed_edit_rejections_are_caller_errors() {
+        let ambiguous = "Expression matches 2 occurrences. Please revise the expression to be more specific or enable allow_multiple_occurrences if this is expected.";
+        for (name, message) in [
+            ("replace_content", "Error executing tool replace_content: ValueError: Error: No matches of search expression found.".into()),
+            ("replace_content", format!("Error calling tool 'replace_content': Error: {ambiguous}")),
+            ("replace_content", format!("Error executing tool replace_content: ValueError: {ambiguous}")),
+            ("replace_in_files", "Error executing tool replace_in_files: ValueError: expected_count=3, but the pattern matches 2 occurrence(s) - NO changes were applied. Review the prospective changes below; re-issue with the corrected expectation, a refined pattern, or occurrence_ids selecting the intended subset.\nFound 2 occurrence(s) in 1 file(s).\n\nscratch.txt (2 occurrence(s)):\n  - verified\n  + unexpected".into()),
         ] {
-            let reply = tool_error(text);
-            assert!(expected_replace_rejection("replace_content", &reply));
-            assert!(!expected_replace_rejection("other", &reply));
+            let reply = tool_error(message.clone());
+            assert!(matches!(tool_outcome(name, &Ok(reply.clone())), Err(HandError::Invalid(_))), "{message}");
+            assert!(matches!(tool_outcome("other", &Ok(reply)), Err(HandError::Transport)));
+            let success = CallToolResult::success(vec![ContentBlock::text(message)]);
+            assert!(tool_outcome(name, &Ok(success)).is_ok());
         }
-        assert!(!expected_replace_rejection(
-            "replace_content",
-            &tool_error("backend process crashed")
-        ));
+    }
+
+    #[test]
+    fn unexpected_failures_are_not_hidden_as_edit_rejections() {
+        for name in ["replace_content", "replace_in_files", "find_symbol"] {
+            for message in [
+                "backend process crashed",
+                "Error executing tool replace_content: ValueError: I/O failed",
+                "Error executing tool replace_in_files: ValueError: expected_count=3, but writing failed",
+                "Error executing tool replace_content: ValueError: Error: No matches of search expression found. Backend disconnected.",
+            ] {
+                assert!(
+                    matches!(
+                        tool_outcome(name, &Ok(tool_error(message))),
+                        Err(HandError::Transport)
+                    ),
+                    "{name}: {message}"
+                );
+            }
+            assert!(matches!(
+                tool_outcome(name, &Err(HandError::Transport)),
+                Err(HandError::Transport)
+            ));
+            assert!(matches!(
+                tool_outcome(name, &Err(HandError::Invalid("bad argument".into()))),
+                Err(HandError::Invalid(_))
+            ));
+        }
     }
 }
