@@ -72,6 +72,8 @@ struct Record {
     project_progress: Option<Progress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project_spec: Option<ProjectAnalysisJob>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    durable_export: Option<Value>,
     native_termination_confirmed: bool,
     error: Option<String>,
 }
@@ -476,6 +478,7 @@ impl Jobs {
         if !record.output_discarded {
             record.output.clear();
             record.output_discarded = true;
+            record.durable_export = None;
             record.updated_at_ms = now();
             journal.put(record.clone())?;
         }
@@ -818,12 +821,22 @@ impl Jobs {
                     let event: Value = serde_json::from_str(line).map_err(|_| storage())?;
                     if event["event"] == "inventory" {
                         scope = event["scope_sha256"].as_str().map(str::to_owned);
-                    } else if event["event"] == "program_verified" && event["export"].is_object() {
+                    } else if matches!(
+                        event["event"].as_str(),
+                        Some("program_verified" | "program_export_checkpoint")
+                    ) && event["export"].is_object()
+                    {
                         let path = event["path"].as_str().ok_or_else(storage)?.to_owned();
                         if programs.insert(path, event["export"].clone()).is_some() {
                             return Err(storage());
                         }
                     }
+                }
+                if let Some(prefix) = &previous.durable_export {
+                    let path = prefix["path"].as_str().ok_or_else(storage)?.to_owned();
+                    programs
+                        .entry(path)
+                        .or_insert_with(|| prefix["export"].clone());
                 }
                 work.resume = Some(ResumePlan {
                     scope_sha256: scope
@@ -918,6 +931,7 @@ impl Jobs {
                     stage: "accepted".into(),
                     ..Default::default()
                 }),
+                durable_export: None,
                 native_termination_confirmed: false,
                 error: None,
             };
@@ -1100,6 +1114,26 @@ impl Jobs {
     fn checkpoint(&self, id: Uuid, progress: &Progress, event: Value) -> Result<(), EngineError> {
         let mut journal = self.journal.lock().map_err(|_| storage())?;
         let mut record = journal.records.get(&id).cloned().ok_or_else(storage)?;
+        if event["event"] == "durable_export_prefix" {
+            if record.state != State::Running
+                || event["path"].as_str() != progress.current_program.as_deref()
+            {
+                return Err(storage());
+            }
+            record.durable_export = Some(event);
+            record.updated_at_ms = now();
+            return journal.put(record);
+        }
+        if matches!(
+            event["event"].as_str(),
+            Some("program_verified" | "program_export_checkpoint")
+        ) && record
+            .durable_export
+            .as_ref()
+            .is_some_and(|p| p["path"] == event["path"])
+        {
+            record.durable_export = None;
+        }
         let text = serde_json::to_string(&event).map_err(|_| storage())?;
         if record
             .output

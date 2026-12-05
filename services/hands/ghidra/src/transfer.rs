@@ -240,8 +240,10 @@ impl Transfers {
         }
         let name = format!("{:x}.ndjson", Sha256::digest(program_path.as_bytes()));
         let path = format!("{directory}/{name}");
+        let temp = TemporaryOutput::new_named(dir, format!("{name}.partial"), true)?;
+        crate::jobs::sync_directory(&temp.dir)?;
         Ok(ProjectOutput {
-            temp: TemporaryOutput::new(dir)?,
+            temp,
             path,
             name,
             hash: Sha256::new(),
@@ -250,26 +252,90 @@ impl Transfers {
         })
     }
 
+    /// Open only an immutable job output with the expected program-derived
+    /// filename. Keep the same descriptor for validation and row reuse.
+    pub(crate) fn open_project_checkpoint(
+        &self,
+        artifact: &Value,
+        program_path: &str,
+    ) -> Result<tokio::fs::File, EngineError> {
+        let path = field(artifact, "workspace_path")?;
+        let size = number(artifact, "size_bytes")?;
+        let parts: Vec<_> = path.split('/').collect();
+        let prefix = artifact["durable_prefix"] == true;
+        let mut name = format!("{:x}.ndjson", Sha256::digest(program_path.as_bytes()));
+        if prefix {
+            name.push_str(".partial");
+        }
+        if parts.len() != 3
+            || parts[0] != "analysis-results"
+            || Uuid::parse_str(parts[1]).is_err()
+            || parts[2] != name
+            || size == 0
+            || size > self.max_bytes.min(256 * 1024 * 1024)
+        {
+            return Err(EngineError::Invalid(
+                "Invalid project export checkpoint path or size",
+            ));
+        }
+        let mut dir = self.root.try_clone().map_err(filesystem)?;
+        for component in &parts[..2] {
+            let meta = dir.symlink_metadata(component).map_err(filesystem)?;
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                return Err(EngineError::Invalid(
+                    "Invalid project export checkpoint directory",
+                ));
+            }
+            dir = dir.open_dir(component).map_err(filesystem)?;
+        }
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        if !dir.symlink_metadata(&name).map_err(filesystem)?.is_file() {
+            return Err(EngineError::Invalid(
+                "Invalid project export checkpoint file",
+            ));
+        }
+        let file = dir.open_with(&name, &options).map_err(filesystem)?;
+        let meta = file.metadata().map_err(filesystem)?;
+        if !meta.is_file()
+            || meta.len() < size
+            || (!prefix && meta.len() != size)
+            || meta.len() > self.max_bytes.min(256 * 1024 * 1024)
+        {
+            return Err(EngineError::Invalid(
+                "Project export checkpoint size changed",
+            ));
+        }
+        Ok(tokio::fs::File::from_std(file.into_std()))
+    }
+
     pub(crate) async fn verify_project_output(
         &self,
-        path: &str,
-        bytes: u64,
-        sha256: &str,
+        artifact: &Value,
+        program_path: &str,
     ) -> Result<bool, EngineError> {
-        // Only a path recorded by a previously confirmed job is accepted.
-        if !path.starts_with("analysis-results/") || !path.ends_with(".ndjson") {
-            return Err(EngineError::Invalid(
-                "Invalid project export checkpoint path",
-            ));
+        let mut file = self.open_project_checkpoint(artifact, program_path)?;
+        let size = number(artifact, "size_bytes")?;
+        let mut bytes = vec![0; CHUNK];
+        let mut hash = Sha256::new();
+        let mut read = 0u64;
+        loop {
+            let n = file.read(&mut bytes).await.map_err(filesystem)?;
+            if n == 0 {
+                break;
+            }
+            read += n as u64;
+            if read > size {
+                return Ok(false);
+            }
+            hash.update(&bytes[..n]);
         }
-        let relative = self.relative(path)?;
-        if relative.components().count() != 3 {
-            return Err(EngineError::Invalid(
-                "Invalid project export checkpoint path",
-            ));
-        }
-        let (_, _, actual_bytes, digest) = self.input(path).await?;
-        Ok(bytes == actual_bytes && sha256 == digest)
+        Ok(read == size && field(artifact, "sha256")? == format!("{:x}", hash.finalize()))
     }
 
     pub async fn import_file(
@@ -576,10 +642,13 @@ struct TemporaryOutput {
     dir: Dir,
     name: String,
     file: tokio::fs::File,
+    retain: bool,
 }
 impl TemporaryOutput {
     fn new(dir: Dir) -> Result<Self, EngineError> {
-        let name = format!(".analyzer-{}.part", Uuid::new_v4());
+        Self::new_named(dir, format!(".analyzer-{}.part", Uuid::new_v4()), false)
+    }
+    fn new_named(dir: Dir, name: String, retain: bool) -> Result<Self, EngineError> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -592,6 +661,7 @@ impl TemporaryOutput {
             dir,
             name,
             file: tokio::fs::File::from_std(file.into_std()),
+            retain,
         })
     }
     fn publish(&self, name: &std::ffi::OsStr, overwrite: bool) -> Result<(), EngineError> {
@@ -605,7 +675,9 @@ impl TemporaryOutput {
 }
 impl Drop for TemporaryOutput {
     fn drop(&mut self) {
-        let _ = self.dir.remove_file(&self.name);
+        if !self.retain {
+            let _ = self.dir.remove_file(&self.name);
+        }
     }
 }
 
@@ -633,6 +705,14 @@ impl ProjectOutput {
         self.bytes = total;
         Ok(())
     }
+    pub(crate) async fn durable_prefix(&mut self) -> Result<Value, EngineError> {
+        self.temp.file.flush().await.map_err(filesystem)?;
+        self.temp.file.sync_data().await.map_err(filesystem)?;
+        Ok(json!({"workspace_path":format!("{}.partial", self.path),
+            "durable_prefix":true,"size_bytes":self.bytes,
+            "sha256":format!("{:x}",self.hash.clone().finalize())}))
+    }
+
     pub(crate) async fn publish(mut self) -> Result<Value, EngineError> {
         self.temp.file.flush().await.map_err(filesystem)?;
         self.temp.file.sync_all().await.map_err(filesystem)?;

@@ -31,15 +31,36 @@ struct Model {
     decompile_failure: bool,
     identity_revision: u64,
     recovery_calls: usize,
+    malformed_decompile: bool,
+    target_open: Option<String>,
+    guid_overlap: bool,
+    guid_links: BTreeMap<(String, String), u64>,
+    guid_readbacks: usize,
+    block_second_decompile: bool,
+    service_links: BTreeMap<(String, String), u64>,
+    service_readbacks: usize,
 }
 #[derive(Default)]
 struct Fixture {
     model: Mutex<Model>,
     started: Notify,
     release: Notify,
+    decompile_started: Notify,
+    decompile_release: Notify,
 }
 fn file(path: &str, read_only: bool) -> Value {
     json!({"name":path.rsplit('/').next().unwrap(),"path":path,"content_type":"Program","version":1,"is_read_only":read_only})
+}
+fn guid_identity(path: &str) -> Value {
+    json!({"path":path,"source_sha256":"a".repeat(64),"domain_file_id":path,
+        "language":"x86:LE:64:default","image_base":"00100000","image_base_space":"ram"})
+}
+fn guid_digest(count: u64) -> String {
+    if count == 0 {
+        "b".repeat(64)
+    } else {
+        "a".repeat(64)
+    }
 }
 async fn setup(
     model: Model,
@@ -71,14 +92,18 @@ async fn setup(
         }))
         .route("/list_open_programs",get(|State(s):State<Arc<Fixture>>|async move{
             let m=s.model.lock().await;
-            let programs:Vec<_>=m.opened.iter().map(|p|json!({"path":p,"name":"internal.elf"})).collect();
+            let programs:Vec<_>=m.opened.iter().chain(m.target_open.iter()).map(|p|json!({"path":p,"name":"internal.elf"})).collect();
             Json(json!({"programs":programs}))
         }))
         .route("/open_program",get(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>|async move{
             let mut m=s.model.lock().await;
             let path=&q["path"];
             assert_eq!(q["auto_analyze"],"false");
-            assert!(m.opened.is_none());
+            if m.opened.is_some() {
+                assert!(m.target_open.is_none());
+                m.target_open=Some(path.clone());
+                return Json(json!({"success":true,"path":path,"name":"internal.elf"}));
+            }
             if m.fail_open && path=="/a.elf" {return Json(json!({"error":"fixture failed to open"}))}
             m.opened=Some(path.clone());
             let saved=m.saved.get(path).copied().unwrap_or(false);
@@ -131,7 +156,13 @@ async fn setup(
                 "0x0010"=>("first","0010"),"0x0020"=>("second","0020"),"code:0030"=>("third","0030"),
                 other=>panic!("Unexpected selector {other}"),
             };
-            Json(if m.decompile_failure && name=="second"{json!({"error":"fixture decompile failed"})}
+            let block=m.block_second_decompile && name=="second";
+            let malformed=m.malformed_decompile && name=="second";
+            let failed=m.decompile_failure && name=="second";
+            drop(m);
+            if block {s.decompile_started.notify_one();s.decompile_release.notified().await;}
+            if malformed {return Json(json!("incomplete response"));}
+            Json(if failed {json!({"error":"fixture decompile failed"})}
                 else{json!({"name":name,"address":address,"decompiled":format!("int {name}(void) {{ return 42; }}")})})
         }))
         .route("/recover_direct_call_functions",post(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>,Json(args):Json<Value>|async move{
@@ -140,6 +171,74 @@ async fn setup(
             s.model.lock().await.recovery_calls+=1;
             Json(json!({"success":true,"program":"internal.elf","dry_run":false,"created":0,"converged":true,
                 "bounded":false,"evidence_kind":"decoded_direct_call","results":[]}))
+        }))
+        .route("/recover_evidenced_functions",post(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>,Json(args):Json<Value>|async move{
+            assert_eq!(q["program"],"internal.elf");
+            assert_eq!(args["dry_run"],false);
+            s.model.lock().await.recovery_calls+=1;
+            Json(json!({"success":true,"program":"internal.elf","dry_run":false,"created":1,
+                "converged":true,"bounded":false,"evidence_kind":"native_function_evidence",
+                "results":[{"state":"created","address":"0030","address_full":"code:0030","source":"0020","evidence_kind":"typed_function_pointer"}]}))
+        }))
+        .route("/collect_firmware_guid_evidence",get(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>|async move{
+            let m=s.model.lock().await;
+            let path=&q["program"];
+            assert_eq!(m.opened.as_ref(),Some(path));
+            let old:Vec<_>=m.guid_links.iter().filter(|((a,_),n)|a==path&&**n>0).map(|((_,b),_)|b).collect();
+            let observations=if m.guid_overlap {json!([{"guid":"12345678-1234-1234-1234-123456789abc","evidence_kind":"defined_efi_guid"}])}else{json!([])};
+            Json(json!({"success":true,"complete":true,"scope_sha256":q["scope_sha256"],
+                "program_identity":guid_identity(path),"observations":observations,
+                "evidence_kind":"defined_efi_guid","previous_targets":old,
+                "previous_service_targets":m.service_links.iter().filter(|((a,_),n)|a==path&&**n>0).map(|((_,b),_)|b).collect::<Vec<_>>(),
+                "bound_targets":[]}))
+        }))
+        .route("/link_firmware_guid_candidates",post(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>,Json(args):Json<Value>|async move{
+            let mut m=s.model.lock().await;
+            let a=&q["program"]; let b=&q["target_program"];
+            assert_eq!(m.opened.as_ref(),Some(a));
+            assert_eq!(m.target_open.as_ref(),Some(b));
+            assert_eq!(args["dry_run"],false);
+            let count=u64::from(m.guid_overlap);
+            let old=m.guid_links.insert((a.clone(),b.clone()),count).unwrap_or(0);
+            Json(json!({"success":true,"dry_run":false,"changed":old!=count,"kind":"candidate_guid_match",
+                "resolved_calls":0,"scope_sha256":args["scope_sha256"],"source_identity":guid_identity(a),
+                "target_identity":guid_identity(b),"relation_count":count,"relation_sha256":guid_digest(count)}))
+        }))
+        .route("/get_firmware_guid_relations",get(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>|async move{
+            let mut m=s.model.lock().await;
+            let a=&q["program"];let b=&q["target_path"];
+            assert_eq!(m.opened.as_ref(),Some(a));assert!(m.target_open.is_none());
+            let count=m.guid_links[&(a.clone(),b.clone())];m.guid_readbacks+=1;
+            Json(json!({"success":true,"kind":"candidate_guid_match","source_identity":guid_identity(a),
+                "target_path":b,"scope_sha256":q["scope_sha256"],"relation_count":count,"relation_sha256":guid_digest(count)}))
+        }))
+        .route("/analyze_firmware_services",post(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>,Json(args):Json<Value>|async move{
+            let m=s.model.lock().await;let path=&q["program"];assert_eq!(m.opened.as_ref(),Some(path));
+            Json(json!({"success":true,"dry_run":false,"complete":true,"persisted":true,"changed":false,
+                "kind":"typed_static_service_call","scope_sha256":args["scope_sha256"],
+                "program_identity":guid_identity(path),"observation_count":1,"evidence_sha256":guid_digest(1)}))
+        }))
+        .route("/get_firmware_service_evidence",get(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>|async move{
+            let m=s.model.lock().await;let path=&q["program"];assert_eq!(m.opened.as_ref(),Some(path));
+            Json(json!({"success":true,"scope_sha256":q["scope_sha256"],"program_identity":guid_identity(path),
+                "evidence_sha256":q["evidence_sha256"],"records":[{"kind":"typed_static_service_call"}]}))
+        }))
+        .route("/link_firmware_service_dependencies",post(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>,Json(args):Json<Value>|async move{
+            let mut m=s.model.lock().await;let a=&q["program"];let b=&q["target_program"];
+            assert_eq!(m.opened.as_ref(),Some(a));assert_eq!(m.target_open.as_ref(),Some(b));
+            assert_eq!(args["source_evidence_sha256"],guid_digest(1));assert_eq!(args["target_evidence_sha256"],guid_digest(1));
+            let count=u64::from(a=="/a.elf" && m.guid_overlap);
+            let old=m.service_links.insert((a.clone(),b.clone()),count).unwrap_or(0);
+            Json(json!({"success":true,"dry_run":false,"changed":old!=count,"kind":"static_service_dependency",
+                "scope_sha256":args["scope_sha256"],"source_identity":guid_identity(a),"target_identity":guid_identity(b),
+                "relation_count":count,"relation_sha256":guid_digest(count),"resolved_calls":0}))
+        }))
+        .route("/get_firmware_service_dependencies",get(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>|async move{
+            let mut m=s.model.lock().await;let a=&q["program"];let b=&q["target_path"];
+            assert_eq!(m.opened.as_ref(),Some(a));assert!(m.target_open.is_none());
+            let count=m.service_links[&(a.clone(),b.clone())];m.service_readbacks+=1;
+            Json(json!({"success":true,"kind":"static_service_dependency","source_identity":guid_identity(a),
+                "target_path":b,"scope_sha256":q["scope_sha256"],"relation_count":count,"relation_sha256":guid_digest(count),"resolved_calls":0}))
         }))
         .route("/save_program",get(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>|async move{
             assert_eq!(q["program"],"internal.elf");
@@ -154,8 +253,14 @@ async fn setup(
         .route("/close_program",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move{
             let mut m=s.model.lock().await;
             assert_eq!(args["save"],true);
-            assert_eq!(args["name"],m.opened.as_ref().unwrap().as_str());
-            m.opened=None;m.close_calls+=1;
+            if m.target_open.as_ref().is_some_and(|p| args["name"]==*p) {
+                m.target_open=None;
+            } else {
+                assert!(m.target_open.is_none());
+                assert_eq!(args["name"],m.opened.as_ref().unwrap().as_str());
+                m.opened=None;
+            }
+            m.close_calls+=1;
             Json(json!({"closed_count":1}))
         })).with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -184,6 +289,11 @@ fn spec(id: &str, project: &str) -> ProjectAnalysisJob {
         timeout_seconds: 10,
         export_c: false,
         recover_direct_calls: false,
+        recover_functions: false,
+        link_guid_candidates: false,
+        link_service_evidence: false,
+        reanalyze: false,
+        program_paths: Vec::new(),
         resume_from: None,
     }
 }
@@ -565,5 +675,288 @@ async fn project_recovery_runs_before_verified_save_and_export() {
             .count(),
         2
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn incomplete_exports_resume_only_verified_successful_rows() {
+    let (dir, state, pool, project, server) = setup(Model {
+        decompile_failure: true,
+        ..Default::default()
+    })
+    .await;
+    let transfers = exports(&dir);
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let first = Uuid::new_v4().to_string();
+    let mut args = spec(&first, &project);
+    args.export_c = true;
+    jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfers.clone()))
+        .await
+        .unwrap();
+    assert_eq!(terminal(&jobs, &first).await["state"], "failed");
+    state.model.lock().await.decompile_failure = false;
+    let next = Uuid::new_v4().to_string();
+    args.job_id = next.clone();
+    args.resume_from = Some(first);
+    jobs.start_project_analysis_with_export(&pool, args, Some(transfers))
+        .await
+        .unwrap();
+    let status = terminal(&jobs, &next).await;
+    assert_eq!(status["state"], "succeeded", "{status}");
+    assert_eq!(status["project_progress"]["functions_reused"], 4);
+    assert_eq!(status["project_progress"]["functions_succeeded"], 6);
+    assert_eq!(state.model.lock().await.decompile_calls, 8);
+    server.abort();
+}
+
+#[tokio::test]
+async fn unknown_decompile_preserves_prior_rows_but_rejects_unconfirmed_resume() {
+    let (dir, state, pool, project, server) = setup(Model {
+        malformed_decompile: true,
+        ..Default::default()
+    })
+    .await;
+    let transfers = exports(&dir);
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let first = Uuid::new_v4().to_string();
+    let mut args = spec(&first, &project);
+    args.export_c = true;
+    jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfers.clone()))
+        .await
+        .unwrap();
+    let status = terminal(&jobs, &first).await;
+    assert_eq!(status["state"], "outcome_unknown", "{status}");
+    assert_eq!(status["native_termination_confirmed"], false);
+    let list = events(&jobs, &first);
+    let event = list
+        .iter()
+        .find(|e| e["event"] == "program_export_checkpoint")
+        .unwrap();
+    let artifact = &event["export"]["artifact"];
+    assert_eq!(artifact["coverage"]["succeeded"], 1);
+    assert_eq!(artifact["coverage"]["unknown"], 1);
+    assert_eq!(artifact["coverage"]["not_attempted"], 1);
+    let path = dir
+        .path()
+        .join("workspace")
+        .join(artifact["workspace_path"].as_str().unwrap());
+    assert_eq!(
+        artifact["sha256"],
+        format!("{:x}", sha2::Sha256::digest(std::fs::read(path).unwrap()))
+    );
+    args.job_id = Uuid::new_v4().to_string();
+    args.resume_from = Some(first);
+    assert!(
+        jobs.start_project_analysis_with_export(&pool, args, Some(transfers))
+            .await
+            .is_err()
+    );
+    assert_eq!(state.model.lock().await.decompile_calls, 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn selected_path_reanalysis_and_evidenced_entry_readback() {
+    let (dir, state, pool, project, server) = setup(Model {
+        saved: BTreeMap::from([("/nested/b.elf".into(), true)]),
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.program_paths = vec!["/nested/b.elf".into()];
+    args.max_programs = 1;
+    args.reanalyze = true;
+    args.recover_functions = true;
+    jobs.start_project_analysis(&pool, args).await.unwrap();
+    let status = terminal(&jobs, &id).await;
+    assert_eq!(status["state"], "succeeded", "{status}");
+    assert_eq!(status["project_progress"]["total"], 1);
+    assert_eq!(status["project_progress"]["recovered_functions"], 1);
+    assert_eq!(
+        state.model.lock().await.analyze_calls,
+        vec!["/nested/b.elf"]
+    );
+    let list = events(&jobs, &id);
+    assert!(list.iter().any(|e| e["event"] == "program_verified"
+        && e["direct_call_recovery"]["created_entries"][0]["entry"] == "code:0030"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn candidate_relations_are_verified_before_export_and_stale_pairs_refreshed() {
+    let (dir, state, pool, project, server) = setup(Model {
+        guid_overlap: true,
+        ..Default::default()
+    })
+    .await;
+    let transfers = exports(&dir);
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let first = Uuid::new_v4().to_string();
+    let mut args = spec(&first, &project);
+    args.export_c = true;
+    args.link_guid_candidates = true;
+    jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfers.clone()))
+        .await
+        .unwrap();
+    let status = terminal(&jobs, &first).await;
+    assert_eq!(status["state"], "succeeded", "{status}");
+    assert_eq!(status["project_progress"]["guid_candidate_pairs"], 2);
+    assert_eq!(status["project_progress"]["guid_candidate_relations"], 2);
+    let list = events(&jobs, &first);
+    let last_link = list
+        .iter()
+        .rposition(|e| e["event"] == "guid_candidate_pair_verified")
+        .unwrap();
+    let first_export = list
+        .iter()
+        .position(|e| e["event"] == "decompile_started")
+        .unwrap();
+    assert!(last_link < first_export);
+    state.model.lock().await.guid_overlap = false;
+    let next = Uuid::new_v4().to_string();
+    args.job_id = next.clone();
+    jobs.start_project_analysis_with_export(&pool, args, Some(transfers))
+        .await
+        .unwrap();
+    let status = terminal(&jobs, &next).await;
+    assert_eq!(status["state"], "succeeded", "{status}");
+    assert_eq!(status["project_progress"]["guid_candidate_pairs"], 2);
+    assert_eq!(status["project_progress"]["guid_candidate_relations"], 0);
+    let m = state.model.lock().await;
+    assert_eq!(m.guid_readbacks, 4);
+    assert!(m.opened.is_none() && m.target_open.is_none());
+    server.abort();
+}
+
+#[tokio::test]
+async fn static_service_dependencies_are_independently_verified_before_export() {
+    let (dir, state, pool, project, server) = setup(Model {
+        guid_overlap: true,
+        ..Default::default()
+    })
+    .await;
+    let transfers = exports(&dir);
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.export_c = true;
+    args.link_guid_candidates = true;
+    args.link_service_evidence = true;
+    jobs.start_project_analysis_with_export(&pool, args, Some(transfers))
+        .await
+        .unwrap();
+    let status = terminal(&jobs, &id).await;
+    assert_eq!(status["state"], "succeeded", "{status}");
+    assert_eq!(status["project_progress"]["static_service_observations"], 2);
+    assert_eq!(status["project_progress"]["static_service_dependencies"], 1);
+    let list = events(&jobs, &id);
+    assert!(
+        list.iter()
+            .rposition(|e| e["event"] == "service_dependency_pair_verified")
+            .unwrap()
+            < list
+                .iter()
+                .position(|e| e["event"] == "decompile_started")
+                .unwrap()
+    );
+    assert_eq!(state.model.lock().await.service_readbacks, 2);
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn crash_snapshot_resumes_only_durable_prefix_after_generation_proof() {
+    use briareus_ghidra::supervisor::Supervisor;
+    let (dir, state, pool, project, server) = setup(Model {
+        block_second_decompile: true,
+        ..Default::default()
+    })
+    .await;
+    let transfers = exports(&dir);
+    std::fs::create_dir(dir.path().join("workers")).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(dir.path().join("worker-control.fifo"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let pid_path = dir.path().join("workers/worker-0.pid");
+    std::fs::write(&pid_path, "100\n").unwrap();
+    let supervisor = Supervisor::new(dir.path()).unwrap();
+    let jobs = Jobs::open(dir.path(), Some(supervisor.clone()), false).unwrap();
+    let first = Uuid::new_v4().to_string();
+    let mut args = spec(&first, &project);
+    args.export_c = true;
+    args.program_paths = vec!["/a.elf".into()];
+    jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfers.clone()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), state.decompile_started.notified())
+        .await
+        .unwrap();
+    let path = dir
+        .path()
+        .join("analyzer-jobs")
+        .join(format!("{first}.json"));
+    let crash = std::fs::read(&path).unwrap();
+    let saved: Value = serde_json::from_slice(&crash).unwrap();
+    let prefix = &saved["durable_export"]["export"]["artifact"];
+    assert_eq!(prefix["durable_prefix"], true);
+    assert_eq!(prefix["coverage"]["succeeded"], 1);
+    let artifact = dir
+        .path()
+        .join("workspace")
+        .join(prefix["workspace_path"].as_str().unwrap());
+    let size = prefix["size_bytes"].as_u64().unwrap() as usize;
+    let bytes = std::fs::read(&artifact).unwrap();
+    assert_eq!(bytes.len(), size);
+    assert_eq!(
+        prefix["sha256"],
+        format!("{:x}", sha2::Sha256::digest(&bytes))
+    );
+    // Simulate process death at this precise durable snapshot, with a later
+    // uncommitted file tail. Let the original fixture finish first; no live
+    // journal is overwritten, and the next generation is explicitly proven.
+    state.model.lock().await.block_second_decompile = false;
+    state.decompile_release.notify_one();
+    assert_eq!(terminal(&jobs, &first).await["state"], "succeeded");
+    drop(jobs);
+    let mut reopened = None;
+    for _ in 0..50 {
+        if let Ok(j) = Jobs::open(dir.path(), Some(supervisor.clone()), false) {
+            reopened = Some(j);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(reopened.expect("journal lock released"));
+    assert!(std::fs::metadata(&artifact).unwrap().len() > size as u64);
+    std::fs::write(&path, crash).unwrap();
+    let reopened = Jobs::open(dir.path(), Some(supervisor), false).unwrap();
+    let status = reopened.status(&first).unwrap();
+    assert_eq!(status["state"], "outcome_unknown");
+    assert_eq!(status["native_termination_confirmed"], false);
+    let next = Uuid::new_v4().to_string();
+    args.job_id = next.clone();
+    args.resume_from = Some(first.clone());
+    assert!(
+        reopened
+            .start_project_analysis_with_export(&pool, args.clone(), Some(transfers.clone()))
+            .await
+            .is_err()
+    );
+    std::fs::write(pid_path, "101\n").unwrap();
+    reopened.reconcile_restart().unwrap();
+    reopened
+        .start_project_analysis_with_export(&pool, args, Some(transfers))
+        .await
+        .unwrap();
+    let status = terminal(&reopened, &next).await;
+    assert_eq!(status["state"], "succeeded", "{status}");
+    assert_eq!(status["project_progress"]["functions_reused"], 1);
+    assert_eq!(state.model.lock().await.decompile_calls, 5);
     server.abort();
 }

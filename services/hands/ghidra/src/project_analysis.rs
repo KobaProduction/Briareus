@@ -41,8 +41,22 @@ pub struct ProjectAnalysisJob {
     pub export_c: bool,
     #[serde(default)]
     pub recover_direct_calls: bool,
+    #[serde(default, skip_serializing_if = "disabled")]
+    pub recover_functions: bool,
+    #[serde(default, skip_serializing_if = "disabled")]
+    pub link_guid_candidates: bool,
+    #[serde(default, skip_serializing_if = "disabled")]
+    pub link_service_evidence: bool,
+    #[serde(default, skip_serializing_if = "disabled")]
+    pub reanalyze: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub program_paths: Vec<String>,
     #[serde(default)]
     pub resume_from: Option<String>,
+}
+
+fn disabled(value: &bool) -> bool {
+    !*value
 }
 
 fn root_folder() -> String {
@@ -60,6 +74,14 @@ impl ProjectAnalysisJob {
         if !valid_path(&self.folder)
             || !(1..=MAX_PROGRAMS).contains(&self.max_programs)
             || !(1..=1800).contains(&self.timeout_seconds)
+            || (self.link_service_evidence && !self.link_guid_candidates)
+            || self.program_paths.len() > self.max_programs
+            || self.program_paths.iter().collect::<BTreeSet<_>>().len() != self.program_paths.len()
+            || self.program_paths.iter().any(|path| {
+                !valid_path(path)
+                    || path == "/"
+                    || (self.folder != "/" && !path.starts_with(&format!("{}/", self.folder)))
+            })
             || self
                 .resume_from
                 .as_ref()
@@ -173,6 +195,10 @@ pub(crate) struct Progress {
     #[serde(default)]
     pub(crate) functions_succeeded: u64,
     #[serde(default)]
+    pub(crate) functions_reused: u64,
+    #[serde(default)]
+    pub(crate) functions_unknown: u64,
+    #[serde(default)]
     pub(crate) functions_failed: u64,
     #[serde(default)]
     pub(crate) functions_not_attempted: u64,
@@ -184,14 +210,32 @@ pub(crate) struct Progress {
     pub(crate) recovered_functions: u64,
     #[serde(default)]
     pub(crate) recovery_incomplete: usize,
+    #[serde(default)]
+    pub(crate) guid_candidate_pairs: usize,
+    #[serde(default)]
+    pub(crate) guid_candidate_relations: u64,
+    #[serde(default)]
+    pub(crate) native_import_bindings: u64,
+    #[serde(default)]
+    pub(crate) static_service_observations: u64,
+    #[serde(default)]
+    pub(crate) static_service_dependencies: u64,
+    #[serde(default)]
+    pub(crate) service_evidence_incomplete: bool,
+    #[serde(default)]
+    pub(crate) guid_candidate_incomplete: bool,
 }
 
 pub(crate) fn recovery_available(schema: &NativeSchema) -> bool {
-    let found: Vec<_> = schema
-        .tools
-        .iter()
-        .filter(|t| t.path == "/recover_direct_call_functions")
-        .collect();
+    recovery_contract(schema, "/recover_direct_call_functions")
+}
+
+pub(crate) fn evidenced_recovery_available(schema: &NativeSchema) -> bool {
+    recovery_contract(schema, "/recover_evidenced_functions")
+}
+
+fn recovery_contract(schema: &NativeSchema, endpoint: &str) -> bool {
+    let found: Vec<_> = schema.tools.iter().filter(|t| t.path == endpoint).collect();
     let params = [
         ("dry_run", "boolean", "body"),
         ("max_candidates", "integer", "body"),
@@ -308,7 +352,16 @@ async fn inventory(
             }
         }
     }
-    let programs: Vec<_> = files.into_values().flatten().collect();
+    let mut programs: Vec<_> = files.into_values().flatten().collect();
+    if !spec.program_paths.is_empty() {
+        let selected: BTreeSet<_> = spec.program_paths.iter().collect();
+        programs.retain(|p| selected.contains(&p.path));
+        if programs.len() != selected.len() {
+            return Err(EngineError::Invalid(
+                "Selected program path absent from inventory",
+            ));
+        }
+    }
     if programs.len() > spec.max_programs {
         return Err(EngineError::Invalid(
             "program count exceeds requested limit; select a smaller folder or increase max_programs",
@@ -325,7 +378,7 @@ async fn no_open_programs(lease: &mut ProjectLease<'_>) -> Result<bool, EngineEr
         .is_empty())
 }
 
-async fn open(lease: &mut ProjectLease<'_>, path: &str) -> Result<String, EngineError> {
+pub(crate) async fn open(lease: &mut ProjectLease<'_>, path: &str) -> Result<String, EngineError> {
     let result = get(
         lease,
         "/open_program",
@@ -377,7 +430,7 @@ async fn status(lease: &mut ProjectLease<'_>, name: &str) -> Result<AnalysisStat
     })
 }
 
-async fn save_close(
+pub(crate) async fn save_close(
     lease: &mut ProjectLease<'_>,
     path: &str,
     name: &str,
@@ -389,7 +442,7 @@ async fn save_close(
     close(lease, path).await
 }
 
-async fn close(lease: &mut ProjectLease<'_>, path: &str) -> Result<(), EngineError> {
+pub(crate) async fn close(lease: &mut ProjectLease<'_>, path: &str) -> Result<(), EngineError> {
     let closed = request(
         lease,
         Method::POST,
@@ -430,7 +483,8 @@ async fn export_program(
     name: &str,
     timeout: u64,
     progress: &mut Progress,
-) -> Result<Value, EngineError> {
+    checkpoint: &mut impl FnMut(&Progress, Value) -> Result<(), EngineError>,
+) -> Result<(Value, bool), EngineError> {
     let identity = project_export::identity(lease, path, name).await?;
     let previous = context.resume.and_then(|plan| plan.programs.get(path));
     let reused = if let Some(previous) = previous {
@@ -440,30 +494,25 @@ async fn export_program(
             && previous["artifact"]["coverage"]["inventory_sha256"].as_str()
                 == Some(&project_export::current_inventory_digest(lease, name).await?)
         {
-            let artifact = &previous["artifact"];
-            match (
-                artifact["workspace_path"].as_str(),
-                artifact["size_bytes"].as_u64(),
-                artifact["sha256"].as_str(),
-            ) {
-                (Some(path), Some(size), Some(hash)) => context
-                    .transfers
-                    .verify_project_output(path, size, hash)
-                    .await
-                    .unwrap_or(false),
-                _ => false,
-            }
+            context
+                .transfers
+                .verify_project_output(&previous["artifact"], path)
+                .await
+                .unwrap_or(false)
         } else {
             false
         }
     } else {
         false
     };
-    let artifact = if reused {
+    let (artifact, interrupted) = if reused {
         progress.reused += 1;
-        previous.expect("validated previous checkpoint")["artifact"].clone()
+        (
+            previous.expect("validated previous checkpoint")["artifact"].clone(),
+            false,
+        )
     } else {
-        project_export::export(
+        let outcome = project_export::export(
             lease,
             project_export::ExportRequest {
                 transfers: context.transfers,
@@ -474,9 +523,12 @@ async fn export_program(
                 remaining_bytes: project_export::MAX_JOB_EXPORT_BYTES
                     .saturating_sub(progress.export_bytes),
                 cancel: context.cancel,
+                previous,
             },
+            |event| checkpoint(progress, event),
         )
-        .await?
+        .await?;
+        (outcome.manifest, outcome.interrupted)
     };
     progress.export_bytes = progress
         .export_bytes
@@ -493,6 +545,12 @@ async fn export_program(
     progress.functions_succeeded += coverage["succeeded"]
         .as_u64()
         .ok_or(EngineError::InvalidResponse)?;
+    progress.functions_reused += if reused {
+        coverage["succeeded"].as_u64().unwrap_or(0)
+    } else {
+        coverage["reused_functions"].as_u64().unwrap_or(0)
+    };
+    progress.functions_unknown += coverage["unknown"].as_u64().unwrap_or(0);
     progress.functions_failed += coverage["failed"]
         .as_u64()
         .ok_or(EngineError::InvalidResponse)?;
@@ -505,7 +563,10 @@ async fn export_program(
     } else {
         progress.export_incomplete += 1;
     }
-    Ok(json!({"identity":identity,"artifact":artifact,"reused":reused}))
+    Ok((
+        json!({"identity":identity,"artifact":artifact,"reused":reused}),
+        interrupted,
+    ))
 }
 
 pub(crate) async fn run(
@@ -566,6 +627,7 @@ pub(crate) async fn run(
         json!({"event":"inventory","programs":programs,"non_program_files":non_program,
         "inventory_sha256":progress.inventory_sha256,"scope_sha256":scope_sha256}),
     )?;
+    let mut deferred = Vec::new();
     for file in programs {
         // Cooperative cancellation deliberately waits for the current program's
         // save/readback. A native request timeout still fences the worker.
@@ -603,7 +665,7 @@ pub(crate) async fn run(
         // Any failure after a program opens stops the sweep rather than
         // discarding a partially analyzed or unsaved handle.
         let before = status(lease, &name).await?;
-        let ran = !before.analyzed;
+        let ran = spec.reanalyze || !before.analyzed;
         if ran {
             let value = request(
                 lease,
@@ -620,7 +682,19 @@ pub(crate) async fn run(
         }
         let mut recovered = 0u64;
         let mut recovery = Value::Null;
-        if spec.recover_direct_calls && !*cancel.borrow() {
+        let recover = spec.recover_direct_calls || spec.recover_functions;
+        let evidence_kind = if spec.recover_functions {
+            "native_function_evidence"
+        } else {
+            "decoded_direct_call"
+        };
+        let recovery_endpoint = if spec.recover_functions {
+            "/recover_evidenced_functions"
+        } else {
+            "/recover_direct_call_functions"
+        };
+        let mut recovered_entries = BTreeSet::new();
+        if recover && !*cancel.borrow() {
             progress.stage = "recover_direct_calls".into();
             checkpoint(
                 &progress,
@@ -629,7 +703,7 @@ pub(crate) async fn run(
             let result = request(
                 lease,
                 Method::POST,
-                "/recover_direct_call_functions",
+                recovery_endpoint,
                 &[("program", &name)],
                 Some(Arguments::from_iter([
                     ("dry_run".into(), json!(false)),
@@ -642,7 +716,7 @@ pub(crate) async fn run(
             if result["success"] != true
                 || result["program"].as_str() != Some(&name)
                 || result["dry_run"] != false
-                || result["evidence_kind"] != "decoded_direct_call"
+                || result["evidence_kind"] != evidence_kind
             {
                 return Err(EngineError::InvalidResponse);
             }
@@ -662,14 +736,44 @@ pub(crate) async fn run(
             if rows.iter().filter(|v| v["state"] == "created").count() as u64 != recovered {
                 return Err(EngineError::InvalidResponse);
             }
+            let mut evidence = Vec::new();
+            for row in rows.iter().filter(|v| v["state"] == "created") {
+                let selector = project_export::selector(row)?;
+                if !recovered_entries.insert(selector.clone()) {
+                    return Err(EngineError::InvalidResponse);
+                }
+                let kind = row["evidence_kind"]
+                    .as_str()
+                    .unwrap_or("decoded_direct_call");
+                if !matches!(
+                    kind,
+                    "decoded_direct_call"
+                        | "typed_function_pointer"
+                        | "native_computed_call_reference"
+                        | "native_external_entry_point"
+                        | "native_typed_pointer_store"
+                ) || (!spec.recover_functions && kind != "decoded_direct_call")
+                {
+                    return Err(EngineError::InvalidResponse);
+                }
+                let source = row["source"]
+                    .as_str()
+                    .or_else(|| row["caller"].as_str())
+                    .filter(|s| !s.is_empty() && s.len() <= 512)
+                    .ok_or(EngineError::InvalidResponse)?;
+                evidence.push(json!({"entry":selector,"source":source,"evidence_kind":kind}));
+            }
             progress.recovered_functions += recovered;
             if !converged || bounded {
                 progress.recovery_incomplete += 1;
             }
             recovery = json!({"created":recovered,"converged":converged,"bounded":bounded,
                 "rejected":rows.iter().filter(|v|v["state"]=="rejected").count(),
-                "evidence_kind":"decoded_direct_call"});
+                "evidence_kind":evidence_kind,"created_entries":evidence});
             progress.stage = "analysis".into();
+        }
+        if recover && recovery.is_null() {
+            progress.recovery_incomplete += 1;
         }
         let after = status(lease, &name).await?;
         if !after.analyzed {
@@ -677,7 +781,7 @@ pub(crate) async fn run(
                 "Native analysis did not report analyzed=true; open program preserved".into(),
             ));
         }
-        if export.is_some() && !ran && recovered == 0 {
+        if (export.is_some() || spec.link_guid_candidates) && !ran && recovered == 0 {
             close(lease, &file.path).await?;
         } else {
             save_close(lease, &file.path, &name).await?;
@@ -687,25 +791,44 @@ pub(crate) async fn run(
         if after != readback || reopened != name {
             return Err(EngineError::Rejected("Saved analysis flag or function count differs after reopen; open program preserved".into()));
         }
+        if !recovered_entries.is_empty() {
+            project_export::verify_entries(lease, &reopened, &recovered_entries).await?;
+        }
         let mut event = json!({"event":"program_verified","path":file.path,"name":name,
             "analysis_executed":ran,"native_analyzed_flag":readback.analyzed,
              "function_count":readback.functions,"before_function_count":before.functions,
             "direct_call_recovery":recovery});
+        if spec.link_guid_candidates {
+            close(lease, &file.path).await?;
+            event["event"] = json!("program_analysis_verified");
+            checkpoint(&progress, event.clone())?;
+            deferred.push((file.path, reopened, event));
+            continue;
+        }
         if let Some(context) = &export {
             progress.stage = "decompile".into();
             checkpoint(
                 &progress,
                 json!({"event":"decompile_started","path":file.path}),
             )?;
-            event["export"] = export_program(
+            let (result, interrupted) = export_program(
                 lease,
                 context,
                 &file.path,
                 &reopened,
                 spec.timeout_seconds,
                 &mut progress,
+                &mut checkpoint,
             )
             .await?;
+            event["export"] = result;
+            if interrupted {
+                // Save/reopen already proved the database identity. Retain
+                // completed C rows, but never claim the native call stopped.
+                event["event"] = json!("program_export_checkpoint");
+                checkpoint(&progress, event)?;
+                return Err(EngineError::OutcomeUnknown);
+            }
             progress.stage = "analysis".into();
         }
         // Keep the re-opened program unchanged after exporting C. Explicit
@@ -719,12 +842,82 @@ pub(crate) async fn run(
         progress.verified += 1;
         checkpoint(&progress, event)?;
     }
+    if spec.link_guid_candidates {
+        let paths: Vec<_> = deferred.iter().map(|(path, _, _)| path.clone()).collect();
+        let complete = if paths.len() == progress.total && !*cancel.borrow() {
+            crate::project_relations::link_scope(
+                lease,
+                &paths,
+                &scope_sha256,
+                spec.link_service_evidence,
+                cancel,
+                &mut progress,
+                &mut checkpoint,
+            )
+            .await?
+        } else {
+            false
+        };
+        progress.guid_candidate_incomplete = !complete;
+        progress.service_evidence_incomplete = spec.link_service_evidence && !complete;
+        checkpoint(
+            &progress,
+            json!({"event":"guid_candidate_summary","complete":complete,
+            "pairs":progress.guid_candidate_pairs,"relations":progress.guid_candidate_relations,
+            "native_import_bindings":progress.native_import_bindings,
+            "static_service_observations":progress.static_service_observations,
+            "static_service_dependencies":progress.static_service_dependencies,
+            "service_evidence_incomplete":progress.service_evidence_incomplete,"kind":"candidate_guid_match","resolved_calls":0}),
+        )?;
+        for (path, name, mut event) in deferred {
+            if *cancel.borrow() {
+                break;
+            }
+            progress.current_program = Some(path.clone());
+            let reopened = open(lease, &path).await?;
+            let saved = status(lease, &reopened).await?;
+            if reopened != name
+                || !saved.analyzed
+                || event["function_count"].as_u64() != Some(saved.functions)
+            {
+                return Err(EngineError::Rejected(
+                    "Program identity or function count changed during GUID linking".into(),
+                ));
+            }
+            event["event"] = json!("program_verified");
+            if let Some(context) = &export {
+                progress.stage = "decompile".into();
+                checkpoint(&progress, json!({"event":"decompile_started","path":path}))?;
+                let (result, interrupted) = export_program(
+                    lease,
+                    context,
+                    &path,
+                    &reopened,
+                    spec.timeout_seconds,
+                    &mut progress,
+                    &mut checkpoint,
+                )
+                .await?;
+                event["export"] = result;
+                if interrupted {
+                    event["event"] = json!("program_export_checkpoint");
+                    checkpoint(&progress, event)?;
+                    return Err(EngineError::OutcomeUnknown);
+                }
+            }
+            close(lease, &path).await?;
+            progress.verified += 1;
+            checkpoint(&progress, event)?;
+        }
+    }
     progress.current_program = None;
     let cancelled = *cancel.borrow()
         && (progress.verified + progress.failed + progress.skipped < progress.total
-            || progress.functions_not_attempted > 0);
+            || progress.functions_not_attempted > 0
+            || progress.recovery_incomplete > 0
+            || progress.guid_candidate_incomplete);
     progress.stage = if cancelled { "cancelled" } else { "finished" }.into();
-    let summary = json!({"event":"summary","success":!cancelled && progress.failed==0 && progress.skipped==0 && progress.export_incomplete==0 && progress.recovery_incomplete==0,
+    let summary = json!({"event":"summary","success":!cancelled && progress.failed==0 && progress.skipped==0 && progress.export_incomplete==0 && progress.recovery_incomplete==0 && !progress.guid_candidate_incomplete,
         "cancelled":cancelled,"progress":progress,"verification":"native analyzed flag and function count survived reopen; not proof of complete recovery"});
     checkpoint(&progress, summary.clone())?;
     Ok(summary)

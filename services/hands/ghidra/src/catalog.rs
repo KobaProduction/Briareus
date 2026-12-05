@@ -244,7 +244,16 @@ fn local_entry(
 ) -> Entry {
     let properties = fields
         .iter()
-        .map(|(name, kind, _)| ((*name).into(), json!({"type":kind})))
+        .map(|(name, kind, _)| {
+            (
+                (*name).into(),
+                if *kind == "array" {
+                    json!({"type":"array","items":{"type":"string"}})
+                } else {
+                    json!({"type":kind})
+                },
+            )
+        })
         .collect();
     let required = fields
         .iter()
@@ -794,14 +803,25 @@ impl Catalog {
                 ("timeout_seconds", "integer", false),
                 ("export_c", "boolean", false),
                 ("resume_from", "string", false),
+                ("reanalyze", "boolean", false),
+                ("program_paths", "array", false),
             ];
+            if crate::project_relations::available(schema) {
+                fields.push(("link_guid_candidates", "boolean", false));
+                if crate::project_relations::services_available(schema) {
+                    fields.push(("link_service_evidence", "boolean", false));
+                }
+            }
             if crate::project_analysis::recovery_available(schema) {
                 fields.push(("recover_direct_calls", "boolean", false));
+            }
+            if crate::project_analysis::evidenced_recovery_available(schema) {
+                fields.push(("recover_functions", "boolean", false));
             }
             additions.push(local_entry(
                 LocalTool::StartProjectAnalysisJob,
                 "start_project_analysis_job",
-                "Submit a tracked native analysis sweep of saved programs in a project folder. Requires an open project with no open program handles. Analyzes programs whose native analyzed flag is false, saves and reopens for verification; Optional export_c writes native C artifacts to the Server workspace; resume_from reuses confirmed matching exports from a prior job. Optional recover_direct_calls uses bounded decoded direct-call evidence when supported. This is not complete function recovery. Identical UUID retries return the existing job. Cancellation is cooperative between programs.",
+                "Submit a tracked native analysis sweep of saved programs in a project folder. Requires an open project with no open program handles. Analyzes programs whose native analyzed flag is false, saves and reopens for verification; Optional export_c writes native C artifacts to the Server workspace; resume_from reuses confirmed matching exports from a prior job. Optional recover_direct_calls uses decoded direct calls; recover_functions additionally uses typed pointers, native computed-call references and registered entries when supported. Optional link_guid_candidates persists matching defined EFI_GUID evidence and explicit native import bindings before export, never inferred calls. Optional link_service_evidence also persists verified typed static producer-consumer dependencies; no runtime or ABI proof. program_paths selects exact paths; reanalyze explicitly reruns native analysis. This is not complete firmware recovery. Identical UUID retries return the existing job. Cancellation is cooperative between programs.",
                 &fields,
             ));
         }

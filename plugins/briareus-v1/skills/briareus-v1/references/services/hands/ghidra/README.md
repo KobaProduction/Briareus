@@ -147,6 +147,32 @@ with bounded passes and overlap checks, before save and reopen. It
 does not infer indirect/callback targets or arbitrary pointer values.
 Recovery counters distinguish convergence from exhausted bounds.
 
+Optional `recover_functions=true` selects the extended compatible
+engine contract: decoded direct calls, unique existing computed-call
+references, defined function-pointer data and registered entry points.
+It also accepts constant native stores to defined writable function-pointer
+slots, with no arbitrary register/value guessing.
+It never invents call XREFs; created entries are individually verified
+after save/reopen. `program_paths` optionally selects an exact subset
+of the folder inventory; `reanalyze=true` explicitly reruns analysis.
+
+With `link_guid_candidates=true`, the sweep first verifies every
+selected program, indexes defined EFI_GUID values, and then persists
+scoped candidate matches in native Program property maps before C
+export. It verifies source/target provenance, opens at most two
+programs at a time, saves and reads back the graph digest, and refreshes
+previous pairs that no longer match. Choose the scope for a single
+firmware version. Bounds or incomplete evidence prevent a complete
+candidate-pass result. Explicit native library path bindings to unique registered exports are
+recorded separately. With `link_service_evidence=true` (requires the
+GUID pass and compatible native contracts), a bounded native decompiler
+pass persists typed static UEFI service calls and verifies their digests.
+It links consumer and producer observations with matching family and
+GUID in independent native maps. Neither candidate matches nor static
+dependencies establish runtime success, ABI compatibility or resolved
+interface method targets.
+
+
 The job explicitly saves changed analysis, closes, reopens and checks
 the flag and function count. It never closes pre-existing caller
 handles. A failed save or unverified release stops the sweep and
@@ -174,15 +200,26 @@ new UUID and `resume_from` referencing a confirmed terminal C-export
 job of the same project and scope, matching completed exports are
 reused only after verifying program identity, function inventory and
 artifact SHA-256. Missing or modified outputs are regenerated;
-changed scope is rejected. Incomplete programs are processed again.
+changed scope is rejected. Incomplete C artifacts can reuse successful individual rows only when
+the prior program identity, function inventory, and complete artifact
+digest match. Each reused row is read from the same descriptor and
+checked again by its digest; failed or missing rows are regenerated.
+Unknown native responses retain the preceding confirmed C rows, with
+unknown and unattempted counts distinguished. Such a checkpoint is
+eligible only after explicit recovery confirms termination. After each function row, sync the artifact prefix and commit its size
+and SHA-256 to the existing job journal before dispatching another
+request. After a process loss, only the journal-confirmed prefix is
+eligible for reuse, and only after native termination is confirmed.
+Ignore uncommitted trailing bytes. The retained .partial path remains
+recoverable even if final publication has not completed.
 An uncertain job is never automatically resumed or replayed.
 
 A verified native analyzed flag is **not** proof of complete analysis.
-This stage does not implement full missed-function recovery beyond
-decoded direct calls, per-function resume within an incomplete
-program, forced reanalysis, firmware import or persistent UEFI
-cross-program links (#574, #572, #576). Production firmware acceptance
-remains separate.
+This stage does not yet resolve arbitrary runtime interface assignments,
+complete DEPEX semantics, actual cross-module method-slot targets or
+firmware container import provenance (#574, #572, #576). Native GUID candidates are a
+separate evidence category. Production firmware acceptance remains
+separate.
 
 ## Stored scripts and job retention
 

@@ -30,3 +30,17 @@ native sessions and preservation of active assignments and durable
 mutation fences across an unsolicited process replacement. Real rollout
 acceptance must verify the public inventory after a drained engine restart
 without issuing a supervisor recovery command.
+
+The extended project-sweep regressions exercise exact program selection,
+forced reanalysis, recovered-entry readback, successful-row reuse within
+incomplete artifacts, retained partial output on unknown RPC outcomes
+and rejection of unconfirmed resume. Candidate GUID pairs are refreshed
+and checked after reopen before export. Real engine tests must prove
+native property-map persistence and no invented call XREFs.
+
+The crash-snapshot fixture captures a journal-confirmed prefix during a
+blocked function, then reconstructs an interrupted job in the disposable
+journal. It rejects resume before generation proof and reuses only the
+confirmed rows after recovery, even when the file contains a later tail.
+Static service relations are a distinct evidence category and must be
+read back before export.

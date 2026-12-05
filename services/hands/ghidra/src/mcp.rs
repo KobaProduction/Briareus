@@ -159,21 +159,28 @@ impl Ghidra {
                         .await
                     }
                     LocalTool::StartProjectAnalysisJob => {
-                        if args.get("recover_direct_calls").and_then(Value::as_bool) == Some(true)
-                            && !self.catalog.get("start_project_analysis_job").is_some_and(
-                                |entry| {
-                                    entry
-                                        .tool
-                                        .input_schema
-                                        .get("properties")
-                                        .and_then(Value::as_object)
-                                        .is_some_and(|p| p.contains_key("recover_direct_calls"))
-                                },
-                            )
-                        {
-                            return Err(EngineError::Invalid(
-                                "Native direct-call recovery is unavailable",
-                            ));
+                        for field in [
+                            "recover_direct_calls",
+                            "recover_functions",
+                            "link_guid_candidates",
+                            "link_service_evidence",
+                        ] {
+                            if args.get(field).and_then(Value::as_bool) == Some(true)
+                                && !self.catalog.get("start_project_analysis_job").is_some_and(
+                                    |entry| {
+                                        entry
+                                            .tool
+                                            .input_schema
+                                            .get("properties")
+                                            .and_then(Value::as_object)
+                                            .is_some_and(|p| p.contains_key(field))
+                                    },
+                                )
+                            {
+                                return Err(EngineError::Invalid(
+                                    "Requested native function recovery is unavailable",
+                                ));
+                            }
                         }
                         jobs.start_project_analysis_with_export(
                             &self.projects,
