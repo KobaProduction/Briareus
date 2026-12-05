@@ -10,6 +10,23 @@ Gateway is the only public receiver. It proxies `/admin/*`, `/api/*` and each in
 
 Do not reuse a Legacy MCP Bridge resource, deleted branch or persistent volume as V1 infrastructure. Do not restart Dependencies when changing only Playwright or the panel. Actual deployment triggers follow each application's saved Coolify Watch Paths, not merely the repository's generated values.
 
+## Main-branch automatic deployment
+
+The canonical production source for both Tambov and Morshansk is branch
+`v1` at HEAD. Enable Auto Deploy for every existing V1 application on both
+nodes, including optional Hands that are actually installed there.
+Validate changes in a local worktree, then integrate them into `v1`.
+Normal source publication must not use `[skip cd]` or `[skip ci]`;
+owner-directory Watch Paths select the existing resources on both nodes.
+
+Do not silently replace automatic two-node deployment with a manual rollout
+on only one node. For an explicitly authorized coordinated cutover requiring
+a temporary deployment hold, record the affected resources, restore Auto Deploy
+after the cutover and reconcile both nodes with the validated source revision.
+Shared build inputs still follow the scoped consumer deployment rules in
+[Build inputs and Watch Paths](build-and-watch-paths.md). Do not broaden
+Watch Paths to unrelated owners or redeploy unchanged Dependencies.
+
 ## Build and configuration procedure
 
 1. Confirm the target node/environment, source commit, existing data/volumes and approved deployment scope.
