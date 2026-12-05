@@ -7,3 +7,36 @@ python tests/run_briareus_contracts.py test_briareus_deployment_boundaries test_
 ```
 
 Service-local behavior belongs in this directory. Cross-service authority, telemetry and deployment contracts are owned by `tests/integration/contracts`; test helpers are in `tests/support`. The runner resolves each service and shared module from its independent source root.
+
+
+## Native Server migration acceptance
+
+Run in the isolated migration worktree before any rollout:
+
+```sh
+cargo fmt --check --manifest-path services/hands/server/Cargo.toml
+cargo clippy --locked --all-targets --manifest-path services/hands/server/Cargo.toml -- -D warnings
+cargo test --locked --manifest-path services/hands/server/Cargo.toml
+cargo build --locked --manifest-path services/hands/server/Cargo.toml
+.venv/bin/python services/hands/server/tests/native_wire.py
+cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
+```
+
+The Python wire test is a client/fixture only. It starts the Rust binary on
+loopback with disposable workspace/home/cache directories, synthetic
+Control Panel/Valkey/OTLP endpoints, and no live service credentials. It
+verifies the 29 captured tool schemas, tool dispatch, Skills/resources,
+prompt and fallback, revision, dynamic shared policy and process admission,
+discovery lease registration/withdrawal, audit metadata and all three OTLP
+signals. Native tests exercise real local Git publication, PTY/process
+cleanup, old job metadata, shared mount behavior, symlink races, and
+streamed HTTPS attachments against an isolated TLS fixture. The fixture
+resolver does not change the production public-address validation.
+
+The native suite also exercises the actual Control Panel TerminalAdminClient
+against the Rust endpoint, including overview, job status/tail, cancellation,
+deletion, cleanup and workspace deletion. The legacy Python runtime and its
+service-local tests have been retired; their recoverable source remains in
+Git history. The native regression suite is the Server acceptance authority.
+The canonical route is `/infrastructure/server/mcp`; keep the stable service
+ID, private endpoint and existing volume mounts across the cutover.

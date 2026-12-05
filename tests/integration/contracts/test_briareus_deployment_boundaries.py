@@ -245,9 +245,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
         environment = mapping(
             mapping(mapping(adapter["services"])["analysis-g-mcp-hand"])["environment"]
         )
-        self.assertEqual(
-            environment["GHIDRA_MCP_URL"], "http://ghidra-mcp-hand:8000/mcp"
-        )
+        self.assertEqual(environment["GHIDRA_MCP_URL"], "http://ghidra-mcp-hand:8000/mcp")
         analysis = load_model(ROOT / "services/hands/ghidra/docker-compose.yaml")
         service = mapping(mapping(analysis["services"])["ghidra-mcp-hand"])
         self.assertNotIn("volumes", mapping(mapping(adapter["services"])["analysis-g-mcp-hand"]))
@@ -300,12 +298,31 @@ class DeploymentIsolationContracts(unittest.TestCase):
         self.assertNotIn("files", all_services)
         self.assertNotIn("terminal", all_services)
         server = next(unit for unit in discover_services(ROOT) if unit.name == "server")
-        self.assertEqual(
-            server.source_owners, (ROOT / "services/hands/server/src/briareus_server",)
-        )
+        self.assertEqual(server.runtime, "native")
+        self.assertEqual(server.source_owners, ())
+        self.assertTrue((server.directory / "Cargo.toml").is_file())
+        self.assertTrue((server.directory / "Cargo.lock").is_file())
+        recipe = (server.directory / "Dockerfile").read_text()
+        self.assertIn("FROM rust:", recipe)
+        self.assertIn('CMD ["/usr/local/bin/briareus-server"]', recipe)
+        self.assertNotIn("briareus_service_runtime.asgi", recipe)
+        self.assertIn("system-packages.txt", recipe)
+        self.assertIn("uv:python3.13", recipe)
+        self.assertFalse((server.directory / "pyproject.toml").exists())
+        self.assertFalse((server.directory / "uv.lock").exists())
+        self.assertFalse((server.directory / "src/briareus_server").exists())
+        for shared in (
+            "cache",
+            "hand-core",
+            "mcp-runtime",
+            "service-discovery",
+            "services/catalog",
+            "telemetry",
+        ):
+            self.assertIn(f"shared/{shared}/**", dependency_paths(server))
         from briareus_mcp_resources import MCP_SURFACE_PATHS
 
-        self.assertEqual(MCP_SURFACE_PATHS["server"], "/server/mcp")
+        self.assertEqual(MCP_SURFACE_PATHS["server"], "/infrastructure/server/mcp")
         self.assertNotIn("files", MCP_SURFACE_PATHS)
         self.assertNotIn("terminal", MCP_SURFACE_PATHS)
         self.assertNotIn("auth", all_services)
@@ -359,7 +376,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
         expected = {
             "github": {"control-panel-api"},
             "gitlab": {"control-panel-api"},
-            "terminal": {"control-panel-api", "server"},
+            "terminal": {"control-panel-api"},
             "browser": {"control-panel-api"},
         }
         for capability, owners in expected.items():
@@ -400,7 +417,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
         # Native owners retain the mount contract without importing the Python package.
         self.assertEqual(
             watched,
-            expected - {"github", "gitlab", "ghidra", "serena", "radare2", "playwright"},
+            expected - {"server", "github", "gitlab", "ghidra", "serena", "radare2", "playwright"},
         )
         self.assertEqual(consumers("shared/git/src/local_git.rs"), {"github", "gitlab"})
         volumes = set()
@@ -658,15 +675,13 @@ class DeploymentIsolationContracts(unittest.TestCase):
                 "control-panel-api"
             },
             "services/control-panel/api/src/control_panel_api/new_policy.py": {"control-panel-api"},
-            "services/hands/web/playwright/src/new_browser_action.rs": {
-                "playwright"
-            },
+            "services/hands/web/playwright/src/new_browser_action.rs": {"playwright"},
             "services/hands/svc/github/src/provider/new_provider_action.rs": {"github"},
             "services/hands/svc/gitlab/src/provider/new_provider_action.rs": {"gitlab"},
             "services/hands/observability/signoz/src/new_telemetry_action.rs": {"signoz"},
             "services/hands/observability/grafana/src/new_telemetry_action.rs": {"grafana"},
-            "services/hands/server/src/briareus_server/files/new_tools.py": {"server"},
-            "services/hands/server/src/briareus_server/terminal/new_tools.py": {"server"},
+            "services/hands/server/src/files/new_tools.rs": {"server"},
+            "services/hands/server/src/terminal/new_tools.rs": {"server"},
             "services/dependencies/chromium/new-infrastructure.conf": {"dependencies"},
             "services/hands/infrastructure/coolify/src/new_client_feature.rs": {"coolify"},
             "services/control-panel/api/README.md": {"control-panel-api"},
@@ -814,7 +829,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
                 "control-panel-api",
                 "services/control-panel/api/src/control_panel_api/application/identity.py",
             ),
-            ("server", "services/hands/server/src/briareus_server/runtime.py"),
+            ("server", "services/hands/server/src/main.rs"),
             (
                 "playwright",
                 "services/hands/web/playwright/src/control.rs",

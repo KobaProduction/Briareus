@@ -8,8 +8,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 import control_panel_api
-from briareus_server.terminal.manager import TerminalManager
-from briareus_server.terminal.settings import TerminalSettings
 from briareus_workspace.settings import FileSettings
 from control_panel_api.domain.admin_data.browser import BrowserDebugTarget
 from control_panel_api.domain.admin_data.files import FileEntry, FileStats
@@ -67,40 +65,74 @@ class AdminDataContracts(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(store.delete("notes.txt").deleted)
             self.assertTrue(store.delete("notes.txt").already_absent)
 
-    async def test_current_terminal_producer_fits_panel_contract_and_preserves_wire(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            manager = TerminalManager(TerminalSettings(workspace_root=root, home=root / "home"))
-            manager.workspace_create("fixture")
-            status = TerminalStatus.model_validate(manager.status())
-            workspaces = WorkspaceList.model_validate(manager.workspace_list())
-            jobs = JobList.model_validate(manager.job_list())
-            self.assertEqual(status.workspaces, 1)
-            self.assertEqual(workspaces.workspaces[0].workspace_id, "fixture")
-            client = TerminalAdminClient()
-            with patch.object(
-                client,
-                "_call",
-                AsyncMock(
-                    side_effect=[
-                        status.to_json(),
-                        workspaces.to_json(),
-                        jobs.to_json(),
-                    ]
-                ),
-            ):
-                overview = await client.overview()
-            services = Mock()
-            services.terminal.overview = AsyncMock(return_value=overview)
-            context = Mock(spec=WebApiContext)
-            context.available.return_value = services
-            app = FastAPI()
-            app.add_api_route("/terminal", TerminalRoutes(context).terminal_overview)
-            with TestClient(app) as http:
-                response = http.get("/terminal")
-            self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json()["status"], status.to_json())
-            self.assertEqual(response.json()["workspaces"], workspaces.to_json()["workspaces"])
+    async def test_terminal_panel_adapter_preserves_wire(self) -> None:
+        # The real native producer is tested by Server's HTTP acceptance suite.
+        status = TerminalStatus.model_validate(
+            {
+                "resources": {
+                    "available": True,
+                    "cpu_cores": None,
+                    "memory_bytes": None,
+                    "pids_limit": None,
+                    "pids_current": 3,
+                    "zombie_processes": 0,
+                },
+                "uid": 1000,
+                "gid": 1000,
+                "groups": [{"gid": 1000, "name": "agent"}],
+                "home": "/home/agent",
+                "workspace_root": "/workspace",
+                "shell": "/bin/bash",
+                "workspaces": 1,
+                "jobs": {},
+                "disk": {"total_bytes": 100, "used_bytes": 20, "free_bytes": 80},
+                "tools": {"git": "/usr/bin/git"},
+                "serial_devices": [],
+                "ssh_public_keys": [],
+                "git_configured": False,
+            }
+        )
+        workspaces = WorkspaceList.model_validate(
+            {
+                "workspaces": [
+                    {
+                        "workspace_id": "fixture",
+                        "path": "/workspace/projects/fixture",
+                        "modified_at": "2026-01-01T00:00:00+00:00",
+                        "active_jobs": 0,
+                    }
+                ],
+                "count": 1,
+            }
+        )
+        jobs = JobList.model_validate(
+            {
+                "jobs": [],
+                "count": 0,
+                "total": 0,
+                "offset": 0,
+                "limit": 100,
+                "truncated": False,
+            }
+        )
+        client = TerminalAdminClient()
+        with patch.object(
+            client,
+            "_call",
+            AsyncMock(side_effect=[status.to_json(), workspaces.to_json(), jobs.to_json()]),
+        ):
+            overview = await client.overview()
+        services = Mock()
+        services.terminal.overview = AsyncMock(return_value=overview)
+        context = Mock(spec=WebApiContext)
+        context.available.return_value = services
+        app = FastAPI()
+        app.add_api_route("/terminal", TerminalRoutes(context).terminal_overview)
+        with TestClient(app) as http:
+            response = http.get("/terminal")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], status.to_json())
+        self.assertEqual(response.json()["workspaces"], workspaces.to_json()["workspaces"])
 
     def test_known_fields_do_not_coerce_invalid_data_or_accept_unknown_fields(self) -> None:
         valid = {

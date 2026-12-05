@@ -1,6 +1,6 @@
 # V1 workspace file contract — Server Hand
 
-**Owner:** [Server Hand](hands/server.md), deployed at the public MCP path `/server/mcp`. There is **no separate Files MCP** and no independent Curl MCP. A standard `curl` executable is available as a terminal utility when required.
+**Owner:** [Server Hand](hands/server.md), deployed at the public MCP path `/infrastructure/server/mcp`. There is **no separate Files MCP** and no independent Curl MCP. A standard `curl` executable is available as a terminal utility when required.
 
 ## Shared workspace and paths
 

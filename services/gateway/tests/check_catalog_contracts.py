@@ -32,6 +32,14 @@ class GatewayCatalogContract(unittest.TestCase):
         self.assertEqual(services["analysis-g"].mcp_path, "/analysis/analysis-g/mcp")
         self.assertEqual(services["analysis"].mcp_path, "/analysis/mcp")
 
+    def test_server_uses_infrastructure_namespace_without_renaming_identity(self) -> None:
+        services = {service.id: service for service in BUILTIN_SERVICES}
+        server = services["server"]
+        self.assertEqual(server.group, "infrastructure")
+        self.assertEqual(server.mcp_path, "/infrastructure/server/mcp")
+        self.assertEqual(server.internal_origin, "http://server-mcp-hand:8000")
+        self.assertEqual(services["serena"].mcp_path, "/server/serena/mcp")
+
     def test_only_the_native_gateway_is_deployable(self) -> None:
         gateways = [owner for owner in discover_services(ROOT) if "gateway" in owner.name]
         self.assertEqual(len(gateways), 1)

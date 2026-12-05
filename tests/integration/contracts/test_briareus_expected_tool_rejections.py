@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import unittest
 from typing import cast
 from unittest.mock import MagicMock, patch
@@ -7,14 +8,21 @@ from unittest.mock import MagicMock, patch
 import mcp.types as mt
 from briareus_hand_runtime.tool_observability import ToolObservabilityMiddleware
 from briareus_invocation_events import InvocationEvent
-from briareus_server.terminal.manager import TerminalError
 from briareus_telemetry.observability import OpenTelemetrySink
+from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import CallNext, MiddlewareContext
 from fastmcp.tools import ToolResult
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
+
+
+class FixtureRejection(ToolError):
+    """Expected caller rejection for the shared middleware contract."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, log_level=logging.WARNING)
 
 
 class ExpectedToolTelemetryContracts(unittest.IsolatedAsyncioTestCase):
@@ -32,20 +40,20 @@ class ExpectedToolTelemetryContracts(unittest.IsolatedAsyncioTestCase):
         )
 
         async def rejected(_context: MiddlewareContext[mt.CallToolRequestParams]) -> ToolResult:
-            raise TerminalError("cwd escapes workspace")
+            raise FixtureRejection("cwd escapes workspace")
 
         try:
             with (
                 patch.object(sink, "record_invocation") as record,
                 patch("briareus_hand_runtime.tool_observability.get_http_headers", return_value={}),
-                self.assertRaises(TerminalError),
+                self.assertRaises(FixtureRejection),
             ):
                 await middleware.on_call_tool(
                     context, cast(CallNext[mt.CallToolRequestParams, ToolResult], rejected)
                 )
             event = cast(InvocationEvent, record.call_args.args[0])
             self.assertEqual(event.status, "error")
-            self.assertEqual(event.error_type, "caller_rejected:TerminalError")
+            self.assertEqual(event.error_type, "caller_rejected:FixtureRejection")
             self.assertIn("cwd escapes workspace", event.error_message)
             spans = exporter.get_finished_spans()
             self.assertEqual(len(spans), 1)
@@ -99,7 +107,7 @@ class ExpectedToolTelemetryContracts(unittest.IsolatedAsyncioTestCase):
             tool="terminal_exec",
             status="error",
             duration_ms=1.2,
-            error_type="caller_rejected:TerminalError",
+            error_type="caller_rejected:FixtureRejection",
         )
         unexpected = InvocationEvent(
             module="server",
@@ -116,7 +124,7 @@ class ExpectedToolTelemetryContracts(unittest.IsolatedAsyncioTestCase):
         rejection_attrs = sink.tool_rejections.add.call_args.args[1]
         self.assertEqual(rejection_attrs["mcp.status"], "error")
         self.assertEqual(rejection_attrs["mcp.outcome"], "caller_rejected")
-        self.assertEqual(rejection_attrs["error.type"], "TerminalError")
+        self.assertEqual(rejection_attrs["error.type"], "FixtureRejection")
         infra_attrs = sink.tool_errors.add.call_args.args[1]
         self.assertEqual(infra_attrs["error.type"], "RuntimeError")
         self.assertNotIn("mcp.outcome", infra_attrs)

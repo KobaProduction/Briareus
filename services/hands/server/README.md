@@ -1,9 +1,11 @@
 # Briareus V1 Server
 
-One service, one `/server/mcp` surface and one `briareus_server` application
-package. Internal `files` and `terminal` modules provide file operations,
-workspaces, shell execution and persistent jobs. Files and Terminal are no longer
-independent deployments or MCP surfaces.
+One service, one `/infrastructure/server/mcp` surface and one native `briareus-server`
+binary. Internal Rust modules provide file operations, workspaces, shell
+execution and persistent jobs. The canonical service catalog places the public
+route in the infrastructure group. The private endpoint remains `/mcp`, and
+the service ID remains `server`. Files and Terminal are not independent
+deployments or MCP surfaces.
 
 `SERVER_MOUNT_PATH` (default `/workspace`) is shared with GitHub/GitLab checkout,
 Web/browser downloads, API file administration and Analysis. The canonical Git
@@ -15,6 +17,18 @@ A Server workspace ID identifies a command/job context, not a required nested
 The current workspace API accepts arbitrary valid workspace IDs and does not
 enforce Git-repository naming; the checkout provider needs its own path guard.
 Shell commands run as UID1000 in the container, not in a project chroot.
+
+The file API uses a pinned workspace directory capability for filesystem
+operations. Temporary attachments and staged copies retain directory
+descriptors across validation and use atomic no-clobber publication or
+replacement. Recursive copies reject nested symlinks; this deliberately
+closes the old recursive-copy escape path. Terminal commands are still
+ordinary authorized shell commands, not a filesystem sandbox.
+
+Terminal policy reads use the existing shared Valkey key and Control Panel
+fallback; the Panel remains responsible for policy writes and TTL. Audit
+uses bounded allowlisted metadata; command, stdin, file contents and signed
+attachment URLs are not copied into audit records.
 
 Finished browser files are in `browser/downloads`. Use file operations or shell
 commands to move/process them. The curl and git command-line utilities are installed by the service-owned
@@ -39,7 +53,8 @@ directories or running/cancelling jobs. Operators can set
 `TERMINAL_JOB_RETENTION_HOURS` and `TERMINAL_CLEANUP_BATCH_SIZE`. The
 manual `job_cleanup` tool remains available for previews and exact control.
 
-The Dockerfile caches the OS toolchain before installing the owned Python lock.
+The Dockerfile builds the Rust runtime from its owned Cargo lock. Python and
+uv remain available as project toolchain utilities, not as the MCP runtime.
 Durable job metadata and private terminal configuration live in `.state/server`
 inside the same physical workspace volume as the projects. The mount at
 `/home/agent` preserves existing absolute paths; it is not a second project
@@ -71,7 +86,7 @@ compatibility aliases. No new standalone workspace or agent checkout is needed.
 The native GitHub and GitLab Hands use the internal
 `POST /internal/git/push` endpoint when deployed in private mode. This is not
 a public MCP tool or a generic shell proxy. It uses the existing node service
-token, typed push parameters and the same TerminalManager toolchain, process
+token, typed push parameters and the same native process-runtime toolchain, process
 groups, limits and caches as ordinary Server commands. Before execution it
 rechecks the workspace path, selected local account/repository binding, remote
 URLs, HEAD and hook digests. It returns only a fixed nonsecret result category
@@ -103,4 +118,4 @@ shell commands.
 The Hand advertises `git-<12 hex characters>` in its MCP server version when
 Coolify passes `SOURCE_COMMIT` to the container. Outside such deployments, it
 uses a deterministic `src-<hash>` of the packaged Hand source and skill files.
-The Python `pyproject.toml` package version is independent of the MCP revision.
+The Cargo package version is independent of the MCP revision.

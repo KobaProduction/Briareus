@@ -180,7 +180,7 @@ const previewBootstrap: ControlPanelBootstrap = {
   node: { id: "preview", hostname: "preview.localhost", origin: "http://preview.localhost" },
   services: [
     {id:"playwright",name:"Playwright",group:"web",connected:true,mcp_path:"/web/playwright/mcp"},
-    {id:"server",name:"Server",group:"server",connected:true,mcp_path:"/server/mcp"},
+    {id:"server",name:"Server",group:"infrastructure",connected:true,mcp_path:"/infrastructure/server/mcp"},
     {id:"github",name:"GitHub",group:"svc",connected:true,mcp_path:"/svc/github/mcp"},
     {id:"gitlab",name:"GitLab",group:"svc",connected:false,mcp_path:"/svc/gitlab/mcp"},
     {id:"grafana",name:"Grafana",group:"observability",connected:false,mcp_path:"/observability/grafana/mcp"},

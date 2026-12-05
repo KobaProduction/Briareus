@@ -1,7 +1,7 @@
 //! Bounded, best-effort invocation audit shared by Rust Hands.
 //!
-//! The Control Panel retains audit authority. No tool input, upstream payload,
-//! credentials, or live telemetry are copied into the audit queue.
+//! The Control Panel retains audit authority. Only owner-allowlisted bounded
+//! metadata may be added; raw inputs, credentials and upstream payloads are omitted.
 use std::{
     sync::{
         Arc,
@@ -49,7 +49,7 @@ impl AuditReporterConfig {
 
 #[derive(Serialize)]
 struct InvocationEvent {
-    request_id: &'static str,
+    request_id: String,
     module: String,
     tool: String,
     account_id: String,
@@ -57,9 +57,59 @@ struct InvocationEvent {
     status: &'static str,
     duration_ms: f64,
     error_type: &'static str,
-    arguments_json: &'static str,
-    result_json: &'static str,
+    arguments_json: String,
+    result_json: String,
     error_message: &'static str,
+}
+
+/// Optional owner-selected, bounded audit metadata. Callers must never pass
+/// arbitrary tool arguments/results. Only flat scalar fields are retained.
+pub struct AuditMetadata {
+    request_id: String,
+    arguments_json: String,
+    result_json: String,
+}
+impl AuditMetadata {
+    pub fn from_safe_fields(request_id: Option<i64>, arguments: Value, result: Value) -> Self {
+        fn bounded(value: Value, fallback: &str) -> String {
+            let Some(fields) = value.as_object() else {
+                return fallback.into();
+            };
+            if fields.len() > 32
+                || fields.iter().any(|(key, value)| {
+                    key.len() > 64
+                        || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        || match value {
+                            Value::String(s) => s.len() > 1024 || s.chars().any(|c| c.is_control()),
+                            Value::Bool(_) | Value::Number(_) | Value::Null => false,
+                            _ => true,
+                        }
+                })
+            {
+                return fallback.into();
+            }
+            let encoded = value.to_string();
+            if encoded.len() > 8192 {
+                fallback.into()
+            } else {
+                encoded
+            }
+        }
+        Self {
+            request_id: request_id.map(|id| id.to_string()).unwrap_or_default(),
+            arguments_json: bounded(arguments, SAFE_ARGUMENTS),
+            result_json: bounded(result, SAFE_RESULT),
+        }
+    }
+}
+impl Default for AuditMetadata {
+    fn default() -> Self {
+        Self {
+            request_id: String::new(),
+            arguments_json: SAFE_ARGUMENTS.into(),
+            result_json: SAFE_RESULT.into(),
+        }
+    }
 }
 
 enum AuditMessage {
@@ -168,10 +218,29 @@ impl AuditReporter {
         started: Instant,
         result: &Result<T, HandError>,
     ) {
+        self.record_outcome_with_metadata(
+            module,
+            tool,
+            account_id,
+            started,
+            result,
+            AuditMetadata::default(),
+        );
+    }
+
+    pub fn record_outcome_with_metadata<T>(
+        &self,
+        module: &str,
+        tool: &str,
+        account_id: &str,
+        started: Instant,
+        result: &Result<T, HandError>,
+        metadata: AuditMetadata,
+    ) {
         let Some(sender) = &self.sender else { return };
         let error = result.as_ref().err();
         let event = InvocationEvent {
-            request_id: "",
+            request_id: metadata.request_id,
             module: module.to_owned(),
             tool: tool.to_owned(),
             account_id: safe_account_id(account_id),
@@ -179,8 +248,12 @@ impl AuditReporter {
             status: if error.is_some() { "error" } else { "success" },
             duration_ms: started.elapsed().as_secs_f64() * 1000.,
             error_type: error.map_or("", safe_error_type),
-            arguments_json: SAFE_ARGUMENTS,
-            result_json: if error.is_none() { SAFE_RESULT } else { "" },
+            arguments_json: metadata.arguments_json,
+            result_json: if error.is_none() {
+                metadata.result_json
+            } else {
+                String::new()
+            },
             error_message: if error.is_some() {
                 "Rust Hand tool call failed; details omitted from audit"
             } else {

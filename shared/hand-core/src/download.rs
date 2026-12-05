@@ -53,7 +53,7 @@ pub(crate) fn location(response: &Response) -> Result<Url, HandError> {
 
 // Conservative public-unicast check. The special-use IPv4/IPv6 ranges are
 // excluded even when an OS resolver returns them in a mixed response.
-fn public_ip(ip: IpAddr) -> bool {
+pub fn public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();

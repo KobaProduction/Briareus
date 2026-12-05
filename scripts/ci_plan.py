@@ -53,11 +53,8 @@ CONTRACTS: dict[str, tuple[str, ...]] = {
         "test_briareus_panel_tokens",
         "test_briareus_websocket_authority",
     ),
-    "server": (
-        "test_briareus_operational_integrity",
-        "test_briareus_server_mount",
-        "test_briareus_server_audit",
-    ),
+    # Native Server owns its process, file, Git and HTTP wire tests.
+    "server": ("test_briareus_operational_integrity", "test_briareus_admin_data_contracts"),
     "dependencies": ("test_briareus_deployment_boundaries", "test_briareus_image_packaging"),
     # Native Playwright's own workflow covers its CDP, operator and external MCP.
     "playwright": ("test_briareus_browser_admin_contracts", "test_briareus_websocket_authority"),

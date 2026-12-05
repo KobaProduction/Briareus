@@ -13,9 +13,7 @@ from fastmcp import Client, FastMCP
 from fastmcp.skills import SkillsClientExtension
 
 ROOT = Path(__file__).resolve().parents[3]
-HAND_SKILLS = (
-    ("services/hands/server/src/briareus_server", "server-project-workflow"),
-)
+HAND_SKILLS = (("services/hands/server/src", "server-project-workflow"),)
 
 
 class HandVersionTests(unittest.TestCase):

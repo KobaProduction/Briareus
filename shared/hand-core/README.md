@@ -15,6 +15,10 @@ The crate `briareus-hand-core` provides Rust contracts for:
   flushing; a reusable facility for other Rust Hands, not an audit database.
   It reports safe delivery counters (`AuditStatus`), distinguishing HTTP 204
   acceptance from durable audit-database verification.
+  Owners may supply explicitly allowlisted, bounded scalar audit metadata
+  through `AuditMetadata`; default consumers still omit inputs and results.
+  Server reports numeric request IDs, validated identifiers, file metadata
+  and operation parameters, not raw commands, stdin, file bytes or URLs.
 - `Telemetry` and `TelemetryConfig`: Hand instruments using the shared
   `shared/telemetry` OpenTelemetry SDK runtime
   for three OTLP/HTTP signals. All exporter workers and queues are absent when

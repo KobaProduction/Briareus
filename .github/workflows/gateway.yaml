@@ -12,6 +12,8 @@ on:
       - 'shared/mcp-runtime/**'
       - 'shared/hand-core/**'
       - 'services/hands/svc/gitlab/**'
+      - 'services/hands/server/**'
+      - 'shared/cache/**'
       - 'tests/support/machine_assertion_fixture.py'
       - 'tests/support/zitadel_test_support.py'
       - 'shared/contracts/identity/**'
@@ -31,6 +33,8 @@ on:
       - 'shared/mcp-runtime/**'
       - 'shared/hand-core/**'
       - 'services/hands/svc/gitlab/**'
+      - 'services/hands/server/**'
+      - 'shared/cache/**'
       - 'tests/support/machine_assertion_fixture.py'
       - 'tests/support/zitadel_test_support.py'
       - 'shared/contracts/identity/**'
@@ -82,6 +86,7 @@ jobs:
           cargo clippy --locked --all-targets --manifest-path services/gateway/Cargo.toml -- -D warnings
           cargo build --locked --manifest-path services/gateway/Cargo.toml
           cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
+          cargo build --locked --manifest-path services/hands/server/Cargo.toml
       - name: Install frozen Python fixture dependencies (no Docker)
         run: uv sync --frozen --python 3.13 --group web --group quality --no-install-project
       - name: Verify Gateway runtime contracts

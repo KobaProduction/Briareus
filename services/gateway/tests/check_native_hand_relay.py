@@ -67,7 +67,96 @@ async def gitlab_hand() -> AsyncIterator[str]:
                 await proc.wait()
 
 
+@asynccontextmanager
+async def server_hand() -> AsyncIterator[str]:
+    binary = ROOT / "services/hands/server/target/debug/briareus-server"
+    port = free_port()
+    origin = f"http://127.0.0.1:{port}"
+    with tempfile.TemporaryDirectory(prefix="gateway-server-hand-") as directory:
+        proc = await asyncio.create_subprocess_exec(
+            str(binary),
+            env={
+                "PATH": os.environ["PATH"],
+                "BIND_HOST": "127.0.0.1",
+                "PORT": str(port),
+                "SERVER_MOUNT_PATH": directory + "/workspace",
+                "TERMINAL_HOME": directory + "/home",
+                "TERMINAL_CACHE_ROOT": directory + "/cache",
+                "CONTROL_PANEL_URL": "http://127.0.0.1:1",
+                "BRIAREUS_SERVICE_TOKEN": "fixture",
+                "RUST_MCP_DISCOVERY_ENABLED": "false",
+                "RUST_MCP_AUDIT_ENABLED": "false",
+                "DEPLOYMENT_ENVIRONMENT": "fixture",
+            },
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            async with httpx.AsyncClient(trust_env=False, timeout=1) as client:
+                for _ in range(150):
+                    try:
+                        if (await client.get(origin + "/health")).status_code == 200:
+                            break
+                    except httpx.HTTPError:
+                        pass
+                    if proc.returncode is not None:
+                        raise RuntimeError("Server fixture exited before readiness")
+                    await asyncio.sleep(0.025)
+                else:
+                    raise RuntimeError("Server fixture did not become ready")
+                health = (await client.get(origin + "/health/discovery")).json()
+                assert health["service"] == {
+                    "id": "server",
+                    "name": "Server",
+                    "group": "infrastructure",
+                }
+            yield origin
+        finally:
+            if proc.returncode is None:
+                proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), 6)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+
+
 class NativeHandRelay(unittest.IsolatedAsyncioTestCase):
+    async def test_server_infrastructure_route_preserves_authenticated_mcp(self) -> None:
+        async with (
+            issuer_fixture() as (issuer, key),
+            server_hand() as upstream,
+            rust_gateway(issuer, "list", '["roles"]', "", targets={"server": upstream}) as (
+                http,
+                endpoint,
+            ),
+        ):
+            token = signed_token(issuer, key)
+            base = endpoint.removesuffix("/observability/signoz/mcp")
+            path = base + "/infrastructure/server/mcp"
+            headers = {"Authorization": "Bearer " + token, "Host": "briareus.example"}
+            self.assertEqual(
+                (await http.post(base + "/server/mcp", headers=headers)).status_code, 404
+            )
+            self.assertEqual((await http.post(path)).status_code, 401)
+            async with Client(upstream + "/mcp", timeout=10) as direct:
+                expected = await direct.list_tools()
+            async with Client(StreamableHttpTransport(path, headers=headers), timeout=10) as relay:
+                self.assertEqual(await relay.list_tools(), expected)
+                self.assertEqual(len(expected), 29)
+                created = await relay.call_tool("workspace_create", {"workspace_id": "relay"})
+                self.assertTrue(created.structured_content["created"])
+                result = await relay.call_tool(
+                    "terminal_exec",
+                    {
+                        "workspace_id": "relay",
+                        "command": "printf server-relay-ok",
+                    },
+                )
+                self.assertEqual(result.structured_content["stdout"], "server-relay-ok")
+                self.assertEqual(result.structured_content["exit_code"], 0)
+                await relay.call_tool("workspace_delete", {"workspace_id": "relay"})
+
     async def test_modern_protocol_preserves_native_tool_catalog_and_call(self) -> None:
         async with (
             issuer_fixture() as (issuer, key),

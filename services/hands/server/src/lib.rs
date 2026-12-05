@@ -1,0 +1,9 @@
+//! Native V1 Server file, terminal, job and private Git capabilities.
+pub mod git_push;
+pub mod ingress;
+pub mod jobs;
+pub mod mcp;
+pub mod process;
+pub mod settings;
+pub mod terminal;
+pub mod workspace;

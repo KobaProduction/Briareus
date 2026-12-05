@@ -8,7 +8,7 @@ Earlier architecture proposals separated a `/terminal/mcp` runtime with persiste
 
 ## Current decision
 
-The Server Hand owns **both file and terminal capabilities** at `/server/mcp`. It provides bounded exec, long-running and PTY jobs, cursor-addressed output, cancellation, retained job metadata and the persistent shared workspace. There is no separate Terminal, Files or Curl MCP service. Job records/logs and workspace files have separate lifecycle and retention; cleanup must not delete agent repositories.
+The Server Hand owns **both file and terminal capabilities** at `/infrastructure/server/mcp`. It provides bounded exec, long-running and PTY jobs, cursor-addressed output, cancellation, retained job metadata and the persistent shared workspace. There is no separate Terminal, Files or Curl MCP service. Job records/logs and workspace files have separate lifecycle and retention; cleanup must not delete agent repositories.
 
 ## Consequences
 

@@ -239,10 +239,10 @@ mod tests {
         assert_eq!(github.id, "github");
         assert_eq!(github.mcp_path(), "/svc/github/mcp");
         assert_eq!(
-            ServiceIdentity::new("server", "Server", "server")
+            ServiceIdentity::new("server", "Server", "infrastructure")
                 .unwrap()
                 .mcp_path(),
-            "/server/mcp"
+            "/infrastructure/server/mcp"
         );
         assert_eq!(github.internal_origin(), "http://github-mcp-hand:8000");
         assert!(ServiceIdentity::new("GITHUB", "GitHub", "svc").is_err());

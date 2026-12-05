@@ -60,14 +60,14 @@ describe("discovered MCP catalog", () => {
     expect(groupedServices([], true)).toEqual([])
   })
   test("UI groups reflect service purpose, not its transport namespace", () => {
-    const server: McpServiceDescriptor = { id: "server", name: "Server", group: "server", connected: true, mcp_path: "/server/mcp" }
+    const server: McpServiceDescriptor = { id: "server", name: "Server", group: "infrastructure", connected: true, mcp_path: "/infrastructure/server/mcp" }
     const serena: McpServiceDescriptor = { id: "serena", name: "Serena", group: "server", connected: true, mcp_path: "/server/serena/mcp" }
     const playwright: McpServiceDescriptor = { id: "playwright", name: "Playwright", group: "web", connected: true, mcp_path: "/web/playwright/mcp" }
     const groups = groupedServices([...services, server, serena, playwright], true)
     expect(groups.map(group => group.id)).toEqual(["svc", "web", "development", "infrastructure", "custom"])
     expect(groups.find(group => group.id === "development")?.services).toEqual([{ ...serena, group: "development" }])
     expect(groups.find(group => group.id === "infrastructure")?.services.map(service => service.id)).toEqual(["coolify", "server"])
-    expect(server.group).toBe("server")
+    expect(server.group).toBe("infrastructure")
     expect(serena.group).toBe("server")
     expect(serviceDisplayGroup({ id: "future-provider", group: "custom" })).toBe("custom")
     expect(serviceDisplayGroup({ id: "serena", group: "development" })).toBe("development")

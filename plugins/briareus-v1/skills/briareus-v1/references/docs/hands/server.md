@@ -1,6 +1,6 @@
 # Server Hand — files, terminal and jobs
 
-**Catalog:** `server`. **Source:** [`services/hands/server`](../../services/hands/server/README.md). **Public MCP:** `/server/mcp`.
+**Catalog:** `server`. **Source:** [`services/hands/server`](../../services/hands/server/README.md). **Public MCP:** `/infrastructure/server/mcp`.
 
 One service owns file operations, workspaces, shell commands, persistent asynchronous jobs and interactive PTYs. There is **no separate Files MCP or Terminal MCP**. Git and other system utilities, including `curl`, may be invoked as terminal commands; none is a separate Curl MCP service.
 

@@ -1,0 +1,331 @@
+use briareus_server::{
+    jobs::{Jobs, Record, StartRequest},
+    process::ExecRequest,
+    settings::Policy,
+};
+use serde_json::{Value, json};
+use std::{fs, path::Path, time::Duration};
+use tokio::time::{sleep, timeout};
+
+mod support;
+use support::fixture;
+fn exec(command: &str) -> ExecRequest {
+    serde_json::from_value(json!({"workspace_id":"fixture","command":command})).unwrap()
+}
+fn start(command: &str, interactive: bool) -> StartRequest {
+    serde_json::from_value(
+        json!({"workspace_id":"fixture","command":command,"interactive":interactive}),
+    )
+    .unwrap()
+}
+fn id(value: &Value) -> String {
+    value["job_id"].as_str().unwrap().into()
+}
+fn live(pid: i32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|v| {
+            v.rsplit_once(')')
+                .map(|(_, tail)| tail.split_whitespace().next().unwrap_or("").to_string())
+        })
+        .is_some_and(|s| s != "Z")
+}
+async fn marker(path: &Path) -> i32 {
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(value) = fs::read_to_string(path)
+                && let Ok(pid) = value.trim().parse()
+            {
+                return pid;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+async fn assert_gone(pid: i32) {
+    timeout(Duration::from_secs(3), async {
+        while live(pid) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("child survived process-group cleanup");
+}
+#[tokio::test]
+async fn bounded_exec_and_inherited_stdout() {
+    let (_dir, runtime) = fixture();
+    let value = timeout(
+        Duration::from_secs(4),
+        runtime.exec(exec("sleep 30 & echo finished"), Policy::default()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(value["stdout"], "finished\n");
+    assert_eq!(value["timed_out"], false);
+    let value = runtime
+        .exec(
+            exec("printf '%02048d' 0; printf '%02048d' 0 >&2"),
+            Policy::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(value["stdout"].as_str().unwrap().len(), 1024);
+    assert_eq!(value["stderr"].as_str().unwrap().len(), 1024);
+    assert_eq!(value["stdout_truncated"], true);
+    assert_eq!(value["stderr_truncated"], true);
+    let mut request = exec("sleep 30");
+    request.timeout_seconds = 0.1;
+    let value = runtime.exec(request, Policy::default()).await.unwrap();
+    assert_eq!(value["timed_out"], true);
+}
+#[tokio::test]
+async fn cancelled_exec_kills_group_and_releases_slot() {
+    let (_dir, runtime) = fixture();
+    let policy = Policy {
+        max_concurrent_processes: 1,
+        ..Policy::default()
+    };
+    let worker = runtime.clone();
+    let task = tokio::spawn(async move {
+        worker
+            .exec(
+                exec(
+                    "sh -c 'trap \"\" TERM; echo $$ > child.pid; while :; do sleep 1; done' & wait",
+                ),
+                policy,
+            )
+            .await
+    });
+    let child = marker(&runtime.cwd("fixture", "").unwrap().join("child.pid")).await;
+    assert!(live(child));
+    assert!(runtime.exec(exec("echo rejected"), policy).await.is_err());
+    task.abort();
+    assert_gone(child).await;
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if runtime.exec(exec("echo admitted"), policy).await.is_ok() {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+#[tokio::test]
+async fn jobs_cancel_limit_and_cursor() {
+    let (_dir, runtime) = fixture();
+    let jobs = Jobs::open(runtime.clone()).unwrap();
+    let policy = Policy {
+        max_concurrent_processes: 1,
+        ..Policy::default()
+    };
+    let job = jobs
+        .start(
+            start(
+                "sh -c 'trap \"\" TERM; echo $$ > child.pid; while :; do sleep 1; done' & wait",
+                false,
+            ),
+            policy,
+        )
+        .await
+        .unwrap();
+    let child = marker(&runtime.cwd("fixture", "").unwrap().join("child.pid")).await;
+    let id1 = id(&job);
+    assert!(jobs.delete(&id1, "test").is_err());
+    assert!(runtime.exec(exec("echo rejected"), policy).await.is_err());
+    assert!(
+        jobs.start(start("echo rejected", false), policy)
+            .await
+            .is_err()
+    );
+    assert_eq!(jobs.cancel(&id1, 0.1).await.unwrap()["state"], "cancelled");
+    assert_gone(child).await;
+    let id2 = id(&jobs
+        .start(
+            start("printf abc; printf def >&2; sleep 30 &", false),
+            policy,
+        )
+        .await
+        .unwrap());
+    assert_eq!(jobs.wait(&id2, 3.0).await.unwrap()["state"], "completed");
+    let value = jobs.read(&id2, 0, Some(3), 0.0).await.unwrap();
+    assert_eq!(value["output"], "abc");
+    assert_eq!(value["next_cursor"], 3);
+    assert_eq!(
+        jobs.read(&id2, 3, None, 0.0).await.unwrap()["output"],
+        "def"
+    );
+    assert!(jobs.read(&id2, 10, None, 0.0).await.is_err());
+    let id3 = id(&jobs
+        .start(start("printf '%02048d' 0", false), policy)
+        .await
+        .unwrap());
+    assert_eq!(
+        jobs.wait(&id3, 3.0).await.unwrap()["output_truncated"],
+        true
+    );
+    assert_eq!(
+        jobs.read(&id3, 0, None, 0.0).await.unwrap()["total_output_bytes"],
+        1024
+    );
+}
+#[tokio::test]
+async fn pty_roundtrip_and_resize() {
+    let (_dir, runtime) = fixture();
+    let jobs = Jobs::open(runtime).unwrap();
+    let id = id(&jobs
+        .start(
+            start(
+                "stty -echo; printf READY; read -r line; stty size; printf 'received:%s' \"$line\"",
+                true,
+            ),
+            Policy::default(),
+        )
+        .await
+        .unwrap());
+    let output = jobs.read(&id, 0, None, 3.0).await.unwrap();
+    assert!(output["output"].as_str().unwrap().contains("READY"));
+    jobs.resize(&id, 90, 35).unwrap();
+    jobs.write(&id, "hello\n").unwrap();
+    assert_eq!(jobs.wait(&id, 3.0).await.unwrap()["state"], "completed");
+    let output = jobs.read(&id, 0, None, 0.0).await.unwrap();
+    let output = output["output"].as_str().unwrap();
+    assert!(output.contains("35 90"), "{output}");
+    assert!(output.contains("received:hello"), "{output}");
+}
+#[tokio::test]
+async fn legacy_metadata_recovery_and_retention() {
+    let (_dir, runtime) = fixture();
+    let root = runtime.settings.home.join(".terminal/jobs");
+    let old = "11111111111111111111111111111111";
+    let interrupted = "22222222222222222222222222222222";
+    for (id, state, ended) in [
+        (old, "completed", Some(1000.0)),
+        (interrupted, "running", None),
+    ] {
+        let path = root.join(id);
+        fs::create_dir_all(&path).unwrap();
+        let log = path.join("output.log");
+        fs::write(&log, b"legacy log").unwrap();
+        fs::write(path.join("metadata.json"),serde_json::to_vec(&json!({
+            "job_id":id,"workspace_id":"fixture","command":"echo legacy","cwd":"/workspace/projects/fixture",
+            "interactive":false,"label":"","state":state,"created_at":1000.0,"started_at":1000.0,
+            "ended_at":ended,"exit_code":null,"signal_number":null,"pid":1234567,
+            "log_path":log,"log_truncated":false,"timeout_seconds":60
+        })).unwrap()).unwrap();
+    }
+    let jobs = Jobs::open(runtime.clone()).unwrap();
+    assert_eq!(jobs.status(interrupted).unwrap()["state"], "interrupted");
+    assert_eq!(jobs.status(interrupted).unwrap()["pid"], Value::Null);
+    assert_eq!(
+        jobs.read(old, 0, None, 0.0).await.unwrap()["output"],
+        "legacy log"
+    );
+    let persisted: Record =
+        serde_json::from_slice(&fs::read(root.join(interrupted).join("metadata.json")).unwrap())
+            .unwrap();
+    assert_eq!(persisted.state, "interrupted");
+    assert_eq!(
+        jobs.cleanup(168, true, 100).unwrap()["job_ids"],
+        json!([old])
+    );
+    assert!(root.join(old).exists());
+    jobs.cleanup(168, false, 100).unwrap();
+    assert!(!root.join(old).exists());
+    assert!(root.join(interrupted).exists());
+    assert!(runtime.workspace.project_path("fixture").unwrap().exists());
+}
+
+#[tokio::test]
+async fn shared_mount_environment_and_workspace_lifecycle() {
+    let (dir, runtime) = fixture();
+    let jobs = Jobs::open(runtime.clone()).unwrap();
+    let workspace = &runtime.workspace;
+    workspace
+        .mkdir("toolchains/platformio/packages", true)
+        .unwrap();
+    workspace
+        .mkdir("toolchains/platformio/platforms", true)
+        .unwrap();
+    let mut request = exec(
+        "printf '%s\\n' \"$HOME\" \"$UV_CACHE_DIR\" \"$GOMODCACHE\" \"$PLATFORMIO_PACKAGES_DIR\" \"$PLATFORMIO_PLATFORMS_DIR\"; printf created > source.txt",
+    );
+    request.env = Some(std::collections::BTreeMap::from([(
+        "UV_CACHE_DIR".into(),
+        dir.path().join("override").display().to_string(),
+    )]));
+    let result = runtime.exec(request, Policy::default()).await.unwrap();
+    let lines: Vec<_> = result["stdout"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            runtime.settings.home.display().to_string(),
+            dir.path().join("override").display().to_string(),
+            runtime
+                .settings
+                .cache_root
+                .as_ref()
+                .unwrap()
+                .join("go-mod")
+                .display()
+                .to_string(),
+            workspace
+                .root()
+                .join("toolchains/platformio/packages")
+                .display()
+                .to_string(),
+            workspace
+                .root()
+                .join("toolchains/platformio/platforms")
+                .display()
+                .to_string()
+        ]
+    );
+    assert_eq!(
+        workspace
+            .read("projects/fixture/source.txt", 0, 20)
+            .unwrap()["data_base64"],
+        "Y3JlYXRlZA=="
+    );
+    workspace
+        .write_text("browser/downloads/example", "downloaded", false, true)
+        .unwrap();
+    workspace
+        .transfer(
+            "browser/downloads/example",
+            "projects/fixture/download.txt",
+            false,
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        runtime
+            .exec(exec("cat download.txt"), Policy::default())
+            .await
+            .unwrap()["stdout"],
+        "downloaded"
+    );
+    assert_eq!(jobs.workspace_create("other").unwrap()["created"], true);
+    assert_eq!(jobs.workspace_create("other").unwrap()["created"], false);
+    let active = id(&jobs
+        .start(start("sleep 30", false), Policy::default())
+        .await
+        .unwrap());
+    assert!(jobs.workspace_delete("fixture", false).await.is_err());
+    assert_eq!(
+        jobs.workspace_delete("fixture", true).await.unwrap()["deleted"],
+        true
+    );
+    assert_eq!(jobs.status(&active).unwrap()["state"], "cancelled");
+    assert!(workspace.project_path("other").unwrap().exists());
+    assert!(!workspace.project_path("fixture").unwrap().exists());
+}
