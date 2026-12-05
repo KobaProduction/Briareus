@@ -50,7 +50,10 @@ impl Fixture {
             executable.is_file(),
             "Cargo must build the native decorator fixture"
         );
-        for tool in ["bun", "uv", "cargo", "npm", "go", "cmake"] {
+        for tool in [
+            "bun", "bunx", "uv", "uvx", "cargo", "npm", "npx", "go", "cmake", "gradle", "mvn",
+            "ccache",
+        ] {
             symlink(&executable, fixture.decorators.join(tool)).unwrap();
             fixture.script(tool, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
         }
@@ -84,7 +87,9 @@ impl Fixture {
             .env("UV_CACHE_DIR", self.cache.join("uv"))
             .env("npm_config_cache", self.cache.join("npm"))
             .env("GOCACHE", self.cache.join("go-build"))
-            .env("GOMODCACHE", self.cache.join("go-mod"));
+            .env("GOMODCACHE", self.cache.join("go-mod"))
+            .env("CCACHE_DIR", self.cache.join("ccache"))
+            .env("GRADLE_USER_HOME", self._root.path().join(".gradle"));
         command
     }
 
@@ -347,4 +352,91 @@ fn files_api_does_not_expose_private_cache_through_direct_or_canonical_paths() {
     assert!(w.delete("caches", true).is_err());
     assert!(f.cache.join("private-package").is_file());
     assert!(w.read("caches/public/data", 0, 64).is_ok());
+}
+
+#[test]
+fn jvm_native_home_and_aliases_preserve_arguments() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.cache.join("gradle/caches")).unwrap();
+    fs::create_dir_all(f.cache.join("maven/repository")).unwrap();
+    fs::create_dir_all(f._root.path().join(".gradle")).unwrap();
+    fs::create_dir_all(f._root.path().join(".m2")).unwrap();
+    symlink(
+        f.cache.join("gradle/caches"),
+        f._root.path().join(".gradle/caches"),
+    )
+    .unwrap();
+    symlink(
+        f.cache.join("maven/repository"),
+        f._root.path().join(".m2/repository"),
+    )
+    .unwrap();
+    for tool in ["gradle", "mvn"] {
+        let r = f
+            .command(tool, &["build", "--no-build-cache"])
+            .output()
+            .unwrap();
+        assert!(r.status.success());
+        assert_eq!(stdout(&r), "build\n--no-build-cache\n");
+        assert!(stderr(&r).contains("shared native JVM store"), "{tool}");
+        let r = f.command(tool, &["--version"]).output().unwrap();
+        assert_eq!(stderr(&r), "");
+    }
+    let r = f
+        .command(
+            "gradle",
+            &["--gradle-user-home", "/custom", "assembleDebug"],
+        )
+        .output()
+        .unwrap();
+    assert_eq!(stderr(&r), "");
+    let r = f
+        .command("mvn", &["-Dmaven.repo.local=/custom", "package"])
+        .output()
+        .unwrap();
+    assert_eq!(stderr(&r), "");
+    for tool in ["bunx", "uvx", "npx"] {
+        let r = f
+            .command(tool, &["example", "--", "with spaces"])
+            .output()
+            .unwrap();
+        assert!(r.status.success());
+        assert_eq!(stdout(&r), "example\n--\nwith spaces\n");
+        assert!(stderr(&r).contains("managed package/cache store"), "{tool}");
+    }
+    let r = f
+        .command("ccache", &["gcc", "-c", "example.c"])
+        .output()
+        .unwrap();
+    assert!(r.status.success());
+    assert_eq!(stderr(&r), "");
+}
+
+#[test]
+fn parallel_ccache_compile_is_not_mistaken_for_cache_cleanup() {
+    let f = Fixture::new();
+    f.script("ccache", "#!/bin/sh\nif [ \"$1\" = gcc ]; then printf 'ready\\n'; if [ \"$3\" = hold.c ]; then exec sleep 30; fi; fi\n");
+    let mut active = f
+        .command("ccache", &["gcc", "-c", "hold.c"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    use std::io::{BufRead, BufReader};
+    let mut line = String::new();
+    BufReader::new(active.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "ready\n");
+    let parallel = f
+        .command("ccache", &["gcc", "-c", "other.c"])
+        .output()
+        .unwrap();
+    let blocked = f.command("ccache", &["-c"]).output().unwrap();
+    let _ = active.kill();
+    let _ = active.wait();
+    assert!(parallel.status.success(), "{}", stderr(&parallel));
+    assert_eq!(stderr(&parallel), "");
+    assert!(!blocked.status.success());
+    assert!(stderr(&blocked).contains("active"));
 }

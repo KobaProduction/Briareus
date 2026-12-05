@@ -36,6 +36,7 @@
 !services/hands/server/build.rs
 !services/hands/server/system-packages.txt
 !services/hands/server/entrypoint.sh
+!services/hands/server/jvm-cache.sh
 !services/hands/server/src/
 !services/hands/server/src/*.rs
 !services/hands/server/src/tools.json

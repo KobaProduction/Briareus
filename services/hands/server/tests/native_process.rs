@@ -485,3 +485,93 @@ async fn shared_mount_environment_and_workspace_lifecycle() {
     assert!(workspace.project_path("other").unwrap().exists());
     assert!(!workspace.project_path("fixture").unwrap().exists());
 }
+
+#[test]
+fn managed_jvm_and_native_environment_keeps_project_overrides() {
+    let (dir, runtime) = fixture();
+    let tools = runtime.workspace.root().join("toolchains");
+    std::fs::create_dir_all(tools.join("jdk21/bin")).unwrap();
+    std::fs::write(tools.join("jdk21/bin/java"), "#!/bin/sh\n").unwrap();
+    std::fs::write(tools.join("jdk21/bin/javac"), "#!/bin/sh\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        tools.join("jdk21/bin/java"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        tools.join("jdk21/bin/javac"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    // Android support must not invent an installed SDK.
+    std::fs::create_dir_all(tools.join("android-sdk")).unwrap();
+    let env = runtime.environment(None).unwrap();
+    assert_eq!(
+        env.get("GRADLE_USER_HOME"),
+        Some(&runtime.settings.home.join(".gradle").display().to_string())
+    );
+    assert_eq!(
+        env.get("JAVA_HOME"),
+        Some(&tools.join("jdk21").display().to_string())
+    );
+    assert!(!env.contains_key("ANDROID_HOME"));
+    std::fs::create_dir_all(tools.join("android-sdk/platform-tools")).unwrap();
+    std::fs::create_dir_all(tools.join("android-sdk/platforms")).unwrap();
+    std::fs::write(tools.join("android-sdk/platform-tools/adb"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(
+        tools.join("android-sdk/platform-tools/adb"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let env = runtime.environment(None).unwrap();
+    assert_eq!(
+        env.get("ANDROID_HOME"),
+        Some(&tools.join("android-sdk").display().to_string())
+    );
+    let custom = dir.path().join("custom").display().to_string();
+    let env = runtime
+        .environment(Some(std::collections::BTreeMap::from([
+            ("JAVA_HOME".into(), custom.clone()),
+            ("GRADLE_USER_HOME".into(), custom.clone()),
+            ("ANDROID_SDK_ROOT".into(), custom.clone()),
+            ("CMAKE_C_COMPILER_LAUNCHER".into(), String::new()),
+        ])))
+        .unwrap();
+    assert_eq!(env["JAVA_HOME"], custom);
+    assert_eq!(env["GRADLE_USER_HOME"], custom);
+    assert_eq!(env["ANDROID_SDK_ROOT"], custom);
+    assert!(!env.contains_key("ANDROID_HOME"));
+    assert_eq!(env["CMAKE_C_COMPILER_LAUNCHER"], "");
+}
+
+#[test]
+fn compiler_launcher_defaults_require_real_ccache_and_preserve_explicit_values() {
+    let (dir, mut runtime) = fixture();
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let settings = std::sync::Arc::get_mut(&mut runtime.settings).unwrap();
+    settings.path = bin.display().to_string();
+    let env = runtime.environment(None).unwrap();
+    assert!(!env.contains_key("CMAKE_C_COMPILER_LAUNCHER"));
+    std::fs::write(bin.join("ccache"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(bin.join("ccache"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = runtime.environment(None).unwrap();
+    assert_eq!(
+        env.get("CMAKE_C_COMPILER_LAUNCHER").map(String::as_str),
+        Some("ccache")
+    );
+    assert_eq!(
+        env.get("CMAKE_CXX_COMPILER_LAUNCHER").map(String::as_str),
+        Some("ccache")
+    );
+    let env = runtime
+        .environment(Some(std::collections::BTreeMap::from([
+            ("CMAKE_C_COMPILER_LAUNCHER".into(), "custom-launcher".into()),
+            ("CMAKE_CXX_COMPILER_LAUNCHER".into(), String::new()),
+        ])))
+        .unwrap();
+    assert_eq!(env["CMAKE_C_COMPILER_LAUNCHER"], "custom-launcher");
+    assert_eq!(env["CMAKE_CXX_COMPILER_LAUNCHER"], "");
+}

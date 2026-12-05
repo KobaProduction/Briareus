@@ -29,6 +29,7 @@ RUN mkdir -p /var/lib/briareus/control-panel /workspace /browser/profile /home/a
 COPY --from=build /src/services/hands/server/target/release/briareus-server /usr/local/bin/briareus-server
 COPY --from=build /src/services/hands/server/target/release/briareus-toolchain /usr/local/bin/briareus-toolchain
 COPY services/hands/server/entrypoint.sh /usr/local/bin/briareus-server-entrypoint
+COPY services/hands/server/jvm-cache.sh /usr/local/lib/briareus/jvm-cache.sh
 ENV HOME=/home/briareus PORT=8000 BIND_HOST=0.0.0.0
 EXPOSE 8000
 ENTRYPOINT ["/usr/local/bin/briareus-server-entrypoint"]

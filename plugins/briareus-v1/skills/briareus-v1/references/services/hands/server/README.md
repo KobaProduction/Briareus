@@ -115,11 +115,45 @@ project path. Workspace roots remain isolated across checkouts/worktrees.
 Explicit target/build directories, Cargo config files, unsupported versions
 or ambiguous invocation options retain native behavior. This conservative
 fallback is intentional; it does not pretend to cover every custom toolchain.
-Cargo's existing registry and rustup toolchain are reused. CMake/Ninja
-retain native build-directory selection; their callers may use shared
-compiler caches when explicitly configured. Compiler-cache installation,
-cross-worktree hit rates and wider embedded/Java integration are follow-ups
-under issue #570.
+Cargo's existing registry and rustup toolchain are reused.
+
+Gradle Wrapper (`./gradlew`) and Maven Wrapper (`./mvnw`) are native,
+project-owned launchers. Server defaults `GRADLE_USER_HOME` to the existing
+private home and discovers the installed shared JDK 21; it adds an existing
+Maven or standalone Gradle installation to PATH only as a fallback. No
+Gradle version is selected in place of a project's pinned wrapper. Startup
+relocates only native Gradle `caches`, wrapper `dists`, and Maven
+`repository` into `<cache>/gradle/{caches,distributions}` and
+`<cache>/maven/repository`, retaining native paths as symlinks. Existing
+directories move by same-mount rename, not copy; conflicting/custom paths
+are left intact. Gradle properties, init scripts, daemon state, credentials
+and Maven settings remain in the private home. The Maven repository may
+contain unpublished locally installed artifacts and is not generally
+disposable. Native dependency and wrapper-distribution reuse is automatic.
+Task-output caching follows Gradle's own project properties and command
+line: do not globally force `org.gradle.caching=true` over a project's
+explicit false, or enable experimental configuration caching. Projects that
+enable the native build cache share its results; `--no-build-cache` wins.
+Native JVM cache locks remain authoritative, including wrapper/daemon
+processes that bypass PATH. No generic JVM cache-prune is enabled.
+
+Android builds use the same Gradle mechanism. Server supplies
+`ANDROID_HOME` only for an existing shared SDK layout
+(`toolchains/android-sdk` or `toolchains/android`) and preserves explicit
+`ANDROID_HOME`/`ANDROID_SDK_ROOT` and project `local.properties`.
+SDK, NDK, AGP and JDK versions remain project/toolchain-owned; cache support
+does not install a missing SDK or prove APK assembly.
+
+CMake/Ninja retain their native build directories, presets and generator
+selection. If an executable ccache is on the terminal PATH, Server sets
+the native first-configuration defaults `CMAKE_C_COMPILER_LAUNCHER` and
+`CMAKE_CXX_COMPILER_LAUNCHER` to ccache. CMake's explicit launcher/cache
+variables and per-command overrides (including empty disable) retain
+precedence. Object cache entries are shared without merging incompatible
+mutable CMake trees. Compiler invocations remain quiet and take shared
+leases; ccache's own cleanup commands take exclusive leases. Compiler
+cache installation beyond ccache, cross-worktree hit rates for other
+toolchains, and wider embedded integration remain under #570.
 
 Managed package operations hold a shared advisory file lease; recognized
 native cache-clean operations require an exclusive lease. Managed Cargo

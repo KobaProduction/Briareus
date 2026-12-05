@@ -48,6 +48,15 @@ opt-in Docker acceptance. It creates a disposable volume, verifies the
 actual image entrypoint, repeated startup, same-mount hardlinks, native
 decorator output and rejection of an unsafe cache parent. It never uses the
 production workspace or network.
+The fixture also verifies Gradle and Maven migration by inode, preserved
+private settings, and repeat startup. Native process tests cover JDK/SDK
+detection, Gradle Wrapper environment defaults, explicit overrides, and
+CMake's ccache launcher defaults. Decorator tests distinguish compiler
+`-c` from ccache maintenance `-c` and exercise concurrent compiler calls.
+Live build acceptance should separately demonstrate Gradle Wrapper
+dependency reuse offline and native FROM-CACHE tasks, Maven offline
+compilation, CMake/Ninja and Makefile builds and compiler-cache hits.
+Android APK acceptance requires the actual project and its SDK/NDK.
 Process regressions additionally verify timer-free empty-group completion,
 TERM-resistant descendants, event-driven deadline precision, concurrent
 log/completion observers and observer cancellation without job cancellation.

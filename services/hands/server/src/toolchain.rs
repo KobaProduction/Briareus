@@ -22,8 +22,14 @@ const TOOLS: &[&str] = &[
     "cargo",
     "rustc",
     "bun",
+    "bunx",
     "uv",
+    "uvx",
     "npm",
+    "npx",
+    "pnpm",
+    "gradle",
+    "mvn",
     "pip",
     "pip3",
     "go",
@@ -244,6 +250,9 @@ fn package_policy(tool: &str) -> Option<PackagePolicy> {
                 "install", "i", "add", "remove", "update", "link", "unlink", "pm", "x",
             ],
         ),
+        "bunx" => ("bun", &[("BUN_INSTALL_CACHE_DIR", "bun")], &[]),
+        "uvx" => ("uv", &[("UV_CACHE_DIR", "uv")], &[]),
+        "npx" => ("npm", &[("npm_config_cache", "npm")], &[]),
         "uv" => (
             "uv",
             &[("UV_CACHE_DIR", "uv")],
@@ -303,8 +312,16 @@ fn is_cache_cleanup(tool: &str, args: &Args<'_>) -> bool {
                     || args.has("-testcache")
                     || args.has("-fuzzcache"))
         }
+        // A compiler invocation is ccache <compiler> <compiler args>.
+        // In that form -c belongs to the compiler, not cache cleanup.
         "ccache" => {
-            args.has("--clear") || args.has("-C") || args.has("--cleanup") || args.has("-c")
+            args.words
+                .first()
+                .is_some_and(|word| word.to_str().is_some_and(|word| word.starts_with('-')))
+                && (args.has("--clear")
+                    || args.has("-C")
+                    || args.has("--cleanup")
+                    || args.has("-c"))
         }
         "platformio" | "pio" => args.verb() == Some("system") && args.has("prune"),
         _ => false,
@@ -323,8 +340,8 @@ fn same_cache(path: &Path, expected: &Path, cwd: &Path) -> bool {
 
 fn package_cache_path(tool: &str, var: &str, args: &Args<'_>) -> Option<PathBuf> {
     let explicit = match tool {
-        "bun" | "uv" | "pip" | "pip3" => args.value("--cache-dir"),
-        "npm" => args
+        "bun" | "bunx" | "uv" | "uvx" | "pip" | "pip3" => args.value("--cache-dir"),
+        "npm" | "npx" => args
             .value("--cache")
             .or_else(|| env::var_os("NPM_CONFIG_CACHE")),
         _ => None,
@@ -337,7 +354,7 @@ fn package_lease(tool: &str, args: &Args<'_>, context: &Managed) -> Option<Lease
     if !policy.verbs.is_empty() && !args.verb().is_some_and(|verb| policy.verbs.contains(&verb)) {
         return None;
     }
-    if matches!(tool, "uv" | "pip" | "pip3")
+    if matches!(tool, "uv" | "uvx" | "pip" | "pip3")
         && (args.has("--no-cache") || args.has("--no-cache-dir"))
     {
         return None;
@@ -495,6 +512,57 @@ fn lease(root: &Path, key: &str, exclusive: bool) -> Result<File> {
     Ok(file)
 }
 
+// JVM tools keep their native user-home configuration and only redirect
+// reproducible leaves. A standalone decorator reports the effective
+// managed layout; ./gradlew and ./mvnw use the same environment/links
+// without requiring a replacement of project-owned wrapper scripts.
+fn jvm_store(name: &str, args: &Args<'_>, context: &Managed) -> bool {
+    let Some(home) = env::var_os("HOME").map(PathBuf::from) else {
+        return false;
+    };
+    match name {
+        "gradle" => {
+            if args.has("--status")
+                || args.has("--stop")
+                || args.has("-g")
+                || args.has("--gradle-user-home")
+                || args.has_prefix("-g")
+                || args.has_prefix("-Dgradle.user.home")
+                || !args
+                    .words
+                    .iter()
+                    .any(|v| !v.to_string_lossy().starts_with('-'))
+            {
+                return false;
+            }
+            env::var_os("GRADLE_USER_HOME").is_some_and(|p| {
+                same_cache(
+                    &PathBuf::from(p).join("caches"),
+                    &context.cache.join("gradle/caches"),
+                    &context.cwd,
+                )
+            })
+        }
+        "mvn" => {
+            if ["-s", "--settings", "-gs", "--global-settings"]
+                .iter()
+                .any(|flag| args.has(flag))
+                || args.has_prefix("-Dmaven.repo.local")
+                || home.join(".m2/settings.xml").exists()
+                || args.words.is_empty()
+            {
+                return false;
+            }
+            same_cache(
+                &home.join(".m2/repository"),
+                &context.cache.join("maven/repository"),
+                &context.cwd,
+            )
+        }
+        _ => false,
+    }
+}
+
 fn route(
     name: &str,
     argv: &[OsString],
@@ -528,10 +596,23 @@ fn route(
         }
     } else if let Some(spec) = package_lease(name, &args, &context) {
         let guard = lease(&context.cache, spec.key, spec.exclusive)?;
-        if !args.has("-q") && !args.has("--quiet") {
+        // Compiler launchers may run thousands of times inside one native
+        // build. Keep compiler output clean while still retaining the lease.
+        if !args.has("-q")
+            && !args.has("--quiet")
+            && (!matches!(name, "ccache" | "sccache") || spec.exclusive)
+        {
             eprintln!("[Server Hand] {name}: managed package/cache store");
         }
         return Ok(Some(guard));
+    } else if matches!(name, "gradle" | "mvn")
+        && jvm_store(name, &args, &context)
+        && !args.has("-q")
+        && !args.has("--quiet")
+    {
+        // Native Gradle/Maven locks are authoritative (including wrapper
+        // processes and daemons). Do not advertise a false exclusive lease.
+        eprintln!("[Server Hand] {name}: shared native JVM store");
     }
     Ok(None)
 }
