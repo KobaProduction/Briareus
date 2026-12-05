@@ -69,6 +69,6 @@
     "retrieved": "2026-12-04",
     "sha256": "50806d5a65779e79f746398570e0fc322d5de55e19f0be87a275963f0947bb5e",
     "file": "sources/grafana.svg",
-    "build_adjustments": "Frame the original Grafana emblem; use solely to identify the Grafana integration."
+    "build_adjustments": "Frame the unchanged original Grafana emblem; scale 1.08 and shift the slot 9 units upward for optical alignment with the other service logos. Use solely to identify the Grafana integration."
   }
 }
