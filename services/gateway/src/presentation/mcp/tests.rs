@@ -108,7 +108,7 @@ async fn forwards_exact_bytes_and_backend_session_no_replay_or_authority_leak() 
         }),
     );
     let (url, task) = server(app).await;
-    let gateway = McpGateway::new(McpPolicy::default()).unwrap();
+    let gateway = McpGateway::new().unwrap();
     let owner = principal("alice", "client", 60);
     let result = gateway
         .handle(
@@ -209,7 +209,7 @@ async fn streaming_response_is_not_buffered_and_expires_at_admitting_token() {
         }),
     );
     let (url, task) = server(app).await;
-    let gateway = McpGateway::new(McpPolicy::default()).unwrap();
+    let gateway = McpGateway::new().unwrap();
     let owner = principal("alice", "client", 2);
     let response = tokio::time::timeout(
         Duration::from_secs(1),
@@ -235,13 +235,8 @@ async fn streaming_response_is_not_buffered_and_expires_at_admitting_token() {
 }
 
 #[tokio::test]
-async fn transport_timeout_and_unavailable_policy_never_replay() {
-    use axum::{Json, routing::get};
-    let policy_app = Router::new().route(
-        "/internal/runtime-settings/mcp",
-        get(|| async { Json(serde_json::json!({"call_timeout_seconds":1})) }),
-    );
-    let (policy_url, policy_task) = server(policy_app).await;
+async fn post_completes_without_control_panel_or_global_call_deadline() {
+    // Only the Hand is running. A long call is not a transport failure.
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
     let app = Router::new().route(
@@ -251,41 +246,34 @@ async fn transport_timeout_and_unavailable_policy_never_replay() {
             async move {
                 observed.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_secs(3)).await;
-                StatusCode::OK
+                (StatusCode::OK, "hand result")
             }
         }),
     );
     let (url, task) = server(app).await;
-    let gateway = McpGateway::new(
-        McpPolicy::new(policy_url.trim_end_matches("/mcp"), "fixture-service").unwrap(),
-    )
-    .unwrap();
+    let gateway = McpGateway::new().unwrap();
     let owner = principal("alice", "client", 60);
+    let response = gateway
+        .handle(
+            service(),
+            url.clone(),
+            &owner,
+            request(Method::POST, None, "{}"),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        gateway
-            .handle(
-                service(),
-                url.clone(),
-                &owner,
-                request(Method::POST, None, "{}")
-            )
-            .await
-            .status(),
-        StatusCode::GATEWAY_TIMEOUT
+        to_bytes(response.into_body(), 65536).await.unwrap(),
+        "hand result"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    policy_task.abort();
-    let unavailable = McpGateway::new(
-        McpPolicy::new(policy_url.trim_end_matches("/mcp"), "fixture-service").unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        unavailable
-            .handle(service(), url, &owner, request(Method::POST, None, "{}"))
-            .await
-            .status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Removing the global timeout must not remove authority expiry.
+    let expired = principal("alice", "client", 1);
+    let response = gateway
+        .handle(service(), url, &expired, request(Method::POST, None, "{}"))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     task.abort();
 }

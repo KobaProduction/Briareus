@@ -18,7 +18,7 @@ parser. Credentials never participate in debug or serialized configuration outpu
   authorization and token operations are explicit typed provider ports; application
   outcomes are closed enums, not formatted provider error strings.
 - `infrastructure/`: OIDC SDK and provider provisioning, discovery, private HTTP transport
-  connections and private runtime-policy client.
+  connections.
 - `presentation/`: typed HTTP/identity DTOs, cookie and WebSocket admission,
   HTTP status/redirect mapping, reverse proxy, streaming HTTP relay and transport
   session ownership. Browser session transitions are delegated to application;
@@ -63,11 +63,10 @@ bytes at the Gateway boundary; they do not justify weakening core contracts.
   binding, without replay. Public Bearer, cookies, client-supplied identity and
   Origin are not forwarded; the private request uses the upstream Host.
   Redirects are rejected, not followed. Streaming honors backpressure and the
-  admitting token's expiry. The private Control Panel timeout policy is cached
-  for five seconds and fails closed on lookup failure. A
-  nonzero policy applies uniformly to POST rather than classifying JSON-RPC
-  methods; zero disables that deadline, not the token expiry. GET/DELETE
-  response headers have a 30-second ceiling.
+  admitting token's expiry. Gateway does not retrieve a global tool-call
+  timeout or depend on the Control Panel API for MCP relay admission.
+  Hands own execution deadlines. GET/DELETE response headers retain a
+  30-second ceiling; connection establishment remains bounded.
 - Browser realtime, operator and CDP WebSocket relays with exact Origin,
   `briareus.v1` plus a session-bound nonce or external bearer subprotocol,
   private Control Panel forwarding, text/binary messages, bounded payload

@@ -3,7 +3,7 @@
 mod session;
 use crate::{
     application::mcp_session::{SessionOwner, token_deadline},
-    infrastructure::{mcp_policy::McpPolicy, telemetry::ProxyFailure},
+    infrastructure::telemetry::ProxyFailure,
 };
 use axum::{
     body::Body,
@@ -35,7 +35,6 @@ struct ProviderSurface {
 pub struct McpGateway {
     inner: Arc<Mutex<HashMap<String, ProviderSurface>>>,
     client: reqwest::Client,
-    policy: McpPolicy,
     in_flight: Arc<Semaphore>,
 }
 
@@ -94,7 +93,7 @@ fn backend_target(raw: &str, query: Option<&str>) -> Option<Url> {
 }
 
 impl McpGateway {
-    pub fn new(policy: McpPolicy) -> anyhow::Result<Self> {
+    pub fn new() -> anyhow::Result<Self> {
         Ok(Self {
             inner: Arc::new(Mutex::new(HashMap::new())),
             client: reqwest::Client::builder()
@@ -104,7 +103,6 @@ impl McpGateway {
                 .connect_timeout(Duration::from_secs(3))
                 .pool_max_idle_per_host(16)
                 .build()?,
-            policy,
             in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
         })
     }
@@ -182,27 +180,13 @@ impl McpGateway {
             Ok(admission) => admission,
             Err(status) => return status.into_response(),
         };
-        let seconds = match tokio::time::timeout_at(
-            authority_deadline,
-            self.policy.transport_timeout_seconds(),
-        )
-        .await
-        {
-            Ok(Ok(seconds)) => seconds,
-            Ok(Err(_)) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-            Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
-        };
-        // A transport policy is not a JSON-RPC method classifier. GET SSE is
-        // long-lived; POST receives the configured nonzero call deadline.
-        let request_deadline = if method == Method::POST && seconds != 0 {
-            authority_deadline.min(Instant::now() + Duration::from_secs(seconds))
-        } else {
-            authority_deadline
-        };
+        // A Hand owns tool execution deadlines. Only transport header
+        // deadlines and the admitting token's expiry belong here.
+        let request_deadline = authority_deadline;
         let header_deadline = if method == Method::POST {
-            request_deadline
+            authority_deadline
         } else {
-            request_deadline.min(Instant::now() + Duration::from_secs(30))
+            authority_deadline.min(Instant::now() + Duration::from_secs(30))
         };
         let (parts, body) = request.into_parts();
         let outbound = self

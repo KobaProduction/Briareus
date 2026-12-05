@@ -2,9 +2,7 @@
 use crate::{
     application::node_registration::{NodeRole, ensure_node_role},
     config::{GatewayConfig, GatewayMode},
-    infrastructure::{
-        discovery::GatewayDirectory, mcp_policy, oidc_client, zitadel::ZitadelRoleProvisioner,
-    },
+    infrastructure::{discovery::GatewayDirectory, oidc_client, zitadel::ZitadelRoleProvisioner},
     presentation::{
         auth::GatewayAuth,
         browser_sessions,
@@ -100,11 +98,7 @@ pub async fn run() -> anyhow::Result<()> {
         let provisioner = ZitadelRoleProvisioner::new(issuer, token)?;
         ensure_node_role(&provisioner, &role).await?;
     }
-    let policy = match config.private_identity.as_ref() {
-        Some(private) => mcp_policy::McpPolicy::new(&config.runtime.api, &private.service_token)?,
-        None => mcp_policy::McpPolicy::default(),
-    };
-    let mcp = McpGateway::new(policy)?;
+    let mcp = McpGateway::new()?;
     let telemetry = tokio::task::spawn_blocking(move || {
         crate::infrastructure::telemetry::GatewayTelemetry::start(config.telemetry)
     })

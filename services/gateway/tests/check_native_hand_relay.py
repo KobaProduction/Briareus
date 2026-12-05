@@ -126,7 +126,15 @@ class NativeHandRelay(unittest.IsolatedAsyncioTestCase):
         async with (
             issuer_fixture() as (issuer, key),
             server_hand() as upstream,
-            rust_gateway(issuer, "list", '["roles"]', "", targets={"server": upstream}) as (
+            rust_gateway(
+                issuer,
+                "list",
+                '["roles"]',
+                "",
+                targets={"server": upstream},
+                panel_url="http://127.0.0.1:1",
+                identity_contract=True,
+            ) as (
                 http,
                 endpoint,
             ),
