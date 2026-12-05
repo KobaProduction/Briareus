@@ -238,6 +238,9 @@ impl Browser {
         targets: Vec<TargetInfo>,
         other: &BTreeSet<String>,
     ) -> Result<()> {
+        if !client.alive() {
+            return Err(CdpError::Disconnected.into());
+        }
         self.0.tabs.refresh(targets, other)?;
         self.0.sessions.lock().await.retain(|id, connection| {
             if !self.0.tabs.contains(id) {
@@ -391,10 +394,16 @@ impl Browser {
     async fn attach_page(&self, client: &Cdp, id: &str) -> Result<Arc<PageConnection>> {
         let slot = {
             let mut sessions = self.0.sessions.lock().await;
-            if let Some(slot) = sessions
-                .get(id)
-                .filter(|s| s.client.same_connection(client) && !s.gone.load(Ordering::Acquire))
-            {
+            if !client.alive() {
+                return Err(CdpError::Disconnected.into());
+            }
+            if let Some(slot) = sessions.get(id).filter(|s| {
+                s.client.same_connection(client)
+                    && !s.gone.load(Ordering::Acquire)
+                    && s.connection
+                        .get()
+                        .is_none_or(|connection| connection.matches(client))
+            }) {
                 slot.clone()
             } else {
                 let slot = Arc::new(PageSlot::new(client.clone()));
@@ -402,36 +411,60 @@ impl Browser {
                 slot
             }
         };
-        let connection = slot
-            .connection
-            .get_or_try_init(|| async {
-                let connection =
-                    PageConnection::attach(client.clone(), id.into(), self.0.settings.timeout)
-                        .await?;
-                let session = connection.operation().await;
-                let scheme = self.0.policy.snapshot()?.color_scheme;
-                session
-                    .call(
-                        "Emulation.setEmulatedMedia",
-                        json!({"features":media_features(scheme)}),
-                    )
-                    .await?;
-                drop(session);
-                if slot.gone.load(Ordering::Acquire) {
-                    connection.target_closed();
-                    return Err(BrowserError::Tab(TabError::Missing));
-                }
-                // Optional activity registration cannot block foreground input.
-                // Idle cleanup installs it independently and fails safe if absent.
-                Ok::<_, BrowserError>(connection)
-            })
-            .await?
-            .clone();
-        if slot.gone.load(Ordering::Acquire) {
-            connection.target_closed();
-            return Err(TabError::Missing.into());
+        if let Some(connection) = slot.connection.get() {
+            if slot.gone.load(Ordering::Acquire) {
+                return Err(TabError::Missing.into());
+            }
+            if !connection.matches(client) {
+                return Err(CdpError::Disconnected.into());
+            }
+            return Ok(connection.clone());
         }
-        Ok(connection)
+        // The OnceCell initializer must outlive a cancelled waiter. In
+        // particular the idle monitor has a shorter deadline than attach.
+        // Otherwise dropping its future abandons the in-flight attachment
+        // and a foreground caller can start a second one for the same tab.
+        let owner = self.clone();
+        let client = client.clone();
+        let id = id.to_owned();
+        tokio::spawn(async move {
+            let connection = slot
+                .connection
+                .get_or_try_init(|| async {
+                    if slot.gone.load(Ordering::Acquire) {
+                        return Err(BrowserError::Tab(TabError::Missing));
+                    }
+                    let connection =
+                        PageConnection::attach(client.clone(), id, owner.0.settings.timeout)
+                            .await?;
+                    let session = connection.operation().await;
+                    let scheme = owner.0.policy.snapshot()?.color_scheme;
+                    session
+                        .call(
+                            "Emulation.setEmulatedMedia",
+                            json!({"features":media_features(scheme)}),
+                        )
+                        .await?;
+                    drop(session);
+                    if slot.gone.load(Ordering::Acquire) {
+                        connection.target_closed();
+                        return Err(BrowserError::Tab(TabError::Missing));
+                    }
+                    Ok::<_, BrowserError>(connection)
+                })
+                .await?
+                .clone();
+            if slot.gone.load(Ordering::Acquire) {
+                connection.target_closed();
+                return Err(TabError::Missing.into());
+            }
+            if !connection.matches(&client) {
+                return Err(CdpError::Disconnected.into());
+            }
+            Ok(connection)
+        })
+        .await
+        .map_err(|_| BrowserError::Worker)?
     }
 
     /// The operator has already selected and authorized this target. Avoid
@@ -1224,7 +1257,7 @@ impl Browser {
             "agent_access_enabled":policy.agent_access_enabled,"developer_access_enabled":policy.developer_access_enabled,
             "developer_access_effective":policy.agent_access_enabled&&policy.developer_access_enabled,"developer_backend":"cdp",
             "can_reopen_closed_tab":self.0.tabs.last_closed()?.is_some(),
-            "capabilities":{"set_viewport":true,"set_theme":true,"remote_devtools":true,"correlated_restore":true,"correlated_selection":true,"connection_info":true},
+            "capabilities":{"set_viewport":true,"set_theme":true,"remote_devtools":true,"correlated_restore":true,"correlated_selection":true,"connection_info":true,"correlated_refresh":true},
             "color_scheme":policy.color_scheme,"viewport":{"width":width,"height":height},"viewport_revision":viewport_revision,
             "screen":{"width":launch::SCREEN_WIDTH,"height":launch::SCREEN_HEIGHT}
         }))

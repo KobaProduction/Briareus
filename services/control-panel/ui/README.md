@@ -105,6 +105,13 @@ On reselection the matching URL's preview is visibly marked as loading until
 a fresh frame decodes. It does not accept remote input. Navigation, tab
 closure, browser reset, session disconnect and component unmount invalidate
 the relevant previews. No screenshot is persisted to browser storage.
+Stream generation IDs additionally reject obsolete frames and failures after
+A/B/A selection. Recoverable inventory and screencast failures leave the
+operator socket open and disable input until fresh state/frame evidence.
+The visible panel refreshes even without window focus; refresh replies are
+correlated when advertised by the Hand. A bounded missing-ack watchdog
+reconnects only the operator socket, without replaying mutations or overriding
+an explicit access denial. Unsupported input is a localized non-modal warning.
 
 The Browser Operator keeps remote viewport and display scale separate. Presets
 and an explicit custom width/height (320–7680 × 240–4320 CSS pixels) use the

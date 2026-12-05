@@ -203,3 +203,9 @@ export function tabMatches(page: {title?: string; label?: string; url?: string},
 export function navigationConfirmed(pending: {requestId: string; pageId: string} | null, requestId: string, pageId: string, selected: string): boolean {
   return pending !== null && pending.requestId === requestId && pending.pageId === pageId && selected === pageId
 }
+
+/** Old Hand compatibility is explicit. Once a stream is identified, only
+ * its own frames and failures may affect the currently selected target. */
+export function browserStreamMatches(selected: string, stream: string | null, page: string, incoming?: string): boolean {
+  return Boolean(selected) && selected === page && (stream === null ? incoming === undefined : incoming === stream)
+}

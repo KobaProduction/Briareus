@@ -18,6 +18,7 @@ export interface BrowserOperatorState {
   capabilities?: Record<string, boolean> | string[]
   viewport?: { width?: number; height?: number }
   viewport_revision?: number
+  stream_id?: string
   color_scheme?: "system" | "light" | "dark"
 }
 export interface BrowserClipboardMessage {
@@ -33,13 +34,16 @@ export interface BrowserConnectionDetails {
 export type BrowserOperatorMessage =
   | ({ type: "state"; request_id?: string } & BrowserOperatorState)
   | BrowserClipboardMessage
+  | { type: "state_unavailable"; request_id?: string }
+  | { type: "stream_unavailable"; page_id: string; stream_id: string }
   | { type: "connection_info"; request_id: string; page_id: string; info: BrowserConnectionDetails | null }
-  | { type: "frame"; page_id: string; viewport_revision?: number; data: string; url?: string; metadata?: { deviceWidth?: number; deviceHeight?: number } }
+  | { type: "frame"; page_id: string; stream_id?: string; viewport_revision?: number; data: string; url?: string; metadata?: { deviceWidth?: number; deviceHeight?: number } }
   | { type: "navigation_complete"; request_id: string; page_id: string; url: string }
   | { type: "error"; request_id?: string; code?: string; message?: string; max_tabs?: number }
 
 export type BrowserOperatorCommand =
-  | { type: "refresh_state" | "close_all_pages" | "clean_app" | "clean_browser" | "back" | "reload" }
+  | { type: "refresh_state"; request_id?: string }
+  | { type: "close_all_pages" | "clean_app" | "clean_browser" | "back" | "reload" }
   | { type: "reopen_closed_page"; request_id: string }
   | { type: "navigate"; url: string; page_id: string; request_id: string }
   | { type: "new_page"; url?: string }

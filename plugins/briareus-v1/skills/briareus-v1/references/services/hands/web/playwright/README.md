@@ -96,7 +96,23 @@ the target revision; refreshing operator state replaces only that screencast,
 and frames from the previous revision cannot overwrite the confirmed dimensions. Selection cancels only the previous
 stream; it does not disconnect Chromium. The `correlated_selection` capability
 advertises optional `select_page.request_id` correlation: the state/error
-response echoes that ID, and the selected state precedes its live frames.
+response echoes that ID, and the selected state precedes its live frames. Each
+stream also has a distinct `stream_id`: state, frames and stream failures
+identify the same generation. Re-entering A after A/B cannot consume A's
+old stream messages. `correlated_refresh` echoes optional refresh request IDs.
+An unavailable inventory or failed renderer emits `state_unavailable` or
+`stream_unavailable`; subsequent read-only state refresh can restore the
+operator/stream without replaying input or restarting Chromium.
+
+A single delayed browser-wide probe retains the shared CDP socket. Probes
+are coalesced for one second; only sustained missing replies or actual
+transport loss justify global recovery. Page attach/detach reply deadlines
+are local failures. At most 64 unresolved attach replies are tracked, with
+no duplicate outstanding attach for the same target; a known late successful
+attachment is detached once on its original connection. Target detachment
+invalidates that page's cached session, not other pages. Shared attachment
+initialization survives cancellation of a waiting caller. No transmitted
+user mutation is retried.
 
 The operator accepts an optional `navigate.page_id` alongside `request_id`.
 When provided, it must match the operator's selected target; a stale selection

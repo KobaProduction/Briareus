@@ -15,6 +15,7 @@ use briareus_playwright::{
     cdp::{Cdp, CdpError, Endpoint},
     control::{Action, Control},
     lifecycle::{Deadlines, Lifecycle, LifecycleError},
+    page::{PageConnection, PageError},
     settings::Settings,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -37,6 +38,12 @@ struct FixtureState {
     rpc: Mutex<Vec<String>>,
     supervisor: AtomicI32,
     delay_discovery: AtomicUsize,
+    delay_version: AtomicUsize,
+    delay_attach: AtomicUsize,
+    delay_detach: AtomicUsize,
+    special_attach_sequence: AtomicUsize,
+    reject_inventory_once: AtomicBool,
+    reject_screencast_once: AtomicBool,
     first_request: Notify,
     targets: Mutex<Vec<Value>>,
     download_next: AtomicBool,
@@ -141,10 +148,25 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
             reply["sessionId"] = session.clone();
         }
         if method == "Target.attachToTarget" {
-            reply["result"] = json!({"sessionId":"fixture-session"});
+            let target = req["params"]["targetId"].as_str().unwrap_or("");
+            let session = if matches!(target, "late-target" | "detach-target" | "cancel-target") {
+                format!(
+                    "{}-session-{}",
+                    target,
+                    state
+                        .special_attach_sequence
+                        .fetch_add(1, Ordering::Relaxed)
+                )
+            } else {
+                "fixture-session".into()
+            };
+            reply["result"] = json!({"sessionId":session});
         }
         match method {
             "Target.getBrowserContexts" => reply["result"] = json!({"browserContextIds":[]}),
+            "Target.getTargets" if state.reject_inventory_once.swap(false, Ordering::Relaxed) => {
+                reply = json!({"id":req["id"],"error":{"code":-32000,"message":"fixture inventory unavailable"}});
+            }
             "Target.getTargets" => {
                 reply["result"] = json!({"targetInfos":*state.targets.lock().unwrap()})
             }
@@ -281,6 +303,11 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
                     let _ = tx.send(Message::Text(event.to_string().into())).await;
                 }
             }
+            "Page.startScreencast"
+                if state.reject_screencast_once.swap(false, Ordering::Relaxed) =>
+            {
+                reply = json!({"id":req["id"],"error":{"code":-32000,"message":"fixture renderer unavailable"}});
+            }
             "Page.startScreencast" => {
                 if !state.suppress_frames.load(Ordering::Relaxed) {
                     let _=tx.send(Message::Text(json!({"method":"Page.screencastFrame","sessionId":req["sessionId"],"params":{"sessionId":1,"data":"fixture-jpeg","metadata":{"deviceWidth":1280,"deviceHeight":720}}}).to_string().into())).await;
@@ -336,6 +363,9 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
             }
             _ => {}
         }
+        if method == "Test.detach" {
+            let _ = tx.send(Message::Text(json!({"method":"Target.detachedFromTarget","params":{"sessionId":req["sessionId"]}}).to_string().into())).await;
+        }
         if method == "Test.reject" {
             reply = json!({"id":req["id"],"error":{"code":-32000,"message":"never expose this provider payload"}});
         }
@@ -346,6 +376,16 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
             let _=tx.send(Message::Text(json!({"method":"Page.loadEventFired","sessionId":"fixture-session","params":{"timestamp":1}}).to_string().into())).await;
         }
         let delay = match method {
+            "Browser.getVersion" => state.delay_version.load(Ordering::Relaxed) as u64,
+            "Target.attachToTarget"
+                if matches!(
+                    req["params"]["targetId"].as_str(),
+                    Some("late-target" | "cancel-target")
+                ) =>
+            {
+                state.delay_attach.load(Ordering::Relaxed) as u64
+            }
+            "Target.detachFromTarget" => state.delay_detach.load(Ordering::Relaxed) as u64,
             "Test.slow" => 150,
             "Test.late" => 200,
             "Page.captureScreenshot" if req["params"]["format"] == "jpeg" => {
@@ -1337,6 +1377,7 @@ async fn live_frame_preempts_slow_screenshot_and_selection_ack_is_correlated() {
     }
     let frame = tokio::time::timeout(Duration::from_millis(1200), async {
         let mut acknowledgments = Vec::new();
+        let mut generations = Vec::new();
         loop {
             let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() else {
                 continue;
@@ -1344,12 +1385,16 @@ async fn live_frame_preempts_slow_screenshot_and_selection_ack_is_correlated() {
             let v: Value = serde_json::from_str(&text).unwrap();
             assert_ne!(v["type"], "error");
             if v["type"] == "state" {
+                generations.push(v["stream_id"].as_str().unwrap().to_owned());
                 acknowledgments.push((
                     v["request_id"].as_str().unwrap().to_owned(),
                     v["selected_page_id"].as_str().unwrap().to_owned(),
                 ));
             }
             if v["type"] == "frame" && acknowledgments.len() == 3 {
+                assert_eq!(v["stream_id"], generations[2]);
+                assert_ne!(generations[0], generations[2]);
+                assert_ne!(generations[1], generations[2]);
                 assert_eq!(
                     acknowledgments,
                     vec![
@@ -1625,4 +1670,313 @@ async fn failing_to_create_the_idle_page_does_not_destroy_the_last_real_tab() {
         0
     );
     browser.shutdown().await;
+}
+
+#[tokio::test]
+async fn late_page_attachment_and_detach_leave_shared_cdp_alive() {
+    let fixture = Fixture::new().await;
+    let cdp = Cdp::connect(&fixture.endpoint(), WAIT).await.unwrap();
+    fixture.state.delay_attach.store(350, Ordering::Relaxed);
+    let result =
+        PageConnection::attach(cdp.clone(), "late-target".into(), Duration::from_millis(60)).await;
+    assert!(matches!(result, Err(PageError::Cdp(CdpError::Deadline))));
+    assert!(cdp.alive());
+    assert_eq!(cdp.attach("late-target", WAIT).await, Err(CdpError::Busy));
+    assert!(
+        cdp.call("Browser.getVersion", json!({}), WAIT)
+            .await
+            .is_ok()
+    );
+    tokio::time::timeout(WAIT, async {
+        loop {
+            if fixture.state.requests.lock().unwrap().iter().any(|r| {
+                r["method"] == "Target.detachFromTarget"
+                    && r["params"]["sessionId"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("late-target-session-"))
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        fixture
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "Target.attachToTarget"
+                && r["params"]["targetId"] == "late-target")
+            .count(),
+        1
+    );
+    fixture.state.delay_attach.store(0, Ordering::Relaxed);
+    let page = PageConnection::attach(
+        cdp.clone(),
+        "detach-target".into(),
+        Duration::from_millis(150),
+    )
+    .await
+    .unwrap();
+    fixture.state.delay_detach.store(350, Ordering::Relaxed);
+    drop(page);
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert!(cdp.alive());
+    assert!(
+        cdp.call("Browser.getVersion", json!({}), WAIT)
+            .await
+            .is_ok()
+    );
+    assert_eq!(fixture.state.sockets.load(Ordering::Relaxed), 1);
+    cdp.close().await;
+}
+
+#[tokio::test]
+async fn one_delayed_health_probe_never_replaces_a_live_shared_connection() {
+    let fixture = Fixture::new().await;
+    let lifecycle = fixture.lifecycle();
+    let original = lifecycle.ensure().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    fixture.state.delay_version.store(2200, Ordering::Relaxed);
+    assert!(matches!(
+        lifecycle.ensure().await,
+        Err(LifecycleError::Cdp(CdpError::Deadline))
+    ));
+    assert!(original.alive());
+    assert!(
+        lifecycle
+            .attached()
+            .is_some_and(|c| c.same_connection(&original))
+    );
+    fixture.state.delay_version.store(0, Ordering::Relaxed);
+    assert!(lifecycle.ensure().await.unwrap().same_connection(&original));
+    assert_eq!(fixture.state.sockets.load(Ordering::Relaxed), 1);
+    lifecycle.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelled_attachment_waiter_and_detached_page_reuse_other_sessions() {
+    let fixture = Fixture::new().await;
+    fixture.state.targets.lock().unwrap().push(json!({"targetId":"cancel-target","type":"page","title":"Cancel fixture","url":"https://fixture.example/cancel"}));
+    let (_root, browser) = browser_fixture(&fixture);
+    let original = browser.ensure().await.unwrap();
+    fixture.state.delay_attach.store(350, Ordering::Relaxed);
+    let waiting = tokio::spawn({
+        let browser = browser.clone();
+        async move { browser.operator_input_session("cancel-target").await }
+    });
+    tokio::time::timeout(WAIT, async {
+        loop {
+            if fixture.state.requests.lock().unwrap().iter().any(|r| {
+                r["method"] == "Target.attachToTarget" && r["params"]["targetId"] == "cancel-target"
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    waiting.abort();
+    let _ = waiting.await;
+    let (lease, page) = browser
+        .operator_input_session("cancel-target")
+        .await
+        .unwrap();
+    let first_session = page.session_id().to_owned();
+    assert_eq!(
+        fixture
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "Target.attachToTarget"
+                && r["params"]["targetId"] == "cancel-target")
+            .count(),
+        1
+    );
+    page.call("Test.detach", json!({})).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            if matches!(
+                page.call("Test.read", json!({})).await,
+                Err(PageError::Cdp(CdpError::Disconnected))
+            ) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(page);
+    drop(lease);
+    fixture.state.delay_attach.store(0, Ordering::Relaxed);
+    let (_lease, page) = browser
+        .operator_input_session("cancel-target")
+        .await
+        .unwrap();
+    assert_ne!(page.session_id(), first_session);
+    assert!(
+        browser
+            .lifecycle()
+            .attached()
+            .is_some_and(|c| c.same_connection(&original))
+    );
+    assert_eq!(
+        fixture
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "Target.attachToTarget"
+                && r["params"]["targetId"] == "cancel-target")
+            .count(),
+        2
+    );
+    drop(page);
+    browser.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_inventory_and_renderer_recover_on_the_same_operator_socket() {
+    use briareus_playwright::operator;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message as WsMessage, client::IntoClientRequest},
+    };
+    let fixture = Fixture::new().await;
+    let (_root, browser) = browser_fixture(&fixture);
+    let a = browser
+        .open("https://fixture.example/a".into(), String::new())
+        .await
+        .unwrap();
+    let b = browser
+        .open("https://fixture.example/b".into(), String::new())
+        .await
+        .unwrap();
+    let a = a["page_id"].as_str().unwrap();
+    let b = b["page_id"].as_str().unwrap();
+    let original = browser.lifecycle().attached().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}/operator/ws", listener.local_addr().unwrap());
+    let app = operator::router(browser.clone(), "fixture-token".into());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut request = endpoint.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer fixture-token".parse().unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    macro_rules! receive {
+        ($kind:expr) => {{
+            tokio::time::timeout(WAIT, async {
+                loop {
+                    if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                        let value: Value = serde_json::from_str(&text).unwrap();
+                        if value["type"] == $kind {
+                            break value;
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap()
+        }};
+    }
+    let initial = receive!("state");
+    let initial_id = initial["stream_id"].as_str().unwrap().to_owned();
+    assert_eq!(receive!("frame")["stream_id"], initial_id);
+    fixture
+        .state
+        .reject_inventory_once
+        .store(true, Ordering::Relaxed);
+    socket
+        .send(WsMessage::Text(
+            json!({"type":"select_page","page_id":a,"request_id":"select:failed-inventory"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let failure = receive!("state_unavailable");
+    assert_eq!(failure["request_id"], "select:failed-inventory");
+    socket
+        .send(WsMessage::Text(
+            json!({"type":"refresh_state","request_id":"refresh:recovery"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let recovered = receive!("state");
+    assert_eq!(recovered["request_id"], "refresh:recovery");
+    assert_eq!(recovered["selected_page_id"], a);
+    assert_ne!(recovered["stream_id"], initial_id);
+    assert_eq!(receive!("frame")["stream_id"], recovered["stream_id"]);
+    socket
+        .send(WsMessage::Text(
+            json!({"type":"key","page_id":a,"key":"UnsupportedFixtureKey"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(receive!("error")["code"], "browser_input_rejected");
+    fixture
+        .state
+        .reject_screencast_once
+        .store(true, Ordering::Relaxed);
+    socket
+        .send(WsMessage::Text(
+            json!({"type":"select_page","page_id":b,"request_id":"select:renderer"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let selected = receive!("state");
+    assert_eq!(selected["selected_page_id"], b);
+    let failure = receive!("stream_unavailable");
+    assert_eq!(failure["stream_id"], selected["stream_id"]);
+    assert_eq!(failure["page_id"], b);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    socket
+        .send(WsMessage::Text(
+            json!({"type":"refresh_state","request_id":"refresh:renderer"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let recovered = receive!("state");
+    assert_eq!(recovered["request_id"], "refresh:renderer");
+    assert_eq!(recovered["selected_page_id"], b);
+    assert_ne!(recovered["stream_id"], selected["stream_id"]);
+    assert_eq!(receive!("frame")["stream_id"], recovered["stream_id"]);
+    assert!(
+        browser
+            .lifecycle()
+            .attached()
+            .is_some_and(|c| c.same_connection(&original))
+    );
+    assert_eq!(
+        fixture
+            .state
+            .rpc
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m.contains("startProcess") || m.contains("stopProcess"))
+            .count(),
+        0
+    );
+    drop(socket);
+    browser.shutdown().await;
+    server.abort();
 }

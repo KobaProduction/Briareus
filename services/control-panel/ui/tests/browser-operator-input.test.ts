@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   browserErrorSummary,
+  browserStreamMatches,
   browserErrorSurface,
   browserOperatorShouldShowDialog,
   imageViewportPoint,
@@ -241,5 +242,17 @@ describe("Browser operator view controls", () => {
     expect(navigationConfirmed(pending,"new","B","A")).toBe(false)
     expect(navigationConfirmed(pending,"new","A","B")).toBe(false)
     expect(navigationConfirmed(null,"new","A","A")).toBe(false)
+  })
+})
+
+
+describe("browser stream generation isolation", () => {
+  test("A-B-A cannot accept a delayed frame or failure from the first A visit", () => {
+    expect(browserStreamMatches("a", "third", "a", "first")).toBe(false)
+    expect(browserStreamMatches("a", "third", "b", "second")).toBe(false)
+    expect(browserStreamMatches("a", "third", "a", "third")).toBe(true)
+    expect(browserStreamMatches("a", "third", "a")).toBe(false)
+    expect(browserStreamMatches("a", null, "a")).toBe(true)
+    expect(browserStreamMatches("", null, "")).toBe(false)
   })
 })
