@@ -1,6 +1,6 @@
 # Briareus V1 / radare2
 
-The radare2 Hand owns the native C/C++ engine and a Rust MCP adapter, independently deployed with the shared Server workspace. Analyzer-R owns the separate proxy surface.
+The radare2 Hand owns the Rust MCP adapter and the runtime lifecycle of the installed engine, independently deployed with the shared Server workspace. The separate radare2 repository owns engine compilation and release. Analyzer-R owns the separate proxy surface.
 
 The native engine requires `open_file` before `list_files` and other file-dependent
 operations. Its `-32611` rejection on `list_files` is a caller-state warning,
@@ -14,17 +14,20 @@ and SLEIGH compiler do not require Java, a Ghidra installation or the separate
 Analyzer-G/Ghidra MCP service. System-wide plugin installation is independent
 of the runtime user's home directory.
 
-The image also builds r2dec 6.2.0 with QuickJS-NG 0.8.0 statically embedded
+The released engine also includes r2dec 6.2.0 with QuickJS-NG 0.8.0 statically embedded
 in its native plugin. The JavaScript modules are compiled into bytecode at
 build time. It does not need Node.js, a browser or another runtime service.
 
-The owner Dockerfile builds the previously accepted 6.2.6 engine revision
-`43ff59c593a61b6f1fdddf4156fa0b8e9ecabfa0` from
-[KobaProduction/radare2](https://github.com/KobaProduction/radare2).
-The engine revision is independent of changes to the Rust MCP adapter.
-Engine upgrades require separate acceptance; ordinary adapter maintenance
-must not change the engine or replay an engine patch. The installed revision
-is recorded in the image for diagnosis.
+The Hand Dockerfile consumes a checksummed, immutable Linux/amd64 Bookworm
+engine bundle published by the separate
+[KobaProduction/radare2](https://github.com/KobaProduction/radare2/tree/briareus/dist/briareus-engine)
+repository. Its release includes the accepted radare2 6.2.6 ABI, r2mcp,
+r2ghidra, r2dec and matching plugin data. The Hand compiles only its own Rust
+adapter, with configurable `CARGO_BUILD_JOBS` (default 8). Docker BuildKit
+retains owner-scoped Cargo registry and target caches with locked sharing;
+the verified engine archive is mounted only during unpacking. Engine and plugin
+updates require independent native acceptance and an explicit new release pin.
+The installed revision is recorded in the image for diagnosis.
 
 The official `r2pm` source packages for r2mcp, r2ghidra and r2dec still use
 the tested package database and source revisions. The build stages those
@@ -159,21 +162,11 @@ cargo build --locked --bin briareus-radare2
 The runtime executable is `briareus-radare2`; the native worker is `r2mcp`.
 The deployed image contains no Python, uv or FastMCP. The optional upstream
 r2pipe example is excluded from installation; the runtime contains no Python
-source or bytecode under /usr/local. All Briareus-owned
-radare2 tests are Rust. The independent build-only crate
-`tests/native-engine` runs all 15 PE/ELF, decompiler and checkpoint regression
-scenarios against the installed engine. Its executable
-`briareus-radare2-engine-contracts` is never installed in the runtime image.
-`native-patches` contains only the maintained upstream patches.
-
-Run the engine contracts on a disposable Linux environment with the pinned
-engine, both decompiler plugins, r2mcp, cc and GNU timeout installed:
-
-```sh
-cargo run --locked --manifest-path tests/native-engine/Cargo.toml -- all
-```
-
-The Dockerfile runs the loader suite before plugin installation and the
-decompiler/checkpoint suites afterwards, under UID/GID 1000. Upstream Meson
-requires Python at build time for r2dec; this third-party build tool is not a
-Hand runtime dependency. No production analysis volume is used by these tests.
+source or bytecode under /usr/local. Adapter tests remain Rust. The independent engine release owns the native
+loader, decompiler and checkpoint regression runner (15 scenarios), its
+build-only toolchain, upstream patches and package recipes. It executes those
+contracts under UID/GID 1000 before publishing an archive and SHA-256 checksum.
+The Hand build verifies the pinned archive checksum and installed revision;
+it never compiles C/C++ engine code, builds native plugins or downloads source
+repositories. Its CI validates adapter contracts and the assembled runtime.
+No production analysis volume is used by engine or adapter tests.

@@ -45,6 +45,26 @@ class ImagePackagingContracts(unittest.TestCase):
         self.assertIn("**/.env", context)
         self.assertIn("**/secrets/**", context)
 
+    def test_radare2_hand_consumes_verified_engine_release(self) -> None:
+        owner = ROOT / "services/hands/radare2"
+        recipe = (owner / "Dockerfile").read_text()
+        context = (owner / "Dockerfile.dockerignore").read_text()
+        self.assertRegex(
+            recipe,
+            r"ADD --checksum=sha256:[0-9a-f]{64} "
+            r"https://github\.com/KobaProduction/radare2/releases/download/"
+            r"briareus-engine-[0-9a-f]{40}/radare2-briareus-linux-amd64-bookworm\.tar\.gz ",
+        )
+        self.assertIn("tar -xzf /tmp/radare2-engine.tar.gz -C /usr/local", recipe)
+        self.assertIn("radare2-package-revisions.txt", recipe)
+        self.assertIn("ARG CARGO_BUILD_JOBS=8", recipe)
+        for build_only in ("AS engine-build", "make -j", "r2pm -i", "R2GHIDRA_COMMIT"):
+            self.assertNotIn(build_only, recipe)
+        for moved in ("native-patches/", "tests/native-engine/", "system-packages.txt"):
+            self.assertNotIn(moved, context)
+        self.assertFalse((owner / "native-patches").exists())
+        self.assertFalse((owner / "tests/native-engine").exists())
+
     def test_git_providers_include_shellcheck_for_repository_hook_execution(self) -> None:
         """A repository pre-push hook may require ShellCheck, not only git itself."""
         for provider in ("github", "gitlab"):

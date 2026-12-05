@@ -1,2 +1,0 @@
-# Unified diff context includes required leading spaces; check applied sources separately.
-*.patch whitespace=-blank-at-eol,-space-before-tab
