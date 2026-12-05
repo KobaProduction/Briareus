@@ -127,7 +127,7 @@ async fn handle(State(state): State<Arc<AppState>>, mut request: Request<Body>) 
             response.extensions_mut().insert(phases);
             return response;
         }
-        if state.directory.discovery_configured() && !service.connected {
+        if let Some(failure) = service.failure {
             let mut response = (
                 StatusCode::SERVICE_UNAVAILABLE,
                 axum::Json(ServiceUnavailable {
@@ -137,6 +137,9 @@ async fn handle(State(state): State<Arc<AppState>>, mut request: Request<Body>) 
             )
                 .into_response();
             response.extensions_mut().insert(phases);
+            response
+                .extensions_mut()
+                .insert(ProxyFailure::Discovery(failure));
             return response;
         }
         // Every MCP HTTP request is authenticated *before* any session lookup.

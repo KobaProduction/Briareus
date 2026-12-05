@@ -9,7 +9,7 @@ use std::{
 use crate::config::DirectoryConfig;
 use briareus_service_discovery_rs::{DiscoveryReader, ServiceIdentity};
 use reqwest::{Client, redirect::Policy};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio::sync::{Mutex, OnceCell, Semaphore};
 use url::Url;
 
@@ -18,32 +18,80 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(750);
 const MAX_PROBE_BYTES: usize = 4096;
 const MAX_CONCURRENT_PROBES: usize = 12;
 
+/// Bounded, credential-free reason for a known Hand's unavailable state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DiscoveryFailure {
+    RegistryUnavailable,
+    LeaseMissing,
+    ProbeConnect,
+    ProbeTimeout,
+    ProbeTransport,
+    ProbeHttp,
+    ProbeInvalidResponse,
+    IdentityMismatch,
+    NotReady,
+    SnapshotExpired,
+    ProbeUnavailable,
+}
+
+impl DiscoveryFailure {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::RegistryUnavailable => "discovery_registry_unavailable",
+            Self::LeaseMissing => "discovery_lease_missing",
+            Self::ProbeConnect => "discovery_probe_connect",
+            Self::ProbeTimeout => "discovery_probe_timeout",
+            Self::ProbeTransport => "discovery_probe_transport",
+            Self::ProbeHttp => "discovery_probe_http",
+            Self::ProbeInvalidResponse => "discovery_probe_invalid_response",
+            Self::IdentityMismatch => "discovery_identity_mismatch",
+            Self::NotReady => "discovery_not_ready",
+            Self::SnapshotExpired => "discovery_snapshot_expired",
+            Self::ProbeUnavailable => "discovery_probe_unavailable",
+        }
+    }
+
+    fn from_request(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::ProbeTimeout
+        } else if error.is_connect() {
+            Self::ProbeConnect
+        } else {
+            Self::ProbeTransport
+        }
+    }
+}
+
 /// Enforce the limit while reading, including chunked responses without a
 /// declared length. Never accumulate an oversized readiness body.
-async fn read_probe_body(mut reply: reqwest::Response) -> Option<Vec<u8>> {
-    if !reply.status().is_success()
-        || reply
-            .content_length()
-            .is_some_and(|bytes| bytes > MAX_PROBE_BYTES as u64)
+async fn read_probe_body(mut reply: reqwest::Response) -> Result<Vec<u8>, DiscoveryFailure> {
+    if !reply.status().is_success() {
+        return Err(DiscoveryFailure::ProbeHttp);
+    }
+    if reply
+        .content_length()
+        .is_some_and(|bytes| bytes > MAX_PROBE_BYTES as u64)
     {
-        return None;
+        return Err(DiscoveryFailure::ProbeInvalidResponse);
     }
     let mut body = Vec::new();
-    while let Some(chunk) = reply.chunk().await.ok()? {
+    while let Some(chunk) = reply
+        .chunk()
+        .await
+        .map_err(DiscoveryFailure::from_request)?
+    {
         if chunk.len() > MAX_PROBE_BYTES - body.len() {
-            return None;
+            return Err(DiscoveryFailure::ProbeInvalidResponse);
         }
         body.extend_from_slice(&chunk);
     }
-    Some(body)
+    Ok(body)
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct ServiceAvailability {
-    #[serde(flatten)]
-    pub identity: ServiceIdentity,
-    pub mcp_path: String,
-    pub connected: bool,
+#[derive(Clone, Debug)]
+pub(crate) struct ServiceAvailability {
+    pub(crate) identity: ServiceIdentity,
+    pub(crate) failure: Option<DiscoveryFailure>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -57,11 +105,12 @@ struct ProbeHealth {
 struct Candidate {
     identity: ServiceIdentity,
     leased: bool,
-    ready: OnceCell<bool>,
+    ready: OnceCell<Result<(), DiscoveryFailure>>,
 }
 
 struct CachedSnapshot {
     valid_until: Instant,
+    registry_available: bool,
     services: BTreeMap<String, Candidate>,
 }
 
@@ -105,27 +154,35 @@ impl GatewayDirectory {
         })
     }
 
-    async fn probe(&self, identity: &ServiceIdentity) -> bool {
-        let Ok(_permit) = self.probes.acquire().await else {
-            return false;
-        };
+    async fn probe(&self, identity: &ServiceIdentity) -> Result<(), DiscoveryFailure> {
+        let _permit = self
+            .probes
+            .acquire()
+            .await
+            .map_err(|_| DiscoveryFailure::ProbeUnavailable)?;
         let url = self.targets.get(&identity.id).cloned().unwrap_or_else(|| {
             Url::parse(&identity.internal_origin()).expect("trusted service origin")
         });
-        let Ok(path) = url.join("health/discovery") else {
-            return false;
-        };
-        let Ok(reply) = self.http.get(path).send().await else {
-            return false;
-        };
+        let path = url
+            .join("health/discovery")
+            .map_err(|_| DiscoveryFailure::ProbeInvalidResponse)?;
+        let reply = self
+            .http
+            .get(path)
+            .send()
+            .await
+            .map_err(DiscoveryFailure::from_request)?;
         // A private readiness response is not a public authorization proof.
-        let Some(body) = read_probe_body(reply).await else {
-            return false;
-        };
-        let Ok(health) = serde_json::from_slice::<ProbeHealth>(&body) else {
-            return false;
-        };
-        health.ready && health.environment == self.environment && health.service == *identity
+        let body = read_probe_body(reply).await?;
+        let health: ProbeHealth =
+            serde_json::from_slice(&body).map_err(|_| DiscoveryFailure::ProbeInvalidResponse)?;
+        if health.environment != self.environment || health.service != *identity {
+            return Err(DiscoveryFailure::IdentityMismatch);
+        }
+        if !health.ready {
+            return Err(DiscoveryFailure::NotReady);
+        }
+        Ok(())
     }
 
     async fn snapshot(&self) -> Arc<CachedSnapshot> {
@@ -139,19 +196,19 @@ impl GatewayDirectory {
         for service in self.known.iter() {
             candidates.insert(service.id.clone(), service.clone());
         }
-        let active: BTreeSet<String> = if let Some(reader) = &self.reader {
+        let (active, registry_available) = if let Some(reader) = &self.reader {
             let (registered, inventory) =
                 tokio::join!(reader.active_services(), reader.inventory());
             if let (Ok(active), Ok(inventory)) = (registered, inventory) {
                 for service in inventory {
                     candidates.insert(service.id.clone(), service);
                 }
-                active
+                (active, true)
             } else {
-                BTreeSet::new() // No stale availability on Valkey failure.
+                (BTreeSet::new(), false) // No stale availability on Valkey failure.
             }
         } else {
-            BTreeSet::new()
+            (BTreeSet::new(), false)
         };
         let services = candidates
             .into_values()
@@ -169,6 +226,7 @@ impl GatewayDirectory {
             .collect();
         let snapshot = Arc::new(CachedSnapshot {
             valid_until: Instant::now() + SNAPSHOT_TTL,
+            registry_available,
             services,
         });
         *cache = Some(snapshot.clone());
@@ -192,23 +250,31 @@ impl GatewayDirectory {
         origin.join("mcp").expect("validated origin").to_string()
     }
 
-    pub fn discovery_configured(&self) -> bool {
-        self.reader.is_some()
-    }
-
     pub async fn lookup(&self, path: &str) -> Option<ServiceAvailability> {
         let snapshot = self.snapshot().await;
         let candidate = snapshot.services.get(path)?;
-        let connected = candidate.leased
-            && *candidate
+        let failure = if self.reader.is_none() {
+            None // Preserve the explicitly unconfigured local fixture contract.
+        } else if !snapshot.registry_available {
+            Some(DiscoveryFailure::RegistryUnavailable)
+        } else if !candidate.leased {
+            Some(DiscoveryFailure::LeaseMissing)
+        } else {
+            match *candidate
                 .ready
                 .get_or_init(|| self.probe(&candidate.identity))
                 .await
-            && snapshot.valid_until > Instant::now();
+            {
+                Err(failure) => Some(failure),
+                Ok(()) if snapshot.valid_until <= Instant::now() => {
+                    Some(DiscoveryFailure::SnapshotExpired)
+                }
+                Ok(()) => None,
+            }
+        };
         Some(ServiceAvailability {
             identity: candidate.identity.clone(),
-            mcp_path: path.to_owned(),
-            connected,
+            failure,
         })
     }
 }
@@ -258,7 +324,10 @@ mod tests {
                 .await
                 .unwrap();
             assert!(response.content_length().is_none());
-            assert!(read_probe_body(response).await.is_none());
+            assert_eq!(
+                read_probe_body(response).await,
+                Err(DiscoveryFailure::ProbeInvalidResponse)
+            );
             let response = client.get(format!("{base}/at-limit")).send().await.unwrap();
             assert!(response.content_length().is_none());
             assert_eq!(

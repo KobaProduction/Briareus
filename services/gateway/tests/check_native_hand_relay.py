@@ -165,6 +165,60 @@ class NativeHandRelay(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.structured_content["exit_code"], 0)
                 await relay.call_tool("workspace_delete", {"workspace_id": "relay"})
 
+    async def test_server_job_survives_gateway_restart_and_new_mcp_session(self) -> None:
+        # Keep the actual Server process and its job alive while the public
+        # Gateway and MCP client sessions are destroyed and recreated.
+        async with issuer_fixture() as (issuer, key), server_hand() as upstream:
+            headers = {
+                "Authorization": "Bearer " + signed_token(issuer, key),
+                "Host": "briareus.example",
+            }
+            async with rust_gateway(
+                issuer, "list", '["roles"]', "", targets={"server": upstream}
+            ) as (_, endpoint):
+                path = endpoint.replace("/observability/signoz/mcp", "/infrastructure/server/mcp")
+                async with Client(
+                    StreamableHttpTransport(path, headers=headers), timeout=10
+                ) as relay:
+                    await relay.call_tool("workspace_create", {"workspace_id": "relay"})
+                    started = await relay.call_tool(
+                        "job_start",
+                        {
+                            "workspace_id": "relay",
+                            "command": (
+                                "stty -echo; printf READY; read -r line; "
+                                "printf 'AFTER:%s' \"$line\""
+                            ),
+                            "interactive": True,
+                        },
+                    )
+                    job_id = started.structured_content["job_id"]
+                    first = await relay.call_tool("job_read", {"job_id": job_id, "wait_seconds": 5})
+                    self.assertEqual(first.structured_content["output"], "READY")
+                    cursor = first.structured_content["next_cursor"]
+                    self.assertEqual(first.structured_content["state"], "running")
+            async with rust_gateway(
+                issuer, "list", '["roles"]', "", targets={"server": upstream}
+            ) as (_, endpoint):
+                path = endpoint.replace("/observability/signoz/mcp", "/infrastructure/server/mcp")
+                async with Client(
+                    StreamableHttpTransport(path, headers=headers), timeout=10
+                ) as relay:
+                    status = await relay.call_tool("job_status", {"job_id": job_id})
+                    self.assertEqual(status.structured_content["state"], "running")
+                    self.assertEqual(status.structured_content["output_bytes"], cursor)
+                    await relay.call_tool("job_write", {"job_id": job_id, "data": "reconnected\n"})
+                    completed = await relay.call_tool(
+                        "job_wait", {"job_id": job_id, "timeout_seconds": 5}
+                    )
+                    self.assertEqual(completed.structured_content["exit_code"], 0)
+                    self.assertEqual(completed.structured_content["state"], "completed")
+                    tail = await relay.call_tool("job_read", {"job_id": job_id, "cursor": cursor})
+                    self.assertEqual(tail.structured_content["output"], "AFTER:reconnected")
+                    self.assertTrue(tail.structured_content["eof"])
+                    self.assertFalse(tail.structured_content["output_truncated"])
+                    await relay.call_tool("workspace_delete", {"workspace_id": "relay"})
+
     async def test_modern_protocol_preserves_native_tool_catalog_and_call(self) -> None:
         async with (
             issuer_fixture() as (issuer, key),

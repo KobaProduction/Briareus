@@ -1,4 +1,5 @@
 //! Gateway-owned HTTP admission metrics and sanitized spans.
+use super::discovery::DiscoveryFailure;
 use briareus_telemetry::{
     DiagnosticSeverity, TelemetryConfig, TelemetryProviders, emit_diagnostic,
 };
@@ -49,6 +50,12 @@ pub(crate) enum ProxyFailure {
     Transport,
     ResponseBuild,
     UpstreamHttp,
+    Discovery(DiscoveryFailure),
+    McpExchangeCapacity,
+    McpSurfaceCapacity,
+    McpSessionUnavailable,
+    McpSessionConflict,
+    McpBoundaryInvalidated,
 }
 
 impl ProxyFailure {
@@ -59,6 +66,12 @@ impl ProxyFailure {
             Self::Transport => "proxy_transport",
             Self::ResponseBuild => "proxy_response_build",
             Self::UpstreamHttp => "upstream_http",
+            Self::Discovery(failure) => failure.name(),
+            Self::McpExchangeCapacity => "mcp_exchange_capacity",
+            Self::McpSurfaceCapacity => "mcp_surface_capacity",
+            Self::McpSessionUnavailable => "mcp_session_unavailable",
+            Self::McpSessionConflict => "mcp_session_conflict",
+            Self::McpBoundaryInvalidated => "mcp_boundary_invalidated",
         }
     }
 }

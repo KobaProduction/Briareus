@@ -277,3 +277,65 @@ async fn post_completes_without_control_panel_or_global_call_deadline() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     task.abort();
 }
+
+#[tokio::test]
+async fn upstream_http_and_local_capacity_have_distinct_failure_categories() {
+    let app = Router::new().route(
+        "/mcp",
+        any(|| async { (StatusCode::SERVICE_UNAVAILABLE, "fixture unavailable") }),
+    );
+    let (url, task) = server(app).await;
+    let mut gateway = McpGateway::new().unwrap();
+    let owner = principal("alice", "client", 60);
+    let response = gateway
+        .handle(
+            service(),
+            url.clone(),
+            &owner,
+            request(Method::POST, None, "{}"),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response.extensions().get::<ProxyFailure>(),
+        Some(&ProxyFailure::UpstreamHttp)
+    );
+    assert_eq!(
+        to_bytes(response.into_body(), 65536).await.unwrap(),
+        "fixture unavailable"
+    );
+    gateway.in_flight = Arc::new(Semaphore::new(0));
+    let response = gateway
+        .handle(service(), url, &owner, request(Method::POST, None, "{}"))
+        .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response.extensions().get::<ProxyFailure>(),
+        Some(&ProxyFailure::McpExchangeCapacity)
+    );
+    assert!(
+        to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        session_failure(StatusCode::BAD_GATEWAY)
+            .extensions()
+            .get::<ProxyFailure>(),
+        Some(&ProxyFailure::McpSessionConflict)
+    );
+    assert_eq!(
+        session_failure(StatusCode::SERVICE_UNAVAILABLE)
+            .extensions()
+            .get::<ProxyFailure>(),
+        Some(&ProxyFailure::McpSessionUnavailable)
+    );
+    assert!(
+        session_failure(StatusCode::NOT_FOUND)
+            .extensions()
+            .get::<ProxyFailure>()
+            .is_none()
+    );
+    task.abort();
+}

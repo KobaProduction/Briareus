@@ -98,9 +98,17 @@ include bounded discovery, authorization and relay phase timings; relay includes
 the Hand's response preparation, not just network proxy overhead. For server errors,
 logs and spans also carry a bounded `gateway.failure` category: `proxy_connect`,
 `proxy_timeout`, `proxy_transport`, `proxy_response_build`, `upstream_http`,
-or `unclassified`. This distinguishes an upstream HTTP 502 from a locally
-generated 502 without logging request paths, credentials, or raw provider errors.
-Health probes are excluded. Exporters are disabled when no endpoint is configured.
+or `unclassified`. Known MCP discovery failures carry separate bounded
+`discovery_*` categories for registry unavailability, missing lease, probe
+connect/timeout/transport/HTTP/invalid response, identity mismatch, not ready,
+expired snapshot and unavailable probe capacity. Local MCP admission failures
+use distinct `mcp_*` capacity, session and boundary categories; upstream HTTP
+errors retain their status and body and use `upstream_http`. These categories
+distinguish the failed boundary, not the underlying cause of a DNS failure or
+host restart. They do not change discovery admission, authorization, retries,
+or the public error response. No request paths, credentials, raw provider
+errors or session IDs are logged. Health probes are excluded as standalone
+requests. Exporters are disabled when no endpoint is configured.
 
 ## Deployment acceptance
 

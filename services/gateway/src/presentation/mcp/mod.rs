@@ -44,6 +44,23 @@ fn failure(status: StatusCode, reason: ProxyFailure) -> Response {
     response
 }
 
+// Retain the existing empty-body status responses for local admission errors.
+fn status_failure(status: StatusCode, reason: ProxyFailure) -> Response {
+    let mut response = status.into_response();
+    response.extensions_mut().insert(reason);
+    response
+}
+
+fn session_failure(status: StatusCode) -> Response {
+    match status {
+        StatusCode::SERVICE_UNAVAILABLE => {
+            status_failure(status, ProxyFailure::McpSessionUnavailable)
+        }
+        StatusCode::BAD_GATEWAY => status_failure(status, ProxyFailure::McpSessionConflict),
+        _ => status.into_response(),
+    }
+}
+
 fn transport_header(name: &HeaderName) -> bool {
     matches!(
         name.as_str(),
@@ -155,7 +172,10 @@ impl McpGateway {
             return StatusCode::METHOD_NOT_ALLOWED.into_response();
         }
         let Ok(permit) = self.in_flight.clone().try_acquire_owned() else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            return status_failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ProxyFailure::McpExchangeCapacity,
+            );
         };
         let session = match session::session_id(request.headers()) {
             Ok(id) => id,
@@ -174,11 +194,14 @@ impl McpGateway {
             return failure(StatusCode::BAD_GATEWAY, ProxyFailure::ResponseBuild);
         };
         let Some(boundary) = self.boundary(service, &backend_url).await else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            return status_failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ProxyFailure::McpSurfaceCapacity,
+            );
         };
         let admission = match boundary.admit(session.as_deref(), &owner, &method) {
             Ok(admission) => admission,
-            Err(status) => return status.into_response(),
+            Err(status) => return session_failure(status),
         };
         // A Hand owns tool execution deadlines. Only transport header
         // deadlines and the admitting token's expiry belong here.
@@ -196,7 +219,7 @@ impl McpGateway {
             .body(reqwest::Body::wrap_stream(body.into_data_stream()));
         let result = tokio::select! {
             biased;
-            _=boundary.invalidated()=>return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            _=boundary.invalidated()=>return status_failure(StatusCode::SERVICE_UNAVAILABLE, ProxyFailure::McpBoundaryInvalidated),
             result=tokio::time::timeout_at(header_deadline,outbound.send())=>result,
         };
         let upstream = match result {
@@ -239,7 +262,7 @@ impl McpGateway {
             return failure(StatusCode::BAD_GATEWAY, ProxyFailure::ResponseBuild);
         }
         if let Err(status) = admission.complete(status, returned.as_deref(), &method) {
-            return status.into_response();
+            return session_failure(status);
         }
         let headers = transport_headers(upstream.headers());
         // Owning the semaphore and transport in the response stream bounds
@@ -259,6 +282,9 @@ impl McpGateway {
         let mut response = Response::new(Body::from_stream(stream));
         *response.status_mut() = status;
         *response.headers_mut() = headers;
+        if status.is_server_error() {
+            response.extensions_mut().insert(ProxyFailure::UpstreamHttp);
+        }
         response
     }
 }

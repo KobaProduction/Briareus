@@ -15,6 +15,7 @@ from pathlib import Path
 
 import httpx
 import uvicorn
+from check_telemetry import AUTH, Collector, collector, log_entries, trace_entries
 from fixture_server import FixtureServer
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -152,6 +153,32 @@ async def provider_fixture(
 
 class GatewayDiscoveryContracts(unittest.IsolatedAsyncioTestCase):
     async def test_valkey_lease_and_real_readiness(self) -> None:
+        with collector() as sink:
+            await self.exercise_discovery(sink)
+            records = sink.snapshot()
+        expected = [
+            "discovery_lease_missing",
+            "discovery_identity_mismatch",
+            "discovery_registry_unavailable",
+        ]
+        span_failures = [
+            attr.value.string_value
+            for span in trace_entries(records)
+            if span.name == "gateway.mcp"
+            for attr in span.attributes
+            if attr.key == "gateway.failure"
+        ]
+        log_failures = [
+            attr.value.string_value
+            for entry in log_entries(records)
+            if entry.severity_text == "ERROR"
+            for attr in entry.attributes
+            if attr.key == "gateway.failure"
+        ]
+        self.assertCountEqual(span_failures, expected)
+        self.assertCountEqual(log_failures, expected)
+
+    async def exercise_discovery(self, sink: Collector) -> None:
         redis_server = await asyncio.start_server(redis_connection, "127.0.0.1", 0)
         redis_port = redis_server.sockets[0].getsockname()[1]
         probes: dict[str, int] = {}
@@ -176,6 +203,9 @@ class GatewayDiscoveryContracts(unittest.IsolatedAsyncioTestCase):
                     "VALKEY_PASSWORD": "fixture-password",
                     "VALKEY_NAMESPACE": "briareus:v1",
                     "DEPLOYMENT_ENVIRONMENT": "test",
+                    "OTEL_ENDPOINT": sink.url,
+                    "OTEL_BEARER_TOKEN": AUTH.removeprefix("Bearer "),
+                    "OTEL_METRIC_EXPORT_INTERVAL_MS": "1000",
                     "GATEWAY_TEST_TARGETS_JSON": json.dumps(
                         {
                             "github": github,
