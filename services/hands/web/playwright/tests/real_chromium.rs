@@ -266,6 +266,74 @@ async fn real_chromium_native_interactions_and_transfers() {
             assert_eq!(frame["metadata"]["deviceHeight"].as_f64(), Some(768.));
         }
     }
+    // Rapid A/B/A selection with inventory refreshes queued between commands.
+    let shared_before = browser.lifecycle().attached().unwrap();
+    let mut expected = Vec::new();
+    for i in 0..12 {
+        let target = if i % 2 == 0 { &second_id } else { &id };
+        let request_id = format!("rapid:{i}");
+        expected.push((request_id.clone(), target.clone()));
+        socket
+            .send(Message::Text(
+                serde_json::json!({"type":"select_page","page_id":target,"request_id":request_id})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        if i % 3 == 2 {
+            let request_id = format!("rapid-refresh:{i}");
+            expected.push((request_id.clone(), target.clone()));
+            socket
+                .send(Message::Text(
+                    serde_json::json!({"type":"refresh_state","request_id":request_id})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let mut received = 0;
+        let mut selected: Option<(String, String)> = None;
+        loop {
+            if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                assert!(
+                    !matches!(
+                        v["type"].as_str(),
+                        Some("error" | "state_unavailable" | "stream_unavailable")
+                    ),
+                    "unexpected operator failure: {v}"
+                );
+                if v["type"] == "state" {
+                    assert_eq!(v["request_id"], expected[received].0);
+                    assert_eq!(v["selected_page_id"], expected[received].1);
+                    selected = Some((
+                        v["selected_page_id"].as_str().unwrap().into(),
+                        v["stream_id"].as_str().unwrap().into(),
+                    ));
+                    received += 1;
+                }
+                if v["type"] == "frame"
+                    && let Some((page, generation)) = &selected
+                {
+                    assert_eq!(v["page_id"], page.as_str());
+                    assert_eq!(v["stream_id"], generation.as_str());
+                    if received == expected.len() {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("rapid real Chromium selection did not settle");
+    assert!(shared_before.same_connection(&browser.lifecycle().attached().unwrap()));
+    eprintln!(
+        "12 rapid selections and 4 correlated refreshes retained the same browser-wide CDP connection"
+    );
     eprintln!(
         "isolated New Tab committed URL: {}",
         browser.summary(&second_id, true).await.unwrap()["url"]

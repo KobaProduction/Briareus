@@ -45,6 +45,8 @@ pub struct Deadlines {
 struct State {
     client: Option<Cdp>,
     next_retry: Option<Instant>,
+    last_probe: Option<Instant>,
+    probe_failed_since: Option<(Instant, u64)>,
     explicitly_stopped: bool,
 }
 
@@ -71,6 +73,8 @@ impl Lifecycle {
             state: Mutex::new(State {
                 client: None,
                 next_retry: None,
+                last_probe: None,
+                probe_failed_since: None,
                 explicitly_stopped: false,
             }),
         }))
@@ -98,18 +102,53 @@ impl Lifecycle {
         if state.explicitly_stopped {
             return Err(LifecycleError::Stopped);
         }
-        if let Some(client) = state.client.as_ref()
-            && client.alive()
-            && client
+        if let Some(client) = state.client.as_ref().filter(|c| c.alive()) {
+            // Coalesce bursts of inventory/read requests. A missed probe is
+            // not proof of disconnection; keep all attachments on a live
+            // socket until sustained browser-wide unresponsiveness.
+            if state
+                .last_probe
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+            {
+                return Ok(client.clone());
+            }
+            match client
                 .call("Browser.getVersion", json!({}), Duration::from_secs(2))
                 .await
-                .is_ok()
-        {
-            return Ok(client.clone());
+            {
+                Ok(_) => {
+                    state.last_probe = Some(Instant::now());
+                    state.probe_failed_since = None;
+                    return Ok(client.clone());
+                }
+                Err(CdpError::Deadline) if client.alive() => {
+                    let responses = client.response_count();
+                    let since = match state.probe_failed_since {
+                        Some((since, observed)) if observed == responses => since,
+                        _ => {
+                            let now = Instant::now();
+                            state.probe_failed_since = Some((now, responses));
+                            now
+                        }
+                    };
+                    if since.elapsed() < self.0.deadlines.connect.max(Duration::from_secs(10)) {
+                        return Err(CdpError::Deadline.into());
+                    }
+                    eprintln!(
+                        "shared CDP browser probe persistently unresponsive; recovering transport"
+                    );
+                }
+                Err(error) if client.alive() && error != CdpError::Disconnected => {
+                    return Err(error.into());
+                }
+                Err(_) => {}
+            }
         }
         if state.next_retry.is_some_and(|until| Instant::now() < until) {
             return Err(LifecycleError::Cooldown);
         }
+        state.last_probe = None;
+        state.probe_failed_since = None;
         if let Some(client) = state.client.take() {
             client.close().await;
         }
@@ -147,6 +186,8 @@ impl Lifecycle {
         match result {
             Ok(client) => {
                 state.next_retry = None;
+                state.last_probe = Some(Instant::now());
+                state.probe_failed_since = None;
                 state.client = Some(client.clone());
                 Ok(client)
             }

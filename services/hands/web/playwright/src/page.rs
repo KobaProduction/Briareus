@@ -54,6 +54,7 @@ pub struct PageConnection {
     timeout: Duration,
     operation: Arc<Mutex<()>>,
     target_gone: AtomicBool,
+    session_lost: AtomicBool,
     monitor: CancellationToken,
     monitored: Arc<AtomicBool>,
     monitor_started: AtomicBool,
@@ -61,27 +62,56 @@ pub struct PageConnection {
 impl PageConnection {
     pub async fn attach(cdp: Cdp, target_id: String, deadline: Duration) -> Result<Arc<Self>> {
         tokio::spawn(async move {
-            let id = match cdp.attach(&target_id, deadline).await {
-                Ok(id) => id,
-                Err(error) => {
-                    if matches!(
-                        error,
-                        CdpError::Deadline | CdpError::Disconnected | CdpError::Protocol
-                    ) {
-                        cdp.close().await;
-                    }
-                    return Err(error.into());
-                }
-            };
+            // The transport owns late attachment cleanup. A renderer-local
+            // timeout must not tear down the browser-wide connection.
+            let mut target_events = cdp.target_events();
+            let id = cdp.attach(&target_id, deadline).await?;
             let connection = Arc::new(Self {
                 cdp,
                 id,
                 timeout: deadline,
                 operation: Arc::new(Mutex::new(())),
                 target_gone: AtomicBool::new(false),
+                session_lost: AtomicBool::new(false),
                 monitor: CancellationToken::new(),
                 monitored: Arc::new(AtomicBool::new(false)),
                 monitor_started: AtomicBool::new(false),
+            });
+            let weak = Arc::downgrade(&connection);
+            let cdp = connection.cdp.clone();
+            let cancel = connection.monitor.clone();
+            let session_id = connection.id.clone();
+            tokio::spawn(async move {
+                loop {
+                    let event = tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        _ = cdp.closed() => break,
+                        event = target_events.recv() => event,
+                    };
+                    let lost = match event {
+                        Ok(e) => match e.method.as_str() {
+                            "Target.detachedFromTarget" => e.params["sessionId"] == session_id,
+                            "Target.targetDestroyed" | "Target.targetCrashed" => {
+                                e.params["targetId"] == target_id
+                            }
+                            "Inspector.detached" | "Inspector.targetCrashed" => {
+                                e.session_id.as_deref() == Some(session_id.as_str())
+                            }
+                            _ => false,
+                        },
+                        // A missing lifecycle signal makes this attachment
+                        // uncertain; invalidate only the local page session.
+                        Err(_) => true,
+                    };
+                    if lost {
+                        if let Some(page) = weak.upgrade() {
+                            page.session_lost.store(true, Ordering::Release);
+                            page.monitored.store(false, Ordering::Release);
+                            page.monitor.cancel();
+                        }
+                        break;
+                    }
+                }
             });
             let session = connection.operation().await;
             session.call("Page.enable", json!({})).await?;
@@ -161,10 +191,11 @@ impl PageConnection {
         Ok(())
     }
     pub fn activity_monitored(&self) -> bool {
-        self.monitored.load(Ordering::Acquire)
+        self.monitored.load(Ordering::Acquire) && self.matches(&self.cdp)
     }
     pub fn matches(&self, cdp: &Cdp) -> bool {
         !self.target_gone.load(Ordering::Acquire)
+            && !self.session_lost.load(Ordering::Acquire)
             && self.cdp.alive()
             && self.cdp.same_connection(cdp)
     }
@@ -172,6 +203,8 @@ impl PageConnection {
     /// detach request for a target already confirmed absent or closed.
     pub fn target_closed(&self) {
         self.target_gone.store(true, Ordering::Release);
+        self.monitor.cancel();
+        self.monitored.store(false, Ordering::Release);
     }
     pub async fn operation(self: &Arc<Self>) -> PageSession {
         let guard = self.operation.clone().lock_owned().await;
@@ -197,12 +230,9 @@ impl Drop for PageConnection {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 if cdp.alive()
-                    && matches!(
-                        cdp.detach(&id, deadline).await,
-                        Err(CdpError::Deadline | CdpError::Disconnected | CdpError::Protocol)
-                    )
+                    && let Err(error) = cdp.detach(&id, deadline).await
                 {
-                    cdp.close().await;
+                    eprintln!("page CDP detach not confirmed; retaining shared transport: {error}");
                 }
             });
         }
@@ -221,6 +251,9 @@ impl PageSession {
         &self.id
     }
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        if !self._connection.matches(&self.cdp) {
+            return Err(CdpError::Disconnected.into());
+        }
         Ok(self
             .cdp
             .call_session(Some(&self.id), method, params, self.timeout)
@@ -232,6 +265,9 @@ impl PageSession {
         params: Value,
         until: Instant,
     ) -> Result<Value> {
+        if !self._connection.matches(&self.cdp) {
+            return Err(CdpError::Disconnected.into());
+        }
         let remaining = until.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(PageError::LoadTimeout);

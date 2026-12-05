@@ -15,6 +15,7 @@ import BrowserConnectionInfo from "./BrowserConnectionInfo.vue"
 import InternalBrowserSettings from "./settings/InternalBrowserSettings.vue"
 import {
   browserErrorSummary,
+  browserStreamMatches,
   browserErrorSurface,
   browserOperatorShouldShowDialog,
   imageViewportPoint,
@@ -65,6 +66,9 @@ const { t } = useI18n()
 const state = ref<BrowserOperatorState>({})
 const pendingSelection = ref<string | null>(null)
 let pendingSelectionRequest = ""
+let selectionDeadline = 0
+let streamId: string | null = null
+const streamRecovering = ref(false)
 const framePageId = ref("")
 const previewFrame = ref<BrowserFrame | null>(null)
 const previews = new TabFramePreviews()
@@ -118,6 +122,10 @@ let reconnect = 0
 let activityUnsubscribe: undefined | (() => void)
 let refresh = 0
 let refreshPending = false
+let refreshDeadline = 0
+let refreshRequest = ""
+let reconnectBlocked = false
+let disposed = false
 let lastMove = 0
 
 const pages = computed(() => state.value.pages ?? [])
@@ -246,7 +254,7 @@ function updateViewport(pageId: string, value: unknown, revision: unknown): void
 
 function send(payload: BrowserOperatorCommand): boolean {
   if (ws?.readyState !== WebSocket.OPEN) return false
-  ws.send(JSON.stringify(payload))
+  try { ws.send(JSON.stringify(payload)) } catch { return false }
   if (["navigate", "back", "reload", "select_page", "close_page", "new_page", "clean_app", "clean_browser", "close_all_pages"].includes(payload.type)) closeConnectionInfo()
   // Commands changing the document or browser invalidate old previews.
   if (payload.type === "clean_browser" || payload.type === "close_all_pages") clearPreviews()
@@ -305,6 +313,7 @@ function acceptFrame(image: HTMLImageElement): void {
   clearTimeout(frameDeadline)
   dims.value = viewport
   framePageId.value = frame.pageId
+  streamRecovering.value = false
   previewFrame.value = null
   const url = frame.url ?? selectedPage.value?.url ?? ""
   if (!pendingNavigation.value && url === selectedPage.value?.url) previews.remember(frame, url)
@@ -330,7 +339,7 @@ function frameFailed(event: Event): void {
 function scheduleBrowserReconnect(delay: number): void {
   clearTimeout(reconnect)
   reconnect = 0
-  if (!pageActivity.isActive()) return
+  if (disposed || reconnectBlocked || !pageActivity.state.visible || pageActivity.state.frozen) return
   reconnect = window.setTimeout(() => {
     reconnect = 0
     void connect()
@@ -339,7 +348,7 @@ function scheduleBrowserReconnect(delay: number): void {
 
 async function connect(): Promise<void> {
   if (
-    connecting ||
+    disposed || reconnectBlocked || connecting ||
     (ws &&
       (ws.readyState === WebSocket.OPEN ||
         ws.readyState === WebSocket.CONNECTING))
@@ -364,6 +373,9 @@ async function connect(): Promise<void> {
 
     current.onopen = () => {
       if (!isCurrent()) return
+      refreshPending = true
+      refreshRequest = ""
+      refreshDeadline = Date.now() + 20_000
       frontendTelemetry.websocket("connected", "browser.operator", "websocket")
     }
     current.onclose = (event) => {
@@ -371,10 +383,14 @@ async function connect(): Promise<void> {
       clearSelection()
       actualViewport.value = null
       resetViewportRevision()
+      streamId = null
+      streamRecovering.value = false
       if (pendingNavigation.value) browserError.value = t("browser.navigationUnconfirmed")
       pendingNavigation.value = null
       reopening.value = null
       refreshPending = false
+      refreshDeadline = 0
+      refreshRequest = ""
       clearPreviews()
       clearFrame()
       clearPendingCopies()
@@ -391,6 +407,7 @@ async function connect(): Promise<void> {
         return
       }
       if (event.code === 4403) {
+        reconnectBlocked = true
         status.value = "error"
         message.value = String(t("browser.connectionFailed"))
         return
@@ -413,7 +430,7 @@ async function connect(): Promise<void> {
         if (restore && (payload.request_id === restore.requestId ||
           (!restore.correlated && payload.selected_page_id !== restore.selectedId)))
           reopening.value = null
-        refreshPending = false
+        acknowledgeRefresh(payload.request_id)
         const previousSelection = selectedId.value
         state.value = payload
         runtimeAction.value = ""
@@ -422,9 +439,15 @@ async function connect(): Promise<void> {
         if (pendingSelection.value && (selectionConfirmed(
           pendingSelection.value, pendingSelectionRequest, payload.selected_page_id, payload.request_id,
         ) || (Array.isArray(payload.pages) && payload.pages.length === 0))) clearSelection()
-        if (previousSelection !== selectedId.value) showSelectionPreview()
-        else if (previewFrame.value && !previews.get(selectedId.value, selectedPage.value?.url ?? ""))
-          previewFrame.value = null
+        if (!pendingSelection.value && payload.selected_page_id === selectedId.value) {
+          const nextStream = payload.stream_id ?? null
+          if (streamId !== nextStream) {
+            streamId = nextStream
+            showSelectionPreview()
+          } else if (previousSelection !== selectedId.value) showSelectionPreview()
+          else if (previewFrame.value && !previews.get(selectedId.value, selectedPage.value?.url ?? ""))
+            previewFrame.value = null
+        }
         if (pendingNavigation.value && payload.selected_page_id !== pendingNavigation.value.pageId) {
           pendingNavigation.value = null
           if (!addressFocused.value) addressUnconfirmed.value = false
@@ -443,6 +466,31 @@ async function connect(): Promise<void> {
           selected_page_id: payload.selected_page_id ?? null,
         })
         syncAddress()
+      } else if (payload.type === "state_unavailable") {
+        // Inventory/transport recovery is not a failed user action. Keep the
+        // socket and request a fresh authoritative state, never replay a click.
+        acknowledgeRefresh(payload.request_id)
+        if (pendingSelection.value && pendingSelectionRequest && payload.request_id !== pendingSelectionRequest) return
+        clearSelection()
+        streamId = null
+        streamRecovering.value = true
+        closeConnectionInfo()
+        clearPendingCopies()
+        showSelectionPreview()
+        if (pendingNavigation.value) {
+          browserError.value = t("browser.navigationUnconfirmed")
+          pendingNavigation.value = null
+        }
+        reopening.value = null
+        actualViewport.value = null
+        resetViewportRevision()
+        status.value = "connecting"
+        message.value = t("browser.reconnecting")
+      } else if (payload.type === "stream_unavailable") {
+        if (!pendingSelection.value && browserStreamMatches(selectedId.value, streamId, payload.page_id, payload.stream_id)) {
+          streamRecovering.value = true
+          showSelectionPreview()
+        }
       } else if (payload.type === "connection_info") {
         const pending = connectionInfoPending.value
         if (connectionInfoOpen.value && pending?.id === payload.request_id && pending.page === payload.page_id && pending.page === selectedId.value && pending.url === selectedPage.value?.url) {
@@ -454,7 +502,7 @@ async function connect(): Promise<void> {
         void receiveClipboard(payload)
       } else if (payload.type === "frame") {
         // While selecting, even a same-target frame can be from an older visit.
-        if (!pendingSelection.value && payload.page_id === selectedId.value && screen.value && (viewportRevision === null || payload.viewport_revision === viewportRevision)) {
+        if (live.value && !pendingSelection.value && browserStreamMatches(selectedId.value, streamId, payload.page_id, payload.stream_id) && screen.value && (viewportRevision === null || payload.viewport_revision === viewportRevision)) {
           const frame = frameQueue.offer({
             pageId: payload.page_id,
             url: payload.url,
@@ -474,6 +522,16 @@ async function connect(): Promise<void> {
           state.value = { ...state.value, pages: pages.value.map(page => page.page_id === payload.page_id ? { ...page, url: payload.url } : page) }
         }
       } else if (payload.type === "error") {
+        if (payload.code === "browser_input_rejected") {
+          notifications.warning(t("browser.inputRejected"))
+          return
+        }
+        // Compatibility with a Hand not yet updated during rollout.
+        if (payload.message === "browser screencast unavailable" && !pendingSelection.value) {
+          streamRecovering.value = true
+          showSelectionPreview()
+          return
+        }
         if (payload.request_id?.startsWith("security:")) {
           if (connectionInfoPending.value?.id === payload.request_id) {
             clearTimeout(connectionInfoTimer)
@@ -485,7 +543,7 @@ async function connect(): Promise<void> {
           return
         if (payload.request_id?.startsWith("navigate:") && payload.request_id !== pendingNavigation.value?.requestId)
           return
-        refreshPending = false
+        acknowledgeRefresh(payload.request_id)
         const restore = reopening.value
         const failedRestore = restore !== null && (payload.request_id === restore.requestId ||
           (!restore.correlated && !payload.request_id))
@@ -515,10 +573,11 @@ async function connect(): Promise<void> {
           showSelectionPreview()
         }
         syncAddress()
-        status.value = current.readyState === WebSocket.OPEN ? "live" : "error"
+        if (current.readyState !== WebSocket.OPEN) status.value = "error"
       }
     }
   } catch (caught) {
+    if (disposed) return
     status.value = "error"
     message.value =
       caught instanceof Error
@@ -545,6 +604,7 @@ function navigate(): void {
 function clearSelection(): void {
   pendingSelection.value = null
   pendingSelectionRequest = ""
+  selectionDeadline = 0
 }
 function clearPreviews(): void {
   previews.clear()
@@ -573,6 +633,7 @@ function selectPage(pageId: string): void {
   if (!send({ type: "select_page", page_id: pageId, ...(requestId ? { request_id: requestId } : {}) })) return
   pendingSelection.value = pageId
   pendingSelectionRequest = requestId
+  selectionDeadline = Date.now() + 45_000
   resetViewportRevision()
   actualViewport.value = null
   viewportDraftDirty.value = false
@@ -641,7 +702,7 @@ async function applyViewport(width: unknown, height: unknown): Promise<void> {
       viewportDraftDirty.value = false
       customViewport.value = false
       // Refresh selected-target stream generation immediately after confirmed resize.
-      refreshPending = send({ type: "refresh_state" })
+      requestBrowserRefresh()
     }
     frontendTelemetry.event("browser.viewport_change", { page_id: pageId, ...size })
   } catch (caught) {
@@ -697,6 +758,11 @@ function suspendBrowserConnection(): void {
   clearSelection()
   actualViewport.value = null
   resetViewportRevision()
+  streamId = null
+  streamRecovering.value = false
+  refreshPending = false
+  refreshDeadline = 0
+  refreshRequest = ""
   pendingNavigation.value = null
   reopening.value = null
   status.value = "connecting"
@@ -754,7 +820,7 @@ function pointer(
   button = "none",
   click_count = 0,
 ): void {
-  if (!img?.src || !page || framePageId.value !== page || pendingNavigation.value) return
+  if (!live.value || !img?.src || !page || framePageId.value !== page || pendingNavigation.value) return
   const point = imageViewportPoint(event.clientX, event.clientY, img.getBoundingClientRect(), d)
   if (!point) return
   if (type === "mousePressed") keyboardTarget.value?.focus({ preventScroll: true })
@@ -774,7 +840,7 @@ function wheel(
   d: { w: number; h: number },
   event: WheelEvent,
 ): void {
-  if (!img?.src || !page || framePageId.value !== page || pendingNavigation.value) return
+  if (!live.value || !img?.src || !page || framePageId.value !== page || pendingNavigation.value) return
   const point = imageViewportPoint(event.clientX, event.clientY, img.getBoundingClientRect(), d)
   if (!point) return
   send({
@@ -789,7 +855,7 @@ function wheel(
   event.preventDefault()
 }
 function key(page: string, event: KeyboardEvent): void {
-  if (!page || runtimeAction.value || event.isComposing) return
+  if (!live.value || !page || runtimeAction.value || event.isComposing) return
   if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "t") {
     reopenClosedPage()
     event.preventDefault()
@@ -847,13 +913,13 @@ async function receiveClipboard(payload: BrowserClipboardMessage): Promise<void>
 function paste(event: ClipboardEvent): void {
   const text = event.clipboardData?.getData("text/plain") ?? ""
   if (text.length > 100_000) { clipboardFailure(); return }
-  if (text && selectedId.value && framePageId.value === selectedId.value && !runtimeAction.value && !pendingNavigation.value)
+  if (live.value && text && selectedId.value && framePageId.value === selectedId.value && !runtimeAction.value && !pendingNavigation.value)
     send({ type: "text", page_id: selectedId.value, text })
   if (keyboardTarget.value) keyboardTarget.value.value = ""
 }
 function inputText(event: Event): void {
   const target = event.target as HTMLTextAreaElement
-  if (target.value && selectedId.value && framePageId.value === selectedId.value && !runtimeAction.value && !pendingNavigation.value)
+  if (live.value && target.value && selectedId.value && framePageId.value === selectedId.value && !runtimeAction.value && !pendingNavigation.value)
     send({ type: "text", page_id: selectedId.value, text: target.value })
   target.value = ""
 }
@@ -866,24 +932,48 @@ function mouseButton(event: MouseEvent): string {
 
 
 
+function acknowledgeRefresh(requestId?: string): void {
+  if (!refreshPending || (refreshRequest && requestId !== refreshRequest)) return
+  refreshPending = false
+  refreshRequest = ""
+  refreshDeadline = 0
+}
+function requestBrowserRefresh(): void {
+  if (refreshPending || pendingSelection.value || pendingNavigation.value || !ws || ws.readyState !== WebSocket.OPEN) return
+  const requestId = capabilityEnabled("correlated_refresh") ? `refresh:${crypto.randomUUID()}` : ""
+  refreshPending = send({ type: "refresh_state", ...(requestId ? { request_id: requestId } : {}) })
+  refreshRequest = refreshPending ? requestId : ""
+  refreshDeadline = refreshPending ? Date.now() + 45_000 : 0
+}
+function browserRefreshTick(): void {
+  if (!pageActivity.state.visible || pageActivity.state.frozen || disposed || reconnectBlocked) return
+  const now = Date.now()
+  if ((refreshPending && refreshDeadline && now >= refreshDeadline) || (pendingSelection.value && selectionDeadline && now >= selectionDeadline)) {
+    // The operator may have applied the command without returning an ack.
+    // Reconnect only the operator socket; do not resend any mutation.
+    ws?.close()
+    return
+  }
+  if (!ws) { if (!reconnect && !connecting) scheduleBrowserReconnect(1000); return }
+  requestBrowserRefresh()
+}
 onMounted(() => {
   if (tabStrip.value) {
     stripResize = new ResizeObserver(ensureActiveTabVisible)
     stripResize.observe(tabStrip.value)
   }
   activityUnsubscribe = pageActivity.subscribe((active) => {
-    if (!active || ws) return
-    clearTimeout(reconnect)
-    reconnect = 0
-    void connect()
+    if (active) browserRefreshTick()
   })
+  document.addEventListener("visibilitychange", browserRefreshTick)
+  document.addEventListener("resume", browserRefreshTick)
   void connect()
-  refresh = window.setInterval(() => {
-    if (pageActivity.isActive() && !pendingSelection.value && !pendingNavigation.value && !refreshPending)
-      refreshPending = send({ type: "refresh_state" })
-  }, 1500)
+  refresh = window.setInterval(browserRefreshTick, 1500)
 })
 onBeforeUnmount(() => {
+  disposed = true
+  document.removeEventListener("visibilitychange", browserRefreshTick)
+  document.removeEventListener("resume", browserRefreshTick)
   closeConnectionInfo()
   stripResize?.disconnect()
   clearPreviews()
@@ -1212,7 +1302,7 @@ onBeforeUnmount(() => {
           v-if="!selectedId || (framePageId !== selectedId && !previewFrame)"
           class="pointer-events-none absolute inset-0 grid place-items-center p-6 text-sm text-muted-foreground"
         >
-          {{ t(selectedId ? "browser.loadingTab" : "browser.noTabs") }}
+          {{ t(selectedId ? (streamRecovering ? "browser.streamRecovering" : "browser.loadingTab") : "browser.noTabs") }}
         </div>
         <div class="browser-frame-scroll" :class="displayScale !== 'fit' && 'browser-frame-scroll-scaled'">
           <div class="browser-frame-stage">

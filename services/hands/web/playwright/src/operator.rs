@@ -163,7 +163,10 @@ async fn cdp_relay(mut socket: WebSocket, browser: Browser, target: String) {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Command {
-    RefreshState,
+    RefreshState {
+        #[serde(default)]
+        request_id: String,
+    },
     Back,
     Reload,
     CleanApp,
@@ -264,7 +267,8 @@ fn none() -> String {
 impl Command {
     fn request_id(&self) -> &str {
         match self {
-            Self::Navigate { request_id, .. }
+            Self::RefreshState { request_id }
+            | Self::Navigate { request_id, .. }
             | Self::SelectPage { request_id, .. }
             | Self::ReopenClosedPage { request_id }
             | Self::ClipboardRead { request_id, .. }
@@ -283,6 +287,7 @@ impl Drop for Owner {
     }
 }
 struct Stream {
+    id: String,
     page: String,
     viewport_revision: u64,
     stop: CancellationToken,
@@ -321,6 +326,7 @@ async fn write_socket(
 ) {
     let mut selected = String::new();
     let mut viewport_revision = None;
+    let mut stream_id = String::new();
     loop {
         let value = tokio::select! {
             biased;
@@ -330,14 +336,19 @@ async fn write_socket(
                 if value["type"]=="state" {
                     selected = value["selected_page_id"].as_str().unwrap_or("").to_owned();
                     viewport_revision = value["viewport_revision"].as_u64();
+                    stream_id = value["stream_id"].as_str().unwrap_or("").to_owned();
                 }
+                if value["type"]=="state_unavailable" {
+                    selected.clear(); stream_id.clear(); viewport_revision = None;
+                }
+                if value["type"]=="stream_unavailable" && (value["stream_id"]!=stream_id || value["page_id"]!=selected) {continue;}
                 if value["type"]=="error" && value["page_id"].as_str().is_some_and(|p|p!=selected) {continue;}
                 value
             }
             change = frames.changed() => {
                 if change.is_err() { break; }
                 let Some(value) = frames.borrow_and_update().clone() else { continue; };
-                if value["page_id"] != selected || value["viewport_revision"].as_u64() != viewport_revision { continue; }
+                if value["page_id"] != selected || value["stream_id"] != stream_id || value["viewport_revision"].as_u64() != viewport_revision { continue; }
                 value
             }
         };
@@ -359,6 +370,7 @@ fn publish_frame(
     browser: &Browser,
     page_id: &str,
     viewport_revision: u64,
+    stream_id: &str,
     data: &str,
     metadata: Value,
     frames: &watch::Sender<Option<Value>>,
@@ -382,7 +394,7 @@ fn publish_frame(
         .and_then(|v| v["url"].as_str().map(str::to_owned))
         .unwrap_or_default();
     frames.send_replace(Some(
-        json!({"type":"frame","page_id":page_id,"viewport_revision":viewport_revision,"data":data,"metadata":metadata,"url":url}),
+        json!({"type":"frame","page_id":page_id,"viewport_revision":viewport_revision,"stream_id":stream_id,"data":data,"metadata":metadata,"url":url}),
     ));
     Ok(())
 }
@@ -417,6 +429,7 @@ async fn screencast(
     browser: Browser,
     page_id: String,
     viewport_revision: u64,
+    stream_id: String,
     cancel: CancellationToken,
     frames: watch::Sender<Option<Value>>,
     controls: Outbox,
@@ -448,12 +461,12 @@ async fn screencast(
                         let p=&*event.params;
                         let id=p["sessionId"].as_u64().ok_or(PageError::Protocol)?;
                         client.call("Page.screencastFrameAck",json!({"sessionId":id}),FRAME_DEADLINE).await?;
-                        publish_frame(&browser,&page_id,viewport_revision,p["data"].as_str().ok_or(PageError::Protocol)?,p["metadata"].clone(),&frames)?;
+                        publish_frame(&browser,&page_id,viewport_revision,&stream_id,p["data"].as_str().ok_or(PageError::Protocol)?,p["metadata"].clone(),&frames)?;
                         first=None;
                     }
                     result=async { first.as_mut().expect("guarded fallback").await }, if first.is_some()=>{
                         let (data,metadata)=result?;
-                        publish_frame(&browser,&page_id,viewport_revision,&data,metadata,&frames)?;
+                        publish_frame(&browser,&page_id,viewport_revision,&stream_id,&data,metadata,&frames)?;
                         first=None;
                     }
                 }
@@ -469,11 +482,14 @@ async fn screencast(
         client.close().await;
         result
     }.await;
-    if result.is_err() && !cancel.is_cancelled() && !browser.tabs().is_closing_or_missing(&page_id)
+    if let Err(error) = result
+        && !cancel.is_cancelled()
+        && !browser.tabs().is_closing_or_missing(&page_id)
     {
+        eprintln!("selected tab screencast interrupted: {error}");
         let _ = send(
             &controls,
-            json!({"type":"error","page_id":page_id,"message":"browser screencast unavailable"}),
+            json!({"type":"stream_unavailable","page_id":page_id,"stream_id":stream_id}),
         )
         .await;
     }
@@ -486,7 +502,27 @@ async fn update_state(
     connection_cancel: &CancellationToken,
     request_id: &str,
 ) -> std::result::Result<bool, BrowserError> {
-    let mut state = owner.browser.operator_state(&owner.token).await?;
+    let mut state = match owner.browser.operator_state(&owner.token).await {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("operator inventory temporarily unavailable: {error}");
+            if !send(
+                controls,
+                json!({"type":"state_unavailable","request_id":request_id}),
+            )
+            .await
+            {
+                return Ok(false);
+            }
+            if let Some(old) = stream.take() {
+                old.stop().await;
+            }
+            frames.send_replace(None);
+            // Retain the authenticated operator socket. A later read-only
+            // refresh can recover without replaying the previous command.
+            return Ok(true);
+        }
+    };
     let selected = state["selected_page_id"]
         .as_str()
         .ok_or(BrowserError::Protocol)?
@@ -502,6 +538,14 @@ async fn update_state(
         }
         frames.send_replace(None);
     }
+    let next_stream = if selected.is_empty() {
+        String::new()
+    } else if let Some(current) = stream.as_ref() {
+        current.id.clone()
+    } else {
+        uuid::Uuid::new_v4().simple().to_string()
+    };
+    state["stream_id"] = json!(next_stream);
     state["type"] = json!("state");
     if !request_id.is_empty() {
         state["request_id"] = json!(request_id);
@@ -516,11 +560,13 @@ async fn update_state(
             owner.browser.clone(),
             selected.clone(),
             viewport_revision,
+            next_stream.clone(),
             stop.clone(),
             frames.clone(),
             controls.clone(),
         ));
         *stream = Some(Stream {
+            id: next_stream,
             page: selected,
             viewport_revision,
             stop,
@@ -548,7 +594,7 @@ async fn command(
         return Err(PageError::Input.into());
     }
     match command {
-        Command::RefreshState => {}
+        Command::RefreshState { .. } => {}
         Command::SelectPage { page_id, .. } => browser.operator_select(token, &page_id).await?,
         Command::NewPage { url } => {
             browser.operator_open(token, &url, None).await?;
@@ -717,11 +763,10 @@ async fn operator_session(mut socket: WebSocket, browser: Browser) {
     let owner = match browser.operator_acquire().await {
         Ok(token) => Owner { browser, token },
         Err(e) => {
+            eprintln!("operator acquisition temporarily unavailable: {e}");
             let _ = socket
                 .send(Message::Text(
-                    json!({"type":"error","message":e.to_string()})
-                        .to_string()
-                        .into(),
+                    json!({"type":"state_unavailable"}).to_string().into(),
                 ))
                 .await;
             close_with(socket, 4409).await;
@@ -783,6 +828,11 @@ async fn operator_session(mut socket: WebSocket, browser: Browser) {
                 break;
             }
             let request_id = cmd.request_id().to_owned();
+            let input = matches!(
+                &cmd,
+                Command::Mouse { .. } | Command::Key { .. } | Command::Text { .. }
+            );
+            let selecting = matches!(&cmd, Command::SelectPage { .. });
             let stop_selected = matches!(&cmd,Command::ClosePage{page_id} if stream.as_ref().is_some_and(|s|page_id.is_empty()||page_id==&s.page));
             let stopped_stream =
                 stop_selected || matches!(cmd, Command::CleanBrowser | Command::CloseAllPages);
@@ -812,9 +862,35 @@ async fn operator_session(mut socket: WebSocket, browser: Browser) {
                 }
                 Ok((false, _)) => {}
                 Err(error) => {
+                    if selecting
+                        && matches!(
+                            &error,
+                            BrowserError::Lifecycle(_)
+                                | BrowserError::Cdp(_)
+                                | BrowserError::Control(_)
+                        )
+                    {
+                        eprintln!("tab selection awaiting browser recovery: {error}");
+                        if !send(
+                            &controls,
+                            json!({"type":"state_unavailable","request_id":request_id}),
+                        )
+                        .await
+                        {
+                            break;
+                        }
+                        if let Some(old) = stream.take() {
+                            old.stop().await;
+                        }
+                        frames.send_replace(None);
+                        continue;
+                    }
                     let mut reply = json!({"type":"error","message":error.to_string()});
                     if request_id.len() <= 128 && !request_id.is_empty() {
                         reply["request_id"] = json!(request_id);
+                    }
+                    if input && matches!(&error, BrowserError::Page(PageError::Input)) {
+                        reply["code"] = json!("browser_input_rejected");
                     }
                     if let BrowserError::Tab(TabError::Limit(limit)) = error {
                         reply["code"] = json!("browser_tab_limit");

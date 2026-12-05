@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -177,6 +177,7 @@ struct Request {
 }
 
 struct Pending {
+    attach_target: Option<String>,
     session_id: Option<String>,
     until: Instant,
     reply: oneshot::Sender<Result<Value>>,
@@ -187,6 +188,8 @@ struct Inner {
     events: broadcast::Sender<Event>,
     download_events: broadcast::Sender<Event>,
     frame_events: broadcast::Sender<Event>,
+    target_events: broadcast::Sender<Event>,
+    response_count: Arc<AtomicU64>,
     alive: Arc<AtomicBool>,
     shutdown: CancellationToken,
     stopped: CancellationToken,
@@ -242,6 +245,8 @@ impl Cdp {
         let (events, _) = broadcast::channel(EVENT_QUEUE);
         let (download_events, _) = broadcast::channel(256);
         let (frame_events, _) = broadcast::channel(8);
+        let (target_events, _) = broadcast::channel(EVENT_QUEUE);
+        let response_count = Arc::new(AtomicU64::new(0));
         let alive = Arc::new(AtomicBool::new(true));
         let shutdown = CancellationToken::new();
         let stopped = CancellationToken::new();
@@ -250,12 +255,23 @@ impl Cdp {
             events: events.clone(),
             download_events: download_events.clone(),
             frame_events: frame_events.clone(),
+            target_events: target_events.clone(),
+            response_count: response_count.clone(),
             alive: alive.clone(),
             shutdown: shutdown.clone(),
             stopped: stopped.clone(),
         });
         tokio::spawn(async move {
-            run(socket, rx, events, download_events, frame_events, shutdown).await;
+            run(
+                socket,
+                rx,
+                events,
+                download_events,
+                frame_events,
+                (target_events, response_count),
+                shutdown,
+            )
+            .await;
             alive.store(false, Ordering::Release);
             stopped.cancel();
         });
@@ -272,6 +288,14 @@ impl Cdp {
 
     pub fn events(&self) -> broadcast::Receiver<Event> {
         self.0.events.subscribe()
+    }
+
+    pub fn response_count(&self) -> u64 {
+        self.0.response_count.load(Ordering::Acquire)
+    }
+
+    pub fn target_events(&self) -> broadcast::Receiver<Event> {
+        self.0.target_events.subscribe()
     }
 
     pub fn download_events(&self) -> broadcast::Receiver<Event> {
@@ -365,15 +389,35 @@ impl Cdp {
     }
 }
 
+// A single best-effort detach of a known orphan, not a replay of attach.
+// A failed wire send is a transport failure; an absent detach reply is not.
+async fn detach_orphan(
+    socket: &mut Socket,
+    id: u64,
+    session: &str,
+    shutdown: &CancellationToken,
+) -> bool {
+    let message =
+        json!({"id":id,"method":"Target.detachFromTarget","params":{"sessionId":session}});
+    tokio::select! {
+        _ = shutdown.cancelled() => false,
+        result = timeout(Duration::from_secs(2), socket.send(Message::Text(message.to_string().into()))) => matches!(result, Ok(Ok(()))),
+    }
+}
+
 async fn run(
     mut socket: Socket,
     mut requests: mpsc::Receiver<Request>,
     events: broadcast::Sender<Event>,
     download_events: broadcast::Sender<Event>,
     frame_events: broadcast::Sender<Event>,
+    (target_events, response_count): (broadcast::Sender<Event>, Arc<AtomicU64>),
     shutdown: CancellationToken,
 ) {
     let mut pending = HashMap::<u64, Pending>::new();
+    // A transmitted attach may succeed after its caller times out. Keep a
+    // separate bounded ledger, never retry it or close unrelated sessions.
+    let mut late_attaches = HashMap::<u64, String>::new();
     let mut sequence = 0u64;
     let mut sweep = tokio::time::interval(Duration::from_millis(100));
     loop {
@@ -386,6 +430,9 @@ async fn run(
                     .map(|(id, _)| *id).collect();
                 for id in expired {
                     if let Some(entry) = pending.remove(&id) {
+                        if let Some(target) = entry.attach_target {
+                            late_attaches.insert(id, target);
+                        }
                         let _ = entry.reply.send(Err(CdpError::Deadline));
                     }
                 }
@@ -398,6 +445,18 @@ async fn run(
                 if pending.len() >= MAX_PENDING {
                     let _ = request.reply.send(Err(CdpError::Busy));
                     continue;
+                }
+                let attach_target = if request.method == "Target.attachToTarget" && request.session_id.is_none() {
+                    request.params["targetId"].as_str().filter(|id| safe_id(id)).map(str::to_owned)
+                } else { None };
+                if let Some(target) = &attach_target {
+                    let outstanding = pending.values().filter(|p| p.attach_target.is_some()).count();
+                    if late_attaches.len() + outstanding >= MAX_PENDING
+                        || late_attaches.values().any(|id| id == target)
+                        || pending.values().any(|p| p.attach_target.as_ref() == Some(target)) {
+                        let _ = request.reply.send(Err(CdpError::Busy));
+                        continue;
+                    }
                 }
                 let Some(id) = sequence.checked_add(1) else { break; };
                 sequence = id;
@@ -418,7 +477,7 @@ async fn run(
                     let _ = request.reply.send(Err(CdpError::Disconnected));
                     break;
                 }
-                pending.insert(id,Pending {session_id:request.session_id,until:request.until,reply:request.reply});
+                pending.insert(id,Pending {attach_target,session_id:request.session_id,until:request.until,reply:request.reply});
             }
             incoming = socket.next() => {
                 let Some(Ok(message)) = incoming else { break; };
@@ -437,7 +496,34 @@ async fn run(
                                 } else {
                                     Err(CdpError::Protocol)
                                 };
-                                let _ = entry.reply.send(result);
+                                // Any correctly correlated reply proves the
+                                // shared transport is responding, including
+                                // an ordinary renderer-local rejection.
+                                if !matches!(&result, Err(CdpError::Protocol)) {
+                                    response_count.fetch_add(1, Ordering::Release);
+                                }
+                                let expired = entry.until <= Instant::now();
+                                let cleanup = if entry.attach_target.is_some() && (entry.reply.is_closed() || expired) {
+                                    result.as_ref().ok().and_then(|v| v["sessionId"].as_str()).filter(|s| safe_id(s)).map(str::to_owned)
+                                } else { None };
+                                // Never hand out a session after its deadline
+                                // and subsequently detach it from its new owner.
+                                let abandoned = entry.reply.send(if expired { Err(CdpError::Deadline) } else { result }).err();
+                                let cleanup = cleanup.or_else(|| {
+                                    entry.attach_target.as_ref()?;
+                                    abandoned?.ok().and_then(|v| v["sessionId"].as_str().filter(|s| safe_id(s)).map(str::to_owned))
+                                });
+                                if let Some(session_id) = cleanup {
+                                    let Some(next) = sequence.checked_add(1) else { break; };
+                                    sequence = next;
+                                    if !detach_orphan(&mut socket, next, &session_id, &shutdown).await { break; }
+                                }
+                            } else if late_attaches.remove(&id).is_some()
+                                && value.get("sessionId").is_none()
+                                && let Some(session_id) = value["result"]["sessionId"].as_str().filter(|s| safe_id(s)) {
+                                let Some(next) = sequence.checked_add(1) else { break; };
+                                sequence = next;
+                                if !detach_orphan(&mut socket, next, session_id, &shutdown).await { break; }
                             }
                         } else if let Some(method) = value.get("method").and_then(Value::as_str) {
                             // Frames have their own bounded queue; a slow
@@ -450,11 +536,17 @@ async fn run(
                                 (&events,MAX_EVENT)
                             };
                             if text.len()>limit { break; }
-                            let _ = destination.send(Event {
+                            let event = Event {
                                 method: method.into(),
                                 session_id:value.get("sessionId").and_then(Value::as_str).map(str::to_owned),
                                 params:Arc::new(value.get("params").cloned().unwrap_or_else(||json!({}))),
-                            });
+                            };
+                            // Isolate low-volume target lifecycle signals from
+                            // noisy Network/Runtime event queues.
+                            if matches!(method, "Target.detachedFromTarget" | "Target.targetDestroyed" | "Target.targetCrashed" | "Inspector.detached" | "Inspector.targetCrashed") {
+                                let _ = target_events.send(event.clone());
+                            }
+                            let _ = destination.send(event);
                         } else {
                             break;
                         }
