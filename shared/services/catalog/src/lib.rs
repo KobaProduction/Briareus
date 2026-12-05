@@ -32,7 +32,10 @@ mod tests {
     #[test]
     fn canonical_catalog_is_valid() {
         let catalog = builtin_services().unwrap();
-        assert_eq!(catalog.len(), 11);
+        assert_eq!(catalog.len(), 12);
+        let grafana = catalog.iter().find(|entry| entry.id == "grafana").unwrap();
+        assert_eq!(grafana.name, "Grafana");
+        assert_eq!(grafana.mcp_path(), "/observability/grafana/mcp");
         let analyzer = catalog
             .iter()
             .find(|entry| entry.id == "analysis-g")
