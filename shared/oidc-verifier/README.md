@@ -4,7 +4,10 @@
 tokens or (when explicitly configured) opaque access tokens through RFC 7662
 introspection. It enforces exact issuer/audience, required node role and
 client identity, timestamps, signatures/JWKS in JWT mode and active status
-in introspection mode. Keys/metadata and opaque-token principal caches are
+in introspection mode. Concurrent misses for one token share a bounded
+issuer exchange; successful principals retain the existing 30-second TTL and
+absolute expiry check. Failed exchanges do not populate the principal cache.
+Keys/metadata and opaque-token principal caches are
 bounded, short-lived; opaque-token cache identifiers are SHA-256 digests.
 It never issues tokens, stores refresh tokens or owns user accounts.
 

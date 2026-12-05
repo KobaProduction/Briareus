@@ -10,7 +10,7 @@ use opentelemetry::{
 use opentelemetry_sdk::{logs::SdkLogger, trace::SdkTracer};
 use std::{
     sync::Arc,
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Copy)]
@@ -63,6 +63,15 @@ impl ProxyFailure {
     }
 }
 
+/// Request-local phase measurements. Relay includes the Hand's response
+/// preparation; it is not pure proxy overhead or tool completion latency.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct McpPhases {
+    pub(crate) discovery: Option<Duration>,
+    pub(crate) authorization: Option<Duration>,
+    pub(crate) relay: Option<Duration>,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct GatewayTelemetry(Option<Arc<Inner>>);
 
@@ -74,6 +83,7 @@ struct Inner {
     failures: Counter<u64>,
     rejections: Counter<u64>,
     duration: Histogram<f64>,
+    phase_duration: Histogram<f64>,
 }
 
 impl GatewayTelemetry {
@@ -94,6 +104,10 @@ impl GatewayTelemetry {
             .f64_histogram("gateway.request.duration")
             .with_unit("ms")
             .build();
+        let phase_duration = meter
+            .f64_histogram("gateway.mcp.phase.duration")
+            .with_unit("ms")
+            .build();
         Ok(Self(Some(Arc::new(Inner {
             providers,
             tracer,
@@ -102,6 +116,7 @@ impl GatewayTelemetry {
             failures,
             rejections,
             duration,
+            phase_duration,
         }))))
     }
 
@@ -111,6 +126,7 @@ impl GatewayTelemetry {
         status: u16,
         started: Instant,
         failure: Option<ProxyFailure>,
+        phases: Option<McpPhases>,
     ) {
         let Some(inner) = &self.0 else { return };
         let elapsed = started.elapsed();
@@ -141,6 +157,30 @@ impl GatewayTelemetry {
             .with_start_time(now.checked_sub(elapsed).unwrap_or(now))
             .start(&inner.tracer);
         span.set_attributes(attrs.to_vec());
+        if let Some(phases) = phases {
+            for (phase, attribute, duration) in [
+                ("discovery", "gateway.mcp.discovery_ms", phases.discovery),
+                (
+                    "authorization",
+                    "gateway.mcp.authorization_ms",
+                    phases.authorization,
+                ),
+                ("relay", "gateway.mcp.relay_ms", phases.relay),
+            ] {
+                if let Some(duration) = duration {
+                    let ms = duration.as_secs_f64() * 1000.;
+                    span.set_attribute(KeyValue::new(attribute, ms));
+                    inner.phase_duration.record(
+                        ms,
+                        &[
+                            KeyValue::new("gateway.mcp.phase", phase),
+                            KeyValue::new("gateway.outcome", outcome),
+                        ],
+                    );
+                }
+            }
+        }
+
         let failure = failure.map_or("unclassified", ProxyFailure::name);
         if status >= 500 {
             span.set_attribute(KeyValue::new("gateway.failure", failure));

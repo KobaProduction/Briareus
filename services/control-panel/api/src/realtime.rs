@@ -163,7 +163,13 @@ async fn connection(mut socket: WebSocket, s: AdminState, p: Principal) {
             event=rx.recv()=>{
                 match event{
                     Ok(v) if topics.contains(&v.topic)=>if !send(&mut socket,&p,json!(v)).await{break;},
-                    Ok(_)|Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{},
+                    Ok(_)=>{},
+                    // A receiver that fell behind cannot claim a complete
+                    // journal. Reconnect forces authoritative topic snapshots.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{
+                        close(&mut socket,1013).await;
+                        break;
+                    },
                     Err(_)=>break,
                 }
             }

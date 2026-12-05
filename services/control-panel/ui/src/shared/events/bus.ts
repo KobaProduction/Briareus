@@ -30,7 +30,11 @@ let socket: WebSocket | null = null
 let socketGeneration = 0
 let reconnectTimer = 0
 let reconnectAttempt = 0
-let connecting = false
+let connecting: number | null = null
+let livenessTimer = 0
+const PING_INTERVAL_MS = 15000
+const PONG_TIMEOUT_MS = 10000
+const CONNECT_TIMEOUT_MS = 10000
 const sse = new Map<string, AbortController>()
 
 function dispatch(event: BusEvent, remote = false): void {
@@ -86,13 +90,22 @@ function wireSseCompat(topic: EventTopic): void {
     }
   }
   void streamEvents("/api/calls/stream", source.signal, opened, received).catch(() => {
-    if (!source.signal.aborted && canConnect()) state.status = "reconnecting"
-  }).finally(() => { if (sse.get(topic) === source) sse.delete(topic) })
+    // EOF and errors both require a fresh connection, unless intentionally closed.
+  }).finally(() => {
+    if (sse.get(topic) !== source) return
+    sse.delete(topic)
+    if (source.signal.aborted || !canConnect() || state.transport === "websocket") return
+    state.transport = "none"
+    state.status = "reconnecting"
+    if (!socket && connecting === null && !reconnectTimer) scheduleReconnect()
+  })
 }
 
 function closeTransports(resetAttempt = true): void {
   clearTimeout(reconnectTimer)
   reconnectTimer = 0
+  clearLiveness()
+  connecting = null
   closeAllSse()
   const current = socket
   socket = null
@@ -103,8 +116,63 @@ function closeTransports(resetAttempt = true): void {
   state.transport = "none"
 }
 
+function clearLiveness(): void {
+  clearTimeout(livenessTimer)
+  livenessTimer = 0
+}
+
+function currentSocket(current: WebSocket, generation: number): boolean {
+  return socket === current && generation === socketGeneration
+}
+
+function failSocket(current: WebSocket, generation: number, code = 1006): void {
+  if (!currentSocket(current, generation)) return
+  socket = null
+  socketGeneration += 1
+  clearLiveness()
+  if (state.transport === "websocket") state.transport = "none"
+  current.close()
+  if (!canConnect()) {
+    state.status = state.enabled ? "idle" : "disabled"
+    return
+  }
+  if (code === 4403) {
+    state.status = "error"
+    frontendTelemetry.websocket("forbidden", undefined, "websocket")
+    return
+  }
+  state.status = "reconnecting"
+  if (code === 4401) {
+    frontendTelemetry.websocket("authorization_expired", undefined, "websocket")
+    const retryGeneration = socketGeneration
+    void invalidateIdentity().then(() => {
+      if (retryGeneration === socketGeneration && !socket && connecting === null) scheduleReconnect()
+    })
+    return
+  }
+  frontendTelemetry.websocket("reconnecting", undefined, "websocket")
+  activateCompatFallback()
+  scheduleReconnect()
+}
+
+function heartbeat(current: WebSocket, generation: number, delay = PING_INTERVAL_MS): void {
+  clearLiveness()
+  if (!currentSocket(current, generation) || !state.active) return
+  livenessTimer = window.setTimeout(() => {
+    livenessTimer = 0
+    if (!currentSocket(current, generation) || !state.active) return
+    if (current.readyState !== WebSocket.OPEN) return failSocket(current, generation)
+    try { current.send(JSON.stringify({ type: "ping" })) }
+    catch { return failSocket(current, generation) }
+    livenessTimer = window.setTimeout(() => failSocket(current, generation), PONG_TIMEOUT_MS)
+  }, delay)
+}
+
 function sendSubscription(type: "subscribe" | "unsubscribe", topic: EventTopic): void {
-  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type, topic }))
+  const current = socket
+  if (current?.readyState !== WebSocket.OPEN) return
+  try { current.send(JSON.stringify({ type, topic })) }
+  catch { failSocket(current, socketGeneration) }
 }
 
 function activateCompatFallback(): void {
@@ -125,31 +193,39 @@ function scheduleReconnect(): void {
 }
 
 async function connectWebSocket(): Promise<void> {
-  if (!canConnect() || !state.active || runtimeConfig.events.mode === "mock" || socket || connecting) return
-  connecting = true
+  if (!canConnect() || !state.active || runtimeConfig.events.mode === "mock" || socket || connecting !== null) return
+  const generation = ++socketGeneration
+  connecting = generation
   state.status = reconnectAttempt ? "reconnecting" : "connecting"
   const scheme = location.protocol === "https:" ? "wss:" : "ws:"
   const url = runtimeConfig.events.url.startsWith("/")
     ? `${scheme}//${location.host}${runtimeConfig.events.url}`
     : runtimeConfig.events.url
-  const generation = ++socketGeneration
   let current: WebSocket
   try {
     current = await authenticatedSocket(url)
   } catch {
-    state.status = "reconnecting"
-    scheduleReconnect()
+    if (generation === socketGeneration && canConnect()) {
+      state.status = "reconnecting"
+      activateCompatFallback()
+      scheduleReconnect()
+    }
     return
   } finally {
-    connecting = false
+    if (connecting === generation) connecting = null
   }
-  if (generation !== socketGeneration || !canConnect()) { current.close(); return }
+  if (generation !== socketGeneration || !canConnect() || !state.active) {
+    current.close()
+    if (generation === socketGeneration && canConnect()) state.status = "reconnecting"
+    return
+  }
   socket = current
-  const isCurrent = () => socket === current && generation === socketGeneration
+  const isCurrent = () => currentSocket(current, generation)
+  livenessTimer = window.setTimeout(() => failSocket(current, generation), CONNECT_TIMEOUT_MS)
 
   current.onopen = () => {
     if (!isCurrent()) return
-    if (!canConnect() || !state.active) return closeTransports()
+    if (!canConnect() || !state.active) return failSocket(current, generation)
     closeAllSse()
     state.status = "connected"
     state.transport = "websocket"
@@ -157,42 +233,28 @@ async function connectWebSocket(): Promise<void> {
     state.retryAttempt = 0
     frontendTelemetry.websocket("connected", undefined, "websocket")
     for (const topic of handlers.keys()) sendSubscription("subscribe", topic)
+    if (isCurrent()) heartbeat(current, generation)
   }
   current.onmessage = (event) => {
     if (!isCurrent()) return
     try {
-      const normalized = normalizeRemoteEvent(JSON.parse(event.data))
+      const payload: unknown = JSON.parse(event.data)
+      if (payload && typeof payload === "object" && "type" in payload && payload.type === "pong") {
+        heartbeat(current, generation)
+        return
+      }
+      const normalized = normalizeRemoteEvent(payload)
       if (normalized) dispatch(normalized, true)
     } catch (caught) {
       frontendTelemetry.error("realtime.decode", caught)
     }
   }
-  current.onclose = (event) => {
-    if (!isCurrent()) return
-    socket = null
-    if (state.transport === "websocket") state.transport = "none"
-    if (event.code === 4401) {
-      state.status = "reconnecting"
-      frontendTelemetry.websocket("authorization_expired", undefined, "websocket")
-      void invalidateIdentity().then(() => scheduleReconnect())
-      return
-    }
-    if (event.code === 4403) {
-      state.status = "error"
-      frontendTelemetry.websocket("forbidden", undefined, "websocket")
-      return
-    }
-    if (!canConnect()) {
-      state.status = state.enabled ? "idle" : "disabled"
-      return
-    }
-    state.status = "reconnecting"
-    frontendTelemetry.websocket("reconnecting", undefined, "websocket")
-    activateCompatFallback()
-    scheduleReconnect()
-  }
+  current.onclose = (event) => failSocket(current, generation, event.code)
   current.onerror = () => {
-    if (isCurrent()) frontendTelemetry.websocket("error", undefined, "websocket")
+    if (!isCurrent()) return
+    frontendTelemetry.websocket("error", undefined, "websocket")
+    // CONNECTING/OPEN sockets are bounded even when the browser never emits close.
+    // Preserve the actual close code when it arrives.
   }
 }
 
@@ -265,9 +327,15 @@ pageActivity.subscribe((active) => {
   if (!active) {
     clearTimeout(reconnectTimer)
     reconnectTimer = 0
+    if (socket?.readyState === WebSocket.OPEN) clearLiveness()
     return
   }
-  if (canConnect() && !socket && runtimeConfig.events.mode !== "mock") {
+  if (!canConnect() || runtimeConfig.events.mode === "mock") return
+  if (socket?.readyState === WebSocket.OPEN) {
+    heartbeat(socket, socketGeneration, 0)
+  } else if (socket && socket.readyState !== WebSocket.CONNECTING) {
+    failSocket(socket, socketGeneration)
+  } else if (!socket) {
     clearTimeout(reconnectTimer)
     reconnectTimer = 0
     connectWebSocket()

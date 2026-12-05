@@ -12,7 +12,7 @@ use crate::{
     config::GatewayMode,
     infrastructure::{
         discovery::GatewayDirectory,
-        telemetry::{GatewayTelemetry, ProxyFailure, Route},
+        telemetry::{GatewayTelemetry, McpPhases, ProxyFailure, Route},
     },
 };
 use axum::{
@@ -102,8 +102,8 @@ async fn handle(State(state): State<Arc<AppState>>, mut request: Request<Body>) 
     }
     if let Some(path) = path.strip_prefix("/.well-known/oauth-protected-resource") {
         if request.method() == axum::http::Method::GET
-            && let Some(service) = state.directory.lookup(path).await
-            && let Some(metadata) = state.auth.resource_metadata(&service.identity)
+            && let Some(identity) = state.directory.lookup_identity(path).await
+            && let Some(metadata) = state.auth.resource_metadata(&identity)
         {
             if let Err(status) = state.auth.validate_mcp_headers(request.headers()) {
                 return status.into_response();
@@ -113,14 +113,22 @@ async fn handle(State(state): State<Arc<AppState>>, mut request: Request<Body>) 
         return StatusCode::NOT_FOUND.into_response();
     }
     if path.ends_with("/mcp") && path != "/mcp" {
-        let Some(service) = state.directory.lookup(path).await else {
-            return StatusCode::NOT_FOUND.into_response();
+        let mut phases = McpPhases::default();
+        let started = Instant::now();
+        let service = state.directory.lookup(path).await;
+        phases.discovery = Some(started.elapsed());
+        let Some(service) = service else {
+            let mut response = StatusCode::NOT_FOUND.into_response();
+            response.extensions_mut().insert(phases);
+            return response;
         };
         if let Err(status) = state.auth.validate_mcp_headers(request.headers()) {
-            return status.into_response();
+            let mut response = status.into_response();
+            response.extensions_mut().insert(phases);
+            return response;
         }
         if state.directory.discovery_configured() && !service.connected {
-            return (
+            let mut response = (
                 StatusCode::SERVICE_UNAVAILABLE,
                 axum::Json(ServiceUnavailable {
                     code: "service_unavailable",
@@ -128,32 +136,45 @@ async fn handle(State(state): State<Arc<AppState>>, mut request: Request<Body>) 
                 }),
             )
                 .into_response();
+            response.extensions_mut().insert(phases);
+            return response;
         }
         // Every MCP HTTP request is authenticated *before* any session lookup.
+        let started = Instant::now();
         let token = auth::bearer_token(request.headers());
         let bearer_present = request.headers().contains_key(header::AUTHORIZATION);
-        let challenge = state
-            .auth
-            .challenge(&service.identity, bearer_present)
-            .and_then(|raw| header::HeaderValue::from_str(&raw).ok())
-            .unwrap_or_else(|| header::HeaderValue::from_static("Bearer"));
-        let mut response = if let (Some(verifier), Some(token)) =
-            (state.auth.verifier.as_ref(), token)
+        let principal = if let (Some(verifier), Some(token)) = (state.auth.verifier.as_ref(), token)
             && !token.starts_with(TICKET_PREFIX)
-            && let Ok(principal) = verifier.verify(token).await
         {
+            verifier.verify(token).await.ok()
+        } else {
+            None
+        };
+        phases.authorization = Some(started.elapsed());
+        let mut response = if let Some(principal) = principal {
+            let started = Instant::now();
             let backend_url = state.directory.backend_mcp_url(&service.identity);
-            state
+            let response = state
                 .mcp
-                .handle(service.identity, backend_url, &principal, request)
-                .await
+                .handle(service.identity.clone(), backend_url, &principal, request)
+                .await;
+            phases.relay = Some(started.elapsed());
+            response
         } else {
             StatusCode::UNAUTHORIZED.into_response()
         };
+        let challenge = || {
+            state
+                .auth
+                .challenge(&service.identity, bearer_present)
+                .and_then(|raw| header::HeaderValue::from_str(&raw).ok())
+                .unwrap_or_else(|| header::HeaderValue::from_static("Bearer"))
+        };
+        response.extensions_mut().insert(phases);
         if response.status() == StatusCode::UNAUTHORIZED {
             response
                 .headers_mut()
-                .insert(header::WWW_AUTHENTICATE, challenge);
+                .insert(header::WWW_AUTHENTICATE, challenge());
         }
         return response;
     }
@@ -189,6 +210,7 @@ async fn observe(
             response.status().as_u16(),
             started,
             response.extensions().get::<ProxyFailure>().copied(),
+            response.extensions().get::<McpPhases>().copied(),
         );
     }
     response

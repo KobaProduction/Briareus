@@ -158,6 +158,16 @@ impl Events {
     fn key(&self, topic: &str) -> String {
         format!("{}:realtime:snapshot:{topic}", self.namespace)
     }
+    #[cfg(test)]
+    pub(crate) fn fixture_burst(&self) {
+        for _ in 0..300 {
+            let _ = self.sender.send(Envelope::new(
+                "mcp.calls",
+                "batch",
+                serde_json::json!({"events": [], "count": 0}),
+            ));
+        }
+    }
     pub fn subscribe(&self) -> broadcast::Receiver<Envelope> {
         self.sender.subscribe()
     }

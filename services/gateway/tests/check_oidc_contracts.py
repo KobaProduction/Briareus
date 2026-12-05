@@ -95,6 +95,7 @@ async def issuer_fixture(
     algorithm: str = "RS256",
     published_keys: list[dict[str, object]] | None = None,
     machine: MachineAssertionFixture | None = None,
+    introspection_delay: float = 0,
 ) -> AsyncIterator[tuple[str, bytes]]:
     pem, public = signing_fixture(algorithm)
     port = free_port()
@@ -130,6 +131,8 @@ async def issuer_fixture(
         if data.get("token_type_hint") != "access_token":
             return JSONResponse({"error": "invalid_fixture_hint"}, status_code=400)
         token = data.get("token", "")
+        if introspection_delay:
+            await asyncio.sleep(introspection_delay)
         payload = (introspection_replies or {}).get(str(token), {"active": False})
         return JSONResponse(payload)
 

@@ -321,6 +321,58 @@ async fn read_ws(
     serde_json::from_str(m.to_text().unwrap()).unwrap()
 }
 #[tokio::test]
+async fn realtime_lag_requires_reconnect_and_authoritative_snapshot() {
+    let f = Fixture::start().await;
+    let mut ws = f.ws(TOKEN).await;
+    assert_eq!(read_ws(&mut ws).await["type"], "ready");
+    let subscribe = json!({"type":"subscribe","topics":["mcp.calls"]}).to_string();
+    ws.send(Message::Text(subscribe.clone().into()))
+        .await
+        .unwrap();
+    assert_eq!(read_ws(&mut ws).await["type"], "subscribed");
+    assert_eq!(read_ws(&mut ws).await["type"], "snapshot");
+
+    // Persist a real invocation before forcing the bounded receiver to lag.
+    let response = f
+        .http
+        .post(format!("{}/internal/events", f.base))
+        .bearer_auth(SERVICE)
+        .json(
+            &json!({"module":"fixture","tool":"lag_recovery","status":"success","duration_ms":0.1}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(read_ws(&mut ws).await["type"], "batch");
+    f.admin.core.events.fixture_burst();
+    let message = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(message, Message::Close(Some(frame)) if u16::from(frame.code)==1013));
+
+    let mut recovered = f.ws(TOKEN).await;
+    assert_eq!(read_ws(&mut recovered).await["type"], "ready");
+    recovered
+        .send(Message::Text(subscribe.into()))
+        .await
+        .unwrap();
+    assert_eq!(read_ws(&mut recovered).await["type"], "subscribed");
+    let snapshot = read_ws(&mut recovered).await;
+    assert_eq!(snapshot["type"], "snapshot");
+    assert!(
+        snapshot["data"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["tool"] == "lag_recovery")
+    );
+    f.db.close().await;
+}
+
+#[tokio::test]
 async fn admin_accounts_settings_audit_and_identity() {
     let (delete, get, post, put) = (
         reqwest::Method::DELETE,

@@ -190,6 +190,7 @@ class GatewayTelemetryContract(unittest.TestCase):
             )
             self.assertEqual(reply.status_code, 502)
             self.assertEqual(client.get(base + "/unknown/mcp").status_code, 404)
+            self.assertEqual(client.post(base + "/svc/github/mcp").status_code, 401)
 
     def wait_signals(self, sink: Collector) -> list[tuple[str, bool, bytes]]:
         expected = {"/v1/traces", "/v1/metrics", "/v1/logs"}
@@ -211,6 +212,20 @@ class GatewayTelemetryContract(unittest.TestCase):
             traces = trace_entries(records)
             self.assertTrue(any(span.name == "gateway.control_panel_api" for span in traces))
             self.assertTrue(all(span.name != "gateway.health" for span in traces))
+            phases = [
+                {
+                    attr.key: attr.value.double_value
+                    for attr in span.attributes
+                    if attr.key.startswith("gateway.mcp.") and attr.key.endswith("_ms")
+                }
+                for span in traces
+                if span.name == "gateway.mcp"
+            ]
+            self.assertTrue(any("gateway.mcp.discovery_ms" in fields for fields in phases))
+            self.assertTrue(any("gateway.mcp.authorization_ms" in fields for fields in phases))
+            self.assertTrue(all("gateway.mcp.relay_ms" not in fields for fields in phases))
+            self.assertTrue(all(value >= 0 for fields in phases for value in fields.values()))
+
             metrics = {
                 metric.name
                 for path, _, body in records

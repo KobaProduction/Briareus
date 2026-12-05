@@ -21,3 +21,7 @@ Deploy this owner with its service-owned generic or generated Coolify Compose
 on the common node network. Preserve the existing PostgreSQL data and
 encryption key. Review the baseline adoption and rollback procedure before
 switching the existing service. See [validation](tests/README.md).
+
+Realtime fanout is bounded. If a WebSocket receiver falls behind its event
+queue, close it with 1013 rather than silently dropping events. A fresh
+authorized subscription obtains an authoritative persisted MCP Calls snapshot.

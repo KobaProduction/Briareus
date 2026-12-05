@@ -2,7 +2,7 @@
 //! exclusively in process memory; cache indexes contain only SHA-256 digests.
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -10,7 +10,7 @@ use futures_util::StreamExt;
 use reqwest::{Client, Response, redirect::Policy};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 
 use crate::{
     MachineCredential, OidcSettings, TokenError, VerifiedPrincipal,
@@ -22,6 +22,8 @@ const TOKEN_BYTES: usize = 16384;
 const CACHE_CAPACITY: usize = 256;
 const RESULT_TTL: Duration = Duration::from_secs(30);
 const METADATA_TTL: Duration = Duration::from_secs(300);
+const MAX_FLIGHTS: usize = CACHE_CAPACITY;
+type Flight = OnceCell<Result<VerifiedPrincipal, TokenError>>;
 
 #[derive(Default)]
 struct PrincipalCache {
@@ -73,6 +75,7 @@ pub struct IntrospectionVerifier {
     credential: Arc<MachineCredential>,
     endpoint: Arc<Mutex<Option<(Instant, String)>>>,
     cache: Arc<Mutex<PrincipalCache>>,
+    flights: Arc<Mutex<HashMap<[u8; 32], Weak<Flight>>>>,
 }
 
 impl IntrospectionVerifier {
@@ -99,6 +102,7 @@ impl IntrospectionVerifier {
             credential: Arc::new(credential),
             endpoint: Arc::new(Mutex::new(None)),
             cache: Arc::new(Mutex::new(PrincipalCache::default())),
+            flights: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -180,6 +184,45 @@ impl IntrospectionVerifier {
         if let Some(principal) = self.cache.lock().await.lookup(&key) {
             return Ok(principal);
         }
+        // A cold burst for one token shares a single issuer exchange. Distinct
+        // tokens have independent flights; no raw credential is a map key.
+        let flight = {
+            let mut flights = self.flights.lock().await;
+            if let Some(existing) = flights.get(&key).and_then(Weak::upgrade) {
+                existing
+            } else {
+                flights.retain(|_, flight| flight.strong_count() > 0);
+                if flights.len() >= MAX_FLIGHTS {
+                    return Err(TokenError {
+                        reason: "provider_unavailable",
+                    });
+                }
+                let flight = Arc::new(Flight::new());
+                flights.insert(key, Arc::downgrade(&flight));
+                flight
+            }
+        };
+        let result = flight
+            .get_or_init(|| async {
+                // A previous flight may have filled the cache before this flight
+                // was installed. Positive results alone enter the durable TTL cache.
+                if let Some(principal) = self.cache.lock().await.lookup(&key) {
+                    return Ok(principal);
+                }
+                let principal = self.verify_uncached(token).await?;
+                self.cache.lock().await.insert(key, principal.clone());
+                Ok(principal)
+            })
+            .await
+            .clone();
+        let principal = result?;
+        if principal.expires_at <= unix_now() {
+            return Err(TokenError { reason: "expired" });
+        }
+        Ok(principal)
+    }
+
+    async fn verify_uncached(&self, token: &str) -> Result<VerifiedPrincipal, TokenError> {
         let url = self.introspection_endpoint().await?;
         let assertion = self.credential.assertion(&self.settings.issuer)?;
         let response = self
@@ -206,9 +249,7 @@ impl IntrospectionVerifier {
                 });
             }
         }
-        let principal = verified_principal(&value, &self.settings)?;
-        self.cache.lock().await.insert(key, principal.clone());
-        Ok(principal)
+        verified_principal(&value, &self.settings)
     }
 }
 

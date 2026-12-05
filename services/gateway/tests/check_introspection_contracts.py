@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import time
 import unittest
@@ -18,6 +19,65 @@ from check_oidc_contracts import MachineAssertionFixture, issuer_fixture, rust_g
 
 
 class OpaqueTokenContract(unittest.IsolatedAsyncioTestCase):
+    async def test_concurrent_cache_misses_share_one_introspection(self) -> None:
+        replies: dict[str, dict[str, object]] = {}
+        machine = MachineAssertionFixture()
+        async with (
+            issuer_fixture(replies, machine=machine, introspection_delay=0.2) as (issuer, _),
+            provider_fixture("Introspection Concurrent") as (provider, _),
+        ):
+            now = int(time.time())
+            replies["concurrent-token"] = {
+                "active": True,
+                "iss": issuer,
+                "aud": "fixture-project",
+                "sub": "fixture-user",
+                "client_id": "fixture-client",
+                "exp": now + 180,
+                "iat": now - 5,
+                "roles": ["tambov"],
+            }
+            async with rust_gateway(
+                issuer,
+                "list",
+                '["roles"]',
+                "",
+                verification_mode="introspection",
+                machine_credential=machine.credential,
+                targets={"signoz": provider},
+            ) as (client, endpoint):
+
+                async def request(request_id: int) -> int:
+                    result = await client.post(
+                        endpoint,
+                        headers={
+                            "Authorization": "Bearer concurrent-token",
+                            "Accept": "application/json, text/event-stream",
+                        },
+                        json={
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "method": "initialize",
+                            "params": {
+                                "protocolVersion": "2025-03-26",
+                                "capabilities": {},
+                                "clientInfo": {"name": "fixture", "version": "1"},
+                            },
+                        },
+                    )
+                    return result.status_code
+
+                started = time.monotonic()
+                self.assertEqual(await asyncio.gather(*(request(i) for i in range(8))), [200] * 8)
+                print(
+                    f"cold concurrent introspection: {len(machine.assertions)} issuer requests, "
+                    f"{(time.monotonic() - started) * 1000:.1f} ms for 8 callers",
+                    flush=True,
+                )
+                self.assertEqual(len(machine.assertions), 1)
+                self.assertEqual(await request(10), 200)
+                self.assertEqual(len(machine.assertions), 1)
+
     async def test_introspection_issuer_audience_roles_and_expiration(self) -> None:
         replies: dict[str, dict[str, object]] = {}
         machine = MachineAssertionFixture()

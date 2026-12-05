@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import sys
+import time
 import unittest
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -103,8 +104,18 @@ async def redis_connection(reader: asyncio.StreamReader, writer: asyncio.StreamW
 
 
 @asynccontextmanager
-async def provider_fixture(service: ServiceDefinition, *, environment: str) -> AsyncIterator[str]:
+async def provider_fixture(
+    service: ServiceDefinition,
+    *,
+    environment: str,
+    delay: float = 0,
+    probes: dict[str, int] | None = None,
+) -> AsyncIterator[str]:
     async def health(_: Request) -> JSONResponse:
+        if probes is not None:
+            probes[service.id] = probes.get(service.id, 0) + 1
+        if delay:
+            await asyncio.sleep(delay)
         return JSONResponse(
             {
                 "service": service.model_dump(),
@@ -143,11 +154,14 @@ class GatewayDiscoveryContracts(unittest.IsolatedAsyncioTestCase):
     async def test_valkey_lease_and_real_readiness(self) -> None:
         redis_server = await asyncio.start_server(redis_connection, "127.0.0.1", 0)
         redis_port = redis_server.sockets[0].getsockname()[1]
+        probes: dict[str, int] = {}
         try:
             async with (
-                provider_fixture(GITHUB, environment="test") as github,
-                provider_fixture(SERVER, environment="test") as server,
-                provider_fixture(CUSTOM, environment="different") as custom,
+                provider_fixture(GITHUB, environment="test", probes=probes) as github,
+                provider_fixture(SERVER, environment="test", probes=probes) as server,
+                provider_fixture(
+                    CUSTOM, environment="different", delay=0.5, probes=probes
+                ) as custom,
             ):
                 port = free_port()
                 env = {
@@ -191,6 +205,25 @@ class GatewayDiscoveryContracts(unittest.IsolatedAsyncioTestCase):
                             await asyncio.sleep(0.025)
                         else:
                             self.fail("Rust Gateway did not start")
+                        started = time.monotonic()
+                        first = await http.post(f"http://127.0.0.1:{port}/svc/github/mcp")
+                        elapsed = (time.monotonic() - started) * 1000
+                        print(
+                            f"cold target discovery: {elapsed:.1f} ms; probes={probes}", flush=True
+                        )
+                        self.assertEqual(first.status_code, 401)
+                        self.assertEqual(probes, {"github": 1})
+                        started = time.monotonic()
+                        for _ in range(10):
+                            self.assertEqual(
+                                (
+                                    await http.post(f"http://127.0.0.1:{port}/svc/github/mcp")
+                                ).status_code,
+                                401,
+                            )
+                        warm_ms = (time.monotonic() - started) * 100
+                        print(f"warm target discovery mean: {warm_ms:.2f} ms", flush=True)
+                        self.assertEqual(probes, {"github": 1})
                         for path, code in [
                             ("/svc/github/mcp", 401),
                             ("/infrastructure/server/mcp", 401),

@@ -41,13 +41,17 @@ bytes at the Gateway boundary; they do not justify weakening core contracts.
   expiry, client identity and node role, including both list and organization
   grants. Optional RFC 7662 opaque-token introspection uses a 5-minute issuer
   metadata cache and bounded SHA-256-keyed 30-second principal cache.
+  Concurrent cache misses for the same token share one bounded issuer exchange;
+  distinct tokens remain independent. Cache lifetime and expiry checks are unchanged.
   Introspection authenticates with an RS256, 60-second, unique RFC 7523
   client assertion from the protected ZITADEL application key JSON
   `MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL`. The endpoint must share the issuer
   origin; no Basic-auth fallback or redirects.
 - Dynamic node-scoped Valkey discovery, private readiness probe with strict
-  service/environment match, 5-second snapshot, no stale availability on
-  discovery failure. The readiness response is capped at 4096 bytes while
+  service/environment match, 5-second membership snapshot, no stale availability on
+  discovery failure. Each requested Hand has one readiness probe per snapshot;
+  unrelated Hands are not probed on its request path. Public OAuth resource
+  metadata does not require a readiness probe. The readiness response is capped at 4096 bytes while
   streaming, including responses without Content-Length. No database or
   local identity issuer inside Gateway.
 - Streaming HTTP relay for each discovered Hand: POST, GET and DELETE,
@@ -89,7 +93,9 @@ Gateway uses the shared native OTLP/HTTP exporters with the existing
 `OTEL_METRIC_EXPORT_INTERVAL_MS`. Its service name is `briareus-gateway`.
 HTTP admission counters, error/rejection counts, response-header duration and
 sanitized spans are recorded by bounded route category and HTTP status; these
-are not MCP tool completion or WebSocket lifetime metrics. For server errors,
+are not MCP tool completion or WebSocket lifetime metrics. MCP admission spans
+include bounded discovery, authorization and relay phase timings; relay includes
+the Hand's response preparation, not just network proxy overhead. For server errors,
 logs and spans also carry a bounded `gateway.failure` category: `proxy_connect`,
 `proxy_timeout`, `proxy_transport`, `proxy_response_build`, `upstream_http`,
 or `unclassified`. This distinguishes an upstream HTTP 502 from a locally

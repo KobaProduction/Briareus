@@ -164,7 +164,10 @@ Runtime variables:
 - `CONTROL_PANEL_UI_EVENTS_MODE=hybrid` (`mock`, `hybrid`, or `websocket`);
 - `CONTROL_PANEL_UI_EVENTS_URL=/api/realtime`.
 
-`hybrid` uses the unified Control Panel WebSocket as the primary transport and retains the existing MCP Calls SSE stream only as a compatibility fallback during migration. Deployment may switch to `websocket` after the fallback is no longer required.
+`hybrid` uses the unified Control Panel WebSocket as the primary transport and retains the existing MCP Calls SSE stream only as a compatibility fallback during migration. Deployment may switch to `websocket` after the fallback is no longer required. The active page sends a ping every 15 seconds,
+requires pong within 10 seconds, and reconnects stalled or closed sockets.
+Reconnect, transport changes and return to the foreground reconcile the calls
+journal against the API; no continuous REST polling is introduced.
 
 The implementation roadmap and backend follow-ups are tracked in GitHub issue #233.
 

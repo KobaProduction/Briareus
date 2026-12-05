@@ -8,15 +8,15 @@ use std::{
 
 use crate::config::DirectoryConfig;
 use briareus_service_discovery_rs::{DiscoveryReader, ServiceIdentity};
-use futures_util::{StreamExt, stream};
 use reqwest::{Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell, Semaphore};
 use url::Url;
 
 const SNAPSHOT_TTL: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(750);
 const MAX_PROBE_BYTES: usize = 4096;
+const MAX_CONCURRENT_PROBES: usize = 12;
 
 /// Enforce the limit while reading, including chunked responses without a
 /// declared length. Never accumulate an oversized readiness body.
@@ -54,9 +54,15 @@ struct ProbeHealth {
     ready: bool,
 }
 
+struct Candidate {
+    identity: ServiceIdentity,
+    leased: bool,
+    ready: OnceCell<bool>,
+}
+
 struct CachedSnapshot {
     valid_until: Instant,
-    services: Vec<ServiceAvailability>,
+    services: BTreeMap<String, Candidate>,
 }
 
 #[derive(Clone)]
@@ -66,8 +72,10 @@ pub struct GatewayDirectory {
     environment: String,
     http: Client,
     targets: Arc<BTreeMap<String, Url>>,
-    // A short-lived snapshot avoids per-request Valkey traffic and matches Python's TTL.
-    snapshot: Arc<Mutex<Option<CachedSnapshot>>>,
+    // Only membership refresh holds the global lock. A readiness probe belongs
+    // to the requested Hand and never blocks another Hand's lookup.
+    snapshot: Arc<Mutex<Option<Arc<CachedSnapshot>>>>,
+    probes: Arc<Semaphore>,
 }
 
 impl GatewayDirectory {
@@ -93,10 +101,14 @@ impl GatewayDirectory {
             http,
             targets: Arc::new(targets),
             snapshot: Arc::new(Mutex::new(None)),
+            probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
         })
     }
 
     async fn probe(&self, identity: &ServiceIdentity) -> bool {
+        let Ok(_permit) = self.probes.acquire().await else {
+            return false;
+        };
         let url = self.targets.get(&identity.id).cloned().unwrap_or_else(|| {
             Url::parse(&identity.internal_origin()).expect("trusted service origin")
         });
@@ -116,12 +128,12 @@ impl GatewayDirectory {
         health.ready && health.environment == self.environment && health.service == *identity
     }
 
-    pub async fn snapshot(&self) -> Vec<ServiceAvailability> {
+    async fn snapshot(&self) -> Arc<CachedSnapshot> {
         let mut cache = self.snapshot.lock().await;
         if let Some(snapshot) = cache.as_ref()
             && snapshot.valid_until > Instant::now()
         {
-            return snapshot.services.clone();
+            return snapshot.clone();
         }
         let mut candidates = BTreeMap::<String, ServiceIdentity>::new();
         for service in self.known.iter() {
@@ -141,24 +153,36 @@ impl GatewayDirectory {
         } else {
             BTreeSet::new()
         };
-        // Small V1 catalog: probe only explicitly leased candidates, with bounded total.
-        let services: Vec<ServiceAvailability> = stream::iter(candidates.into_values().take(1024))
-            .map(|identity| async {
-                let connected = active.contains(&identity.id) && self.probe(&identity).await;
-                ServiceAvailability {
-                    mcp_path: identity.mcp_path(),
-                    identity,
-                    connected,
-                }
+        let services = candidates
+            .into_values()
+            .take(1024)
+            .map(|identity| {
+                (
+                    identity.mcp_path(),
+                    Candidate {
+                        leased: active.contains(&identity.id),
+                        identity,
+                        ready: OnceCell::new(),
+                    },
+                )
             })
-            .buffer_unordered(12)
-            .collect()
-            .await;
-        *cache = Some(CachedSnapshot {
+            .collect();
+        let snapshot = Arc::new(CachedSnapshot {
             valid_until: Instant::now() + SNAPSHOT_TTL,
-            services: services.clone(),
+            services,
         });
-        services
+        *cache = Some(snapshot.clone());
+        snapshot
+    }
+
+    /// Public resource metadata describes a registered identity, not readiness.
+    /// Never probe a Hand merely to answer OAuth resource discovery.
+    pub async fn lookup_identity(&self, path: &str) -> Option<ServiceIdentity> {
+        self.snapshot()
+            .await
+            .services
+            .get(path)
+            .map(|service| service.identity.clone())
     }
 
     pub fn backend_mcp_url(&self, identity: &ServiceIdentity) -> String {
@@ -173,10 +197,19 @@ impl GatewayDirectory {
     }
 
     pub async fn lookup(&self, path: &str) -> Option<ServiceAvailability> {
-        self.snapshot()
-            .await
-            .into_iter()
-            .find(|service| service.mcp_path == path)
+        let snapshot = self.snapshot().await;
+        let candidate = snapshot.services.get(path)?;
+        let connected = candidate.leased
+            && *candidate
+                .ready
+                .get_or_init(|| self.probe(&candidate.identity))
+                .await
+            && snapshot.valid_until > Instant::now();
+        Some(ServiceAvailability {
+            identity: candidate.identity.clone(),
+            mcp_path: path.to_owned(),
+            connected,
+        })
     }
 }
 
@@ -188,6 +221,7 @@ mod tests {
         body::{Body, Bytes},
         routing::get,
     };
+    use futures_util::{StreamExt, stream};
     use std::convert::Infallible;
 
     #[tokio::test]
