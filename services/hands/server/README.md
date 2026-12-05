@@ -117,7 +117,19 @@ project path. Workspace roots remain isolated across checkouts/worktrees.
 Explicit target/build directories, Cargo config files, unsupported versions
 or ambiguous invocation options retain native behavior. This conservative
 fallback is intentional; it does not pretend to cover every custom toolchain.
-Cargo's existing registry and rustup toolchain are reused.
+Cargo's existing registry and rustup toolchain are reused. The decorator
+obtains the resolved native build directory from Cargo metadata and records
+its canonical workspace owner and last-use timestamp under the private
+cache `.owners/cargo` directory. A conflicting or malformed ownership
+record is rejected instead of silently reassigning the cache to another
+project. Read-only metadata queries do not create an owner record.
+For operator diagnostics only, the existing internal executable
+`briareus-toolchain cache-status` returns JSON with managed Cargo roots,
+allocated bytes, owner state and current advisory lease evidence. It
+does not delete data, and ordinary build commands do not require it.
+Previously created roots without records remain unregistered; neither
+missing owners nor guessed depfile references constitute deletion
+authority. Per-root allocated sizes may overlap through hardlinks.
 
 Gradle Wrapper (`./gradlew`) and Maven Wrapper (`./mvnw`) are native,
 project-owned launchers. Server defaults `GRADLE_USER_HOME` to the existing

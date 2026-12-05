@@ -50,6 +50,7 @@ impl Fixture {
             executable.is_file(),
             "Cargo must build the native decorator fixture"
         );
+        symlink(&executable, fixture.decorators.join("briareus-toolchain")).unwrap();
         for tool in [
             "bun", "bunx", "uv", "uvx", "cargo", "npm", "npx", "go", "cmake", "gradle", "mvn",
             "ccache",
@@ -97,7 +98,11 @@ impl Fixture {
         self.script("cargo", r#"#!/bin/sh
 for a in "$@"; do
     if [ "$a" = metadata ]; then
-        printf '{"workspace_root":"%s","target_directory":"%s/target","build_directory":"%s/target"}\n' "$PWD" "$PWD" "$PWD"
+        build="$PWD/target"
+        if [ -n "${CARGO_BUILD_BUILD_DIR:-}" ]; then
+            build="$BRIAREUS_SERVER_CACHE_ROOT/builds/cargo/ab/0123456789abcd"
+        fi
+        printf '{"workspace_root":"%s","target_directory":"%s/target","build_directory":"%s"}\n' "$PWD" "$PWD" "$build"
         exit 0
     fi
 done
@@ -439,4 +444,142 @@ fn parallel_ccache_compile_is_not_mistaken_for_cache_cleanup() {
     assert_eq!(stderr(&parallel), "");
     assert!(!blocked.status.success());
     assert!(stderr(&blocked).contains("active"));
+}
+
+#[test]
+fn cargo_owner_records_native_build_directory_and_refuses_collision() {
+    let f = Fixture::new();
+    f.fake_cargo();
+    let owner = f.cache.join(".owners/cargo/ab0123456789abcd.json");
+    let build = f.cache.join("builds/cargo/ab/0123456789abcd");
+    let metadata = f
+        .command("cargo", &["metadata", "--no-deps"])
+        .output()
+        .unwrap();
+    assert!(metadata.status.success());
+    assert!(!owner.exists());
+    let result = f.command("cargo", &["build"]).output().unwrap();
+    assert!(result.status.success(), "{}", stderr(&result));
+    let record: Value = serde_json::from_slice(&fs::read(&owner).unwrap()).unwrap();
+    assert_eq!(
+        record["workspace_root"],
+        f.project.to_string_lossy().as_ref()
+    );
+    assert_eq!(record["build_directory"], build.to_string_lossy().as_ref());
+    fs::create_dir_all(&build).unwrap();
+    fs::write(build.join("fixture.o"), b"cache").unwrap();
+    let other = f.workspace.join("projects/other");
+    fs::create_dir_all(&other).unwrap();
+    let collision = f
+        .command("cargo", &["build"])
+        .current_dir(&other)
+        .output()
+        .unwrap();
+    assert!(!collision.status.success());
+    assert!(stderr(&collision).contains("different owner"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&owner).unwrap()).unwrap(),
+        record
+    );
+    let status = f
+        .command("briareus-toolchain", &["cache-status"])
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{}", stderr(&status));
+    let json: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(json["entries"][0]["owner_state"], "present");
+    assert_eq!(json["entries"][0]["active_lease"], false);
+    assert!(json["entries"][0]["allocated_bytes"].as_u64().unwrap() > 0);
+    fs::remove_dir_all(&f.project).unwrap();
+    let status = f
+        .command("briareus-toolchain", &["cache-status"])
+        .current_dir(&f.workspace)
+        .output()
+        .unwrap();
+    let json: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(json["entries"][0]["owner_state"], "missing");
+    assert!(
+        build.join("fixture.o").is_file(),
+        "inventory must not delete"
+    );
+}
+
+#[test]
+fn cache_inventory_preserves_legacy_roots_and_reports_active_leases() {
+    let f = Fixture::new();
+    f.fake_cargo();
+    let native = fs::read_to_string(f.originals.join("cargo")).unwrap();
+    f.script(
+        "cargo",
+        &(native + "\nif [ \"$1\" = build ]; then printf 'ready\\n'; exec sleep 30; fi\n"),
+    );
+    let build = f.cache.join("builds/cargo/ab/0123456789abcd");
+    let legacy = f.cache.join("builds/cargo/ff/1234567890abcd");
+    fs::create_dir_all(&build).unwrap();
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(legacy.join("old.o"), b"legacy").unwrap();
+    let mut child = f
+        .command("cargo", &["build"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    use std::io::{BufRead, BufReader};
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    for _ in 0..3 {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        if line == "ready\n" {
+            break;
+        }
+    }
+    let status = f
+        .command("briareus-toolchain", &["cache-status"])
+        .output()
+        .unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(status.status.success(), "{}", stderr(&status));
+    let json: Value = serde_json::from_slice(&status.stdout).unwrap();
+    let entries = json["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["owner_state"], "present");
+    assert_eq!(entries[0]["active_lease"], true);
+    assert_eq!(entries[1]["owner_state"], "unregistered");
+    assert!(entries[1]["active_lease"].is_null());
+    assert!(legacy.join("old.o").is_file());
+    let owner = f.cache.join(".owners/cargo/ab0123456789abcd.json");
+    fs::write(owner, b"not-json").unwrap();
+    let status = f
+        .command("briareus-toolchain", &["cache-status"])
+        .output()
+        .unwrap();
+    let json: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(json["entries"][0]["owner_state"], "invalid");
+}
+
+#[test]
+fn managed_cache_does_not_follow_symlinked_build_roots_or_owner_records() {
+    let f = Fixture::new();
+    f.fake_cargo();
+    let outside = f._root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir_all(f.cache.join("builds/cargo")).unwrap();
+    symlink(&outside, f.cache.join("builds/cargo/ab")).unwrap();
+    let r = f.command("cargo", &["build"]).output().unwrap();
+    assert!(r.status.success());
+    assert!(stdout(&r).starts_with("native\n"));
+    assert!(!f.cache.join(".owners").exists());
+    fs::remove_file(f.cache.join("builds/cargo/ab")).unwrap();
+    fs::create_dir_all(f.cache.join("builds/cargo/ab/0123456789abcd")).unwrap();
+    symlink(&outside, f.cache.join(".owners")).unwrap();
+    let r = f.command("cargo", &["build"]).output().unwrap();
+    assert!(!r.status.success());
+    assert!(stderr(&r).contains("invalid cache directory"));
+    let r = f
+        .command("briareus-toolchain", &["cache-status"])
+        .output()
+        .unwrap();
+    assert!(!r.status.success());
+    assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
 }

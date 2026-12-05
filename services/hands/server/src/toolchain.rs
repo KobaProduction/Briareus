@@ -2,14 +2,14 @@
 //! remain native; only managed defaults and advisory lifecycle leases are added.
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+#[path = "toolchain/cache_ownership.rs"]
+mod cache_ownership;
 use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io,
     os::unix::{
-        ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         io::AsRawFd,
         process::CommandExt,
@@ -380,6 +380,8 @@ struct CargoPaths {
 
 struct CargoPlan {
     build_dir: PathBuf,
+    resolved_build_dir: PathBuf,
+    owner: PathBuf,
     lease_key: String,
     exclusive: bool,
 }
@@ -394,8 +396,9 @@ fn cargo_config_present(context: &Managed, native: &Native) -> bool {
             .is_some_and(|home| home.join("config").exists() || home.join("config.toml").exists())
 }
 
-fn cargo_probe(native: &Native, args: &Args<'_>) -> Option<CargoPaths> {
+fn cargo_probe(native: &Native, args: &Args<'_>, build_dir: &Path) -> Option<CargoPaths> {
     let mut command = native.command();
+    command.env("CARGO_BUILD_BUILD_DIR", build_dir);
     if let Some(selector) = args
         .words
         .first()
@@ -455,22 +458,21 @@ fn cargo_plan(native: &Native, args: &Args<'_>, context: &Managed) -> Option<Car
     {
         return None;
     }
-    let paths = cargo_probe(native, args)?;
+    // Ask Cargo to resolve its own template. Never reimplement its hash
+    // algorithm or derive ownership from a dependency file.
+    let paths = cargo_probe(native, args, &build_dir)?;
     let root = paths.workspace_root.canonicalize().ok()?;
     if !root.starts_with(&context.projects)
         || paths.target_directory != root.join("target")
-        || !(paths.build_directory == paths.target_directory
-            || (inherited
-                && paths
-                    .build_directory
-                    .starts_with(context.cache.join("builds/cargo"))))
+        || !cache_ownership::ordinary_build_path(&context.cache, &paths.build_directory)
     {
         return None;
     }
-    let digest = Sha256::digest(root.as_os_str().as_bytes());
     Some(CargoPlan {
         build_dir,
-        lease_key: format!("cargo-{digest:x}"),
+        resolved_build_dir: paths.build_directory,
+        lease_key: cache_ownership::lease_key(&root),
+        owner: root,
         exclusive: verb == "clean",
     })
 }
@@ -579,6 +581,12 @@ fn route(
     if name == "cargo" {
         if let Some(plan) = cargo_plan(native, &args, &context) {
             let guard = lease(&context.cache, &plan.lease_key, plan.exclusive)?;
+            cache_ownership::record(
+                &context.cache,
+                &plan.owner,
+                &plan.resolved_build_dir,
+                !plan.exclusive && args.verb() != Some("metadata"),
+            )?;
             command
                 .env("CARGO_BUILD_BUILD_DIR", &plan.build_dir)
                 .env("BRIAREUS_SERVER_CARGO_DEFAULT", &plan.build_dir);
@@ -624,8 +632,16 @@ fn run() -> Result<()> {
         .file_name()
         .and_then(OsStr::to_str)
         .context("missing tool name")?;
-    ensure!(TOOLS.contains(&name), "invoke using the original tool name");
     let argv: Vec<OsString> = args.collect();
+    if name == "briareus-toolchain" && argv == [OsString::from("cache-status")] {
+        let context = Managed::current().context("managed Server cache unavailable")?;
+        println!(
+            "{}",
+            cache_ownership::inventory(&context.cache, &context.projects)?
+        );
+        return Ok(());
+    }
+    ensure!(TOOLS.contains(&name), "invoke using the original tool name");
     let native = Native::resolve(name)?;
     let mut command = native.command();
     let _guard = route(name, &argv, &native, &mut command)?;
