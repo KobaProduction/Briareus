@@ -2,7 +2,7 @@
 use std::{env, net::SocketAddr, time::Duration};
 
 use anyhow::{Context, ensure};
-use briareus_hand_core::{AuditReporterConfig, ServiceIdentity, TelemetryConfig};
+use briareus_hand_core::{AuditReporterConfig, DiscoveryConfig, ServiceIdentity, TelemetryConfig};
 use briareus_mcp_runtime::PrivateMcpSettings;
 
 pub struct Config {
@@ -19,7 +19,7 @@ pub struct Config {
     pub identity: ServiceIdentity,
     pub private_http: PrivateMcpSettings,
     pub listen: SocketAddr,
-    pub environment: String,
+    pub discovery: DiscoveryConfig,
 }
 
 fn value(name: &str, default: &str) -> String {
@@ -89,7 +89,14 @@ impl Config {
                     value("OTEL_METRIC_EXPORT_INTERVAL_MS", "30000").parse()?,
                 ),
             },
-            environment,
+            discovery: DiscoveryConfig {
+                enabled: enabled("RUST_MCP_DISCOVERY_ENABLED", !environment.is_empty())?,
+                valkey_url: value("VALKEY_URL", "redis://valkey:6379/0"),
+                username: value("VALKEY_USERNAME", "default"),
+                password: value("VALKEY_PASSWORD", ""),
+                namespace: value("VALKEY_NAMESPACE", "briareus:v1"),
+                environment,
+            },
             identity,
             private_http,
             listen: SocketAddr::new(

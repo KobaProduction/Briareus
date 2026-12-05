@@ -18,14 +18,13 @@ def build_browser_operator_api_router(
     settings: ControlPanelSettings,
     *,
     identity: PanelTokenIdentity,
-    public_origin: str,
     relay: WebSocketRelay = relay_websocket,
     discovery: ServiceDiscovery | None = None,
 ) -> APIRouter:
     router = APIRouter()
 
     async def forward(websocket: WebSocket, path: str) -> None:
-        principal = await websocket_principal(websocket, identity, public_origin)
+        principal = await websocket_principal(websocket, identity)
         if principal is None:
             return
         if discovery is not None and not await discovery.connected("playwright"):

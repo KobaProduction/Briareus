@@ -116,9 +116,26 @@ def database_coverage(backend: str) -> bool:
 def full_tests(backend: str) -> bool:
     run(sys.executable, "scripts/briareus_catalog.py", "--check")
     run(sys.executable, "scripts/briareus_dockerfiles.py", "--check")
-    run(sys.executable, "scripts/briareus_coolify.py", "--check")
+    run("cargo", "test", "--locked", "--manifest-path", "scripts/compose-native/Cargo.toml")
+    run(
+        "cargo",
+        "run",
+        "--locked",
+        "--manifest-path",
+        "scripts/compose-native/Cargo.toml",
+        "--",
+        "--check",
+    )
     run(sys.executable, "scripts/validate_locks.py")
-    run(sys.executable, "scripts/validate_compose.py")
+    run(
+        "cargo",
+        "run",
+        "--locked",
+        "--manifest-path",
+        "scripts/compose-native/Cargo.toml",
+        "--",
+        "--validate",
+    )
     run(sys.executable, "tests/run_briareus_contracts.py", "--all")
     run(
         "uv",

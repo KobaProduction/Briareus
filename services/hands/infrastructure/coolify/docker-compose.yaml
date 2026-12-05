@@ -1,16 +1,57 @@
+# Canonical Coolify private backend. No public ports; Gateway owns OAuth.
 services:
   coolify-mcp-hand:
-    extends:
-      file: ../../../../deploy/templates/mcp-service.yaml
-      service: mcp-service
-    image: briareus-v1-coolify:local
     build:
       context: ../../../..
       dockerfile: services/hands/infrastructure/coolify/Dockerfile
+    image: briareus-v1-coolify:local
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 35s
+    healthcheck:
+      test: ["CMD", "nc", "-z", "-w", "1", "127.0.0.1", "8000"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    read_only: true
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m
+    mem_limit: "${COOLIFY_MEMORY_LIMIT:-256m}"
     environment:
-      OTEL_SERVICE_NAME: briareus-coolify
-      SOURCE_COMMIT: ${SOURCE_COMMIT:-}
+      PORT: "8000"
+      BIND_HOST: "0.0.0.0"
+      CONTROL_PANEL_URL: "http://control-panel-api:8000"
+      BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
+      RUST_PROVIDER_HTTP_CACHE_ENTRIES: "${RUST_PROVIDER_HTTP_CACHE_ENTRIES:-32}"
+      RUST_MCP_AUDIT_ENABLED: "${RUST_MCP_AUDIT_ENABLED:-true}"
+      RUST_MCP_AUDIT_QUEUE_ENTRIES: "${RUST_MCP_AUDIT_QUEUE_ENTRIES:-64}"
+      RUST_MCP_DISCOVERY_ENABLED: "${RUST_MCP_DISCOVERY_ENABLED:-true}"
+      VALKEY_URL: "redis://valkey:6379/0"
+      VALKEY_NAMESPACE: "briareus:v1"
+      VALKEY_USERNAME: "${VALKEY_USERNAME:-default}"
+      VALKEY_PASSWORD: "${VALKEY_PASSWORD:?}"
+      OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"
+      OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"
+      OTEL_SERVICE_NAME: "briareus-coolify"
+      SOURCE_COMMIT: "${SOURCE_COMMIT:-}"
+      TZ: "${TZ:-Europe/Moscow}"
+      COOLIFY_READ_CONFIRM_TTL_SECONDS: "${COOLIFY_READ_CONFIRM_TTL_SECONDS:-120}"
+      COOLIFY_READ_CONFIRM_MAX_PENDING: "${COOLIFY_READ_CONFIRM_MAX_PENDING:-256}"
+      OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
+      DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
+      OTEL_METRIC_EXPORT_INTERVAL_MS: "${OTEL_METRIC_EXPORT_INTERVAL_MS:-30000}"
+      PRIVATE_MCP_ALLOWED_HOSTS: "coolify-mcp-hand:*,localhost:*,127.0.0.1:*"
+      PRIVATE_MCP_ALLOWED_ORIGINS: "http://coolify-mcp-hand:*,http://localhost:*"
+    networks:
+      - briareus-private
+    # Intentionally no ports: only other containers on this private network can probe MCP.
 networks:
   briareus-private:
     external: true
-    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-private
+    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-private"

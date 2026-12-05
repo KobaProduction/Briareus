@@ -450,7 +450,7 @@ impl Analyzer {
             Target::Native(native) | Target::NativeRaw(native) => {
                 let id = string_arg(&args, "project_id", true)?.to_owned();
                 let raw = matches!(&entry.target, Target::NativeRaw(_));
-                let request = if raw {
+                let mut request = if raw {
                     if crate::vocabulary::collapsed_selector(native.path.trim_start_matches('/'))
                         && !["name", "address"].iter().any(|key| {
                             args.get(*key)
@@ -464,10 +464,126 @@ impl Analyzer {
                 } else {
                     prepare_native(native, args)?
                 };
-                let value = self
-                    .projects
-                    .call(
-                        &id,
+                let mut lease = self.projects.lease(&id).await?;
+                // Context switching must not use Java's partial path matching.
+                // Documentation merges must select two exact open programs.
+                // Deletion and folder relocation must not implicitly close
+                // unsaved programs or strand an open program handle.
+                if matches!(
+                    request.path.as_str(),
+                    "/switch_program"
+                        | "/merge_program_documentation"
+                        | "/delete_file"
+                        | "/move_folder"
+                ) {
+                    let programs = lease
+                        .request(
+                            reqwest::Method::GET,
+                            "/list_open_programs",
+                            &std::collections::BTreeMap::new(),
+                            None,
+                            std::time::Duration::from_secs(30),
+                        )
+                        .await?;
+                    let entries = programs["programs"]
+                        .as_array()
+                        .ok_or(EngineError::InvalidResponse)?;
+                    let body = request.body.as_ref();
+                    let exact = |selector: &str| {
+                        entries
+                            .iter()
+                            .filter(|p| {
+                                p["name"].as_str() == Some(selector)
+                                    || p["path"].as_str() == Some(selector)
+                            })
+                            .count()
+                            == 1
+                    };
+                    match request.path.as_str() {
+                        "/switch_program" => {
+                            let selector = request
+                                .query
+                                .get("program")
+                                .ok_or(EngineError::Invalid("program is required"))?;
+                            if !exact(selector) {
+                                return Err(EngineError::Invalid(
+                                    "select exactly one open program",
+                                ));
+                            }
+                            let selected = entries
+                                .iter()
+                                .find(|p| {
+                                    p["name"].as_str() == Some(selector)
+                                        || p["path"].as_str() == Some(selector)
+                                })
+                                .ok_or(EngineError::InvalidResponse)?;
+                            let name = selected["name"]
+                                .as_str()
+                                .ok_or(EngineError::InvalidResponse)?;
+                            if entries
+                                .iter()
+                                .filter(|p| {
+                                    p["name"]
+                                        .as_str()
+                                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                                })
+                                .count()
+                                != 1
+                            {
+                                return Err(EngineError::Invalid(
+                                    "program name is ambiguous in native worker",
+                                ));
+                            }
+                            request.query.insert("program".into(), name.into());
+                        }
+                        "/merge_program_documentation"
+                            if !["source", "target"].iter().all(|key| {
+                                body.and_then(|b| b.get(*key))
+                                    .and_then(Value::as_str)
+                                    .is_some_and(exact)
+                            }) =>
+                        {
+                            return Err(EngineError::Invalid("select two exact open programs"));
+                        }
+                        "/delete_file" | "/move_folder" => {
+                            let key = if request.path == "/delete_file" {
+                                "filePath"
+                            } else {
+                                "sourcePath"
+                            };
+                            let path = body
+                                .and_then(|b| b.get(key))
+                                .and_then(Value::as_str)
+                                .ok_or(EngineError::Invalid("project path required"))?;
+                            if !path.starts_with('/')
+                                || path == "/"
+                                || path.ends_with('/')
+                                || path.split('/').skip(1).any(|p| {
+                                    p.is_empty() || p == "." || p == ".." || p.contains('\\')
+                                })
+                            {
+                                return Err(EngineError::Invalid(
+                                    "canonical project path required",
+                                ));
+                            }
+                            if entries.iter().any(|entry| {
+                                entry["path"].as_str().is_some_and(|p| {
+                                    p.eq_ignore_ascii_case(path)
+                                        || (request.path == "/move_folder"
+                                            && p.to_ascii_lowercase().starts_with(&format!(
+                                                "{}/",
+                                                path.to_ascii_lowercase()
+                                            )))
+                                })
+                            }) {
+                                return Err(EngineError::Rejected("Close affected open programs before deleting or moving their folder".into()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let value = lease
+                    .request(
                         request.method,
                         &request.path,
                         &request.query,

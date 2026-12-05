@@ -43,6 +43,22 @@ def state_directory() -> Path:
 
 STATE = state_directory()
 PROJECT_PREFIX = "briareus-v1"
+RETIRED_LOCAL_VARIABLES = frozenset(
+    {
+        "CONTROL_PANEL_SERVICE_TOKEN",
+        "CONTROL_PANEL_SESSION_SECRET",
+        "OTEL_ENVIRONMENT",
+        "OTLP_ENDPOINT",
+        "OTLP_BEARER_TOKEN",
+        "ZITADEL_ISSUER_URL",
+        "MCP_PUBLIC_BASE_URL",
+        "MCP_ALLOWED_HOSTS",
+        "MCP_ALLOWED_ORIGINS",
+        "CONTROL_PANEL_PUBLIC_BASE_URL",
+        "OIDC_ROLES_CLAIM_PATH",
+        "OIDC_ROLES_FORMAT",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,11 +103,14 @@ def init() -> None:
             ("ZITADEL_MASTERKEY", secrets.token_hex(16)),
             ("ZITADEL_POSTGRES_PASSWORD", secrets.token_urlsafe(48)),
             ("ZITADEL_SESSION_COOKIE_SECRET", secrets.token_hex(16)),
-            ("MCP_PUBLIC_BASE_URL", "http://localhost:18080"),
+            ("SERVICE_URL_GATEWAY", "http://localhost:18080"),
             ("TZ", "Europe/Moscow"),
         )
         runtime.write_text("".join(f"{key}={value}\n" for key, value in values), encoding="utf-8")
         os.chmod(runtime, 0o600)
+    identity = STATE / "identity.env"
+    if identity.is_file():
+        validate_local_inputs(identity)
     preserve_local_configuration(runtime)
     ensure_deployment_environment(runtime)
     ensure_dependency_environment(runtime)
@@ -100,36 +119,28 @@ def init() -> None:
 
 
 def preserve_local_configuration(runtime: Path) -> None:
-    """Keep historical local credentials and storage identities through source moves."""
+    """Preserve explicitly configured local storage identities and overrides."""
     configuration = local_configuration()
-    aliases = configuration.get("environment_aliases", {})
+    if "environment_aliases" in configuration:
+        raise ValueError("Remove retired environment_aliases; configure canonical keys explicitly")
     overrides = configuration.get("volume_overrides", {})
     environment_overrides = configuration.get("environment_overrides", {})
     if not isinstance(environment_overrides, dict):
         raise ValueError("Invalid local environment overrides")
-    if not isinstance(aliases, dict) or not isinstance(overrides, dict):
-        raise ValueError("Invalid local compatibility configuration")
-    values = runtime_values(runtime)
+    if not isinstance(overrides, dict):
+        raise ValueError("Invalid local volume configuration")
+    values = validate_local_inputs(runtime)
     additions = {"BRIAREUS_LOCAL_STATE_DIR": STATE.as_posix()}
-    additions.update(_alias_additions(aliases, values))
     for name, value in {**overrides, **environment_overrides}.items():
         if not isinstance(name, str) or not isinstance(value, str):
             raise ValueError("Invalid local volume identity")
+        if name in RETIRED_LOCAL_VARIABLES:
+            raise ValueError(f"Retired local environment override: {name}")
         additions[name] = value
     with runtime.open("a", encoding="utf-8") as output:
         for name, value in additions.items():
             if name not in values:
                 output.write(f"{name}={value}\n")
-
-
-def _alias_additions(aliases: dict[object, object], values: dict[str, str]) -> dict[str, str]:
-    additions: dict[str, str] = {}
-    for old, new in aliases.items():
-        if isinstance(old, str) and isinstance(new, str) and old in values:
-            if new in values and values[new] != values[old]:
-                raise ValueError("Conflicting local configuration aliases")
-            additions[new] = values[old]
-    return additions
 
 
 def identity_routes(runtime: Path) -> None:
@@ -151,8 +162,6 @@ def ensure_dependency_environment(runtime: Path) -> None:
         ("POSTGRES_PASSWORD", secrets.token_urlsafe(48)),
         ("VALKEY_USERNAME", "default"),
         ("VALKEY_PASSWORD", secrets.token_urlsafe(48)),
-        ("MCP_ALLOWED_HOSTS", "localhost:*,127.0.0.1:*,gateway:*"),
-        ("MCP_ALLOWED_ORIGINS", "http://localhost:18080,http://127.0.0.1:18080"),
     )
     with runtime.open("a", encoding="utf-8") as output:
         for key, value in additions:
@@ -168,58 +177,37 @@ def runtime_values(runtime: Path) -> dict[str, str]:
     )
 
 
-def ensure_deployment_environment(runtime: Path) -> None:
-    """Upgrade local configuration without changing credentials or volume identity."""
+def validate_local_inputs(runtime: Path) -> dict[str, str]:
     values = runtime_values(runtime)
-    if "CONTROL_PANEL_SERVICE_TOKEN" in values:
-        previous = values["CONTROL_PANEL_SERVICE_TOKEN"]
-        if values.get("BRIAREUS_SERVICE_TOKEN", previous) != previous:
-            raise ValueError("Conflicting internal service tokens; resolve before configuration")
-        values["BRIAREUS_SERVICE_TOKEN"] = previous
-    _upgrade_observability_aliases(values)
-    values.setdefault("DEPLOYMENT_ENVIRONMENT", "development")
-    if values["DEPLOYMENT_ENVIRONMENT"] not in {"development", "production", "staging", "test"}:
+    retired = RETIRED_LOCAL_VARIABLES.intersection(values)
+    if retired:
+        raise ValueError(
+            "Retired local environment keys: "
+            + ", ".join(sorted(retired))
+            + "; configure canonical keys explicitly before continuing"
+        )
+    return values
+
+
+def ensure_deployment_environment(runtime: Path) -> None:
+    """Set canonical defaults without rewriting existing credentials or values."""
+    values = validate_local_inputs(runtime)
+    environment = values.get("DEPLOYMENT_ENVIRONMENT", "development")
+    if environment not in {"development", "production", "staging", "test"}:
         raise ValueError("Invalid DEPLOYMENT_ENVIRONMENT; configuration was not rewritten")
-    if values.get("OTEL_NAMESPACE") in {None, "briareus-v1"}:
-        values["OTEL_NAMESPACE"] = "briareus"
+    additions = {
+        "DEPLOYMENT_ENVIRONMENT": "development",
+        "OTEL_NAMESPACE": "briareus",
+    }
+    missing = {key: value for key, value in additions.items() if key not in values}
+    if not missing:
+        return
     text = runtime.read_text(encoding="utf-8")
-    text = re.sub(
-        r"^OTEL_NAMESPACE=briareus-v1$", "OTEL_NAMESPACE=briareus", text, flags=re.MULTILINE
-    )
-    for key in (
-        "CONTROL_PANEL_SERVICE_TOKEN",
-        "OTEL_ENVIRONMENT",
-        "OTLP_ENDPOINT",
-        "OTLP_BEARER_TOKEN",
-    ):
-        text = re.sub(rf"^{key}=.*\n?", "", text, flags=re.MULTILINE)
-    for key in (
-        "DEPLOYMENT_ENVIRONMENT",
-        "OTEL_ENDPOINT",
-        "OTEL_BEARER_TOKEN",
-        "OTEL_NAMESPACE",
-        "BRIAREUS_SERVICE_TOKEN",
-    ):
-        if key in values and not any(line.startswith(key + "=") for line in text.splitlines()):
-            text = text.rstrip("\n") + f"\n{key}={values[key]}\n"
-    runtime.write_text(text, encoding="utf-8")
-
-
-def _upgrade_observability_aliases(values: dict[str, str]) -> None:
-    for old, new in (
-        ("OTEL_ENVIRONMENT", "DEPLOYMENT_ENVIRONMENT"),
-        ("OTLP_ENDPOINT", "OTEL_ENDPOINT"),
-        ("OTLP_BEARER_TOKEN", "OTEL_BEARER_TOKEN"),
-    ):
-        old_value = values.get(old)
-        if old == "OTEL_ENVIRONMENT" and old_value == "local":
-            old_value = "development"
-        if old in values and new in values and old_value != values[new]:
-            raise ValueError(f"Conflicting {old}/{new}; resolve explicitly before migration")
-        if old in values:
-            assert old_value is not None
-            values[new] = old_value
-            values.pop(old)
+    with runtime.open("a", encoding="utf-8") as output:
+        if text and not text.endswith("\n"):
+            output.write("\n")
+        for key, value in missing.items():
+            output.write(f"{key}={value}\n")
 
 
 def deployment_environment() -> str:
@@ -255,6 +243,11 @@ def compose_command(service: LocalService) -> list[str]:
 
 
 def compose(service: LocalService, arguments: list[str]) -> None:
+    # Retired inputs block a new build/start, not stopping an existing owner.
+    if arguments[0] != "stop":
+        for configuration in (STATE / "runtime.env", STATE / "identity.env"):
+            if configuration.is_file():
+                validate_local_inputs(configuration)
     environment = None
     if service.name == "gateway":
         token = STATE / "zitadel-bootstrap/admin.pat"
@@ -318,10 +311,11 @@ def bootstrap_identity(_names: list[str]) -> None:
     command = [sys.executable, "scripts/bootstrap_zitadel.py", "--state-dir", str(STATE)]
     identity = STATE / "identity.env"
     if identity.is_file():
-        values = runtime_values(identity)
-        issuer = values.get("OIDC_ISSUER_URL") or values.get("ZITADEL_ISSUER_URL")
-        if issuer:
-            command.extend(["--issuer", issuer])
+        values = validate_local_inputs(identity)
+        issuer = values.get("OIDC_ISSUER_URL")
+        if not issuer:
+            raise ValueError("Existing identity configuration requires OIDC_ISSUER_URL")
+        command.extend(["--issuer", issuer])
     run(command)
 
 

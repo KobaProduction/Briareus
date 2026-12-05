@@ -382,7 +382,7 @@ class GatewayRuntimeContracts(unittest.TestCase):
         self.gateway_env = {
             **self.common,
             "CONTROL_PANEL_URL": base_url(self.api_port),
-            "MCP_PUBLIC_BASE_URL": base_url(self.gateway_port),
+            "SERVICE_URL_GATEWAY": base_url(self.gateway_port),
             "BRIAREUS_NODE_ID": source.node_id,
             "OIDC_ISSUER_URL": source.issuer_url,
             "OIDC_AUDIENCE": source.audience,
@@ -485,6 +485,53 @@ class GatewayRuntimeContracts(unittest.TestCase):
                 self.assert_identity(public, token)
         self.assertTrue((self.root / "api.sqlite3").is_file())
         self.assertEqual((self.provider.lookups, self.provider.creates), (2, 1))
+
+    def test_running_api_uses_new_public_origin_after_gateway_restart(self) -> None:
+        token = self.provider.token()
+        headers = {"Authorization": "Bearer " + token}
+        old_origin = base_url(self.gateway_port)
+        new_origin = f"http://localhost:{self.gateway_port}"
+        with ExitStack() as api_stack:
+            with self.gateway():
+                api_process = api_stack.enter_context(self.api())
+                self.assert_websocket(token)
+            self.gateway_env["SERVICE_URL_GATEWAY"] = new_origin
+            with (
+                self.gateway(),
+                httpx.Client(base_url=new_origin, timeout=12, trust_env=False) as public,
+            ):
+                bootstrap = public.get("/api/bootstrap", headers=headers)
+                self.assertEqual(bootstrap.status_code, 200)
+                with connect(
+                    f"ws://localhost:{self.gateway_port}/api/realtime",
+                    origin=new_origin,
+                    subprotocols=["briareus.v1", "bearer." + token],
+                    open_timeout=5,
+                    close_timeout=2,
+                    proxy=None,
+                ) as ws:
+                    self.assertEqual(json.loads(ws.recv(timeout=5))["type"], "ready")
+                    ws.send('{"type":"ping"}')
+                    self.assertEqual(json.loads(ws.recv(timeout=5))["type"], "pong")
+                self.assertEqual(bootstrap.json()["node"]["origin"], new_origin)
+                # The API itself must reject the obsolete Origin, not only
+                # rely on the public Gateway's exact Host/Origin checks.
+                with httpx.Client(
+                    base_url=base_url(self.api_port), timeout=12, trust_env=False
+                ) as direct:
+                    self.assertEqual(
+                        direct.delete(
+                            "/admin/api/calls", headers={**headers, "Origin": old_origin}
+                        ).status_code,
+                        403,
+                    )
+                    self.assertEqual(
+                        direct.delete(
+                            "/admin/api/calls", headers={**headers, "Origin": new_origin}
+                        ).status_code,
+                        200,
+                    )
+                self.assertIsNone(api_process.poll())
 
     def configure_introspection(self) -> None:
         now = int(time.time())

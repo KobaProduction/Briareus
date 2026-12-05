@@ -1,13 +1,15 @@
-//! Development composition root: not advertised through discovery until parity.
+//! Native Analyzer-G composition root; Gateway remains the public authorization owner.
 mod config;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::ensure;
 use axum::routing::get;
 use briareus_analyzer_g::{catalog::Catalog, engine::Engine, mcp::Analyzer, projects::ProjectPool};
-use briareus_hand_core::{AuditReporter, Telemetry};
+use briareus_hand_core::{AuditReporter, DiscoveryRegistry, Telemetry};
 use briareus_mcp_runtime::private_mcp_router;
+use tokio::sync::watch;
+use uuid::Uuid;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -30,14 +32,6 @@ async fn main() -> anyhow::Result<()> {
             "Native private deployment requires engine and service tokens"
         );
     }
-    // This migration branch is a private candidate, not an advertised replacement.
-    ensure!(
-        !matches!(
-            std::env::var("RUST_MCP_DISCOVERY_ENABLED").as_deref(),
-            Ok("1" | "true")
-        ),
-        "Service discovery is disabled until cutover acceptance"
-    );
     let mut engines = config
         .worker_urls
         .iter()
@@ -203,13 +197,13 @@ async fn main() -> anyhow::Result<()> {
     let raw_router = private_mcp_router(
         raw,
         config.identity.clone(),
-        config.environment.clone(),
+        config.discovery.environment.clone(),
         config.private_http.clone(),
     );
     let app = private_mcp_router(
         handler,
-        config.identity,
-        config.environment,
+        config.identity.clone(),
+        config.discovery.environment.clone(),
         config.private_http,
     )
     .nest("/native", raw_router)
@@ -229,10 +223,27 @@ async fn main() -> anyhow::Result<()> {
             }
         }),
     );
+    // Publish only after the actual catalog, fenced worker pool and listener are ready.
+    let discovery = DiscoveryRegistry::new(
+        config.discovery,
+        &config.identity,
+        &Uuid::new_v4().simple().to_string(),
+    )?;
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
+    let (discovery_stop, receiver) = watch::channel(false);
+    let registration = if let Some(discovery) = discovery {
+        discovery.announce().await?;
+        Some(Arc::new(discovery).launch(receiver))
+    } else {
+        None
+    };
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await;
+    let _ = discovery_stop.send(true);
+    if let Some(registration) = registration {
+        let _ = registration.await;
+    }
     let _ = idle_stop.send(true);
     if let Some(task) = idle_task {
         let _ = task.await;

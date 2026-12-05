@@ -250,11 +250,7 @@ impl IdentityConfig {
                 vec![format!("urn:zitadel:iam:org:project:{audience}:roles")],
             )
         };
-        let origin = PublicOrigin::parse(
-            &read("SERVICE_URL_GATEWAY")
-                .or_else(|| read("MCP_PUBLIC_BASE_URL"))
-                .ok_or_else(|| anyhow::anyhow!("Public origin required"))?,
-        )?;
+        let origin = PublicOrigin::parse(&required_with("SERVICE_URL_GATEWAY", read)?)?;
         let strategy = match read("OIDC_TOKEN_VERIFICATION").as_deref().unwrap_or("jwt") {
             "jwt" => VerificationStrategy::Jwt,
             "introspection" => {
@@ -467,7 +463,7 @@ mod tests {
             ("CONTROL_PANEL_UI_URL", "http://127.0.0.1:2"),
             ("OIDC_ISSUER_URL", "http://127.0.0.1:3"),
             ("OIDC_AUDIENCE", "project"),
-            ("MCP_PUBLIC_BASE_URL", "http://127.0.0.1:4"),
+            ("SERVICE_URL_GATEWAY", "http://127.0.0.1:4"),
             ("GATEWAY_WS_MAX_MESSAGE_BYTES", "4096"),
         ]);
         let load = |input: &BTreeMap<&str, &str>| {
@@ -481,6 +477,14 @@ mod tests {
             VerificationStrategy::Jwt
         ));
         assert!(config.directory.discovery.is_none());
+        // A retired origin alias must never configure Gateway.
+        input.remove("SERVICE_URL_GATEWAY");
+        input.insert("MCP_PUBLIC_BASE_URL", "http://127.0.0.1:4");
+        assert!(load(&input).is_err());
+        input.insert("SERVICE_URL_GATEWAY", "");
+        assert!(load(&input).is_err());
+        input.insert("SERVICE_URL_GATEWAY", "http://127.0.0.1:4");
+        input.remove("MCP_PUBLIC_BASE_URL");
         input.insert("GATEWAY_WS_MAX_MESSAGE_BYTES", "1");
         assert!(load(&input).is_err());
         input.insert("GATEWAY_WS_MAX_MESSAGE_BYTES", "4096");

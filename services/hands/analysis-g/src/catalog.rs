@@ -79,7 +79,6 @@ fn project_scoped(native: &NativeTool) -> bool {
         path,
         "/run_ghidra_script"
             | "/run_script_inline"
-            | "/switch_program"
             | "/archive_ingest_function"
             | "/archive_ingest_program"
     ) {
@@ -96,6 +95,15 @@ fn project_scoped(native: &NativeTool) -> bool {
             | "/get_storage_info"
             | "/save_all_programs"
             | "/create_folder"
+            | "/delete_file"
+            | "/move_file"
+            | "/move_folder"
+            | "/merge_program_documentation"
+            | "/check_connection"
+            | "/health"
+            | "/get_version"
+            | "/convert_number"
+            | "/mcp/schema"
     ) {
         return true;
     }
@@ -119,7 +127,11 @@ fn project_scoped(native: &NativeTool) -> bool {
 }
 
 fn native_name(native: &NativeTool) -> &str {
-    native.path.trim_start_matches('/')
+    if native.path == "/mcp/schema" {
+        "mcp_schema"
+    } else {
+        native.path.trim_start_matches('/')
+    }
 }
 
 fn public_argument(native: &NativeTool, name: &str) -> String {

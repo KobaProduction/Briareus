@@ -100,7 +100,7 @@ class BrowserRoutes:
     async def browser_set_theme(
         self, payload: BrowserThemePayload, request: Request
     ) -> BrowserStatus:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.web.set_theme(payload.color_scheme)
             if api.realtime is not None:
@@ -112,7 +112,7 @@ class BrowserRoutes:
     async def browser_remote_debug(
         self, payload: BrowserRemoteDebugPayload, request: Request
     ) -> BrowserRemoteDebug:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             target = await api.web.debug_target(payload.page_id)
         except Exception as exc:
@@ -139,7 +139,7 @@ class BrowserRoutes:
     async def browser_set_tab_policy(
         self, payload: BrowserTabPolicyPayload, request: Request
     ) -> BrowserStatus:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.web.set_tab_policy(
                 max_tabs=payload.max_tabs,
@@ -155,7 +155,7 @@ class BrowserRoutes:
     async def browser_set_viewport(
         self, payload: ViewportPayload, request: Request
     ) -> BrowserViewportResult:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.web.set_viewport(payload.page_id, payload.width, payload.height)
             if api.realtime is not None:
@@ -172,7 +172,7 @@ class BrowserRoutes:
             raise HTTPException(status_code=code, detail=message) from exc
 
     async def browser_hard_stop(self, request: Request) -> BrowserStopResult:
-        service = self.context.mutation(request)
+        service = await self.context.mutation(request)
         try:
             result = await service.web.hard_stop()
             await self.context.publish_management_event(
@@ -183,7 +183,7 @@ class BrowserRoutes:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def browser_restart(self, request: Request) -> BrowserStatus:
-        service = self.context.mutation(request)
+        service = await self.context.mutation(request)
         try:
             result = await service.web.restart()
             await self.context.publish_management_event(
@@ -201,7 +201,7 @@ class BrowserRoutes:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def browser_external_connect(self, request: Request) -> ExternalBrowserAction:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.web.external_connect()
             if api.realtime is not None:
@@ -218,7 +218,7 @@ class BrowserRoutes:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def browser_external_disconnect(self, request: Request) -> ExternalBrowserAction:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.web.external_disconnect()
             if api.realtime is not None:
@@ -228,7 +228,7 @@ class BrowserRoutes:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def browser_external_reset(self, request: Request) -> ExternalBrowserAction:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.web.external_reset()
             if api.realtime is not None:

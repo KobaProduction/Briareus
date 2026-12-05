@@ -33,6 +33,7 @@ class RetentionContracts(unittest.TestCase):
 
     def test_policy_save_applies_saved_retention_before_returning(self) -> None:
         context = Mock()
+        context.mutation = AsyncMock(return_value=Mock())
         context.settings_update_lock = asyncio.Lock()
         context.publish_management_event = AsyncMock()
         api = context.mutation.return_value

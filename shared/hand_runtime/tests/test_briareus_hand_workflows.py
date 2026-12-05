@@ -15,10 +15,6 @@ from fastmcp.skills import SkillsClientExtension
 ROOT = Path(__file__).resolve().parents[3]
 HAND_SKILLS = (
     ("services/hands/server/src/briareus_server", "server-project-workflow"),
-    (
-        "services/hands/infrastructure/coolify/src/briareus_coolify",
-        "coolify-deployment-workflow",
-    ),
 )
 
 

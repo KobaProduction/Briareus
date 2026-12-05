@@ -10,10 +10,10 @@ from functools import lru_cache
 from pathlib import Path
 
 if __package__:
-    from .compose_portable import mapping, read
+    from .compose_yaml import mapping, read
     from .deployment_layout import DeploymentOwner, discover_services, owner_directories
 else:
-    from compose_portable import mapping, read
+    from compose_yaml import mapping, read
     from deployment_layout import DeploymentOwner, discover_services, owner_directories
 
 ROOT = Path(__file__).resolve().parents[1]

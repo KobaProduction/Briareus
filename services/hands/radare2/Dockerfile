@@ -1,23 +1,36 @@
-# BEGIN BRIAREUS PYTHON RUNTIME
-FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS python-runtime
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 UV_LINK_MODE=copy PYTHONPATH=/app/src
-WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates gosu netcat-openbsd && rm -rf /var/lib/apt/lists/*
-COPY services/hands/radare2/system-packages.txt /tmp/service-packages.txt
-RUN apt-get update && xargs -r apt-get install -y --no-install-recommends < /tmp/service-packages.txt && rm -rf /var/lib/apt/lists/* /tmp/service-packages.txt
-COPY services/hands/radare2/pyproject.toml services/hands/radare2/uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
-RUN mkdir -p /var/lib/briareus/control-panel /workspace /browser/profile /home/agent /home/briareus && chown -R 1000:1000 /var/lib/briareus /workspace /browser /home/agent /home/briareus
-ENV HOME=/home/briareus
-EXPOSE 8000
-ENTRYPOINT ["/usr/sbin/gosu", "1000:1000"]
-CMD ["/app/.venv/bin/python", "-m", "briareus_service_runtime.asgi"]
-# END BRIAREUS PYTHON RUNTIME
+# radare2 native private MCP adapter.
+# Compile only this Hand and its focused Rust shared dependency.
+FROM rust:1.95.0-slim-bookworm AS build
+WORKDIR /src
+COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml
+COPY shared/telemetry/src/lib.rs shared/telemetry/src/lib.rs
+COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml
+COPY shared/hand-core/src/ shared/hand-core/src/
+COPY shared/service-discovery/Cargo.toml shared/service-discovery/Cargo.toml
+COPY shared/service-discovery/src/ shared/service-discovery/src/
+COPY shared/mcp-runtime/Cargo.toml shared/mcp-runtime/Cargo.toml
+COPY shared/mcp-runtime/src/ shared/mcp-runtime/src/
+COPY shared/services/catalog/Cargo.toml shared/services/catalog/Cargo.toml
+COPY shared/services/catalog/src/lib.rs shared/services/catalog/src/lib.rs
+COPY shared/services/catalog/src/briareus_service_catalog/catalog.json shared/services/catalog/src/briareus_service_catalog/catalog.json
+COPY services/hands/radare2/Cargo.toml services/hands/radare2/Cargo.toml
+COPY services/hands/radare2/Cargo.lock services/hands/radare2/Cargo.lock
+COPY services/hands/radare2/src/ services/hands/radare2/src/
+ENV CARGO_BUILD_JOBS=2
+RUN cargo build --locked --release --bin briareus-radare2 --manifest-path services/hands/radare2/Cargo.toml
+
+
 # Resolve the maintained branch on every build, including cache-key changes.
 FROM scratch AS radare2-source
 ADD --keep-git-dir=true https://github.com/KobaProduction/radare2.git#briareus /radare2
 
-FROM python-runtime
+FROM debian:bookworm-slim AS engine-build
+WORKDIR /tmp
+ENV HOME=/home/briareus
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates gosu netcat-openbsd python3 && rm -rf /var/lib/apt/lists/*
+COPY services/hands/radare2/system-packages.txt /tmp/service-packages.txt
+RUN apt-get update && xargs -r apt-get install -y --no-install-recommends < /tmp/service-packages.txt && rm -rf /var/lib/apt/lists/* /tmp/service-packages.txt
+RUN install -d -o 1000 -g 1000 -m 0755 /home/briareus /workspace
 RUN install -d -o 1000 -g 1000 -m 0700 /var/lib/briareus/analysis-state /var/lib/briareus/analysis-state/.checkpoints
 RUN --mount=type=bind,from=radare2-source,source=/radare2,target=/tmp/radare2,rw cd /tmp/radare2 && ./configure --prefix=/usr/local && make -j2 && make install && ldconfig && install -d /usr/local/share/licenses && printf 'radare2 KobaProduction/radare2 %s\n' "$(git rev-parse HEAD)" > /usr/local/share/licenses/radare2-package-revisions.txt
 
@@ -136,23 +149,17 @@ RUN gosu 1000:1000 python3 /tmp/decompiler-tests/test_decompiler_widths.py -v &&
 # Verify persistent static contexts using the installed native worker and plugins.
 COPY services/hands/radare2/native-patches/test_pe_relocations.py services/hands/radare2/native-patches/test_checkpoints.py /tmp/checkpoint-tests/
 RUN gosu 1000:1000 python3 /tmp/checkpoint-tests/test_checkpoints.py -v && rm -rf /tmp/checkpoint-tests
-# BEGIN BRIAREUS SOURCE PACKAGES
-COPY services/hands/radare2/src/briareus_radare2 /app/src/briareus_radare2
-COPY shared/cache/src/briareus_cache /app/src/briareus_cache
-COPY shared/contracts/accounts/src/briareus_account_contracts /app/src/briareus_account_contracts
-COPY shared/contracts/http-surface/src/briareus_http_surface /app/src/briareus_http_surface
-COPY shared/contracts/invocation-events/src/briareus_invocation_events /app/src/briareus_invocation_events
-COPY shared/contracts/json-values/src/briareus_json_values /app/src/briareus_json_values
-COPY shared/control_panel_client/src/briareus_control_panel_client /app/src/briareus_control_panel_client
-COPY shared/hand_runtime/src/briareus_hand_runtime /app/src/briareus_hand_runtime
-COPY shared/http_transport/src/briareus_http_transport /app/src/briareus_http_transport
-COPY shared/mcp_client/src/briareus_mcp_client /app/src/briareus_mcp_client
-COPY shared/python/environment-models/src/briareus_environment_models /app/src/briareus_environment_models
-COPY shared/python/environment-parsing/src/briareus_environment_parsing /app/src/briareus_environment_parsing
-COPY shared/server/workspace-mount/src/briareus_server_mount /app/src/briareus_server_mount
-COPY shared/service_runtime/src/briareus_service_runtime /app/src/briareus_service_runtime
-COPY shared/services/catalog/src/briareus_service_catalog /app/src/briareus_service_catalog
-COPY shared/services/discovery/src/briareus_service_discovery /app/src/briareus_service_discovery
-COPY shared/telemetry/src/briareus_telemetry /app/src/briareus_telemetry
-# END BRIAREUS SOURCE PACKAGES
-ENV ASGI_APP=briareus_radare2.runtime:app
+# The compiler, Meson and native regression scripts stay in the build stage.
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netcat-openbsd curl libstdc++6 libgcc-s1 libssl3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=engine-build /usr/local/ /usr/local/
+COPY --from=build /src/services/hands/radare2/target/release/briareus-radare2 /usr/local/bin/briareus-radare2
+RUN ldconfig && install -d -o 1000 -g 1000 -m 0755 /home/briareus /workspace \
+    && install -d -o 1000 -g 1000 -m 0700 /var/lib/briareus/analysis-state /var/lib/briareus/analysis-state/.checkpoints \
+    && test -x /usr/local/bin/r2mcp && test -x /usr/local/bin/briareus-radare2 \
+    && ! command -v python && ! command -v python3 && ! command -v uv
+USER 1000:1000
+ENV HOME=/home/briareus PORT=8000 BIND_HOST=0.0.0.0
+EXPOSE 8000
+ENTRYPOINT ["/usr/local/bin/briareus-radare2"]

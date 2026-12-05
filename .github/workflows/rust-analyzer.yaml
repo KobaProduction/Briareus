@@ -13,7 +13,7 @@ on:
       - 'shared/telemetry/**'
       - '.github/workflows/rust-analyzer.yaml'
   push:
-    branches: [v1]
+    branches: [v1, feat/v1-analysis-g-rust]
     paths:
       - 'services/hands/analysis-r/**'
       - 'services/hands/analysis-g/**'
@@ -53,3 +53,7 @@ jobs:
           cargo test --locked --manifest-path "$manifest"
           cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D warnings
           cargo build --locked --manifest-path "$manifest"
+      - name: Build owner image
+        env:
+          OWNER: ${{ matrix.owner }}
+        run: docker build -f "services/hands/$OWNER/Dockerfile" -t "briareus-$OWNER-contract" .

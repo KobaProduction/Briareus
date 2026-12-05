@@ -30,6 +30,9 @@ async fn real_java_project_roundtrip() {
     let mut client = ().serve(transport).await.unwrap();
     let tools = client.peer().list_all_tools().await.unwrap();
     println!("Actual public catalog: {} tools", tools.len());
+    if std::env::var_os("ANALYZER_G_TEST_CATALOG").is_some() {
+        println!("CATALOG_JSON={}", serde_json::to_string(&tools).unwrap());
+    }
     assert!(
         !tools
             .iter()
@@ -170,6 +173,48 @@ async fn real_java_project_roundtrip() {
     .await;
     let active = call("list_active_programs", json!({"project_id":id})).await;
     println!("Open programs: {}", active);
+    for utility in ["health", "check_connection", "get_version", "mcp_schema"] {
+        let response = call(utility, json!({"project_id":id})).await;
+        assert!(!response.is_null(), "{utility}");
+    }
+    let conversion = call(
+        "convert_number",
+        json!({"project_id":id,"text":"0x10","size":4}),
+    )
+    .await;
+    assert!(conversion.to_string().contains("16"), "{conversion}");
+    let switched = call(
+        "switch_program",
+        json!({"project_id":id,"program":format!("/{program}")}),
+    )
+    .await;
+    assert_eq!(switched["success"], true);
+    assert_eq!(switched["path"], format!("/{program}"));
+    for (tool, args) in [
+        (
+            "switch_program",
+            json!({"project_id":id,"program":"fixture"}),
+        ),
+        (
+            "delete_file",
+            json!({"project_id":id,"filePath":format!("/{program}")}),
+        ),
+    ] {
+        let rejected = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new(tool).with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            rejected.is_error,
+            Some(true),
+            "{tool}: {:?}",
+            rejected.content
+        );
+    }
+    println!("Native utility, exact program selection and open-file protection passed");
     let functions = call("list_actions", json!({"project_id":id,"program":program})).await;
     let mut raw_client = ()
         .serve(StreamableHttpClientTransport::with_client(
@@ -480,6 +525,20 @@ async fn real_java_project_roundtrip() {
         assert_eq!(input["transfer_method"], "native_rest_stage");
         assert_eq!(input["transfer_cleanup_error"], "");
         assert_eq!(input["result"]["success"], true);
+        let active = call("list_active_programs", json!({"project_id":id})).await;
+        let other = active["programs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] != program)
+            .expect("second independently imported program");
+        let other_name = other["name"].as_str().unwrap();
+        let merged = call(
+            "merge_program_documentation",
+            json!({"project_id":id,"source":program,"target":other_name,"dry_run":true}),
+        )
+        .await;
+        assert_eq!(merged["dry_run"], true, "{merged}");
         let exported = call(
             "export_program_to_workspace",
             json!({"project_id":id,"program_name":program,"workspace_path":"exports/fixture.gzf"}),
@@ -499,6 +558,46 @@ async fn real_java_project_roundtrip() {
         let imported = call("import_workspace_program",json!({"project_id":id,"workspace_path":"exports/fixture.gzf","target_name":"fixture_copy"})).await;
         assert_eq!(imported["transfer_cleanup_error"], "");
         assert_eq!(imported["result"]["success"], true);
+        for path in ["/move-fixture", "/move-target"] {
+            call(
+                "create_folder",
+                json!({"project_id":id,"program":program,"path":path}),
+            )
+            .await;
+        }
+        let moved = call(
+            "move_file",
+            json!({"project_id":id,"filePath":"/fixture_copy","destFolder":"/move-fixture"}),
+        )
+        .await;
+        assert_eq!(moved["to"], "/move-fixture/fixture_copy", "{moved}");
+        let moved = call(
+            "move_folder",
+            json!({"project_id":id,"sourcePath":"/move-fixture","destPath":"/move-target"}),
+        )
+        .await;
+        assert_eq!(moved["to"], "/move-target/move-fixture", "{moved}");
+        let files = call(
+            "list_project_files",
+            json!({"project_id":id,"folder":"/move-target/move-fixture"}),
+        )
+        .await;
+        assert!(files.to_string().contains("fixture_copy"), "{files}");
+        let deleted = call(
+            "delete_file",
+            json!({"project_id":id,"filePath":"/move-target/move-fixture/fixture_copy"}),
+        )
+        .await;
+        assert_eq!(deleted["deleted"], true, "{deleted}");
+        let files = call(
+            "list_project_files",
+            json!({"project_id":id,"folder":"/move-target/move-fixture"}),
+        )
+        .await;
+        assert!(!files.to_string().contains("fixture_copy"), "{files}");
+        println!(
+            "Native documentation merge dry run, file/folder relocation and closed-file deletion passed"
+        );
         let archive = call(
             "archive_project_to_workspace",
             json!({"project_id":id,"workspace_path":"exports/fixture.gar"}),

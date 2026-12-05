@@ -21,6 +21,8 @@ FULL_TRIGGERS = (
     "scripts/deployment_layout.py",
     "scripts/briareus_catalog.py",
     "scripts/quality_gate.py",
+    "scripts/compose-native/",
+    "scripts/compose_yaml.py",
     ".githooks/",
     "tests/run_briareus_contracts.py",
     "tests/support/",
@@ -56,7 +58,7 @@ CONTRACTS: dict[str, tuple[str, ...]] = {
         "test_briareus_server_mount",
         "test_briareus_server_audit",
     ),
-    "dependencies": ("test_briareus_deployment_boundaries", "test_briareus_coolify_packaging"),
+    "dependencies": ("test_briareus_deployment_boundaries", "test_briareus_image_packaging"),
     "playwright": (
         "test_briareus_external_browser",
         "test_briareus_browser_contracts",
@@ -74,7 +76,7 @@ CONTRACTS: dict[str, tuple[str, ...]] = {
 }
 DEPLOYMENT_CONTRACTS = (
     "test_briareus_deployment_boundaries",
-    "test_briareus_coolify_packaging",
+    "test_briareus_image_packaging",
     "test_briareus_mcp_templates",
 )
 

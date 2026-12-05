@@ -29,8 +29,8 @@ those project paths). Create a disposable project whose name starts with
 `analyzer_g_acceptance_`, import a small ELF containing an analyzed
 `main` function, then close the project. Start the development Rust
 Analyzer-G on loopback, selecting only that test worker via
-`GHIDRA_MCP_WORKER_URLS`. Disable audit and external telemetry in this
-fixture. Never point either process at production project roots.
+`GHIDRA_MCP_WORKER_URLS`. Disable audit, external telemetry and service discovery
+(`RUST_MCP_DISCOVERY_ENABLED=false`) in this fixture. Never point either process at production project roots.
 
 Run against the local Rust MCP endpoint:
 

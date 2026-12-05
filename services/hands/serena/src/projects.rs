@@ -1,0 +1,432 @@
+//! Durable registry and serialized per-project sessions. No replay of mutations.
+use crate::{
+    config::{Project, Rejected, Settings, validate_id},
+    engine::{Engine, resolve_folder},
+};
+use anyhow::{Context, Result, ensure};
+use rmcp::model::{CallToolRequestParams, CallToolResult, Tool};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Registry {
+    #[serde(default = "default_sweep", alias = "SERENA_REAP_INTERVAL_SECONDS")]
+    reap_interval_seconds: u64,
+    #[serde(default)]
+    projects: Vec<Project>,
+}
+fn default_sweep() -> u64 {
+    15
+}
+
+#[derive(Serialize)]
+pub struct Status {
+    project: Project,
+    state: &'static str,
+    active_calls: usize,
+    idle_seconds: f64,
+}
+struct Session {
+    engine: Mutex<Option<Engine>>,
+    folder: std::path::PathBuf,
+    running: std::sync::atomic::AtomicBool,
+    active: AtomicUsize,
+    last_used: std::sync::Mutex<Instant>,
+}
+impl Session {
+    fn idle(&self) -> std::time::Duration {
+        self.last_used.lock().unwrap().elapsed()
+    }
+    fn count(&self) -> usize {
+        self.active.load(Ordering::Acquire)
+    }
+}
+struct Lease(Arc<Session>);
+impl Drop for Lease {
+    fn drop(&mut self) {
+        *self.0.last_used.lock().unwrap() = Instant::now();
+        self.0.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+struct State {
+    projects: BTreeMap<String, Project>,
+    sessions: HashMap<String, Arc<Session>>,
+    closed: bool,
+}
+pub struct Manager {
+    pub settings: Settings,
+    state: Mutex<State>,
+    catalog: Mutex<Option<Vec<Tool>>>,
+    shutdown: CancellationToken,
+}
+impl Manager {
+    pub fn new(mut settings: Settings) -> Result<Self> {
+        settings.workspace = settings.workspace.canonicalize()?;
+        fs::create_dir_all(&settings.state)?;
+        settings.state = settings.state.canonicalize()?;
+        let path = settings.state.join("projects.json");
+        let registry: Registry = match fs::read(&path) {
+            Ok(data) => serde_json::from_slice(&data).context("invalid Serena registry")?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Registry {
+                reap_interval_seconds: 15,
+                projects: Vec::new(),
+            },
+            Err(e) => return Err(e.into()),
+        };
+        ensure!(
+            (1..=3600).contains(&registry.reap_interval_seconds),
+            "invalid registry sweep interval"
+        );
+        let mut projects = BTreeMap::new();
+        for p in registry
+            .projects
+            .into_iter()
+            .chain(settings.projects.iter().cloned())
+        {
+            validate_id(&p.project_id)?;
+            ensure!(!p.folder.as_os_str().is_empty(), "empty project folder");
+            projects.insert(p.project_id.clone(), p);
+        }
+        Ok(Self {
+            settings,
+            state: Mutex::new(State {
+                projects,
+                sessions: HashMap::new(),
+                closed: false,
+            }),
+            catalog: Mutex::new(None),
+            shutdown: CancellationToken::new(),
+        })
+    }
+    fn save(&self, projects: &BTreeMap<String, Project>) -> Result<()> {
+        let path = self.settings.state.join("projects.json");
+        let temp = self
+            .settings
+            .state
+            .join(format!(".projects-{}.tmp", uuid::Uuid::new_v4()));
+        let registry = Registry {
+            reap_interval_seconds: 15,
+            projects: projects.values().cloned().collect(),
+        };
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let result = (|| -> Result<()> {
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&temp)?;
+            file.write_all(&serde_json::to_vec_pretty(&registry)?)?;
+            file.sync_all()?;
+            fs::rename(&temp, &path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result
+    }
+    fn status(state: &State, p: &Project) -> Status {
+        let session = state.sessions.get(&p.project_id);
+        let active = session.map_or(0, |s| s.count());
+        Status {
+            project: p.clone(),
+            state: if active > 0 {
+                "busy"
+            } else if session.is_some_and(|s| s.running.load(Ordering::Acquire)) {
+                "running"
+            } else {
+                "stopped"
+            },
+            active_calls: active,
+            idle_seconds: session.map_or(0.0, |s| s.idle().as_secs_f64()),
+        }
+    }
+    pub async fn register(&self, mut project: Project) -> Result<Status> {
+        validate_id(&project.project_id)?;
+        project.folder = resolve_folder(&self.settings.workspace, &project.folder)?;
+        let mut state = self.state.lock().await;
+        ensure!(!state.closed, Rejected("Serena is shutting down"));
+        for p in state.projects.values() {
+            if p.project_id != project.project_id {
+                ensure!(
+                    resolve_folder(&self.settings.workspace, &p.folder)
+                        .ok()
+                        .as_ref()
+                        != Some(&project.folder),
+                    Rejected("This Server folder is already registered under another project")
+                );
+            }
+        }
+        ensure!(
+            !state.sessions.contains_key(&project.project_id)
+                || state.projects.get(&project.project_id) == Some(&project),
+            Rejected("Close the project's process before changing its folder")
+        );
+        let mut next = state.projects.clone();
+        next.insert(project.project_id.clone(), project.clone());
+        self.save(&next)?;
+        state.projects = next;
+        Ok(Self::status(&state, &project))
+    }
+    pub async fn list(&self) -> Vec<Status> {
+        let state = self.state.lock().await;
+        state
+            .projects
+            .values()
+            .map(|p| Self::status(&state, p))
+            .collect()
+    }
+    async fn stop_locked(state: &mut State, id: &str) -> Result<()> {
+        if let Some(session) = state.sessions.get(id) {
+            ensure!(
+                session.count() == 0,
+                Rejected("Project has active operations; it cannot be stopped")
+            );
+            {
+                let mut slot = session.engine.lock().await;
+                if let Some(engine) = slot.as_mut() {
+                    engine.stop().await?;
+                }
+                *slot = None;
+                session.running.store(false, Ordering::Release);
+            }
+            state.sessions.remove(id);
+        }
+        Ok(())
+    }
+    pub async fn stop(self: &Arc<Self>, id: &str, unregister: bool) -> Result<()> {
+        let manager = self.clone();
+        let id = id.to_owned();
+        tokio::spawn(async move { manager.stop_owned(&id, unregister).await }).await?
+    }
+    async fn stop_owned(&self, id: &str, unregister: bool) -> Result<()> {
+        validate_id(id)?;
+        let mut state = self.state.lock().await;
+        Self::stop_locked(&mut state, id).await?;
+        if unregister {
+            let mut next = state.projects.clone();
+            next.remove(id);
+            self.save(&next)?;
+            state.projects = next;
+        }
+        Ok(())
+    }
+    pub async fn catalog(&self) -> Result<Vec<Tool>> {
+        let mut cache = self.catalog.lock().await;
+        if let Some(tools) = cache.as_ref() {
+            return Ok(tools.clone());
+        }
+        let mut engine = tokio::select! {
+            _ = self.shutdown.cancelled() => anyhow::bail!(Rejected("Serena is shutting down")),
+            result = Engine::start(&self.settings, None) => result?,
+        };
+        let result = tokio::select! {
+            _ = self.shutdown.cancelled() => { engine.stop().await?; anyhow::bail!(Rejected("Serena is shutting down")); },
+            result = tokio::time::timeout(Duration::from_secs(60), engine.client().list_all_tools()) => result,
+        };
+        engine.stop().await?;
+        let tools = result??;
+        *cache = Some(tools.clone());
+        Ok(tools)
+    }
+    async fn lease(&self, id: &str) -> Result<Lease> {
+        validate_id(id)?;
+        let mut state = self.state.lock().await;
+        ensure!(!state.closed, Rejected("Serena is shutting down"));
+        let mut project = state
+            .projects
+            .get(id)
+            .ok_or(Rejected(
+                "Register the Server project folder before calling Serena tools",
+            ))?
+            .clone();
+        project.folder = resolve_folder(&self.settings.workspace, &project.folder)?;
+        for other in state.projects.values() {
+            if other.project_id != id {
+                ensure!(
+                    resolve_folder(&self.settings.workspace, &other.folder)
+                        .ok()
+                        .as_ref()
+                        != Some(&project.folder),
+                    Rejected("This Server folder is already registered under another project")
+                );
+            }
+        }
+        if !state.sessions.contains_key(id) {
+            let limit = self.settings.max_processes;
+            if limit > 0 && state.sessions.len() >= limit {
+                let victim = state
+                    .sessions
+                    .iter()
+                    .filter(|(_, s)| s.count() == 0)
+                    .max_by_key(|(_, s)| s.idle())
+                    .map(|(key, _)| key.clone())
+                    .ok_or(Rejected(
+                        "Serena project process limit reached; all processes are busy",
+                    ))?;
+                Self::stop_locked(&mut state, &victim).await?;
+            }
+            state.sessions.insert(
+                id.to_owned(),
+                Arc::new(Session {
+                    engine: Mutex::new(None),
+                    folder: project.folder.clone(),
+                    running: std::sync::atomic::AtomicBool::new(false),
+                    active: AtomicUsize::new(0),
+                    last_used: std::sync::Mutex::new(Instant::now()),
+                }),
+            );
+        }
+        let session = state.sessions[id].clone();
+        ensure!(
+            session.folder == project.folder,
+            Rejected("Project folder changed; stop and register it again")
+        );
+        session.active.fetch_add(1, Ordering::AcqRel);
+        Ok(Lease(session))
+    }
+    pub async fn call(
+        self: &Arc<Self>,
+        id: String,
+        request: CallToolRequestParams,
+    ) -> Result<CallToolResult> {
+        // A caller disconnect must not cause an edit to be replayed or its child
+        // to be evicted while the operation may still be executing.
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let lease = manager.lease(&id).await?;
+            let mut slot = lease.0.engine.lock().await;
+            ensure!(!manager.shutdown.is_cancelled(), Rejected("Serena is shutting down"));
+            if slot.as_ref().is_some_and(|e| !e.usable()) {
+                slot.as_mut().unwrap().stop().await?;
+                *slot = None;
+                lease.0.running.store(false, Ordering::Release);
+            }
+            if slot.is_none() {
+                let project = Project { project_id: id, folder: lease.0.folder.clone() };
+                let engine = tokio::select! {
+                    _ = manager.shutdown.cancelled() => anyhow::bail!(Rejected("Serena is shutting down")),
+                    result = Engine::start(&manager.settings, Some(&project)) => result?,
+                };
+                *slot = Some(engine);
+                lease.0.running.store(true, Ordering::Release);
+            }
+            let engine = slot.as_mut().unwrap();
+            let response = tokio::select! {
+                _ = manager.shutdown.cancelled() => None,
+                result = tokio::time::timeout(Duration::from_secs(300), engine.client().call_tool_once(request)) => Some(result),
+            };
+            match response {
+                Some(Ok(Ok(rmcp::model::CallToolResponse::Complete(result)))) => Ok(result),
+                // A protocol error is a definite upstream rejection, not a lost transport.
+                Some(Ok(Err(rmcp::service::ServiceError::McpError(error)))) => {
+                    Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(error.message.into_owned())]))
+                }
+                _ => {
+                    lease.0.running.store(false, Ordering::Release);
+                    let cleanup = engine.stop().await;
+                    let message = if cleanup.is_ok() {
+                        *slot = None;
+                        "Serena operation interrupted; outcome may be unknown; no retry was attempted"
+                    } else {
+                        "Serena operation interrupted and child cleanup failed; outcome may be unknown; no retry was attempted"
+                    };
+                    Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(message)]))
+                }
+            }
+        }).await?
+    }
+    pub fn begin_shutdown(&self) {
+        self.shutdown.cancel();
+    }
+    pub async fn reap(&self) {
+        let mut state = self.state.lock().await;
+        let idle: Vec<_> = state
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.count() == 0 && s.idle() >= self.settings.idle)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for id in idle {
+            if Self::stop_locked(&mut state, &id).await.is_err() {
+                eprintln!("Serena idle process cleanup failed");
+            }
+        }
+    }
+    pub async fn close(&self) {
+        self.begin_shutdown();
+        let mut state = self.state.lock().await;
+        state.closed = true;
+        let sessions = std::mem::take(&mut state.sessions);
+        drop(state);
+        let mut cleanup = tokio::task::JoinSet::new();
+        for (_, session) in sessions {
+            cleanup.spawn(async move {
+                let mut slot = session.engine.lock().await;
+                if let Some(engine) = slot.as_mut()
+                    && engine.stop().await.is_err()
+                {
+                    eprintln!("Serena child cleanup failed");
+                }
+            });
+        }
+        while cleanup.join_next().await.is_some() {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn registry_preserves_persisted_contract() {
+        for field in ["reap_interval_seconds", "SERENA_REAP_INTERVAL_SECONDS"] {
+            let input = serde_json::json!({field:25,"projects":[{"project_id":"alpha","folder":"projects/alpha"}]});
+            let record: Registry = serde_json::from_value(input).unwrap();
+            assert_eq!(record.reap_interval_seconds, 25);
+            assert_eq!(record.projects[0].project_id, "alpha");
+            let restored: Registry =
+                serde_json::from_slice(&serde_json::to_vec(&record).unwrap()).unwrap();
+            assert_eq!(restored.projects, record.projects);
+        }
+        assert!(serde_json::from_str::<Registry>(r#"{"unknown":15,"projects":[]}"#).is_err());
+    }
+    #[tokio::test]
+    async fn failed_registry_write_does_not_publish_new_project() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let state = root.path().join("state");
+        fs::create_dir_all(workspace.join("alpha")).unwrap();
+        let manager = Manager::new(Settings {
+            workspace,
+            state: state.clone(),
+            command: "/unused".into(),
+            max_processes: 0,
+            idle: Duration::from_secs(30),
+            sweep: Duration::from_secs(1),
+            projects: Vec::new(),
+        })
+        .unwrap();
+        fs::create_dir(state.join("projects.json")).unwrap();
+        assert!(
+            manager
+                .register(Project {
+                    project_id: "alpha".into(),
+                    folder: "alpha".into()
+                })
+                .await
+                .is_err()
+        );
+        assert!(manager.list().await.is_empty());
+    }
+}

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from briareus_support import ORIGIN, SUBJECT, TokenAuthorityHarness
 from control_panel_api.presentation.bearer_middleware import PanelBearerMiddleware
@@ -25,13 +25,13 @@ class PanelTokenContracts(unittest.TestCase):
         self.app.include_router(build_identity_router(self.authority.identity))
 
         @self.app.post("/admin/api/change")
-        def change(request: Request) -> dict[str, str]:
-            principal = require_mutation(request, self.authority.identity, ORIGIN)
+        async def change(request: Request) -> dict[str, str]:
+            principal = await require_mutation(request, self.authority.identity)
             return {"subject": principal.subject}
 
         @self.app.websocket("/socket")
         async def socket(websocket: WebSocket) -> None:
-            principal = await websocket_principal(websocket, self.authority.identity, ORIGIN)
+            principal = await websocket_principal(websocket, self.authority.identity)
             if principal is not None:
                 await websocket.accept(subprotocol="briareus.v1")
                 await websocket.send_json({"subject": principal.subject})
@@ -61,6 +61,33 @@ class PanelTokenContracts(unittest.TestCase):
             response = client.post("/admin/api/change", headers={**headers, "Origin": ORIGIN})
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json(), {"subject": SUBJECT})
+
+    def test_origin_authority_unavailable_fails_closed(self) -> None:
+        from briareus_identity_contracts.gateway import GatewayIdentityUnavailable
+
+        token = self.authority.authenticate()
+        with (
+            patch.object(
+                self.authority,
+                "public_origin_async",
+                AsyncMock(side_effect=GatewayIdentityUnavailable("fixture unavailable")),
+            ),
+            TestClient(self.app) as client,
+        ):
+            response = client.post(
+                "/admin/api/change", headers={"Authorization": f"Bearer {token}", "Origin": ORIGIN}
+            )
+            self.assertEqual(response.status_code, 503)
+            with (
+                self.assertRaises(WebSocketDisconnect) as error,
+                client.websocket_connect(
+                    "/socket",
+                    headers={"Origin": ORIGIN},
+                    subprotocols=["briareus.v1", "bearer." + token],
+                ),
+            ):
+                self.fail("Socket admitted without current Origin authority")
+            self.assertEqual(error.exception.code, 1011)
 
     def test_panel_rejects_expired_token_or_absent_project_access_grant(self) -> None:
         tokens = [

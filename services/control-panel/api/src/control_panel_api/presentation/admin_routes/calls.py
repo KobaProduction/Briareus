@@ -78,14 +78,14 @@ class CallsRoutes:
         )
 
     async def clear_calls(self, request: Request) -> DeletedCount:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         removed = await asyncio.to_thread(api.audit.clear)
         response = DeletedCount(deleted=removed)
         await self.context.publish_management_event(api, "calls.cleared", response)
         return response
 
     async def delete_call(self, call_id: str, request: Request) -> CallDeletion:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         removed = await asyncio.to_thread(api.audit.delete, call_id)
         if not removed:
             raise HTTPException(status_code=404, detail="call not found")

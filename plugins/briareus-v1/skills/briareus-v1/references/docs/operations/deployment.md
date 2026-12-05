@@ -20,7 +20,7 @@ Do not reuse a Legacy MCP Bridge resource, deleted branch or persistent volume a
 ```sh
 uv run --frozen --no-env-file --group quality python scripts/briareus_catalog.py --check
 uv run --frozen --no-env-file --group quality python scripts/briareus_dockerfiles.py --check
-uv run --frozen --no-env-file --group quality python scripts/briareus_coolify.py --check
+cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
 ```
 
 5. Verify in Coolify the saved parser variables, mount/volume identities, resource paths, Watch Paths, route and secret references. Set each resource to its owner directory only; generated Compose does not update saved Coolify settings.

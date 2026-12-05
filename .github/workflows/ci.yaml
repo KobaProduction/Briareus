@@ -18,9 +18,7 @@ jobs:
       # Public static-check values: never used to start an authenticated runtime.
       CONTROL_PANEL_ENCRYPTION_KEY: ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY=
       BRIAREUS_SERVICE_TOKEN: ci-config-only-token
-      MCP_PUBLIC_BASE_URL: https://mcp.example.test
-      MCP_ALLOWED_HOSTS: mcp.example.test
-      MCP_ALLOWED_ORIGINS: https://mcp.example.test
+      SERVICE_URL_GATEWAY: https://mcp.example.test
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,6 +46,18 @@ jobs:
         run: |
           .venv/bin/python scripts/briareus_catalog.py --check
           .venv/bin/python scripts/briareus_dockerfiles.py --check
+
+      - name: Install native Compose toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.95.0
+
+      - name: Validate native Compose renderer
+        run: |
+          cargo fmt --manifest-path scripts/compose-native/Cargo.toml --check
+          cargo clippy --locked --all-targets --manifest-path scripts/compose-native/Cargo.toml -- -D warnings
+          cargo test --locked --manifest-path scripts/compose-native/Cargo.toml
+          cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
 
       - id: plan
         name: Build targeted CI plan
@@ -102,7 +112,7 @@ jobs:
 
       - name: Validate Compose topology without Docker
         if: steps.plan.outputs.compose == 'true'
-        run: uv run --frozen --no-env-file --group quality python scripts/validate_compose.py
+        run: cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --validate
 
       - name: Install native PostgreSQL for migration acceptance
         if: steps.plan.outputs.postgres == 'true'

@@ -3,9 +3,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
+from briareus_identity_contracts.gateway import GatewayIdentityUnavailable
 from briareus_service_catalog import BUILTIN_SERVICES
 from briareus_service_discovery import DiscoveredService
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from control_panel_api.dashboard_state import build_dashboard_state
 from control_panel_api.domain.dashboard import DashboardState
@@ -24,6 +25,10 @@ class OverviewRoutes:
 
     async def bootstrap(self, request: Request) -> BootstrapState:
         self.context.require_user(request)
+        try:
+            public_origin = await self.context.identity.public_origin_async()
+        except GatewayIdentityUnavailable:
+            raise HTTPException(status_code=503, detail={"code": "identity_unavailable"}) from None
         if self.context.discovery is not None:
             snapshot = await self.context.discovery.snapshot()
             services = list(snapshot.services)
@@ -45,8 +50,8 @@ class OverviewRoutes:
             environment="runtime",
             node=NodeIdentity(
                 id=self.context.identity.node_id,
-                hostname=urlsplit(self.context.public_origin).hostname or "localhost",
-                origin=self.context.public_origin,
+                hostname=urlsplit(public_origin).hostname or "localhost",
+                origin=public_origin,
             ),
             services=services,
             checked_at=checked_at,

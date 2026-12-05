@@ -35,7 +35,8 @@ Ghidra Hand are unchanged.
   worker without claiming Java stopped. Restart reconciliation requires
   a different supervisor PID generation before an unknown job is released.
 - `mcp.rs`, `config.rs`, `main.rs`: shared Rust private MCP runtime, audit and
-  telemetry. The candidate does not register with shared service discovery.
+  telemetry and standard V1 service discovery. Discovery is explicitly disabled in
+  candidate Compose until cutover approval; isolated local fixtures disable it too.
 
 The native worker contract is `GHIDRA_MCP_WORKER_URLS` (ordered comma-separated
 HTTP origins), `GHIDRA_MCP_TRUSTED_HOSTS` and `GHIDRA_MCP_AUTH_TOKEN`. Non-loopback
@@ -187,8 +188,20 @@ stored scripts, retention administration, and durable operation fencing.
 Remaining public contract parity, actual container/Coolify acceptance,
 and deployed supervisor recovery acceptance are not complete. The native
 catalog is eager; group listing/loading reports implemented tools, and
-global unload is not implemented. Service discovery remains disabled
-deliberately.
+global unload is not implemented. The native runtime now supports standard
+V1 discovery; candidate Compose deliberately disables announcement pending acceptance.
+
+The live legacy catalog comparison (251 names) and disposable Ghidra
+acceptance catalog (226 names) share 217 names. Name overlap alone is
+not full behavioral parity. The ten restored native utility and project
+operations are exercised by the Java roundtrip. Deliberate replacements
+include project session APIs instead of instance selection, confined
+workspace transfers instead of unrestricted engine-local file paths,
+durable jobs instead of direct scripts, and worker management instead
+of global process shutdown. GUI cursor operations do not have a
+headless equivalent. Shared repository server operations (including
+check-in and repository administration) and cross-version archive
+ingestion remain unverified and are not exposed by the candidate.
 
 Ambiguous operations may leave native stages until explicit recovery.
 Worker supervisor recovery acceptance currently uses deterministic
