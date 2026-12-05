@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { confirmAction, requestConfirmation } from "@/shared/ui/confirmation"
-import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { Select } from "ant-design-vue"
 import {
   PopoverContent,
@@ -23,6 +23,7 @@ import {
   selectionConfirmed,
   type BrowserFrame,
   reconciledAddress,
+  browserConnectionScheme, viewportDimensions, requestedViewport, tabMatches, navigationConfirmed,
 } from "./browser-operator-input"
 import {
   ArrowLeft,
@@ -33,7 +34,9 @@ import {
   Ellipsis,
   ExternalLink,
   List,
-  LockKeyhole,
+  Info,
+  AlertTriangle,
+  LoaderCircle,
   Monitor,
   Plus,
   Puzzle,
@@ -44,6 +47,8 @@ import {
   X,
 } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
+import { uiPreferences } from "@/shared/lib/preferences"
+import { browserDisplayScale, scaledFrameSize } from "@/shared/lib/browser-display"
 
 import {
   controlPanelApi,
@@ -65,6 +70,8 @@ const framePageId = ref("")
 const previewFrame = ref<BrowserFrame | null>(null)
 const previews = new TabFramePreviews()
 const allTabsOpen = ref(false)
+const tabSearch = ref("")
+const tabStrip = ref<HTMLElement | null>(null)
 const settingsOpen = ref(false)
 const reopening = ref<{ requestId: string; selectedId: string; correlated: boolean } | null>(null)
 const preferencesOpen = ref(false)
@@ -82,7 +89,17 @@ const addressFocused = ref(false)
 const addressUnconfirmed = ref(false)
 const pendingNavigation = ref<{ requestId: string; pageId: string } | null>(null)
 let addressSubmitPointerDown = false
-const viewportPreset = ref("1280x720")
+const addressComposing = ref(false)
+const actualViewport = ref<{width: number; height: number} | null>(null)
+const viewportPageId = ref("")
+const customViewport = ref(false)
+const viewportWidth = ref<number | string>("")
+const viewportHeight = ref<number | string>("")
+const viewportDraftDirty = ref(false)
+const viewportPending = ref("")
+const viewportError = ref("")
+const scaleDraft = ref<number | string>(100)
+const displayScale = uiPreferences.browserScale
 const themePreset = ref<"system" | "light" | "dark">("dark")
 const screen = ref<HTMLImageElement | null>(null)
 const dims = ref({ w: 1280, h: 720 })
@@ -105,6 +122,32 @@ const selectedPage = computed(
   () => pages.value.find((page) => page.page_id === selectedId.value) ?? null,
 )
 const live = computed(() => status.value === "live")
+const filteredPages = computed(() => pages.value.filter(page => tabMatches(page, tabSearch.value)))
+const connectionScheme = computed(() => live.value && !pendingSelection.value && !pendingNavigation.value
+  ? browserConnectionScheme(selectedPage.value?.url) : "unknown")
+const connectionText = computed(() => t(`browser.connection_${connectionScheme.value}`))
+const displayFrameStyle = computed(() => scaledFrameSize(dims.value, displayScale.value))
+const canNavigate = computed(() => live.value && Boolean(selectedId.value) && !pendingSelection.value && !pendingNavigation.value && !runtimeAction.value)
+watch(allTabsOpen, open => { if (!open) tabSearch.value = "" })
+function ensureActiveTabVisible(): void {
+  const strip = tabStrip.value
+  const active = strip?.querySelector<HTMLElement>('[data-tab-active="true"]')
+  if (!strip || !active) return
+  const outer = strip.getBoundingClientRect(), inner = active.getBoundingClientRect()
+  if (inner.left < outer.left) strip.scrollLeft += inner.left - outer.left
+  else if (inner.right > outer.right) strip.scrollLeft += inner.right - outer.right
+}
+watch([selectedId, () => pages.value.length], async () => {
+  await nextTick()
+  ensureActiveTabVisible()
+}, { flush: "post" })
+let stripResize: ResizeObserver | undefined
+watch(displayScale, value => { if (typeof value === "number") scaleDraft.value = value }, { immediate: true })
+function applyDisplayScale(): void {
+  const value = browserDisplayScale(Number(scaleDraft.value))
+  if (value !== "fit") displayScale.value = value
+  else scaleDraft.value = typeof displayScale.value === "number" ? displayScale.value : 100
+}
 const canReopen = computed(() => live.value && !runtimeAction.value && !reopening.value && state.value.can_reopen_closed_tab === true)
 function reopenClosedPage(): void {
   if (!canReopen.value) return
@@ -134,6 +177,31 @@ const viewportOptions = computed(() => [
   { label: "1920 × 1080", value: "1920x1080" },
   { label: "2560 × 1440", value: "2560x1440" },
 ])
+const viewportPreset = computed(() => {
+  if (customViewport.value || !actualViewport.value) return "custom"
+  const value = `${actualViewport.value.width}x${actualViewport.value.height}`
+  return viewportOptions.value.some(option => option.value === value) ? value : "custom"
+})
+const viewportChoices = computed(() => [...viewportOptions.value, { label: t("browser.customViewport"), value: "custom" }])
+const viewportReady = computed(() => live.value && canSetViewport.value && !pendingSelection.value && !pendingNavigation.value && !runtimeAction.value && Boolean(selectedId.value) && !viewportPending.value)
+function updateViewport(pageId: string, value: unknown): void {
+  if (pageId !== selectedId.value || pendingSelection.value) return
+  if (viewportPageId.value !== pageId) {
+    viewportPageId.value = pageId
+    actualViewport.value = null
+    customViewport.value = false
+    viewportDraftDirty.value = false
+    viewportError.value = ""
+  }
+  if (!pageId || viewportPending.value === pageId) return
+  const size = viewportDimensions(value)
+  if (!size) return
+  actualViewport.value = size
+  if (!viewportDraftDirty.value) {
+    viewportWidth.value = size.width
+    viewportHeight.value = size.height
+  }
+}
 
 function send(payload: BrowserOperatorCommand): boolean {
   if (ws?.readyState !== WebSocket.OPEN) return false
@@ -259,6 +327,8 @@ async function connect(): Promise<void> {
     current.onclose = (event) => {
       if (!isCurrent()) return
       clearSelection()
+      actualViewport.value = null
+      if (pendingNavigation.value) browserError.value = t("browser.navigationUnconfirmed")
       pendingNavigation.value = null
       reopening.value = null
       refreshPending = false
@@ -316,11 +386,7 @@ async function connect(): Promise<void> {
           pendingNavigation.value = null
           if (!addressFocused.value) addressUnconfirmed.value = false
         }
-        if (payload.viewport?.width && payload.viewport?.height) {
-          const preset = `${payload.viewport.width}x${payload.viewport.height}`
-          if (viewportOptions.value.some((option) => option.value === preset))
-            viewportPreset.value = preset
-        }
+        updateViewport(payload.selected_page_id ?? "", payload.viewport)
         if (
           payload.color_scheme === "system" ||
           payload.color_scheme === "light" ||
@@ -351,13 +417,16 @@ async function connect(): Promise<void> {
           if (frame) presentFrame(frame)
         }
       } else if (payload.type === "navigation_complete") {
-        if (pendingNavigation.value?.requestId === payload.request_id) {
+        if (navigationConfirmed(pendingNavigation.value, payload.request_id, payload.page_id, selectedId.value)) {
           pendingNavigation.value = null
           addressUnconfirmed.value = false
-          if (!addressFocused.value) addressDraft.value = payload.url
+          addressDraft.value = payload.url
+          state.value = { ...state.value, pages: pages.value.map(page => page.page_id === payload.page_id ? { ...page, url: payload.url } : page) }
         }
       } else if (payload.type === "error") {
         if (payload.request_id?.startsWith("select:") && payload.request_id !== pendingSelectionRequest)
+          return
+        if (payload.request_id?.startsWith("navigate:") && payload.request_id !== pendingNavigation.value?.requestId)
           return
         refreshPending = false
         const restore = reopening.value
@@ -409,15 +478,12 @@ function navigate(): void {
   addressSubmitPointerDown = false
   const value = addressDraft.value.trim()
   const pageId = selectedId.value
-  if (!value || !pageId) return
-  const requestId = crypto.randomUUID()
+  if (!value || !pageId || addressComposing.value || pendingNavigation.value || pendingSelection.value || runtimeAction.value) return
+  const requestId = `navigate:${crypto.randomUUID()}`
   addressUnconfirmed.value = true
-  if (send({ type: "navigate", url: value, request_id: requestId }))
+  if (canNavigate.value && send({ type: "navigate", url: value, page_id: pageId, request_id: requestId }))
     pendingNavigation.value = { requestId, pageId }
-  else {
-    message.value = String(t("browser.reconnecting"))
-    browserError.value = message.value
-  }
+  else browserError.value = t("browser.reconnecting")
 }
 function clearSelection(): void {
   pendingSelection.value = null
@@ -445,11 +511,15 @@ function showSelectionPreview(): void {
 }
 function selectPage(pageId: string): void {
   allTabsOpen.value = false
-  if (pageId === selectedId.value) return
+  if (!live.value || pageId === selectedId.value) return
   const requestId = capabilityEnabled("correlated_selection") ? `select:${crypto.randomUUID()}` : ""
   if (!send({ type: "select_page", page_id: pageId, ...(requestId ? { request_id: requestId } : {}) })) return
   pendingSelection.value = pageId
   pendingSelectionRequest = requestId
+  actualViewport.value = null
+  viewportDraftDirty.value = false
+  customViewport.value = false
+  viewportError.value = ""
   pendingNavigation.value = null
   browserError.value = ""
   clearPendingCopies()
@@ -480,30 +550,43 @@ async function developer(value?: boolean): Promise<void> {
   if (allow && !await requestConfirmation(String(t("browser.developerConfirm")))) return
   send({ type: "set_developer_access", allowed: allow })
 }
-async function setViewport(value: string): Promise<void> {
-  const previous = viewportPreset.value
-  viewportPreset.value = value
-  if (!canSetViewport.value || !selectedId.value) return
-  const [width, height] = value.split("x").map(Number)
-  if (!width || !height) return
-  try {
-    invalidatePreview(selectedId.value)
-    await controlPanelApi.setBrowserViewport(selectedId.value, width, height)
-    // The active frame keeps its own dimensions until the resized frame is loaded.
-    frontendTelemetry.event("browser.viewport_change", {
-      page_id: selectedId.value,
-      width,
-      height,
-    })
-  } catch (caught) {
-    viewportPreset.value = previous
-    browserError.value = caught instanceof Error ? caught.message : String(t("browser.connectionFailed"))
-    frontendTelemetry.error("browser.viewport_change_failed", caught, {
-      page_id: selectedId.value,
-      width,
-      height,
-    })
+function setViewportPreset(value: string): void {
+  if (!viewportReady.value) return
+  if (value === "custom") {
+    customViewport.value = true
+    viewportDraftDirty.value = false
+    viewportWidth.value = actualViewport.value?.width ?? ""
+    viewportHeight.value = actualViewport.value?.height ?? ""
+    return
   }
+  const [width, height] = value.split("x").map(Number)
+  void applyViewport(width, height)
+}
+async function applyViewport(width: unknown, height: unknown): Promise<void> {
+  if (!viewportReady.value) return
+  const size = requestedViewport(width, height)
+  if (!size) { viewportError.value = t("browser.viewportRange"); return }
+  const pageId = selectedId.value
+  const connection = ws
+  viewportPending.value = pageId
+  viewportError.value = ""
+  try {
+    invalidatePreview(pageId)
+    const result = await controlPanelApi.setBrowserViewport(pageId, size.width, size.height)
+    const confirmed = viewportDimensions(result.viewport)
+    if (result.page_id !== pageId || !confirmed) throw new Error(t("browser.viewportUnconfirmed"))
+    if (connection === ws && live.value && selectedId.value === pageId && !pendingSelection.value) {
+      actualViewport.value = confirmed
+      viewportWidth.value = confirmed.width
+      viewportHeight.value = confirmed.height
+      viewportDraftDirty.value = false
+      customViewport.value = false
+    }
+    frontendTelemetry.event("browser.viewport_change", { page_id: pageId, ...size })
+  } catch (caught) {
+    if (connection === ws && selectedId.value === pageId) viewportError.value = caught instanceof Error ? caught.message : t("browser.viewportUnconfirmed")
+    frontendTelemetry.error("browser.viewport_change_failed", caught, { page_id: pageId, ...size })
+  } finally { viewportPending.value = "" }
 }
 async function setTheme(value: string): Promise<void> {
   if (!canSetTheme.value || !["system", "light", "dark"].includes(value)) return
@@ -551,6 +634,7 @@ function suspendBrowserConnection(): void {
   clearPreviews()
   clearFrame()
   clearSelection()
+  actualViewport.value = null
   pendingNavigation.value = null
   reopening.value = null
   status.value = "connecting"
@@ -608,7 +692,7 @@ function pointer(
   button = "none",
   click_count = 0,
 ): void {
-  if (!img?.src || !page || framePageId.value !== page) return
+  if (!img?.src || !page || framePageId.value !== page || pendingNavigation.value) return
   const point = imageViewportPoint(event.clientX, event.clientY, img.getBoundingClientRect(), d)
   if (!point) return
   if (type === "mousePressed") keyboardTarget.value?.focus({ preventScroll: true })
@@ -628,7 +712,7 @@ function wheel(
   d: { w: number; h: number },
   event: WheelEvent,
 ): void {
-  if (!img?.src || !page || framePageId.value !== page) return
+  if (!img?.src || !page || framePageId.value !== page || pendingNavigation.value) return
   const point = imageViewportPoint(event.clientX, event.clientY, img.getBoundingClientRect(), d)
   if (!point) return
   send({
@@ -649,7 +733,7 @@ function key(page: string, event: KeyboardEvent): void {
     event.preventDefault()
     return
   }
-  if (framePageId.value !== page) return
+  if (framePageId.value !== page || pendingNavigation.value) return
   if (["Control", "Meta", "Alt", "Shift"].includes(event.key)) return
   const shortcut = (event.ctrlKey || event.metaKey) && !event.altKey
   const letter = event.key.toLowerCase()
@@ -683,7 +767,7 @@ function clearPendingCopies(): void {
 }
 function copySelection(cut: boolean): void {
   const page = selectedId.value
-  if (!page || !live.value || framePageId.value !== page) return
+  if (!page || !live.value || framePageId.value !== page || pendingNavigation.value) return
   const id = crypto.randomUUID()
   const timer = window.setTimeout(() => { discardCopy(id); clipboardFailure() }, 10_000)
   pendingCopies.set(id, { page, cut, timer })
@@ -692,7 +776,7 @@ function copySelection(cut: boolean): void {
 async function receiveClipboard(payload: BrowserClipboardMessage): Promise<void> {
   const pending = pendingCopies.get(payload.request_id)
   discardCopy(payload.request_id)
-  if (!pending || pending.page !== payload.page_id || selectedId.value !== pending.page || !payload.text) return
+  if (!pending || pending.page !== payload.page_id || selectedId.value !== pending.page || pendingNavigation.value || !payload.text) return
   try {
     await navigator.clipboard.writeText(payload.text)
     if (pending.cut && selectedId.value === pending.page) send({ type: "key", page_id: pending.page, key: "Control+x" })
@@ -701,13 +785,13 @@ async function receiveClipboard(payload: BrowserClipboardMessage): Promise<void>
 function paste(event: ClipboardEvent): void {
   const text = event.clipboardData?.getData("text/plain") ?? ""
   if (text.length > 100_000) { clipboardFailure(); return }
-  if (text && selectedId.value && framePageId.value === selectedId.value && !runtimeAction.value)
+  if (text && selectedId.value && framePageId.value === selectedId.value && !runtimeAction.value && !pendingNavigation.value)
     send({ type: "text", page_id: selectedId.value, text })
   if (keyboardTarget.value) keyboardTarget.value.value = ""
 }
 function inputText(event: Event): void {
   const target = event.target as HTMLTextAreaElement
-  if (target.value && selectedId.value && framePageId.value === selectedId.value && !runtimeAction.value)
+  if (target.value && selectedId.value && framePageId.value === selectedId.value && !runtimeAction.value && !pendingNavigation.value)
     send({ type: "text", page_id: selectedId.value, text: target.value })
   target.value = ""
 }
@@ -721,6 +805,10 @@ function mouseButton(event: MouseEvent): string {
 
 
 onMounted(() => {
+  if (tabStrip.value) {
+    stripResize = new ResizeObserver(ensureActiveTabVisible)
+    stripResize.observe(tabStrip.value)
+  }
   activityUnsubscribe = pageActivity.subscribe((active) => {
     if (!active || ws) return
     clearTimeout(reconnect)
@@ -734,6 +822,7 @@ onMounted(() => {
   }, 1500)
 })
 onBeforeUnmount(() => {
+  stripResize?.disconnect()
   clearPreviews()
   clearFrame()
   clearPendingCopies()
@@ -761,19 +850,31 @@ onBeforeUnmount(() => {
   <AppDialog :open="preferencesOpen" :title="t('browser.playwrightSettings')" :close-label="t('common.close')" width="680px" @close="preferencesOpen = false">
     <p class="mb-3 text-xs text-muted-foreground">{{ t("browser.settingsHint") }}</p>
     <div class="space-y-3">
-            <div class="flex items-center justify-between gap-2 px-2 py-1 text-xs">
-              <span class="inline-flex items-center gap-2"
-                ><Monitor class="size-4" />{{ t("browser.viewport") }}</span
-              ><Select
-                :value="viewportPreset"
-                :options="viewportOptions"
-                class="w-52 max-w-[55vw]"
-                size="small"
-                :disabled="!live || !canSetViewport"
-                :get-popup-container="selectPopupContainer"
-                @change="setViewport(String($event))"
-              />
-            </div>
+      <div class="space-y-2 px-2 py-1 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="inline-flex items-center gap-2"><Monitor class="size-4" />{{ t("browser.viewport") }}</span>
+          <Select :value="viewportPreset" :options="viewportChoices" class="w-52 max-w-[55vw]" size="small"
+            :disabled="!viewportReady" :get-popup-container="selectPopupContainer" @change="setViewportPreset(String($event))" />
+        </div>
+        <p role="status" class="text-muted-foreground" data-browser-viewport-actual>{{ t("browser.actualViewport") }}: {{ actualViewport ? `${actualViewport.width} × ${actualViewport.height}` : "—" }}<span v-if="viewportPending"> · {{ t("browser.applyingViewport") }}</span></p>
+        <form v-if="viewportPreset === 'custom'" class="flex flex-wrap items-end gap-2" @submit.prevent="applyViewport(viewportWidth, viewportHeight)">
+          <label class="grid gap-1">{{ t("browser.viewportWidth") }}<input v-model="viewportWidth" data-browser-viewport-width type="number" min="320" max="7680" step="1" required class="w-24 rounded border border-border bg-background px-2 py-1" :disabled="!viewportReady" @input="viewportDraftDirty = true" /></label>
+          <label class="grid gap-1">{{ t("browser.viewportHeight") }}<input v-model="viewportHeight" data-browser-viewport-height type="number" min="240" max="4320" step="1" required class="w-24 rounded border border-border bg-background px-2 py-1" :disabled="!viewportReady" @input="viewportDraftDirty = true" /></label>
+          <Button type="submit" size="sm" :disabled="!viewportReady">{{ t("browser.applyViewport") }}</Button>
+        </form>
+        <p v-if="viewportError" role="alert" class="text-destructive">{{ viewportError }}</p>
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+          <span>{{ t("browser.displayScale") }}</span>
+          <div class="flex items-center gap-2">
+            <Button type="button" size="sm" :variant="displayScale === 'fit' ? 'default' : 'outline'" @click="displayScale = 'fit'">{{ t("browser.fitDisplay") }}</Button>
+            <form class="flex items-center gap-1" @submit.prevent="applyDisplayScale">
+              <input v-model="scaleDraft" data-browser-display-scale type="number" min="25" max="200" step="1" required :aria-label="t('browser.displayScale')" class="w-16 rounded border border-border bg-background px-2 py-1" />%
+              <Button type="submit" size="sm" variant="outline">{{ t("browser.applyScale") }}</Button>
+            </form>
+          </div>
+        </div>
+        <p class="text-muted-foreground">{{ t("browser.displayScaleHint") }}</p>
+      </div>
             <div class="flex items-center justify-between gap-2 px-2 py-1 text-xs">
               <span class="inline-flex items-center gap-2"
                 ><Circle class="size-4" />{{ t("browser.browserTheme") }}</span
@@ -820,8 +921,9 @@ onBeforeUnmount(() => {
             :side-offset="6"
             class="z-50 max-h-[70vh] w-96 max-w-[90vw] overflow-y-auto rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-xl outline-none"
           >
+            <input v-model="tabSearch" type="search" :placeholder="t('browser.searchTabs')" :aria-label="t('browser.searchTabs')" class="sticky top-0 mb-1 w-full rounded border border-border bg-popover px-2 py-1.5 text-xs" />
             <div
-              v-for="page in pages"
+              v-for="page in filteredPages"
               :key="page.page_id"
               class="flex items-center gap-1 rounded-md"
               :class="page.page_id === selectedId && 'bg-accent'"
@@ -830,6 +932,7 @@ onBeforeUnmount(() => {
                 type="button"
                 class="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-2 text-left text-xs hover:bg-accent"
                 :disabled="!live"
+                :title="[page.title || page.label, page.url].filter(Boolean).join(' — ')"
                 @click="selectPage(page.page_id)"
               >
                 <Circle
@@ -864,10 +967,10 @@ onBeforeUnmount(() => {
               </button>
             </div>
             <p
-              v-if="!pages.length"
+              v-if="!filteredPages.length"
               class="px-2 py-3 text-xs text-muted-foreground"
             >
-              {{ t("browser.noTabs") }}
+              {{ t(pages.length ? "browser.noMatchingTabs" : "browser.noTabs") }}
             </p>
             <button
               type="button"
@@ -881,27 +984,15 @@ onBeforeUnmount(() => {
         </PopoverPortal>
       </PopoverRoot>
 
-      <div class="flex min-w-0 flex-1 gap-1 overflow-x-auto">
-        <button
-          v-for="page in pages"
-          :key="page.page_id"
-          class="group flex h-8 min-w-32 max-w-52 flex-1 items-center gap-2 rounded-t-lg border border-transparent px-2 text-left text-[11px]"
-          :class="
-            page.page_id === selectedId
-              ? 'border-border/70 border-b-card bg-card text-foreground'
-              : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground'
-          "
-          @click="selectPage(page.page_id)"
-        >
-          <span class="min-w-0 flex-1 truncate">{{
-            page.title || page.label || t("browser.untitled")
-          }}</span>
-          <span
-            class="grid size-5 shrink-0 place-items-center rounded hover:bg-muted"
-            @click.stop="closePage(page.page_id)"
-            ><X class="size-3"
-          /></span>
-        </button>
+      <div ref="tabStrip" class="flex min-w-0 flex-1 gap-1 overflow-x-auto" data-browser-tab-strip>
+        <div v-for="page in pages" :key="page.page_id" :data-tab-active="page.page_id === selectedId"
+          class="group flex h-8 min-w-32 max-w-52 flex-1 items-center gap-1 rounded-t-lg border border-transparent px-1 text-[11px]"
+          :class="page.page_id === selectedId ? 'border-border/70 border-b-card bg-card text-foreground' : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground'">
+          <button type="button" class="min-w-0 flex-1 truncate px-1 text-left" :aria-pressed="page.page_id === selectedId"
+            :title="[page.title || page.label, page.url].filter(Boolean).join(' — ')" @click="selectPage(page.page_id)">{{ page.title || page.label || t("browser.untitled") }}</button>
+          <button type="button" class="grid size-5 shrink-0 place-items-center rounded hover:bg-muted" :disabled="!live" :title="t('browser.close')"
+            :aria-label="t('browser.closeTabNamed', { name: page.title || page.label || t('browser.untitled') })" @click="closePage(page.page_id)"><X class="size-3" /></button>
+        </div>
       </div>
       <button
         class="mb-1 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -935,11 +1026,20 @@ onBeforeUnmount(() => {
         class="order-first mx-1 flex w-full min-w-0 flex-1 items-center rounded-full border border-border/70 bg-muted/55 px-3 focus-within:border-ring sm:order-none sm:w-auto"
         @submit.prevent="navigate"
       >
-        <LockKeyhole class="mr-2 size-3.5 shrink-0 text-muted-foreground" />
+        <span class="mr-2 inline-flex shrink-0 items-center gap-1 text-[10px]" :class="connectionScheme === 'http' ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'"
+          :title="connectionText" :aria-label="connectionText" data-browser-connection-scheme :data-scheme="connectionScheme">
+          <AlertTriangle v-if="connectionScheme === 'http'" class="size-3.5" /><Info v-else class="size-3.5" />
+          <span>{{ connectionScheme === "http" || connectionScheme === "https" ? connectionScheme.toUpperCase() : t(`browser.scheme_${connectionScheme}`) }}</span>
+        </span>
         <input
           v-model="addressDraft"
           class="h-8 min-w-0 flex-1 bg-transparent text-xs outline-none"
           :placeholder="t('browser.addressPlaceholder')"
+          :readonly="Boolean(pendingNavigation)"
+          :aria-busy="Boolean(pendingNavigation)"
+          @compositionstart="addressComposing = true"
+          @compositionend="addressComposing = false"
+          @keydown.enter="(event) => { if (event.isComposing || addressComposing) event.preventDefault() }"
           @focus="addressFocused = true"
           @input="addressUnconfirmed = true"
           @blur="blurAddress"
@@ -950,9 +1050,11 @@ onBeforeUnmount(() => {
           @pointerup="finishAddressPointer"
           @pointercancel="finishAddressPointer"
           class="grid size-6 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
-          :title="String(t('browser.go'))"
+          :disabled="Boolean(pendingNavigation || pendingSelection) || !selectedId"
+          :title="String(t(pendingNavigation ? 'browser.navigating' : 'browser.go'))"
+          :aria-label="String(t(pendingNavigation ? 'browser.navigating' : 'browser.go'))"
         >
-          <ExternalLink class="size-3.5" />
+          <LoaderCircle v-if="pendingNavigation" class="size-3.5 animate-spin" /><ExternalLink v-else class="size-3.5" />
         </button>
       </form>
       <button
@@ -1031,6 +1133,7 @@ onBeforeUnmount(() => {
       </PopoverRoot>
     </div>
 
+    <p v-if="pendingNavigation" role="status" class="border-b border-border/70 px-3 py-1 text-xs text-muted-foreground">{{ t("browser.navigating") }}</p>
     <AppDialog :open="Boolean(browserError)" :title="t('browser.errorTitle')" :close-label="t('common.close')" width="520px" @close="browserError = ''">
       <p role="alert" class="break-words text-sm">{{ browserError }}</p>
       <template #footer><Button @click="browserError = ''">OK</Button></template>
@@ -1047,8 +1150,11 @@ onBeforeUnmount(() => {
         >
           {{ t(selectedId ? "browser.loadingTab" : "browser.noTabs") }}
         </div>
+        <div class="browser-frame-scroll" :class="displayScale !== 'fit' && 'browser-frame-scroll-scaled'">
+          <div class="browser-frame-stage">
         <img
           ref="screen"
+          :style="displayFrameStyle"
           data-browser-frame="live"
           tabindex="0"
           v-show="selectedId && framePageId === selectedId"
@@ -1097,19 +1203,23 @@ onBeforeUnmount(() => {
         <img
           v-if="previewFrame && framePageId !== selectedId"
           data-browser-frame="preview"
+          :style="displayFrameStyle"
           :src="previewFrame.src"
           :alt="t('browser.loadingTab')"
           draggable="false"
           class="pointer-events-none"
         />
+          </div>
+        </div>
         <span
           v-if="previewFrame && framePageId !== selectedId"
           role="status"
           class="pointer-events-none absolute top-2 right-2 rounded bg-black/75 px-2 py-1 text-xs text-white"
         >{{ t("browser.loadingTab") }}</span>
         <span
+          v-if="selectedId && (framePageId === selectedId || previewFrame)"
           class="pointer-events-none absolute bottom-2 right-2 rounded bg-black/65 px-2 py-1 text-[10px] text-white/70"
-          >{{ dims.w }}×{{ dims.h }}</span
+          >{{ dims.w }}×{{ dims.h }} · {{ displayScale === 'fit' ? t('browser.fitDisplay') : `${displayScale}%` }}</span
         >
       </div>
     </div>

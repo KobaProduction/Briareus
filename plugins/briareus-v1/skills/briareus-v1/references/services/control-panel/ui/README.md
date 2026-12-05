@@ -106,6 +106,22 @@ a fresh frame decodes. It does not accept remote input. Navigation, tab
 closure, browser reset, session disconnect and component unmount invalidate
 the relevant previews. No screenshot is persisted to browser storage.
 
+The Browser Operator keeps remote viewport and display scale separate. Presets
+and an explicit custom width/height (320–7680 × 240–4320 CSS pixels) use the
+existing page-scoped viewport API; only the confirmed response/current target
+state updates the applied size. Errors retain the last confirmed value. The
+local UI preference `browserScale` is Fit or 25–200%; it changes only the
+rendered image, with scrollbars for an enlarged image, not Chromium metrics.
+Input coordinates use the actual decoded frame and rendered bounds. The tab
+strip keeps the selected tab visible and exposes separate keyboard-accessible
+select/close controls; the all-tabs popup filters title, label and URL.
+Navigation submits one command with the selected target and request ID, shows
+pending feedback, and accepts only a matching completion. A lost connection
+reports an unconfirmed outcome rather than replaying navigation. The address
+indicator reports the actual selected URL scheme (HTTP, HTTPS, internal or
+unknown); HTTPS does not imply that this panel has verified a certificate or
+mixed content. The indicator never derives security from the typed draft.
+
 ### Navigation layout
 
 The authenticated shell uses a fixed-width icon rail and a persistent top bar.

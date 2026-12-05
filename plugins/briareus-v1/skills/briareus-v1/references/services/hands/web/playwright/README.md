@@ -96,6 +96,11 @@ stream; it does not disconnect Chromium. The `correlated_selection` capability
 advertises optional `select_page.request_id` correlation: the state/error
 response echoes that ID, and the selected state precedes its live frames.
 
+The operator accepts an optional `navigate.page_id` alongside `request_id`.
+When provided, it must match the operator's selected target; a stale selection
+is rejected before navigation, rather than navigating another tab. Legacy
+clients can omit `page_id`. Completion echoes both target and request ID.
+
 Foreground input reuses an existing authorized target session. Idle activity
 registration is bounded and independent of the global inventory lock; tabs
 without a working observer remain protected from idle closure. New Tab

@@ -35,7 +35,7 @@ export type BrowserOperatorMessage =
 export type BrowserOperatorCommand =
   | { type: "refresh_state" | "close_all_pages" | "clean_app" | "clean_browser" | "back" | "reload" }
   | { type: "reopen_closed_page"; request_id: string }
-  | { type: "navigate"; url: string; request_id: string }
+  | { type: "navigate"; url: string; page_id: string; request_id: string }
   | { type: "new_page"; url?: string }
   | { type: "select_page"; page_id: string; request_id?: string }
   | { type: "close_page"; page_id: string }

@@ -1034,7 +1034,41 @@ async fn static_tab_gets_first_frame_and_navigation_does_not_block_stream() {
         .state
         .navigation_delay
         .store(1200, Ordering::Relaxed);
-    socket.send(WsMessage::Text(json!({"type":"navigate","url":"https://fixture.example/slow","request_id":"navigation-test"}).to_string().into())).await.unwrap();
+    // A stale selection must not navigate whichever tab is currently selected.
+    let before = fixture
+        .state
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "Page.navigate")
+        .count();
+    socket.send(WsMessage::Text(json!({"type":"navigate","page_id":"stale-target","url":"https://fixture.example/wrong","request_id":"stale-navigation"}).to_string().into())).await.unwrap();
+    let rejected = tokio::time::timeout(WAIT, async {
+        loop {
+            if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                if v["type"] == "error" && v["request_id"] == "stale-navigation" {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(rejected["request_id"], "stale-navigation");
+    assert_eq!(
+        fixture
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "Page.navigate")
+            .count(),
+        before
+    );
+    socket.send(WsMessage::Text(json!({"type":"navigate","page_id":id,"url":"https://fixture.example/slow","request_id":"navigation-test"}).to_string().into())).await.unwrap();
     let during = tokio::time::timeout(Duration::from_millis(800), async {
         loop {
             if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
@@ -1066,6 +1100,7 @@ async fn static_tab_gets_first_frame_and_navigation_does_not_block_stream() {
     .await
     .unwrap();
     assert_eq!(completed["request_id"], "navigation-test");
+    assert_eq!(completed["page_id"], id);
     socket
         .send(WsMessage::Text(
             json!({"type":"release"}).to_string().into(),

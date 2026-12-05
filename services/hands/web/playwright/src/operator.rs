@@ -182,6 +182,8 @@ enum Command {
     },
     Navigate {
         #[serde(default)]
+        page_id: String,
+        #[serde(default)]
         url: String,
         #[serde(default)]
         request_id: String,
@@ -533,8 +535,12 @@ async fn command(
         Command::NewPage { url } => {
             browser.operator_open(token, &url, None).await?;
         }
-        Command::Navigate { url, request_id } => {
-            let id = input_target(owner, "")?;
+        Command::Navigate {
+            page_id,
+            url,
+            request_id,
+        } => {
+            let id = input_target(owner, &page_id)?;
             let result = browser.operator_open(token, &url, Some(&id)).await?;
             if !request_id.is_empty() {
                 send(controls,json!({"type":"navigation_complete","request_id":request_id,"page_id":id,"url":result["url"]})).await;

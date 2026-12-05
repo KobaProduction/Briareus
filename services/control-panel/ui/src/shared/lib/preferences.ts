@@ -1,5 +1,6 @@
 import { watch } from "vue"
 import { defineStore, storeToRefs } from "pinia"
+import { browserDisplayScale, type BrowserDisplayScale } from "./browser-display"
 import { browserLocale } from "./locale"
 import { panelPinia } from "../state/pinia"
 import { browserPersistence } from "../state/persistence"
@@ -8,10 +9,10 @@ export type ThemePreference = "dark" | "light" | "system"
 export type DensityPreference = "comfortable" | "compact"
 export type LocalePreference = "en" | "ru"
 const STORAGE_KEY = "briareus:ui:v1"
-type Preferences = { theme: ThemePreference; density: DensityPreference; locale: LocalePreference; telemetryEnabled: boolean }
+type Preferences = { theme: ThemePreference; density: DensityPreference; locale: LocalePreference; telemetryEnabled: boolean; browserScale: BrowserDisplayScale }
 
 function defaults(): Preferences {
-  return { theme: "system", density: "compact", locale: browserLocale(), telemetryEnabled: true }
+  return { theme: "system", density: "compact", locale: browserLocale(), telemetryEnabled: true, browserScale: "fit" }
 }
 
 function preferences(value: unknown, legacy = false): Preferences {
@@ -21,6 +22,7 @@ function preferences(value: unknown, legacy = false): Preferences {
   if (!legacy && "density" in value && (value.density === "compact" || value.density === "comfortable")) result.density = value.density
   if ("locale" in value && (value.locale === "en" || value.locale === "ru")) result.locale = value.locale
   if ("telemetryEnabled" in value && typeof value.telemetryEnabled === "boolean") result.telemetryEnabled = value.telemetryEnabled
+  if (!legacy && "browserScale" in value) result.browserScale = browserDisplayScale(value.browserScale)
   return result
 }
 
@@ -28,7 +30,7 @@ const usePreferencesStore = defineStore("ui-preferences", {
   state: defaults,
   persist: {
     key: STORAGE_KEY, storage: browserPersistence,
-    pick: ["theme", "density", "locale", "telemetryEnabled"],
+    pick: ["theme", "density", "locale", "telemetryEnabled", "browserScale"],
     serializer: { serialize: JSON.stringify, deserialize: value => preferences(JSON.parse(value) as unknown) },
   },
 })

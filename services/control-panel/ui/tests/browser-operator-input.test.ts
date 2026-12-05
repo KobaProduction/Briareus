@@ -9,7 +9,10 @@ import {
   TabFramePreviews,
   selectionConfirmed,
   reconciledAddress,
+  browserConnectionScheme, viewportDimensions, requestedViewport, tabMatches, navigationConfirmed,
 } from "../src/pages/services/web/playwright/browser-operator-input"
+
+import { browserDisplayScale, scaledFrameSize } from "../src/shared/lib/browser-display"
 
 describe("Browser address priority", () => {
   test("user input stays authoritative while focused, including after tab switches", () => {
@@ -190,5 +193,53 @@ describe("session-local tab previews", () => {
     expect(cache.get("A", "a", 200)).not.toBeNull()
     cache.remember(make("D","0123456789"), "d", 200)
     expect(cache.get("D", "d", 200)).toBeNull()
+  })
+})
+
+
+describe("Browser operator view controls", () => {
+  test("the actual URL scheme is independent of the draft and never implies certificate validity", () => {
+    expect(browserConnectionScheme("http://fixture.example/")).toBe("http")
+    expect(browserConnectionScheme("https://fixture.example/")).toBe("https")
+    expect(browserConnectionScheme("chrome://settings/")).toBe("internal")
+    expect(browserConnectionScheme("about:blank")).toBe("internal")
+    expect(browserConnectionScheme("chrome-extension://fixture/")).toBe("internal")
+    for (const url of [undefined, "", "fixture.example", "data:text/html,test", "file:///tmp/test", "javascript:void(0)"])
+      expect(browserConnectionScheme(url)).toBe("unknown")
+  })
+  test("custom viewport admits only bounded integer dimensions and reflects actual response", () => {
+    expect(requestedViewport(320, 240)).toEqual({width:320,height:240})
+    expect(requestedViewport(7680, 4320)).toEqual({width:7680,height:4320})
+    expect(requestedViewport(913, 517)).toEqual({width:913,height:517})
+    for (const [w,h] of [[319,240],[7681,240],[320,239],[320,4321],[320.5,240],["800",600],["",240],[NaN,240]])
+      expect(requestedViewport(w,h)).toBeNull()
+    expect(viewportDimensions({width:911,height:515})).toEqual({width:911,height:515})
+    expect(viewportDimensions({width:0,height:515})).toBeNull()
+    expect(viewportDimensions(undefined)).toBeNull()
+  })
+  test("scale is independent of the CSS viewport and click mapping follows actual rendered bounds", () => {
+    const viewport = {w: 800, h: 600}
+    expect(scaledFrameSize(viewport,"fit")).toBeUndefined()
+    expect(scaledFrameSize(viewport,125)).toEqual({width:"1000px",height:"750px"})
+    expect(imageViewportPoint(501,375,{left:1,top:0,width:1000,height:750},viewport)).toEqual({x:400,y:300})
+    expect(viewport).toEqual({w:800,h:600})
+    for (const value of ["100", 0, 24, 201, 100.5, NaN, undefined]) expect(browserDisplayScale(value)).toBe("fit")
+    expect(browserDisplayScale(25)).toBe(25)
+    expect(browserDisplayScale(200)).toBe(200)
+  })
+  test("tab search matches title, label and URL without changing the inventory", () => {
+    const tabs = Array.from({length:100}, (_,i)=>({title:`Tab ${i}`,url:`https://example.test/${i}`,label:i===99?"last item":""}))
+    expect(tabs.filter(p=>tabMatches(p,"  LAST ITEM "))).toEqual([tabs[99]!])
+    expect(tabs.filter(p=>tabMatches(p,"example.test/99"))).toEqual([tabs[99]!])
+    expect(tabs.filter(p=>tabMatches(p,"unknown"))).toEqual([])
+    expect(tabs.filter(p=>tabMatches(p," ")).length).toBe(100)
+  })
+  test("navigation acknowledgment needs the latest request and the intended selected target", () => {
+    const pending = {requestId:"new",pageId:"A"}
+    expect(navigationConfirmed(pending,"new","A","A")).toBe(true)
+    expect(navigationConfirmed(pending,"old","A","A")).toBe(false)
+    expect(navigationConfirmed(pending,"new","B","A")).toBe(false)
+    expect(navigationConfirmed(pending,"new","A","B")).toBe(false)
+    expect(navigationConfirmed(null,"new","A","A")).toBe(false)
   })
 })

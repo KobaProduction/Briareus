@@ -170,3 +170,36 @@ export function browserErrorSummary(message: string): string {
 export function browserOperatorShouldShowDialog(detail: string, navigation: boolean): boolean {
   return !navigation || !/\bnet::ERR_[A-Z_]+\b/u.test(detail)
 }
+
+/** The scheme is observable; certificate validity is not inferred from HTTPS. */
+export function browserConnectionScheme(url: string | undefined): "http" | "https" | "internal" | "unknown" {
+  if (!url) return "unknown"
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === "http:" && parsed.hostname) return "http"
+    if (parsed.protocol === "https:" && parsed.hostname) return "https"
+    if (["chrome:", "about:", "chrome-extension:"].includes(parsed.protocol)) return "internal"
+  } catch { /* Missing or malformed actual URL. */ }
+  return "unknown"
+}
+
+export function viewportDimensions(value: unknown): {width: number; height: number} | null {
+  if (!value || typeof value !== "object" || !("width" in value) || !("height" in value)) return null
+  const { width, height } = value
+  if (typeof width !== "number" || typeof height !== "number" || !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) return null
+  return { width, height }
+}
+
+export function requestedViewport(width: unknown, height: unknown) {
+  const size = viewportDimensions({ width, height })
+  return size && size.width >= 320 && size.width <= 7680 && size.height >= 240 && size.height <= 4320 ? size : null
+}
+
+export function tabMatches(page: {title?: string; label?: string; url?: string}, query: string): boolean {
+  const needle = query.trim().toLocaleLowerCase()
+  return !needle || [page.title, page.label, page.url].some(value => value?.toLocaleLowerCase().includes(needle))
+}
+
+export function navigationConfirmed(pending: {requestId: string; pageId: string} | null, requestId: string, pageId: string, selected: string): boolean {
+  return pending !== null && pending.requestId === requestId && pending.pageId === pageId && selected === pageId
+}
