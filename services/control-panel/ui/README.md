@@ -97,6 +97,15 @@ browser operation. Browser cleanup and bulk close require confirmation; the
 restore command uses the backend's history capability and correlated response
 when available, with compatibility for the previous Hand version.
 
+The Browser Operator correlates rapid tab selections when the Hand advertises
+`correlated_selection`; frames received before the latest selection is
+acknowledged are discarded. Recently decoded frames are held in a bounded,
+memory-only preview cache (up to 8 tabs, 12 MiB encoded data, 60 seconds).
+On reselection the matching URL's preview is visibly marked as loading until
+a fresh frame decodes. It does not accept remote input. Navigation, tab
+closure, browser reset, session disconnect and component unmount invalidate
+the relevant previews. No screenshot is persisted to browser storage.
+
 ### Navigation layout
 
 The authenticated shell uses a fixed-width icon rail and a persistent top bar.

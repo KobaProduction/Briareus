@@ -177,6 +177,8 @@ enum Command {
     SelectPage {
         #[serde(default)]
         page_id: String,
+        #[serde(default)]
+        request_id: String,
     },
     Navigate {
         #[serde(default)]
@@ -256,6 +258,7 @@ impl Command {
     fn request_id(&self) -> &str {
         match self {
             Self::Navigate { request_id, .. }
+            | Self::SelectPage { request_id, .. }
             | Self::ReopenClosedPage { request_id }
             | Self::ClipboardRead { request_id, .. } => request_id,
             _ => "",
@@ -369,12 +372,7 @@ fn publish_frame(
     Ok(())
 }
 
-async fn initial_frame(
-    browser: &Browser,
-    page_id: &str,
-    client: &Cdp,
-    frames: &watch::Sender<Option<Value>>,
-) -> std::result::Result<(), BrowserError> {
+async fn initial_frame(client: &Cdp) -> std::result::Result<(String, Value), BrowserError> {
     let metrics = client
         .call("Page.getLayoutMetrics", json!({}), FRAME_DEADLINE)
         .await?;
@@ -394,13 +392,10 @@ async fn initial_frame(
             FRAME_DEADLINE,
         )
         .await?;
-    publish_frame(
-        browser,
-        page_id,
-        shot["data"].as_str().ok_or(PageError::Protocol)?,
+    Ok((
+        shot["data"].as_str().ok_or(PageError::Protocol)?.to_owned(),
         json!({"deviceWidth":width,"deviceHeight":height}),
-        frames,
-    )
+    ))
 }
 
 async fn screencast(
@@ -420,18 +415,17 @@ async fn screencast(
         let outcome=async {
             client.call("Page.enable",json!({}),FRAME_DEADLINE).await?;
             client.call("Page.startScreencast",json!({"format":"jpeg","quality":72,"maxWidth":crate::launch::VIEWPORT_WIDTH,"maxHeight":crate::launch::VIEWPORT_HEIGHT,"everyNthFrame":1}),FRAME_DEADLINE).await?;
-            let first=tokio::time::sleep(FIRST_FRAME_GRACE);
-            tokio::pin!(first);
-            let mut first_delivered=false;
+            // The screenshot fallback may stall on a background renderer.
+            // Poll it alongside the live frame channel, never ahead of it.
+            // A live event wins and cancels the outstanding fallback future.
+            let mut first=Some(Box::pin(async {
+                tokio::time::sleep(FIRST_FRAME_GRACE).await;
+                initial_frame(&client).await
+            }));
             loop {
                 tokio::select! {
+                    biased;
                     _=client.closed()=>return Err(crate::cdp::CdpError::Disconnected.into()),
-                    _=&mut first, if !first_delivered=>{
-                        // Static/background pages may not produce an initial
-                        // screencast event. Capture just one viewport frame.
-                        initial_frame(&browser,&page_id,&client,&frames).await?;
-                        first_delivered=true;
-                    }
                     event=events.recv()=>{
                         let event=event.map_err(|_|PageError::EventLoss)?;
                         if event.method!="Page.screencastFrame"{continue;}
@@ -439,7 +433,12 @@ async fn screencast(
                         let id=p["sessionId"].as_u64().ok_or(PageError::Protocol)?;
                         client.call("Page.screencastFrameAck",json!({"sessionId":id}),FRAME_DEADLINE).await?;
                         publish_frame(&browser,&page_id,p["data"].as_str().ok_or(PageError::Protocol)?,p["metadata"].clone(),&frames)?;
-                        first_delivered=true;
+                        first=None;
+                    }
+                    result=async { first.as_mut().expect("guarded fallback").await }, if first.is_some()=>{
+                        let (data,metadata)=result?;
+                        publish_frame(&browser,&page_id,&data,metadata,&frames)?;
+                        first=None;
                     }
                 }
             }
@@ -530,7 +529,7 @@ async fn command(
     }
     match command {
         Command::RefreshState => {}
-        Command::SelectPage { page_id } => browser.operator_select(token, &page_id).await?,
+        Command::SelectPage { page_id, .. } => browser.operator_select(token, &page_id).await?,
         Command::NewPage { url } => {
             browser.operator_open(token, &url, None).await?;
         }

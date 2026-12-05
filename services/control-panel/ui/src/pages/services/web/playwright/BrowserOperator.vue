@@ -19,6 +19,8 @@ import {
   imageViewportPoint,
   loadedFrameViewport,
   LatestFrameQueue,
+  TabFramePreviews,
+  selectionConfirmed,
   type BrowserFrame,
   reconciledAddress,
 } from "./browser-operator-input"
@@ -58,7 +60,10 @@ import type { BrowserOperatorState, BrowserOperatorMessage, BrowserOperatorComma
 const { t } = useI18n()
 const state = ref<BrowserOperatorState>({})
 const pendingSelection = ref<string | null>(null)
+let pendingSelectionRequest = ""
 const framePageId = ref("")
+const previewFrame = ref<BrowserFrame | null>(null)
+const previews = new TabFramePreviews()
 const allTabsOpen = ref(false)
 const settingsOpen = ref(false)
 const reopening = ref<{ requestId: string; selectedId: string; correlated: boolean } | null>(null)
@@ -133,6 +138,11 @@ const viewportOptions = computed(() => [
 function send(payload: BrowserOperatorCommand): boolean {
   if (ws?.readyState !== WebSocket.OPEN) return false
   ws.send(JSON.stringify(payload))
+  // Commands changing the document or browser invalidate old previews.
+  if (payload.type === "clean_browser" || payload.type === "close_all_pages") clearPreviews()
+  else if (payload.type === "close_page") invalidatePreview(payload.page_id)
+  else if (["navigate", "back", "reload", "clean_app"].includes(payload.type))
+    invalidatePreview(selectedId.value)
   return true
 }
 
@@ -185,6 +195,9 @@ function acceptFrame(image: HTMLImageElement): void {
   clearTimeout(frameDeadline)
   dims.value = viewport
   framePageId.value = frame.pageId
+  previewFrame.value = null
+  const url = frame.url ?? selectedPage.value?.url ?? ""
+  if (!pendingNavigation.value && url === selectedPage.value?.url) previews.remember(frame, url)
   const next = frameQueue.finish(frame)
   if (next) presentFrame(next)
 }
@@ -245,10 +258,11 @@ async function connect(): Promise<void> {
     }
     current.onclose = (event) => {
       if (!isCurrent()) return
-      pendingSelection.value = null
+      clearSelection()
       pendingNavigation.value = null
       reopening.value = null
       refreshPending = false
+      clearPreviews()
       clearFrame()
       clearPendingCopies()
       ws = null
@@ -291,9 +305,13 @@ async function connect(): Promise<void> {
         state.value = payload
         runtimeAction.value = ""
         recoveringUntil = 0
-        if (payload.selected_page_id === pendingSelection.value || (Array.isArray(payload.pages) && payload.pages.length === 0))
-          pendingSelection.value = null
-        if (previousSelection !== selectedId.value) clearFrame()
+        previews.retain(payload.pages ?? [])
+        if (pendingSelection.value && (selectionConfirmed(
+          pendingSelection.value, pendingSelectionRequest, payload.selected_page_id, payload.request_id,
+        ) || (Array.isArray(payload.pages) && payload.pages.length === 0))) clearSelection()
+        if (previousSelection !== selectedId.value) showSelectionPreview()
+        else if (previewFrame.value && !previews.get(selectedId.value, selectedPage.value?.url ?? ""))
+          previewFrame.value = null
         if (pendingNavigation.value && payload.selected_page_id !== pendingNavigation.value.pageId) {
           pendingNavigation.value = null
           if (!addressFocused.value) addressUnconfirmed.value = false
@@ -319,9 +337,11 @@ async function connect(): Promise<void> {
       } else if (payload.type === "clipboard") {
         void receiveClipboard(payload)
       } else if (payload.type === "frame") {
-        if (payload.page_id === selectedId.value && screen.value) {
+        // While selecting, even a same-target frame can be from an older visit.
+        if (!pendingSelection.value && payload.page_id === selectedId.value && screen.value) {
           const frame = frameQueue.offer({
             pageId: payload.page_id,
+            url: payload.url,
             src: `data:image/jpeg;base64,${payload.data}`,
             viewport: {
               w: payload.metadata?.deviceWidth ?? dims.value.w,
@@ -337,6 +357,8 @@ async function connect(): Promise<void> {
           if (!addressFocused.value) addressDraft.value = payload.url
         }
       } else if (payload.type === "error") {
+        if (payload.request_id?.startsWith("select:") && payload.request_id !== pendingSelectionRequest)
+          return
         refreshPending = false
         const restore = reopening.value
         const failedRestore = restore !== null && (payload.request_id === restore.requestId ||
@@ -362,7 +384,10 @@ async function connect(): Promise<void> {
         )
         if (failedRestore || browserOperatorShouldShowDialog(detail, surface === "navigation"))
           browserError.value = detail
-        pendingSelection.value = null
+        if (pendingSelection.value && (!pendingSelectionRequest || payload.request_id === pendingSelectionRequest)) {
+          clearSelection()
+          showSelectionPreview()
+        }
         syncAddress()
         status.value = current.readyState === WebSocket.OPEN ? "live" : "error"
       }
@@ -394,21 +419,42 @@ function navigate(): void {
     browserError.value = message.value
   }
 }
+function clearSelection(): void {
+  pendingSelection.value = null
+  pendingSelectionRequest = ""
+}
+function clearPreviews(): void {
+  previews.clear()
+  previewFrame.value = null
+}
+function invalidatePreview(pageId: string): void {
+  previews.remove(pageId)
+  if (previewFrame.value?.pageId === pageId) previewFrame.value = null
+}
 function clearFrame(): void {
   clearTimeout(frameDeadline)
   frameQueue.clear()
   framePageId.value = ""
+  previewFrame.value = null
   screen.value?.removeAttribute("src")
+}
+function showSelectionPreview(): void {
+  clearFrame()
+  previewFrame.value = previews.get(selectedId.value, selectedPage.value?.url ?? "")
+  if (previewFrame.value) dims.value = previewFrame.value.viewport
 }
 function selectPage(pageId: string): void {
   allTabsOpen.value = false
   if (pageId === selectedId.value) return
-  if (!send({ type: "select_page", page_id: pageId })) return
+  const requestId = capabilityEnabled("correlated_selection") ? `select:${crypto.randomUUID()}` : ""
+  if (!send({ type: "select_page", page_id: pageId, ...(requestId ? { request_id: requestId } : {}) })) return
   pendingSelection.value = pageId
+  pendingSelectionRequest = requestId
   pendingNavigation.value = null
   browserError.value = ""
+  clearPendingCopies()
   if (!addressFocused.value) addressUnconfirmed.value = false
-  clearFrame()
+  showSelectionPreview()
   syncAddress()
 }
 function closePage(pageId: string = selectedId.value): void {
@@ -422,7 +468,7 @@ async function closeAllPages(): Promise<void> {
     browserError.value = String(t("browser.reconnecting"))
     return
   }
-  pendingSelection.value = null
+  clearSelection()
   clearFrame()
 }
 function newPage(): void {
@@ -441,6 +487,7 @@ async function setViewport(value: string): Promise<void> {
   const [width, height] = value.split("x").map(Number)
   if (!width || !height) return
   try {
+    invalidatePreview(selectedId.value)
     await controlPanelApi.setBrowserViewport(selectedId.value, width, height)
     // The active frame keeps its own dimensions until the resized frame is loaded.
     frontendTelemetry.event("browser.viewport_change", {
@@ -464,6 +511,7 @@ async function setTheme(value: string): Promise<void> {
   const previous = themePreset.value
   themePreset.value = scheme
   try {
+    clearPreviews()
     const result = await controlPanelApi.setBrowserTheme(scheme)
     themePreset.value = result.color_scheme ?? scheme
     frontendTelemetry.event("browser.theme_change", { color_scheme: scheme })
@@ -500,8 +548,9 @@ function suspendBrowserConnection(): void {
   ws = null
   wsGeneration += 1
   current?.close()
+  clearPreviews()
   clearFrame()
-  pendingSelection.value = null
+  clearSelection()
   pendingNavigation.value = null
   reopening.value = null
   status.value = "connecting"
@@ -595,6 +644,12 @@ function wheel(
 }
 function key(page: string, event: KeyboardEvent): void {
   if (!page || runtimeAction.value || event.isComposing) return
+  if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "t") {
+    reopenClosedPage()
+    event.preventDefault()
+    return
+  }
+  if (framePageId.value !== page) return
   if (["Control", "Meta", "Alt", "Shift"].includes(event.key)) return
   const shortcut = (event.ctrlKey || event.metaKey) && !event.altKey
   const letter = event.key.toLowerCase()
@@ -602,11 +657,6 @@ function key(page: string, event: KeyboardEvent): void {
   if (shortcut && (letter === "c" || letter === "x")) {
     event.preventDefault()
     copySelection(letter === "x")
-    return
-  }
-  if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "t") {
-    reopenClosedPage()
-    event.preventDefault()
     return
   }
   if (event.ctrlKey || event.altKey || event.metaKey || event.key.length > 1) {
@@ -633,7 +683,7 @@ function clearPendingCopies(): void {
 }
 function copySelection(cut: boolean): void {
   const page = selectedId.value
-  if (!page || !live.value) return
+  if (!page || !live.value || framePageId.value !== page) return
   const id = crypto.randomUUID()
   const timer = window.setTimeout(() => { discardCopy(id); clipboardFailure() }, 10_000)
   pendingCopies.set(id, { page, cut, timer })
@@ -651,12 +701,14 @@ async function receiveClipboard(payload: BrowserClipboardMessage): Promise<void>
 function paste(event: ClipboardEvent): void {
   const text = event.clipboardData?.getData("text/plain") ?? ""
   if (text.length > 100_000) { clipboardFailure(); return }
-  if (text && selectedId.value && !runtimeAction.value) send({ type: "text", page_id: selectedId.value, text })
+  if (text && selectedId.value && framePageId.value === selectedId.value && !runtimeAction.value)
+    send({ type: "text", page_id: selectedId.value, text })
   if (keyboardTarget.value) keyboardTarget.value.value = ""
 }
 function inputText(event: Event): void {
   const target = event.target as HTMLTextAreaElement
-  if (target.value && selectedId.value) send({ type: "text", page_id: selectedId.value, text: target.value })
+  if (target.value && selectedId.value && framePageId.value === selectedId.value && !runtimeAction.value)
+    send({ type: "text", page_id: selectedId.value, text: target.value })
   target.value = ""
 }
 function now(): number {
@@ -682,6 +734,7 @@ onMounted(() => {
   }, 1500)
 })
 onBeforeUnmount(() => {
+  clearPreviews()
   clearFrame()
   clearPendingCopies()
   activityUnsubscribe?.()
@@ -989,13 +1042,14 @@ onBeforeUnmount(() => {
       <div class="browser-screen relative w-full min-w-0 border-0">
         <textarea ref="keyboardTarget" class="sr-only" :aria-label="t('browser.keyboardInput')" autocomplete="off" autocapitalize="off" :spellcheck="false" @keydown="key(selectedId, $event)" @paste.prevent="paste" @copy.prevent="copySelection(false)" @cut.prevent="copySelection(true)" @input="inputText" />
         <div
-          v-if="!selectedId || framePageId !== selectedId"
+          v-if="!selectedId || (framePageId !== selectedId && !previewFrame)"
           class="pointer-events-none absolute inset-0 grid place-items-center p-6 text-sm text-muted-foreground"
         >
           {{ t(selectedId ? "browser.loadingTab" : "browser.noTabs") }}
         </div>
         <img
           ref="screen"
+          data-browser-frame="live"
           tabindex="0"
           v-show="selectedId && framePageId === selectedId"
           :alt="t('browser.liveBrowser')"
@@ -1040,6 +1094,19 @@ onBeforeUnmount(() => {
           @load="frameLoaded"
           @error="frameFailed"
         />
+        <img
+          v-if="previewFrame && framePageId !== selectedId"
+          data-browser-frame="preview"
+          :src="previewFrame.src"
+          :alt="t('browser.loadingTab')"
+          draggable="false"
+          class="pointer-events-none"
+        />
+        <span
+          v-if="previewFrame && framePageId !== selectedId"
+          role="status"
+          class="pointer-events-none absolute top-2 right-2 rounded bg-black/75 px-2 py-1 text-xs text-white"
+        >{{ t("browser.loadingTab") }}</span>
         <span
           class="pointer-events-none absolute bottom-2 right-2 rounded bg-black/65 px-2 py-1 text-[10px] text-white/70"
           >{{ dims.w }}×{{ dims.h }}</span

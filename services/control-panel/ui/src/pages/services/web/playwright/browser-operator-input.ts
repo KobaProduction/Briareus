@@ -56,8 +56,74 @@ export function loadedFrameViewport(
 
 export interface BrowserFrame {
   pageId: string
+  url?: string
   src: string
   viewport: BrowserImageViewport
+}
+
+/** A selection acknowledgment must belong to the latest request, even
+ * after A → B → A. Older Hands omit request correlation. */
+export function selectionConfirmed(
+  pendingPage: string,
+  pendingRequest: string,
+  selectedPage: string | undefined,
+  requestId: string | undefined,
+): boolean {
+  return pendingPage === selectedPage && (!pendingRequest || pendingRequest === requestId)
+}
+
+/** A session-local, bounded preview cache. Only decoded live frames enter
+ * it. Cached frames never confer input authority and never cross a session. */
+export class TabFramePreviews {
+  private entries = new Map<string, { frame: BrowserFrame; url: string; at: number }>()
+  private size = 0
+
+  constructor(
+    private readonly maxSize = 12 * 1024 * 1024,
+    private readonly maxEntries = 8,
+    private readonly maxAgeMs = 60_000,
+  ) {}
+
+  remember(frame: BrowserFrame, url: string, now = Date.now()): void {
+    this.remove(frame.pageId)
+    if (!url || frame.src.length > this.maxSize) return
+    this.entries.set(frame.pageId, { frame, url, at: now })
+    this.size += frame.src.length
+    while (this.size > this.maxSize || this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next()
+      if (oldest.done) break
+      this.remove(oldest.value)
+    }
+  }
+
+  get(pageId: string, url: string, now = Date.now()): BrowserFrame | null {
+    const entry = this.entries.get(pageId)
+    if (!entry || !url || entry.url !== url || now - entry.at > this.maxAgeMs) {
+      this.remove(pageId)
+      return null
+    }
+    this.entries.delete(pageId)
+    this.entries.set(pageId, entry)
+    return entry.frame
+  }
+
+  retain(pages: readonly { page_id: string; url?: string }[], now = Date.now()): void {
+    const urls = new Map(pages.map(page => [page.page_id, page.url]))
+    for (const [id, entry] of this.entries)
+      if (urls.get(id) !== entry.url || now - entry.at > this.maxAgeMs) this.remove(id)
+  }
+
+  remove(pageId: string): void {
+    const entry = this.entries.get(pageId)
+    if (!entry) return
+    this.size -= entry.frame.src.length
+    this.entries.delete(pageId)
+  }
+
+  clear(): void {
+    this.entries.clear()
+    this.size = 0
+  }
 }
 
 /** One in-flight image plus one latest waiting image. Replacing src on

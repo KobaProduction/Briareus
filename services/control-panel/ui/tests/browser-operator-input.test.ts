@@ -6,6 +6,8 @@ import {
   imageViewportPoint,
   loadedFrameViewport,
   LatestFrameQueue,
+  TabFramePreviews,
+  selectionConfirmed,
   reconciledAddress,
 } from "../src/pages/services/web/playwright/browser-operator-input"
 
@@ -141,5 +143,52 @@ describe("bounded latest-frame delivery", () => {
     queue.offer(current)
     expect(queue.finish(old)).toBeNull()
     expect(queue.pending).toBe(current)
+  })
+})
+
+
+describe("rapid tab selection", () => {
+  test("an earlier A acknowledgment cannot finish a later A selection", () => {
+    expect(selectionConfirmed("A", "select:3", "A", "select:1")).toBe(false)
+    expect(selectionConfirmed("A", "select:3", "B", "select:2")).toBe(false)
+    expect(selectionConfirmed("A", "select:3", "A", "select:3")).toBe(true)
+    expect(selectionConfirmed("A", "", "A", undefined)).toBe(true)
+  })
+})
+
+describe("session-local tab previews", () => {
+  const make = (pageId: string, src = pageId) => ({ pageId, src, viewport: { w: 1280, h: 720 } })
+  test("A/B/A returns the correct decoded frame, never the other page", () => {
+    const cache = new TabFramePreviews()
+    const a = make("A"), b = make("B")
+    cache.remember(a, "https://a.example", 100)
+    cache.remember(b, "https://b.example", 100)
+    expect(cache.get("A", "https://a.example", 150)).toBe(a)
+    expect(cache.get("B", "https://b.example", 150)).toBe(b)
+    expect(cache.get("A", "https://a.example", 150)).toBe(a)
+  })
+  test("URL change, disappearance, expiry and session reset remove previews", () => {
+    const cache = new TabFramePreviews(100, 8, 1000)
+    cache.remember(make("A"), "old", 100)
+    expect(cache.get("A", "new", 200)).toBeNull()
+    cache.remember(make("A"), "new", 100)
+    cache.retain([{page_id:"B",url:"new"}], 200)
+    expect(cache.get("A", "new", 200)).toBeNull()
+    cache.remember(make("A"), "new", 100)
+    expect(cache.get("A", "new", 1200)).toBeNull()
+    cache.remember(make("B"), "new", 200)
+    cache.clear()
+    expect(cache.get("B", "new", 200)).toBeNull()
+  })
+  test("memory and entry limits are enforced with LRU eviction", () => {
+    const cache = new TabFramePreviews(8, 2)
+    cache.remember(make("A","aaaa"), "a", 100)
+    cache.remember(make("B","bbbb"), "b", 100)
+    expect(cache.get("A", "a", 200)).not.toBeNull()
+    cache.remember(make("C","cccc"), "c", 200)
+    expect(cache.get("B", "b", 200)).toBeNull()
+    expect(cache.get("A", "a", 200)).not.toBeNull()
+    cache.remember(make("D","0123456789"), "d", 200)
+    expect(cache.get("D", "d", 200)).toBeNull()
   })
 })

@@ -23,3 +23,6 @@ logs/
 
 /.local/
 /.serena/
+
+# Native Control Panel API build output
+/services/control-panel/api/target/

@@ -41,6 +41,7 @@ struct FixtureState {
     targets: Mutex<Vec<Value>>,
     download_next: AtomicBool,
     suppress_frames: AtomicBool,
+    screenshot_delay: AtomicUsize,
     navigation_delay: AtomicUsize,
     close_delay: AtomicUsize,
     next_target: AtomicUsize,
@@ -220,6 +221,11 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
             "DOM.getDocument" => reply["result"] = json!({"root":{"nodeId":1}}),
             "DOM.querySelectorAll" => reply["result"] = json!({"nodeIds":[2]}),
             "Page.captureScreenshot" => {
+                if req["params"]["format"] == "jpeg"
+                    && state.screenshot_delay.load(Ordering::Relaxed) > 0
+                {
+                    let _ = tx.send(Message::Text(json!({"method":"Page.screencastFrame","params":{"sessionId":3,"data":"fixture-live-during-fallback","metadata":{"deviceWidth":1280,"deviceHeight":720}}}).to_string().into())).await;
+                }
                 reply["result"] = if req["params"]["format"] == "jpeg" {
                     json!({"data":"fixture-fallback-jpeg"})
                 } else {
@@ -308,6 +314,9 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
         let delay = match method {
             "Test.slow" => 150,
             "Test.late" => 200,
+            "Page.captureScreenshot" if req["params"]["format"] == "jpeg" => {
+                state.screenshot_delay.load(Ordering::Relaxed) as u64
+            }
             _ => 0,
         };
         let tx = tx.clone();
@@ -1057,6 +1066,99 @@ async fn static_tab_gets_first_frame_and_navigation_does_not_block_stream() {
     })
     .await
     .unwrap();
+    browser.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn live_frame_preempts_slow_screenshot_and_selection_ack_is_correlated() {
+    use briareus_playwright::operator;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message as WsMessage, client::IntoClientRequest},
+    };
+    let fixture = Fixture::new().await;
+    fixture.state.suppress_frames.store(true, Ordering::Relaxed);
+    fixture
+        .state
+        .screenshot_delay
+        .store(1500, Ordering::Relaxed);
+    let (_root, browser) = browser_fixture(&fixture);
+    let a = browser
+        .open("https://fixture.example/a".into(), String::new())
+        .await
+        .unwrap();
+    let b = browser
+        .open("https://fixture.example/b".into(), String::new())
+        .await
+        .unwrap();
+    let a = a["page_id"].as_str().unwrap();
+    let b = b["page_id"].as_str().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}/operator/ws", listener.local_addr().unwrap());
+    let app = operator::router(browser.clone(), "fixture-token".into());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut request = endpoint.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer fixture-token".parse().unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    let initial = tokio::time::timeout(WAIT, async {
+        loop {
+            let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() else {
+                continue;
+            };
+            let v: Value = serde_json::from_str(&text).unwrap();
+            if v["type"] == "state" {
+                return v;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(initial["capabilities"]["correlated_selection"], true);
+    for (id, request) in [(a, "select:1"), (b, "select:2"), (a, "select:3")] {
+        socket
+            .send(WsMessage::Text(
+                json!({"type":"select_page","page_id":id,"request_id":request})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+    }
+    let frame = tokio::time::timeout(Duration::from_millis(1200), async {
+        let mut acknowledgments = Vec::new();
+        loop {
+            let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() else {
+                continue;
+            };
+            let v: Value = serde_json::from_str(&text).unwrap();
+            assert_ne!(v["type"], "error");
+            if v["type"] == "state" {
+                acknowledgments.push((
+                    v["request_id"].as_str().unwrap().to_owned(),
+                    v["selected_page_id"].as_str().unwrap().to_owned(),
+                ));
+            }
+            if v["type"] == "frame" && acknowledgments.len() == 3 {
+                assert_eq!(
+                    acknowledgments,
+                    vec![
+                        ("select:1".into(), a.into()),
+                        ("select:2".into(), b.into()),
+                        ("select:3".into(), a.into())
+                    ]
+                );
+                return v;
+            }
+        }
+    })
+    .await
+    .expect("live screencast must not wait for the slow screenshot");
+    assert_eq!(frame["page_id"], a);
+    assert_eq!(frame["data"], "fixture-live-during-fallback");
+    drop(socket);
     browser.shutdown().await;
     server.abort();
 }

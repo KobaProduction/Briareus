@@ -1145,7 +1145,7 @@ impl Browser {
             "agent_access_enabled":policy.agent_access_enabled,"developer_access_enabled":policy.developer_access_enabled,
             "developer_access_effective":policy.agent_access_enabled&&policy.developer_access_enabled,"developer_backend":"cdp",
             "can_reopen_closed_tab":self.0.tabs.last_closed()?.is_some(),
-            "capabilities":{"set_viewport":true,"set_theme":true,"remote_devtools":true,"correlated_restore":true},
+            "capabilities":{"set_viewport":true,"set_theme":true,"remote_devtools":true,"correlated_restore":true,"correlated_selection":true},
             "color_scheme":policy.color_scheme,"viewport":{"width":width,"height":height},
             "screen":{"width":launch::SCREEN_WIDTH,"height":launch::SCREEN_HEIGHT}
         }))

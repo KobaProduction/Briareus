@@ -88,9 +88,13 @@ The operator uses a dedicated page CDP socket per selected tab, separate from
 the shared browser control connection. A bounded latest-frame channel keeps
 frame delivery independent of serialized input/navigation commands. If a
 static tab does not produce a screencast event promptly, capture one viewport
-JPEG and then continue the normal stream. Frame metadata follows the selected
-target's effective viewport. Selection cancels only the previous stream; it
-does not disconnect Chromium.
+JPEG and then continue the normal stream. The fallback runs concurrently
+with incoming screencast events; a live frame cancels a pending capture so
+slow background renderers cannot delay a ready frame. Frame metadata follows
+the selected target's effective viewport. Selection cancels only the previous
+stream; it does not disconnect Chromium. The `correlated_selection` capability
+advertises optional `select_page.request_id` correlation: the state/error
+response echoes that ID, and the selected state precedes its live frames.
 
 Foreground input reuses an existing authorized target session. Idle activity
 registration is bounded and independent of the global inventory lock; tabs
