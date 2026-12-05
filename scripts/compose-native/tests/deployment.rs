@@ -86,9 +86,9 @@ fn volume_names_workspace_paths_and_external_ownership() {
                 assert_eq!(
                     physical,
                     if name == "ghidra-projects" {
-                        "${GHIDRA_PROJECTS_VOLUME:?}"
+                        "${GHIDRA_PROJECTS_VOLUME}"
                     } else {
-                        "${GHIDRA_DATA_VOLUME:?}"
+                        "${GHIDRA_DATA_VOLUME}"
                     }
                 );
                 assert_eq!(volume, original[&name]);

@@ -15,6 +15,8 @@ services:
       GHIDRA_MCP_TRUSTED_HOSTS: ${GHIDRA_MCP_TRUSTED_HOSTS:?}
       GHIDRA_MCP_AUTH_TOKEN: ${GHIDRA_MCP_AUTH_TOKEN:?}
       GHIDRA_MCP_EXCLUSIVE_WORKERS: ${GHIDRA_MCP_EXCLUSIVE_WORKERS:?}
+      GHIDRA_PROJECTS_VOLUME: ${GHIDRA_PROJECTS_VOLUME:?}
+      GHIDRA_DATA_VOLUME: ${GHIDRA_DATA_VOLUME:?}
       GHIDRA_PROJECTS_ROOT: /projects
       GHIDRA_WORKER_CONTROL_DIR: /run/ghidra-control
       ANALYZER_G_ALLOW_SCRIPTS: ${ANALYZER_G_ALLOW_SCRIPTS:-false}
@@ -40,7 +42,7 @@ volumes:
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-workspace
   ghidra-projects:
     external: true
-    name: ${GHIDRA_PROJECTS_VOLUME:?}
+    name: ${GHIDRA_PROJECTS_VOLUME}
   ghidra-control:
     external: true
-    name: ${GHIDRA_DATA_VOLUME:?}
+    name: ${GHIDRA_DATA_VOLUME}

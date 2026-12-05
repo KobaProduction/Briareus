@@ -228,9 +228,9 @@ class DeploymentIsolationContracts(unittest.TestCase):
                         self.assertIs(volume.get("external"), True)
                         self.assertEqual(
                             volume["name"],
-                            "${GHIDRA_PROJECTS_VOLUME:?}"
+                            "${GHIDRA_PROJECTS_VOLUME}"
                             if key == "ghidra-projects"
-                            else "${GHIDRA_DATA_VOLUME:?}",
+                            else "${GHIDRA_DATA_VOLUME}",
                         )
                     else:
                         self.assertIn("${DEPLOYMENT_ENVIRONMENT:?}", str(volume["name"]))
@@ -256,6 +256,8 @@ class DeploymentIsolationContracts(unittest.TestCase):
         self.assertEqual(
             native["GHIDRA_MCP_EXCLUSIVE_WORKERS"], "${GHIDRA_MCP_EXCLUSIVE_WORKERS:?}"
         )
+        for key in ("GHIDRA_PROJECTS_VOLUME", "GHIDRA_DATA_VOLUME"):
+            self.assertEqual(native[key], "${" + key + ":?}")
         self.assertNotIn("GHIDRA_DIRECT_UPLOAD_URL", native)
         self.assertNotIn("GHIDRA_URL", native)
         mounts = {mapping(item)["source"]: mapping(item) for item in service["volumes"]}
