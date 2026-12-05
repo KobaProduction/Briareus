@@ -44,6 +44,8 @@ pub enum LocalTool {
     SearchTools,
     CheckTools,
     ImportWorkspaceFile,
+    InventoryWorkspaceFirmware,
+    ImportWorkspaceFirmwareSection,
     ImportWorkspaceProgram,
     RestoreWorkspaceProject,
     ExportProgramToWorkspace,
@@ -78,6 +80,9 @@ fn project_scoped(native: &NativeTool) -> bool {
         path,
         "/run_ghidra_script"
             | "/run_script_inline"
+            | "/apply_firmware_uefi_types"
+            | "/discover_firmware_guids"
+            | "/propagate_firmware_table_types"
             | "/archive_ingest_function"
             | "/archive_ingest_program"
     ) {
@@ -294,6 +299,19 @@ fn transfer_contract(schema: &NativeSchema) -> BTreeMap<String, NativeTool> {
         ("/artifact_stage_finish", &[("stage_id", "string")]),
         ("/artifact_stage_cancel", &[("stage_id", "string")]),
         (
+            "/inventory_firmware_container",
+            &[("file_path", "string"), ("sha256", "string")],
+        ),
+        (
+            "/import_firmware_section",
+            &[
+                ("file_path", "string"),
+                ("sha256", "string"),
+                ("section_path", "string"),
+                ("section_sha256", "string"),
+            ],
+        ),
+        (
             "/import_file",
             &[
                 ("file_path", "string"),
@@ -389,6 +407,22 @@ fn transfer_entries(contract: &BTreeMap<String, NativeTool>) -> Vec<Entry> {
         "/artifact_file_delete",
     ]);
     let mut entries = Vec::new();
+    if stage && has(&["/inventory_firmware_container"]) {
+        entries.push(local_entry(
+            LocalTool::InventoryWorkspaceFirmware,
+            "inventory_workspace_firmware",
+            "Enumerate native FV executable-section provenance and DEPEX in a staged workspace artifact. Read only; corpus completeness is not established.",
+            &[("project_id", "string", true), ("workspace_path", "string", true)],
+        ));
+    }
+    if stage && has(&["/inventory_firmware_container", "/import_firmware_section"]) {
+        entries.push(local_entry(
+            LocalTool::ImportWorkspaceFirmwareSection,
+            "import_workspace_firmware_section",
+            "Import one exact section from a verified workspace firmware inventory using the native loader. No overwrite or raw fallback.",
+            &[("project_id", "string", true), ("workspace_path", "string", true), ("container_sha256", "string", true), ("section_path", "string", true), ("section_sha256", "string", true)],
+        ));
+    }
     if stage && has(&["/import_file"]) {
         entries.push(local_entry(
             LocalTool::ImportWorkspaceFile,
@@ -735,6 +769,36 @@ impl Catalog {
                 ][..],
             ));
         }
+        if crate::project_analysis::uefi_typing_available(schema) {
+            routes.push((
+                "/apply_firmware_uefi_types",
+                "POST",
+                &[
+                    ("program", "string", "query"),
+                    ("verify_only", "boolean", "body"),
+                ][..],
+            ));
+        }
+        if crate::project_analysis::guid_discovery_available(schema) {
+            routes.push((
+                "/discover_firmware_guids",
+                "POST",
+                &[
+                    ("program", "string", "query"),
+                    ("verify_only", "boolean", "body"),
+                ][..],
+            ));
+        }
+        if crate::project_analysis::table_propagation_available(schema) {
+            routes.push((
+                "/propagate_firmware_table_types",
+                "POST",
+                &[
+                    ("program", "string", "query"),
+                    ("verify_only", "boolean", "body"),
+                ][..],
+            ));
+        }
         let contract = Arc::make_mut(&mut self.1);
         for (path, method, params) in routes {
             let found: Vec<_> = schema
@@ -806,6 +870,19 @@ impl Catalog {
                 ("reanalyze", "boolean", false),
                 ("program_paths", "array", false),
             ];
+            if entries.contains_key("import_workspace_firmware_section") {
+                fields.push(("firmware_workspace_path", "string", false));
+                fields.push(("firmware_sha256", "string", false));
+            }
+            if crate::project_analysis::uefi_typing_available(schema) {
+                fields.push(("apply_uefi_types", "boolean", false));
+                if crate::project_analysis::table_propagation_available(schema) {
+                    fields.push(("propagate_uefi_tables", "boolean", false));
+                }
+                if crate::project_analysis::guid_discovery_available(schema) {
+                    fields.push(("discover_uefi_guids", "boolean", false));
+                }
+            }
             if crate::project_relations::available(schema) {
                 fields.push(("link_guid_candidates", "boolean", false));
                 if crate::project_relations::services_available(schema) {
@@ -821,7 +898,7 @@ impl Catalog {
             additions.push(local_entry(
                 LocalTool::StartProjectAnalysisJob,
                 "start_project_analysis_job",
-                "Submit a tracked native analysis sweep of saved programs in a project folder. Requires an open project with no open program handles. Analyzes programs whose native analyzed flag is false, saves and reopens for verification; Optional export_c writes native C artifacts to the Server workspace; resume_from reuses confirmed matching exports from a prior job. Optional recover_direct_calls uses decoded direct calls; recover_functions additionally uses typed pointers, native computed-call references and registered entries when supported. Optional link_guid_candidates persists matching defined EFI_GUID evidence and explicit native import bindings before export, never inferred calls. Optional link_service_evidence also persists verified typed static producer-consumer dependencies; no runtime or ABI proof. program_paths selects exact paths; reanalyze explicitly reruns native analysis. This is not complete firmware recovery. Identical UUID retries return the existing job. Cancellation is cooperative between programs.",
+                "Submit a tracked native analysis sweep of saved programs in a project folder. Requires an open project with no open program handles. Analyzes programs whose native analyzed flag is false, saves and reopens for verification; Optional export_c writes native C artifacts to the Server workspace; resume_from reuses confirmed matching exports from a prior job. Optional apply_uefi_types applies and verifies phase-specific entry signatures from native firmware provenance, without replacing protected signatures; unresolved modules are reported. Optional propagate_uefi_tables uses bounded native SSA from verified entry types. Optional discover_uefi_guids requires apply_uefi_types and identifies referenced known GUID bytes without replacing existing data or inferring calls. Optional recover_direct_calls uses decoded direct calls; recover_functions additionally uses typed pointers, native computed-call references and registered entries when supported. Optional link_guid_candidates persists matching defined EFI_GUID evidence and explicit native import bindings before export, never inferred calls. Optional link_service_evidence also persists verified typed static producer-consumer dependencies; no runtime or ABI proof. program_paths selects exact paths; reanalyze explicitly reruns native analysis. When advertised, firmware_workspace_path and firmware_sha256 together stage and import verified native executable sections before the scoped sweep; no complete corpus claim. This is not complete firmware recovery. Identical UUID retries return the existing job. Cancellation is cooperative between programs.",
                 &fields,
             ));
         }

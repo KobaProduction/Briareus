@@ -21,9 +21,10 @@ use crate::{
 };
 
 const MAX_PATH: usize = 1024;
-const MAX_PROGRAMS: usize = 512;
+pub(crate) const MAX_PROGRAMS: usize = 512;
 const MAX_FOLDERS: usize = 1024;
 const MAX_FILES: usize = 4096;
+const MAX_RECOVERY_ROUNDS: usize = 8;
 const METADATA_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -44,6 +45,12 @@ pub struct ProjectAnalysisJob {
     #[serde(default, skip_serializing_if = "disabled")]
     pub recover_functions: bool,
     #[serde(default, skip_serializing_if = "disabled")]
+    pub apply_uefi_types: bool,
+    #[serde(default, skip_serializing_if = "disabled")]
+    pub discover_uefi_guids: bool,
+    #[serde(default, skip_serializing_if = "disabled")]
+    pub propagate_uefi_tables: bool,
+    #[serde(default, skip_serializing_if = "disabled")]
     pub link_guid_candidates: bool,
     #[serde(default, skip_serializing_if = "disabled")]
     pub link_service_evidence: bool,
@@ -53,6 +60,10 @@ pub struct ProjectAnalysisJob {
     pub program_paths: Vec<String>,
     #[serde(default)]
     pub resume_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware_workspace_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware_sha256: Option<String>,
 }
 
 fn disabled(value: &bool) -> bool {
@@ -71,10 +82,23 @@ fn default_timeout() -> u64 {
 
 impl ProjectAnalysisJob {
     pub(crate) fn validate(&self) -> Result<(), EngineError> {
-        if !valid_path(&self.folder)
+        let firmware = match (&self.firmware_workspace_path, &self.firmware_sha256) {
+            (None, None) => true,
+            (Some(path), Some(sha)) => {
+                !path.trim().is_empty()
+                    && path.len() <= 4096
+                    && crate::firmware_job::valid_sha(sha)
+                    && self.folder == "/"
+                    && self.program_paths.is_empty()
+            }
+            _ => false,
+        };
+        if !firmware
+            || !valid_path(&self.folder)
             || !(1..=MAX_PROGRAMS).contains(&self.max_programs)
             || !(1..=1800).contains(&self.timeout_seconds)
             || (self.link_service_evidence && !self.link_guid_candidates)
+            || ((self.discover_uefi_guids || self.propagate_uefi_tables) && !self.apply_uefi_types)
             || self.program_paths.len() > self.max_programs
             || self.program_paths.iter().collect::<BTreeSet<_>>().len() != self.program_paths.len()
             || self.program_paths.iter().any(|path| {
@@ -187,6 +211,14 @@ pub(crate) struct Progress {
     pub(crate) current_program: Option<String>,
     pub(crate) stage: String,
     #[serde(default)]
+    pub(crate) firmware_total: usize,
+    #[serde(default)]
+    pub(crate) firmware_imported: usize,
+    #[serde(default)]
+    pub(crate) firmware_failed: usize,
+    #[serde(default)]
+    pub(crate) firmware_reused: usize,
+    #[serde(default)]
     pub(crate) export_complete: usize,
     #[serde(default)]
     pub(crate) export_incomplete: usize,
@@ -209,7 +241,31 @@ pub(crate) struct Progress {
     #[serde(default)]
     pub(crate) recovered_functions: u64,
     #[serde(default)]
+    pub(crate) recovery_decoded_entries: u64,
+    #[serde(default)]
     pub(crate) recovery_incomplete: usize,
+    #[serde(default)]
+    pub(crate) uefi_typing_verified: usize,
+    #[serde(default)]
+    pub(crate) uefi_typing_changed: usize,
+    #[serde(default)]
+    pub(crate) uefi_typing_incomplete: usize,
+    #[serde(default)]
+    pub(crate) guid_discovery_verified: usize,
+    #[serde(default)]
+    pub(crate) uefi_table_verified: usize,
+    #[serde(default)]
+    pub(crate) uefi_table_incomplete: usize,
+    #[serde(default)]
+    pub(crate) uefi_table_created: u64,
+    #[serde(default)]
+    pub(crate) guid_discovery_incomplete: usize,
+    #[serde(default)]
+    pub(crate) guid_discovery_typed: u64,
+    #[serde(default)]
+    pub(crate) guid_discovery_created: u64,
+    #[serde(default)]
+    pub(crate) guid_discovery_blocked: u64,
     #[serde(default)]
     pub(crate) guid_candidate_pairs: usize,
     #[serde(default)]
@@ -220,6 +276,12 @@ pub(crate) struct Progress {
     pub(crate) static_service_observations: u64,
     #[serde(default)]
     pub(crate) static_service_dependencies: u64,
+    #[serde(default)]
+    pub(crate) dispatch_relations: u64,
+    #[serde(default)]
+    pub(crate) interface_method_candidates: u64,
+    #[serde(default)]
+    pub(crate) dispatch_incomplete: bool,
     #[serde(default)]
     pub(crate) service_evidence_incomplete: bool,
     #[serde(default)]
@@ -232,6 +294,240 @@ pub(crate) fn recovery_available(schema: &NativeSchema) -> bool {
 
 pub(crate) fn evidenced_recovery_available(schema: &NativeSchema) -> bool {
     recovery_contract(schema, "/recover_evidenced_functions")
+}
+
+pub(crate) fn uefi_typing_available(schema: &NativeSchema) -> bool {
+    verify_only_contract(schema, "/apply_firmware_uefi_types")
+}
+pub(crate) fn guid_discovery_available(schema: &NativeSchema) -> bool {
+    uefi_typing_available(schema) && verify_only_contract(schema, "/discover_firmware_guids")
+}
+pub(crate) fn table_propagation_available(schema: &NativeSchema) -> bool {
+    uefi_typing_available(schema) && verify_only_contract(schema, "/propagate_firmware_table_types")
+}
+fn verify_only_contract(schema: &NativeSchema, endpoint: &str) -> bool {
+    let found: Vec<_> = schema.tools.iter().filter(|t| t.path == endpoint).collect();
+    matches!(found.as_slice(), [t] if t.method == "POST" && t.params.len()==2 &&
+        [("program","string","query"),("verify_only","boolean","body")].iter()
+            .all(|(name,kind,source)|t.params.iter().any(|p|p.name==*name && p.kind==*kind && p.source==*source)))
+}
+
+async fn semantic_candidates(
+    lease: &mut ProjectLease<'_>,
+    path: &str,
+    name: &str,
+    verify_only: bool,
+    timeout: u64,
+    table: bool,
+) -> Result<Value, EngineError> {
+    let mut v = request(
+        lease,
+        Method::POST,
+        if table {
+            "/propagate_firmware_table_types"
+        } else {
+            "/discover_firmware_guids"
+        },
+        &[("program", path)],
+        Some(Arguments::from_iter([(
+            "verify_only".into(),
+            json!(verify_only),
+        )])),
+        Duration::from_secs(timeout),
+    )
+    .await?;
+    if v["success"] != true
+        || v["path"] != path
+        || v["program"] != name
+        || v["verify_only"] != verify_only
+        || v["complete"].as_bool().is_none()
+        || v["changed"].as_bool().is_none()
+    {
+        return Err(EngineError::InvalidResponse);
+    }
+    if v.get("evidence_sha256").is_none() {
+        if v["complete"] == false
+            && v["changed"] == false
+            && v["reason"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty() && s.len() <= 1024)
+            && (v.get("bounded").is_none() || v["bounded"] == true)
+            && v.get("candidate_count")
+                .is_none_or(|n| n.as_u64().is_some_and(|n| n <= 2048))
+        {
+            return Ok(v);
+        }
+        return Err(EngineError::InvalidResponse);
+    }
+    let limit = if table { 128 } else { 2048 };
+    let count = |key: &str| {
+        v[key]
+            .as_u64()
+            .filter(|n| *n <= limit)
+            .ok_or(EngineError::InvalidResponse)
+    };
+    let total = count("candidate_count")?;
+    let typed = count("typed_count")?;
+    let blocked = count("blocked_count")?;
+    let eligible = count("eligible_count")?;
+    let created = count("created_count")?;
+    if typed + blocked + eligible != total
+        || created > typed
+        || v["changed"] != json!(created > 0)
+        || (verify_only && created != 0)
+        || (!verify_only && eligible != 0)
+        || v["complete"] != json!(blocked == 0 && eligible == 0)
+        || if table {
+            v["runtime_verified"] != false || v["evidence_kind"] != "native_entry_ssa_table_pointer"
+        } else {
+            v["bounded"] != false
+                || v["resolved_calls"] != 0
+                || v["evidence_kind"] != "known_guid_bytes_with_native_data_reference"
+                || !v["database_sha256"]
+                    .as_str()
+                    .is_some_and(crate::firmware_job::valid_sha)
+        }
+        || !v["evidence_sha256"]
+            .as_str()
+            .is_some_and(crate::firmware_job::valid_sha)
+        || v["samples"].as_array().is_none_or(|rows| {
+            rows.len() > 16
+                || rows.len() as u64 > total
+                || rows
+                    .iter()
+                    .any(|row| !row.is_object() || row.to_string().len() > 2048)
+        })
+    {
+        return Err(EngineError::InvalidResponse);
+    }
+    // Keep the journal bounded at corpus scale. The full digest covers the
+    // native candidate plan; the native listing is the analytical owner.
+    v["samples"]
+        .as_array_mut()
+        .expect("verified array")
+        .truncate(1);
+    Ok(v)
+}
+
+async fn verify_semantic_candidates(
+    lease: &mut ProjectLease<'_>,
+    path: &str,
+    name: &str,
+    prior: &Value,
+    timeout: u64,
+    table: bool,
+) -> Result<(), EngineError> {
+    if prior.get("evidence_sha256").is_some() {
+        let v = semantic_candidates(lease, path, name, true, timeout, table).await?;
+        if [
+            "evidence_sha256",
+            "database_sha256",
+            "candidate_count",
+            "typed_count",
+            "blocked_count",
+            "eligible_count",
+            "complete",
+        ]
+        .iter()
+        .any(|k| v[*k] != prior[*k])
+        {
+            return Err(EngineError::Rejected(if table {
+                "Native table evidence changed after save/reopen; open program preserved".into()
+            } else {
+                "Native GUID evidence changed after save/reopen; open program preserved".into()
+            }));
+        }
+    }
+    Ok(())
+}
+
+async fn guid_discovery(
+    lease: &mut ProjectLease<'_>,
+    path: &str,
+    name: &str,
+    verify: bool,
+    timeout: u64,
+) -> Result<Value, EngineError> {
+    semantic_candidates(lease, path, name, verify, timeout, false).await
+}
+async fn verify_guid_discovery(
+    lease: &mut ProjectLease<'_>,
+    path: &str,
+    name: &str,
+    prior: &Value,
+    timeout: u64,
+) -> Result<(), EngineError> {
+    verify_semantic_candidates(lease, path, name, prior, timeout, false).await
+}
+
+async fn uefi_typing(
+    lease: &mut ProjectLease<'_>,
+    path: &str,
+    name: &str,
+    verify_only: bool,
+    timeout_seconds: u64,
+) -> Result<Value, EngineError> {
+    let v = request(
+        lease,
+        Method::POST,
+        "/apply_firmware_uefi_types",
+        &[("program", path)],
+        Some(Arguments::from_iter([(
+            "verify_only".into(),
+            json!(verify_only),
+        )])),
+        Duration::from_secs(timeout_seconds),
+    )
+    .await?;
+    if v["success"] != true
+        || v["path"] != path
+        || v["program"] != name
+        || v["verify_only"] != verify_only
+        || v["changed"].as_bool().is_none()
+    {
+        return Err(EngineError::InvalidResponse);
+    }
+    match (
+        v["complete"].as_bool(),
+        v["state"].as_str(),
+        v["changed"].as_bool(),
+    ) {
+        (Some(false), Some("unresolved"), Some(false))
+            if v["reason"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty() && s.len() <= 1024) => {}
+        (Some(true), Some(state), Some(changed))
+            if (verify_only && state == "verified" && !changed
+                || !verify_only
+                    && ((state == "applied" && changed)
+                        || (state == "already_typed" && !changed)))
+                && v["entry_abi_verified"] == true
+                && v["service_call_abi_verified"] == false
+                && v["signature_sha256"]
+                    .as_str()
+                    .is_some_and(crate::firmware_job::valid_sha)
+                && v["evidence"].is_object() => {}
+        _ => return Err(EngineError::InvalidResponse),
+    }
+    Ok(v)
+}
+
+async fn verify_uefi_typing(
+    lease: &mut ProjectLease<'_>,
+    path: &str,
+    name: &str,
+    prior: &Value,
+    timeout: u64,
+) -> Result<(), EngineError> {
+    if prior["complete"] == true {
+        let v = uefi_typing(lease, path, name, true, timeout).await?;
+        if v["complete"] != true || v["signature_sha256"] != prior["signature_sha256"] {
+            return Err(EngineError::Rejected(
+                "Native UEFI signature changed after save/reopen; open program preserved".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn recovery_contract(schema: &NativeSchema, endpoint: &str) -> bool {
@@ -370,7 +666,7 @@ async fn inventory(
     Ok(Some((programs, non_program)))
 }
 
-async fn no_open_programs(lease: &mut ProjectLease<'_>) -> Result<bool, EngineError> {
+pub(crate) async fn no_open_programs(lease: &mut ProjectLease<'_>) -> Result<bool, EngineError> {
     let value = get(lease, "/list_open_programs", &[]).await?;
     Ok(value["programs"]
         .as_array()
@@ -460,6 +756,50 @@ pub(crate) async fn close(lease: &mut ProjectLease<'_>, path: &str) -> Result<()
             "Program release not verified; refusing to continue".into(),
         ));
     }
+    Ok(())
+}
+
+// Only a complete native rejection is eligible for local failure recovery.
+// Save rather than discard possible partial analysis; if ownership, idle
+// state, save, or reopen cannot be proven, retain the handle and stop.
+async fn preserve_failed_program(
+    lease: &mut ProjectLease<'_>,
+    path: &str,
+    name: &str,
+    stage: &str,
+    error: &EngineError,
+    progress: &mut Progress,
+    checkpoint: &mut impl FnMut(&Progress, Value) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    let handles = get(lease, "/list_open_programs", &[]).await?;
+    if !matches!(handles["programs"].as_array().map(Vec::as_slice),
+        Some([row]) if row["path"] == path && row["name"] == name)
+    {
+        return Err(EngineError::Rejected(
+            "Failed program ownership could not be verified; handles preserved".into(),
+        ));
+    }
+    let before = status(lease, name).await?;
+    save_close(lease, path, name).await?;
+    let reopened = open(lease, path).await?;
+    let after = status(lease, &reopened).await?;
+    if reopened != name || before != after {
+        return Err(EngineError::Rejected(
+            "Failed program state differs after save/reopen; handle preserved".into(),
+        ));
+    }
+    close(lease, path).await?;
+    progress.failed += 1;
+    checkpoint(
+        progress,
+        json!({
+            "event":"program_failed", "path":path, "failed_stage":stage,
+            "reason":bounded_error(error), "partial_state_saved_verified":true,
+            "native_analyzed_flag":after.analyzed, "function_count":after.functions,
+            "analysis_complete":false
+        }),
+    )?;
+    progress.stage = "analysis".into();
     Ok(())
 }
 
@@ -574,6 +914,7 @@ pub(crate) async fn run(
     spec: &ProjectAnalysisJob,
     cancel: &watch::Receiver<bool>,
     export: Option<ExportContext<'_>>,
+    transfers: Option<&Transfers>,
     mut checkpoint: impl FnMut(&Progress, Value) -> Result<(), EngineError>,
 ) -> Result<Value, EngineError> {
     let mut progress = Progress {
@@ -591,6 +932,31 @@ pub(crate) async fn run(
                 .into(),
         ));
     }
+    let mut scoped = spec.clone();
+    let mut imported = BTreeMap::new();
+    if let Some(digest) = &spec.firmware_sha256 {
+        let paths = crate::firmware_job::import(
+            lease,
+            transfers.ok_or(EngineError::Configuration)?,
+            spec,
+            cancel,
+            &mut progress,
+            &mut checkpoint,
+        )
+        .await?;
+        if paths.is_empty() || *cancel.borrow() {
+            let cancelled = *cancel.borrow();
+            progress.stage = if cancelled { "cancelled" } else { "finished" }.into();
+            let summary = json!({"event":"summary","success":false,"cancelled":cancelled,
+                "progress":progress,"corpus_complete":false});
+            checkpoint(&progress, summary.clone())?;
+            return Ok(summary);
+        }
+        scoped.folder = crate::firmware_job::folder(digest);
+        scoped.program_paths = paths.keys().cloned().collect();
+        imported = paths;
+    }
+    let spec = &scoped;
     let Some((programs, non_program)) = inventory(lease, spec, cancel).await? else {
         progress.stage = "cancelled".into();
         let summary = json!({"event":"summary","success":false,"cancelled":true,
@@ -628,7 +994,7 @@ pub(crate) async fn run(
         "inventory_sha256":progress.inventory_sha256,"scope_sha256":scope_sha256}),
     )?;
     let mut deferred = Vec::new();
-    for file in programs {
+    'program: for file in programs {
         // Cooperative cancellation deliberately waits for the current program's
         // save/readback. A native request timeout still fences the worker.
         if *cancel.borrow() {
@@ -662,12 +1028,16 @@ pub(crate) async fn run(
             }
             Err(error) => return Err(error),
         };
-        // Any failure after a program opens stops the sweep rather than
-        // discarding a partially analyzed or unsaved handle.
+        // Unknown outcomes, failed saves and unverified ownership stop the
+        // sweep. Confirmed local rejections can preserve partial state and
+        // continue independent programs after verified close/reopen.
+        if let Some(identity) = imported.get(&file.path) {
+            identity.verify(lease, &file.path, &name).await?;
+        }
         let before = status(lease, &name).await?;
         let ran = spec.reanalyze || !before.analyzed;
         if ran {
-            let value = request(
+            let value = match request(
                 lease,
                 Method::POST,
                 "/run_analysis",
@@ -675,12 +1045,103 @@ pub(crate) async fn run(
                 None,
                 Duration::from_secs(spec.timeout_seconds),
             )
-            .await?;
+            .await
+            {
+                Ok(value) => value,
+                Err(error @ EngineError::Rejected(_)) if lease.confirmed() => {
+                    preserve_failed_program(
+                        lease,
+                        &file.path,
+                        &name,
+                        "analysis",
+                        &error,
+                        &mut progress,
+                        &mut checkpoint,
+                    )
+                    .await?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if value["success"] != true || value["program"].as_str() != Some(&name) {
                 return Err(EngineError::InvalidResponse);
             }
         }
+        let mut typing = Value::Null;
+        if spec.apply_uefi_types && !*cancel.borrow() {
+            progress.stage = "uefi_typing".into();
+            checkpoint(
+                &progress,
+                json!({"event":"uefi_typing_started","path":file.path}),
+            )?;
+            typing = match uefi_typing(lease, &file.path, &name, false, spec.timeout_seconds).await
+            {
+                Ok(v) => v,
+                Err(error @ EngineError::Rejected(_)) if lease.confirmed() => {
+                    progress.uefi_typing_incomplete += 1;
+                    preserve_failed_program(
+                        lease,
+                        &file.path,
+                        &name,
+                        "uefi_typing",
+                        &error,
+                        &mut progress,
+                        &mut checkpoint,
+                    )
+                    .await?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if typing["complete"] != true {
+                progress.uefi_typing_incomplete += 1;
+            }
+            progress.stage = "analysis".into();
+        } else if spec.apply_uefi_types {
+            progress.uefi_typing_incomplete += 1;
+        }
+        let mut tables = Value::Null;
+        if spec.propagate_uefi_tables && typing["complete"] == true && !*cancel.borrow() {
+            progress.stage = "uefi_table_propagation".into();
+            checkpoint(
+                &progress,
+                json!({"event":"uefi_table_propagation_started","path":file.path}),
+            )?;
+            tables = match semantic_candidates(
+                lease,
+                &file.path,
+                &name,
+                false,
+                spec.timeout_seconds,
+                true,
+            )
+            .await
+            {
+                Ok(v) => v,
+                Err(error @ EngineError::Rejected(_)) if lease.confirmed() => {
+                    progress.uefi_table_incomplete += 1;
+                    preserve_failed_program(
+                        lease,
+                        &file.path,
+                        &name,
+                        "uefi_table_propagation",
+                        &error,
+                        &mut progress,
+                        &mut checkpoint,
+                    )
+                    .await?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            progress.stage = "analysis".into();
+        }
+        if spec.propagate_uefi_tables && tables["complete"] != true {
+            progress.uefi_table_incomplete += 1;
+        }
         let mut recovered = 0u64;
+        let mut decoded_entries = 0u64;
+        let mut unresolved_entries = 0u64;
         let mut recovery = Value::Null;
         let recover = spec.recover_direct_calls || spec.recover_functions;
         let evidence_kind = if spec.recover_functions {
@@ -700,88 +1161,182 @@ pub(crate) async fn run(
                 &progress,
                 json!({"event":"recovery_started","path":file.path}),
             )?;
-            let result = request(
-                lease,
-                Method::POST,
-                recovery_endpoint,
-                &[("program", &name)],
-                Some(Arguments::from_iter([
-                    ("dry_run".into(), json!(false)),
-                    ("max_candidates".into(), json!(128)),
-                    ("max_passes".into(), json!(4)),
-                ])),
-                Duration::from_secs(spec.timeout_seconds),
-            )
-            .await?;
-            if result["success"] != true
-                || result["program"].as_str() != Some(&name)
-                || result["dry_run"] != false
-                || result["evidence_kind"] != evidence_kind
-            {
-                return Err(EngineError::InvalidResponse);
-            }
-            recovered = result["created"]
-                .as_u64()
-                .filter(|n| *n <= 128)
-                .ok_or(EngineError::InvalidResponse)?;
-            let converged = result["converged"]
-                .as_bool()
-                .ok_or(EngineError::InvalidResponse)?;
-            let bounded = result["bounded"]
-                .as_bool()
-                .ok_or(EngineError::InvalidResponse)?;
-            let rows = result["results"]
-                .as_array()
-                .ok_or(EngineError::InvalidResponse)?;
-            if rows.iter().filter(|v| v["state"] == "created").count() as u64 != recovered {
-                return Err(EngineError::InvalidResponse);
-            }
             let mut evidence = Vec::new();
-            for row in rows.iter().filter(|v| v["state"] == "created") {
-                let selector = project_export::selector(row)?;
-                if !recovered_entries.insert(selector.clone()) {
-                    return Err(EngineError::InvalidResponse);
-                }
-                let kind = row["evidence_kind"]
-                    .as_str()
-                    .unwrap_or("decoded_direct_call");
-                if !matches!(
-                    kind,
-                    "decoded_direct_call"
-                        | "typed_function_pointer"
-                        | "native_computed_call_reference"
-                        | "native_external_entry_point"
-                        | "native_typed_pointer_store"
-                ) || (!spec.recover_functions && kind != "decoded_direct_call")
+            let mut rounds = 0;
+            let mut rejected = 0;
+            let mut converged = false;
+            let mut bounded = false;
+            for _ in 0..MAX_RECOVERY_ROUNDS {
+                let result = match request(
+                    lease,
+                    Method::POST,
+                    recovery_endpoint,
+                    &[("program", &name)],
+                    Some(Arguments::from_iter([
+                        ("dry_run".into(), json!(false)),
+                        ("max_candidates".into(), json!(128)),
+                        ("max_passes".into(), json!(4)),
+                    ])),
+                    Duration::from_secs(spec.timeout_seconds),
+                )
+                .await
+                {
+                    Ok(value) => value,
+                    Err(error @ EngineError::Rejected(_)) if lease.confirmed() => {
+                        preserve_failed_program(
+                            lease,
+                            &file.path,
+                            &name,
+                            "recovery",
+                            &error,
+                            &mut progress,
+                            &mut checkpoint,
+                        )
+                        .await?;
+                        continue 'program;
+                    }
+                    Err(error) => return Err(error),
+                };
+                if result["success"] != true
+                    || result["program"].as_str() != Some(&name)
+                    || result["dry_run"] != false
+                    || result["evidence_kind"] != evidence_kind
                 {
                     return Err(EngineError::InvalidResponse);
                 }
-                let source = row["source"]
-                    .as_str()
-                    .or_else(|| row["caller"].as_str())
-                    .filter(|s| !s.is_empty() && s.len() <= 512)
+                let created = result["created"]
+                    .as_u64()
+                    .filter(|n| *n <= 128)
                     .ok_or(EngineError::InvalidResponse)?;
-                evidence.push(json!({"entry":selector,"source":source,"evidence_kind":kind}));
+                converged = result["converged"]
+                    .as_bool()
+                    .ok_or(EngineError::InvalidResponse)?;
+                bounded = result["bounded"]
+                    .as_bool()
+                    .ok_or(EngineError::InvalidResponse)?;
+                let rows = result["results"]
+                    .as_array()
+                    .ok_or(EngineError::InvalidResponse)?;
+                let decoded = result
+                    .get("decoded_entries")
+                    .map_or(Some(0), Value::as_u64)
+                    .filter(|n| *n <= created)
+                    .ok_or(EngineError::InvalidResponse)?;
+                let unresolved = result
+                    .get("unresolved_entries")
+                    .map_or(Some(0), Value::as_u64)
+                    .filter(|n| *n <= 128)
+                    .ok_or(EngineError::InvalidResponse)?;
+                if (converged && (bounded || unresolved > 0))
+                    || (!spec.recover_functions && decoded > 0)
+                    || rows.len() > 128
+                    || rows
+                        .iter()
+                        .any(|row| !matches!(row["state"].as_str(), Some("created" | "rejected")))
+                {
+                    return Err(EngineError::InvalidResponse);
+                }
+                decoded_entries += decoded;
+                unresolved_entries += unresolved;
+                if rows.iter().filter(|v| v["state"] == "created").count() as u64 != created {
+                    return Err(EngineError::InvalidResponse);
+                }
+                for row in rows.iter().filter(|v| v["state"] == "created") {
+                    let selector = project_export::selector(row)?;
+                    if !recovered_entries.insert(selector.clone()) {
+                        return Err(EngineError::InvalidResponse);
+                    }
+                    let kind = row["evidence_kind"]
+                        .as_str()
+                        .unwrap_or("decoded_direct_call");
+                    if !matches!(
+                        kind,
+                        "decoded_direct_call"
+                            | "typed_function_pointer"
+                            | "native_computed_call_reference"
+                            | "native_external_entry_point"
+                            | "native_typed_pointer_store"
+                    ) || (!spec.recover_functions && kind != "decoded_direct_call")
+                    {
+                        return Err(EngineError::InvalidResponse);
+                    }
+                    let source = row["source"]
+                        .as_str()
+                        .or_else(|| row["caller"].as_str())
+                        .filter(|s| !s.is_empty() && s.len() <= 512)
+                        .ok_or(EngineError::InvalidResponse)?;
+                    evidence.push(json!({"entry":selector,"source":source,"evidence_kind":kind}));
+                }
+                recovered += created;
+                rejected += rows.iter().filter(|v| v["state"] == "rejected").count();
+                rounds += 1;
+                if converged || !bounded || created == 0 || *cancel.borrow() {
+                    break;
+                }
             }
-            progress.recovered_functions += recovered;
             if !converged || bounded {
                 progress.recovery_incomplete += 1;
             }
             recovery = json!({"created":recovered,"converged":converged,"bounded":bounded,
-                "rejected":rows.iter().filter(|v|v["state"]=="rejected").count(),
+                "rejected":rejected,"rounds":rounds,"decoded_entries":decoded_entries,"unresolved_entries":unresolved_entries,
                 "evidence_kind":evidence_kind,"created_entries":evidence});
             progress.stage = "analysis".into();
         }
         if recover && recovery.is_null() {
             progress.recovery_incomplete += 1;
         }
+        let mut discovered = Value::Null;
+        if spec.discover_uefi_guids && typing["complete"] == true && !*cancel.borrow() {
+            progress.stage = "guid_discovery".into();
+            checkpoint(
+                &progress,
+                json!({"event":"guid_discovery_started","path":file.path}),
+            )?;
+            discovered =
+                match guid_discovery(lease, &file.path, &name, false, spec.timeout_seconds).await {
+                    Ok(v) => v,
+                    Err(error @ EngineError::Rejected(_)) if lease.confirmed() => {
+                        progress.guid_discovery_incomplete += 1;
+                        preserve_failed_program(
+                            lease,
+                            &file.path,
+                            &name,
+                            "guid_discovery",
+                            &error,
+                            &mut progress,
+                            &mut checkpoint,
+                        )
+                        .await?;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+            progress.stage = "analysis".into();
+        }
+        if spec.discover_uefi_guids && discovered["complete"] != true {
+            progress.guid_discovery_incomplete += 1;
+        }
         let after = status(lease, &name).await?;
         if !after.analyzed {
-            return Err(EngineError::Rejected(
-                "Native analysis did not report analyzed=true; open program preserved".into(),
-            ));
+            preserve_failed_program(
+                lease,
+                &file.path,
+                &name,
+                "analysis_readback",
+                &EngineError::Rejected("Native analysis did not report analyzed=true".into()),
+                &mut progress,
+                &mut checkpoint,
+            )
+            .await?;
+            continue;
         }
-        if (export.is_some() || spec.link_guid_candidates) && !ran && recovered == 0 {
+        if (export.is_some() || spec.link_guid_candidates)
+            && !ran
+            && recovered == 0
+            && typing["changed"] != true
+            && discovered["changed"] != true
+            && tables["changed"] != true
+        {
             close(lease, &file.path).await?;
         } else {
             save_close(lease, &file.path, &name).await?;
@@ -791,13 +1346,71 @@ pub(crate) async fn run(
         if after != readback || reopened != name {
             return Err(EngineError::Rejected("Saved analysis flag or function count differs after reopen; open program preserved".into()));
         }
+        if let Some(identity) = imported.get(&file.path) {
+            identity.verify(lease, &file.path, &reopened).await?;
+        }
+        verify_uefi_typing(lease, &file.path, &reopened, &typing, spec.timeout_seconds).await?;
+        verify_guid_discovery(
+            lease,
+            &file.path,
+            &reopened,
+            &discovered,
+            spec.timeout_seconds,
+        )
+        .await?;
+        if discovered.get("evidence_sha256").is_some() {
+            progress.guid_discovery_typed +=
+                discovered["typed_count"].as_u64().expect("verified count");
+            progress.guid_discovery_created += discovered["created_count"]
+                .as_u64()
+                .expect("verified count");
+            progress.guid_discovery_blocked += discovered["blocked_count"]
+                .as_u64()
+                .expect("verified count");
+            if discovered["complete"] == true {
+                progress.guid_discovery_verified += 1;
+            }
+        }
+        verify_semantic_candidates(
+            lease,
+            &file.path,
+            &reopened,
+            &tables,
+            spec.timeout_seconds,
+            true,
+        )
+        .await?;
+        if tables.get("evidence_sha256").is_some() {
+            progress.uefi_table_created +=
+                tables["created_count"].as_u64().expect("verified count");
+            if tables["complete"] == true {
+                progress.uefi_table_verified += 1;
+            }
+        }
+        if typing["complete"] == true {
+            progress.uefi_typing_verified += 1;
+            if typing["changed"] == true {
+                progress.uefi_typing_changed += 1;
+            }
+        }
         if !recovered_entries.is_empty() {
             project_export::verify_entries(lease, &reopened, &recovered_entries).await?;
+            progress.recovered_functions += recovered;
+            progress.recovery_decoded_entries += decoded_entries;
         }
         let mut event = json!({"event":"program_verified","path":file.path,"name":name,
             "analysis_executed":ran,"native_analyzed_flag":readback.analyzed,
              "function_count":readback.functions,"before_function_count":before.functions,
             "direct_call_recovery":recovery});
+        if spec.apply_uefi_types {
+            event["uefi_typing"] = typing;
+        }
+        if spec.discover_uefi_guids {
+            event["guid_discovery"] = discovered;
+        }
+        if spec.propagate_uefi_tables {
+            event["uefi_tables"] = tables;
+        }
         if spec.link_guid_candidates {
             close(lease, &file.path).await?;
             event["event"] = json!("program_analysis_verified");
@@ -844,7 +1457,10 @@ pub(crate) async fn run(
     }
     if spec.link_guid_candidates {
         let paths: Vec<_> = deferred.iter().map(|(path, _, _)| path.clone()).collect();
-        let complete = if paths.len() == progress.total && !*cancel.borrow() {
+        let complete = if paths.len() == progress.total
+            && progress.firmware_failed == 0
+            && !*cancel.borrow()
+        {
             crate::project_relations::link_scope(
                 lease,
                 &paths,
@@ -859,14 +1475,19 @@ pub(crate) async fn run(
             false
         };
         progress.guid_candidate_incomplete = !complete;
-        progress.service_evidence_incomplete = spec.link_service_evidence && !complete;
+        progress.service_evidence_incomplete |= spec.link_service_evidence
+            && (!complete
+                || progress.uefi_typing_incomplete > 0
+                || progress.uefi_table_incomplete > 0
+                || progress.guid_discovery_incomplete > 0);
         checkpoint(
             &progress,
             json!({"event":"guid_candidate_summary","complete":complete,
             "pairs":progress.guid_candidate_pairs,"relations":progress.guid_candidate_relations,
             "native_import_bindings":progress.native_import_bindings,
             "static_service_observations":progress.static_service_observations,
-            "static_service_dependencies":progress.static_service_dependencies,
+            "static_service_dependencies":progress.static_service_dependencies,"dispatch_relations":progress.dispatch_relations,"interface_method_candidates":progress.interface_method_candidates,
+            "dispatch_incomplete":progress.dispatch_incomplete,
             "service_evidence_incomplete":progress.service_evidence_incomplete,"kind":"candidate_guid_match","resolved_calls":0}),
         )?;
         for (path, name, mut event) in deferred {
@@ -884,6 +1505,34 @@ pub(crate) async fn run(
                     "Program identity or function count changed during GUID linking".into(),
                 ));
             }
+            if let Some(identity) = imported.get(&path) {
+                identity.verify(lease, &path, &reopened).await?;
+            }
+            verify_uefi_typing(
+                lease,
+                &path,
+                &reopened,
+                &event["uefi_typing"],
+                spec.timeout_seconds,
+            )
+            .await?;
+            verify_guid_discovery(
+                lease,
+                &path,
+                &reopened,
+                &event["guid_discovery"],
+                spec.timeout_seconds,
+            )
+            .await?;
+            verify_semantic_candidates(
+                lease,
+                &path,
+                &reopened,
+                &event["uefi_tables"],
+                spec.timeout_seconds,
+                true,
+            )
+            .await?;
             event["event"] = json!("program_verified");
             if let Some(context) = &export {
                 progress.stage = "decompile".into();
@@ -915,10 +1564,17 @@ pub(crate) async fn run(
         && (progress.verified + progress.failed + progress.skipped < progress.total
             || progress.functions_not_attempted > 0
             || progress.recovery_incomplete > 0
+            || progress.uefi_typing_incomplete > 0
+            || progress.guid_discovery_incomplete > 0
+            || progress.uefi_table_incomplete > 0
             || progress.guid_candidate_incomplete);
     progress.stage = if cancelled { "cancelled" } else { "finished" }.into();
-    let summary = json!({"event":"summary","success":!cancelled && progress.failed==0 && progress.skipped==0 && progress.export_incomplete==0 && progress.recovery_incomplete==0 && !progress.guid_candidate_incomplete,
+    let summary = json!({"event":"summary","success":!cancelled && progress.firmware_failed==0 && progress.failed==0 && progress.skipped==0 && progress.export_incomplete==0 && progress.recovery_incomplete==0 && progress.uefi_typing_incomplete==0 && progress.guid_discovery_incomplete==0 && progress.uefi_table_incomplete==0 && !progress.guid_candidate_incomplete && !progress.dispatch_incomplete && !progress.service_evidence_incomplete,
         "cancelled":cancelled,"progress":progress,"verification":"native analyzed flag and function count survived reopen; not proof of complete recovery"});
+    let mut summary = summary;
+    if spec.firmware_sha256.is_some() {
+        summary["corpus_complete"] = json!(false);
+    }
     checkpoint(&progress, summary.clone())?;
     Ok(summary)
 }

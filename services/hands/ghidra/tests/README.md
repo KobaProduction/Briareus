@@ -44,3 +44,28 @@ journal. It rejects resume before generation proof and reuses only the
 confirmed rows after recovery, even when the file contains a later tail.
 Static service relations are a distinct evidence category and must be
 read back before export.
+
+The firmware project-job fixtures exercise one stage for multiple native
+executable sections, exact scoped analysis, UUID deduplication, verified
+module reuse on a new UUID, confirmed per-section rejection, unknown
+native outcomes, digest/count admission, cooperative cancellation and
+failure before analysis on an import/open identity mismatch. These mocks
+do not establish full native FV parsing or real firmware coverage.
+
+UEFI typing job fixtures check apply/readback, independent progress on
+unresolved modules, fencing unknown outcomes and refusal to continue on
+a changed signature digest. The opt-in Analyzer-G firmware acceptance
+also exercises actual IA32 PEIM and X64 DXE native imports, entry typing,
+save/reopen and idempotent repetition.
+
+GUID discovery fixtures check prerequisites, verified saved evidence,
+preserved partial scope, and refusal to continue on a changed digest.
+The native engine regression uses known GUID bytes with synthetic
+native data references and confirms that conflicting and unreferenced
+data are preserved.
+
+The extended native recovery contract also reports newly decoded
+entries; native regression tests exercise stock disassembly of a
+referenced undefined x86 entry, protected data and transaction rollback
+on a missing body boundary. Real firmware-utils inventory is additionally
+tested on 265 synthetic executable sections, not the AAX99018 corpus.

@@ -24,6 +24,7 @@ struct Model {
     close_calls: usize,
     fail_save: bool,
     fail_open: bool,
+    fail_analysis: bool,
     block_analysis: bool,
     malformed_analysis: bool,
     readonly: bool,
@@ -31,6 +32,8 @@ struct Model {
     decompile_failure: bool,
     identity_revision: u64,
     recovery_calls: usize,
+    recovery_bounded_first: bool,
+    recovery_stalled: bool,
     malformed_decompile: bool,
     target_open: Option<String>,
     guid_overlap: bool,
@@ -39,6 +42,27 @@ struct Model {
     block_second_decompile: bool,
     service_links: BTreeMap<(String, String), u64>,
     service_readbacks: usize,
+    firmware_stage_calls: usize,
+    firmware_cleanup_calls: usize,
+    firmware_import_calls: usize,
+    firmware_stage: Value,
+    firmware_content: Vec<u8>,
+    firmware_files: BTreeMap<String, String>,
+    firmware_fail_first: bool,
+    firmware_unknown_first: bool,
+    firmware_block_first: bool,
+    firmware_identity_mismatch: bool,
+    typing_calls: Vec<(String, bool)>,
+    typed: BTreeMap<String, bool>,
+    typing_unresolved_first: bool,
+    typing_unknown_first: bool,
+    typing_readback_mismatch: bool,
+    guid_discovery_calls: Vec<(String, bool)>,
+    table_calls: Vec<(String, bool)>,
+    table_applied: BTreeMap<String, bool>,
+    guid_discovered: BTreeMap<String, bool>,
+    guid_discovery_blocked_first: bool,
+    guid_discovery_mismatch: bool,
 }
 #[derive(Default)]
 struct Fixture {
@@ -87,8 +111,75 @@ async fn setup(
         .route("/list_project_files",get(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>|async move{
             let folder=&q["folder"];
             let m=s.model.lock().await;
-            Json(if folder=="/" {json!({"current_folder":"/","folders":["nested"],"files":[file("/a.elf",false),{"name":"note","path":"/note","content_type":"Text"}]})}
+            Json(if folder.starts_with("/firmware/") {
+                let prefix=format!("{folder}/");
+                let mut folders=std::collections::BTreeSet::new();
+                let mut files=Vec::new();
+                for path in m.firmware_files.keys() {
+                    if let Some(relative)=path.strip_prefix(&prefix) {
+                        if let Some((sub,_))=relative.split_once('/') { folders.insert(sub); }
+                        else { files.push(file(path,false)); }
+                    }
+                }
+                Json(json!({"current_folder":folder,"folders":folders,"files":files})).0
+            } else if folder=="/" {json!({"current_folder":"/","folders":["nested"],"files":[file("/a.elf",false),{"name":"note","path":"/note","content_type":"Text"}]})}
                 else {json!({"current_folder":"/nested","folders":[],"files":[file("/nested/b.elf",m.readonly)]})})
+        }))
+        .route("/artifact_stage_begin",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move{
+            let mut m=s.model.lock().await;
+            m.firmware_stage_calls+=1;
+            m.firmware_stage=args.clone();
+            m.firmware_content.clear();
+            Json(json!({"stage_id":"aaaaaaaa-1111-2222-3333-444444444444","chunk_bytes":1024,
+                "next_offset":0,"expected_size":args["size_bytes"]}))
+        }))
+        .route("/artifact_stage_write",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move{
+            use base64::{Engine as _,engine::general_purpose::STANDARD};
+            let mut m=s.model.lock().await;
+            assert_eq!(args["offset"],m.firmware_content.len());
+            m.firmware_content.extend(STANDARD.decode(args["data_base64"].as_str().unwrap()).unwrap());
+            Json(json!({"stage_id":args["stage_id"],"next_offset":m.firmware_content.len()}))
+        }))
+        .route("/artifact_stage_finish",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move{
+            let m=s.model.lock().await;
+            let digest=format!("{:x}",sha2::Sha256::digest(&m.firmware_content));
+            assert_eq!(m.firmware_stage["sha256"],digest);
+            Json(json!({"stage_id":args["stage_id"],"sha256":digest,"next_offset":m.firmware_content.len(),
+                "committed":true,"path":"/artifacts/stage/input.fd"}))
+        }))
+        .route("/artifact_stage_cancel",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move{
+            s.model.lock().await.firmware_cleanup_calls+=1;
+            Json(json!({"stage_id":args["stage_id"],"cancelled":true}))
+        }))
+        .route("/inventory_firmware_container",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move{
+            let m=s.model.lock().await;
+            assert_eq!(args["sha256"],m.firmware_stage["sha256"]);
+            assert_eq!(args["file_path"],"/artifacts/stage/input.fd");
+            Json(json!({"success":true,"filesystem_type":"fv","container_sha256":args["sha256"],
+                "native_traversal_complete":true,"corpus_complete":false,"section_count":3,"sections":[
+                {"path":"/ffs/a.pe","sha256":"a".repeat(64),"size_bytes":10,"kind":"native_executable_section_candidate","section_type":"PE32 Image Section"},
+                {"path":"/ffs/b.te","sha256":"b".repeat(64),"size_bytes":10,"kind":"native_executable_section_candidate","section_type":"TE Image Section"},
+                {"path":"/ffs/depex","sha256":"c".repeat(64),"size_bytes":2,"kind":"dispatch_expression","section_type":"DXE Dependency Section"}
+            ]}))
+        }))
+        .route("/import_firmware_section",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move{
+            let mut m=s.model.lock().await;
+            assert_eq!(args["file_path"],"/artifacts/stage/input.fd");
+            assert_eq!(args["sha256"],m.firmware_stage["sha256"]);
+            m.firmware_import_calls+=1;
+            let first=args["section_path"]=="/ffs/a.pe";
+            let block=first && m.firmware_block_first;
+            if first && m.firmware_unknown_first { return Json(json!("incomplete response")); }
+            if first && m.firmware_fail_first { return Json(json!({"error":"confirmed loader rejection"})); }
+            let digest=args["sha256"].as_str().unwrap();
+            let key=format!("{:x}",sha2::Sha256::digest(args["section_path"].as_str().unwrap().as_bytes()));
+            let path=format!("/firmware/{}/{}/{}/module-{}",&digest[..32],&digest[32..],&key[..32],&key[32..]);
+            let sha=args["section_sha256"].as_str().unwrap().to_owned();
+            let reused=m.firmware_files.insert(path.clone(),sha.clone()).is_some();
+            drop(m);
+            if block { s.started.notify_one(); s.release.notified().await; }
+            Json(json!({"success":true,"verified":true,"corpus_complete":false,"path":path,
+                "source_sha256":sha,"domain_file_id":path,"language":"x86:LE:64:default","reused":reused}))
         }))
         .route("/list_open_programs",get(|State(s):State<Arc<Fixture>>|async move{
             let m=s.model.lock().await;
@@ -122,6 +213,9 @@ async fn setup(
                 let mut m=s.model.lock().await;
                 let path=m.opened.clone().unwrap();
                 m.analyze_calls.push(path.clone());
+                if m.fail_analysis && path=="/a.elf" {
+                    return Json(json!({"error":"fixture analysis rejected"}));
+                }
                 m.analyzed.insert(path,true);
                 m.block_analysis
             };
@@ -136,8 +230,10 @@ async fn setup(
             assert_eq!(q["program"],"internal.elf");
             let m=s.model.lock().await;
             let path=m.opened.as_ref().unwrap();
-            Json(json!({"name":"internal.elf","path":path,"source_sha256":"a".repeat(64),
-                "domain_file_id":path,"domain_file_version":1,"domain_file_last_modified_ms":100+m.identity_revision,
+            let digest=m.firmware_files.get(path).cloned().unwrap_or_else(||"a".repeat(64));
+            let domain_id=if m.firmware_identity_mismatch && m.firmware_files.contains_key(path) {"wrong-native-id"} else {path.as_str()};
+            Json(json!({"name":"internal.elf","path":path,"source_sha256":digest,
+                "domain_file_id":domain_id,"domain_file_version":1,"domain_file_last_modified_ms":100+m.identity_revision,
                 "language":"x86:LE:64:default","compiler":"gcc","image_base":"00100000","function_count":3,
                 "engine_build":"fixture:12.1.3:20261205-000000"}))
         }))
@@ -165,12 +261,69 @@ async fn setup(
             Json(if failed {json!({"error":"fixture decompile failed"})}
                 else{json!({"name":name,"address":address,"decompiled":format!("int {name}(void) {{ return 42; }}")})})
         }))
+        .route("/apply_firmware_uefi_types",post(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>,Json(args):Json<Value>|async move{
+            let mut m=s.model.lock().await;
+            let path=q["program"].clone();
+            assert_eq!(m.opened.as_ref(),Some(&path));
+            assert!(m.analyzed.get(&path).copied().unwrap_or(false));
+            let verify=args["verify_only"].as_bool().unwrap();
+            m.typing_calls.push((path.clone(),verify));
+            if !verify && path=="/a.elf" && m.typing_unknown_first {return Json(json!("incomplete response"));}
+            if path=="/a.elf" && m.typing_unresolved_first {
+                return Json(json!({"success":true,"program":"internal.elf","path":path,
+                    "verify_only":verify,"complete":false,"changed":false,"state":"unresolved","reason":"protected signature"}));
+            }
+            let changed=!verify && !m.typed.get(&path).copied().unwrap_or(false);
+            if !verify {m.typed.insert(path.clone(),true);}
+            let mismatch=verify && m.typing_readback_mismatch;
+            Json(json!({"success":true,"program":"internal.elf","path":path,
+                "verify_only":verify,"complete":true,"changed":changed,
+                "state":if verify {"verified"} else if changed {"applied"} else {"already_typed"},
+                "signature_sha256":if mismatch {"b".repeat(64)} else {"a".repeat(64)},
+                "entry_abi_verified":true,"service_call_abi_verified":false,"evidence":{"phase":"PEI"}}))
+        }))
+        .route("/propagate_firmware_table_types",post(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>,Json(args):Json<Value>|async move{
+            let mut m=s.model.lock().await;
+            let path=q["program"].clone();
+            assert_eq!(m.opened.as_ref(),Some(&path));
+            assert_eq!(m.typed.get(&path),Some(&true));
+            let verify=args["verify_only"].as_bool().unwrap();
+            m.table_calls.push((path.clone(),verify));
+            let created=if !verify && !m.table_applied.get(&path).copied().unwrap_or(false) {1} else {0};
+            if !verify {m.table_applied.insert(path.clone(),true);}
+            Json(json!({"success":true,"program":"internal.elf","path":path,"verify_only":verify,
+                "complete":true,"changed":created>0,"candidate_count":1,"typed_count":1,
+                "blocked_count":0,"eligible_count":0,"created_count":created,
+                "evidence_sha256":"a".repeat(64),"evidence_kind":"native_entry_ssa_table_pointer",
+                "runtime_verified":false,"samples":[]}))
+        }))
+        .route("/discover_firmware_guids",post(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>,Json(args):Json<Value>|async move{
+            let mut m=s.model.lock().await;
+            let path=q["program"].clone();
+            assert_eq!(m.opened.as_ref(),Some(&path));
+            assert_eq!(m.typed.get(&path),Some(&true));
+            let verify=args["verify_only"].as_bool().unwrap();
+            m.guid_discovery_calls.push((path.clone(),verify));
+            let created=if !verify && !m.guid_discovered.get(&path).copied().unwrap_or(false) {1} else {0};
+            if !verify {m.guid_discovered.insert(path.clone(),true);}
+            let blocked=u64::from(m.guid_discovery_blocked_first && path=="/a.elf");
+            let mismatch=verify && m.guid_discovery_mismatch;
+            Json(json!({"success":true,"program":"internal.elf","path":path,"verify_only":verify,
+                "complete":blocked==0,"changed":created>0,"bounded":false,"candidate_count":1+blocked,
+                "typed_count":1,"blocked_count":blocked,"eligible_count":0,"created_count":created,
+                "database_sha256":"a".repeat(64),"evidence_sha256":if mismatch {"b".repeat(64)} else {"a".repeat(64)},
+                "evidence_kind":"known_guid_bytes_with_native_data_reference","resolved_calls":0,"samples":[]}))
+        }))
         .route("/recover_direct_call_functions",post(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>,Json(args):Json<Value>|async move{
             assert_eq!(q["program"],"internal.elf");
             assert_eq!(args["dry_run"],false);
-            s.model.lock().await.recovery_calls+=1;
-            Json(json!({"success":true,"program":"internal.elf","dry_run":false,"created":0,"converged":true,
-                "bounded":false,"evidence_kind":"decoded_direct_call","results":[]}))
+            let mut m=s.model.lock().await;
+            m.recovery_calls+=1;
+            let first=m.recovery_bounded_first && m.recovery_calls%2==1;
+            let bounded=first || m.recovery_stalled;
+            let rows=if first {json!([{"state":"created","address":"0030","address_full":"code:0030","caller":"0020"}])} else {json!([])};
+            Json(json!({"success":true,"program":"internal.elf","dry_run":false,"created":if first {1} else {0},"converged":!bounded,
+                "bounded":bounded,"evidence_kind":"decoded_direct_call","results":rows}))
         }))
         .route("/recover_evidenced_functions",post(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>,Json(args):Json<Value>|async move{
             assert_eq!(q["program"],"internal.elf");
@@ -290,11 +443,16 @@ fn spec(id: &str, project: &str) -> ProjectAnalysisJob {
         export_c: false,
         recover_direct_calls: false,
         recover_functions: false,
+        apply_uefi_types: false,
+        discover_uefi_guids: false,
+        propagate_uefi_tables: false,
         link_guid_candidates: false,
         link_service_evidence: false,
         reanalyze: false,
         program_paths: Vec::new(),
         resume_from: None,
+        firmware_workspace_path: None,
+        firmware_sha256: None,
     }
 }
 async fn terminal(jobs: &Jobs, id: &str) -> Value {
@@ -308,7 +466,12 @@ async fn terminal(jobs: &Jobs, id: &str) -> Value {
         }
     })
     .await
-    .unwrap()
+    .unwrap_or_else(|e| {
+        panic!(
+            "Job did not reach terminal state: {e}; status={:?}",
+            jobs.status(id)
+        )
+    })
 }
 fn events(jobs: &Jobs, id: &str) -> Vec<Value> {
     let mut cursor = 0;
@@ -411,7 +574,13 @@ async fn cancellation_finishes_current_program_and_keeps_append_only_checkpoint(
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), state.started.notified())
         .await
-        .unwrap();
+        .unwrap_or_else(|e| {
+            panic!(
+                "Analysis did not start: {e}; status={}; events={:?}",
+                jobs.status(&id).unwrap(),
+                events(&jobs, &id)
+            )
+        });
     let prefix = jobs.read(&id, 0, 65536).unwrap();
     assert_eq!(prefix["eof"], false);
     assert!(jobs.ensure_project_available(&project).is_err());
@@ -451,6 +620,60 @@ async fn definite_open_failure_and_readonly_are_counted_not_success() {
     assert!(state.model.lock().await.analyze_calls.is_empty());
     server.abort();
 }
+#[tokio::test]
+async fn confirmed_analysis_failure_preserves_partial_state_and_continues() {
+    let (dir, state, pool, project, server) = setup(Model {
+        fail_analysis: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    jobs.start_project_analysis(&pool, spec(&id, &project))
+        .await
+        .unwrap();
+    let status = terminal(&jobs, &id).await;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert_eq!(status["project_progress"]["failed"], 1);
+    assert_eq!(status["project_progress"]["verified"], 1);
+    let list = events(&jobs, &id);
+    let failed = list
+        .iter()
+        .find(|e| e["event"] == "program_failed")
+        .unwrap();
+    assert_eq!(failed["path"], "/a.elf");
+    assert_eq!(failed["partial_state_saved_verified"], true);
+    assert_eq!(failed["analysis_complete"], false);
+    let model = state.model.lock().await;
+    assert_eq!(model.analyze_calls, ["/a.elf", "/nested/b.elf"]);
+    assert!(!model.saved["/a.elf"]);
+    assert!(model.saved["/nested/b.elf"]);
+    assert!(model.opened.is_none());
+    server.abort();
+}
+
+#[tokio::test]
+async fn confirmed_analysis_failure_with_failed_save_retains_handle() {
+    let (dir, state, pool, project, server) = setup(Model {
+        fail_analysis: true,
+        fail_save: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    jobs.start_project_analysis(&pool, spec(&id, &project))
+        .await
+        .unwrap();
+    let status = terminal(&jobs, &id).await;
+    assert_eq!(status["state"], "failed", "{status}");
+    let model = state.model.lock().await;
+    assert_eq!(model.analyze_calls, ["/a.elf"]);
+    assert_eq!(model.opened.as_deref(), Some("/a.elf"));
+    assert_eq!(model.close_calls, 0);
+    server.abort();
+}
+
 #[tokio::test]
 async fn program_limit_rejects_before_any_open() {
     let (dir, state, pool, project, server) = setup(Model::default()).await;
@@ -675,6 +898,45 @@ async fn project_recovery_runs_before_verified_save_and_export() {
             .count(),
         2
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn project_recovery_continues_only_after_confirmed_progress() {
+    let (dir, state, pool, project, server) = setup(Model {
+        recovery_bounded_first: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.recover_direct_calls = true;
+    jobs.start_project_analysis(&pool, args).await.unwrap();
+    let status = terminal(&jobs, &id).await;
+    assert_eq!(status["state"], "succeeded", "{status}");
+    assert_eq!(state.model.lock().await.recovery_calls, 4);
+    assert_eq!(status["project_progress"]["recovered_functions"], 2);
+    assert_eq!(status["project_progress"]["recovery_incomplete"], 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn project_recovery_stops_when_bounded_pass_makes_no_progress() {
+    let (dir, state, pool, project, server) = setup(Model {
+        recovery_stalled: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.recover_direct_calls = true;
+    jobs.start_project_analysis(&pool, args).await.unwrap();
+    let status = terminal(&jobs, &id).await;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert_eq!(state.model.lock().await.recovery_calls, 2);
+    assert_eq!(status["project_progress"]["recovery_incomplete"], 2);
     server.abort();
 }
 
@@ -958,5 +1220,385 @@ async fn crash_snapshot_resumes_only_durable_prefix_after_generation_proof() {
     assert_eq!(status["state"], "succeeded", "{status}");
     assert_eq!(status["project_progress"]["functions_reused"], 1);
     assert_eq!(state.model.lock().await.decompile_calls, 5);
+    server.abort();
+}
+
+fn firmware_spec(
+    dir: &TempDir,
+    id: &str,
+    project: &str,
+) -> (ProjectAnalysisJob, briareus_ghidra::transfer::Transfers) {
+    let source = b"synthetic firmware test input";
+    std::fs::write(dir.path().join("input.fd"), source).unwrap();
+    let mut args = spec(id, project);
+    args.firmware_workspace_path = Some("input.fd".into());
+    args.firmware_sha256 = Some(format!("{:x}", sha2::Sha256::digest(source)));
+    (
+        args,
+        briareus_ghidra::transfer::Transfers::new(dir.path(), 1024 * 1024).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn firmware_job_stages_once_scopes_analysis_and_revalidates_reuse() {
+    let (dir, fixture, pool, project, _task) = setup(Model::default()).await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let (mut args, transfer) = firmware_spec(&dir, &id, &project);
+    jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfer.clone()))
+        .await
+        .unwrap();
+    let result = terminal(&jobs, &id).await;
+    assert_eq!(result["state"], "succeeded", "{result}");
+    assert_eq!(result["project_progress"]["firmware_imported"], 2);
+    assert_eq!(result["project_progress"]["verified"], 2);
+    let output = events(&jobs, &id);
+    assert_eq!(
+        output
+            .iter()
+            .filter(|e| e["event"] == "firmware_section_verified")
+            .count(),
+        2
+    );
+    assert_eq!(output.last().unwrap()["corpus_complete"], false);
+    jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfer.clone()))
+        .await
+        .unwrap();
+    {
+        let m = fixture.model.lock().await;
+        assert_eq!(m.firmware_stage_calls, 1);
+        assert_eq!(m.firmware_cleanup_calls, 1);
+        assert_eq!(m.firmware_import_calls, 2);
+        assert_eq!(m.analyze_calls.len(), 2);
+        assert!(m.analyze_calls.iter().all(|p| p.starts_with("/firmware/")));
+    }
+    args.job_id = Uuid::new_v4().to_string();
+    jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfer))
+        .await
+        .unwrap();
+    let result = terminal(&jobs, &args.job_id).await;
+    assert_eq!(result["state"], "succeeded", "{result}");
+    assert_eq!(result["project_progress"]["firmware_reused"], 2);
+    let m = fixture.model.lock().await;
+    assert_eq!(m.firmware_stage_calls, 2);
+    assert_eq!(m.firmware_cleanup_calls, 2);
+    assert_eq!(m.analyze_calls.len(), 2);
+}
+
+#[tokio::test]
+async fn firmware_job_isolates_confirmed_module_rejection() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        firmware_fail_first: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let (args, transfer) = firmware_spec(&dir, &id, &project);
+    jobs.start_project_analysis_with_export(&pool, args, Some(transfer))
+        .await
+        .unwrap();
+    let result = terminal(&jobs, &id).await;
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(result["project_progress"]["firmware_failed"], 1);
+    assert_eq!(result["project_progress"]["firmware_imported"], 1);
+    assert_eq!(result["project_progress"]["verified"], 1);
+    let m = fixture.model.lock().await;
+    assert_eq!(m.firmware_import_calls, 2);
+    assert_eq!(m.firmware_cleanup_calls, 1);
+    assert_eq!(m.analyze_calls.len(), 1);
+}
+
+#[tokio::test]
+async fn firmware_job_fences_unknown_import_and_retains_stage() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        firmware_unknown_first: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let (args, transfer) = firmware_spec(&dir, &id, &project);
+    jobs.start_project_analysis_with_export(&pool, args, Some(transfer))
+        .await
+        .unwrap();
+    let result = terminal(&jobs, &id).await;
+    assert_eq!(result["state"], "outcome_unknown", "{result}");
+    assert_eq!(result["native_termination_confirmed"], false);
+    let m = fixture.model.lock().await;
+    assert_eq!(m.firmware_import_calls, 1);
+    assert_eq!(m.firmware_cleanup_calls, 0);
+    assert!(m.analyze_calls.is_empty());
+}
+
+#[tokio::test]
+async fn firmware_job_rejects_digest_and_overlimit_before_import() {
+    let (dir, fixture, pool, project, _task) = setup(Model::default()).await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let (mut args, transfer) = firmware_spec(&dir, &id, &project);
+    let original = args.firmware_sha256.clone();
+    args.firmware_sha256 = Some("0".repeat(64));
+    jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfer.clone()))
+        .await
+        .unwrap();
+    assert_eq!(terminal(&jobs, &id).await["state"], "failed");
+    assert_eq!(fixture.model.lock().await.firmware_stage_calls, 0);
+    args.job_id = Uuid::new_v4().to_string();
+    args.firmware_sha256 = original;
+    args.max_programs = 1;
+    jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfer))
+        .await
+        .unwrap();
+    assert_eq!(terminal(&jobs, &args.job_id).await["state"], "failed");
+    let m = fixture.model.lock().await;
+    assert_eq!(m.firmware_stage_calls, 1);
+    assert_eq!(m.firmware_cleanup_calls, 1);
+    assert_eq!(m.firmware_import_calls, 0);
+}
+
+#[tokio::test]
+async fn firmware_job_cancellation_keeps_confirmed_import_and_stops_before_analysis() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        firmware_block_first: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let (args, transfer) = firmware_spec(&dir, &id, &project);
+    jobs.start_project_analysis_with_export(&pool, args, Some(transfer))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), fixture.started.notified())
+        .await
+        .unwrap();
+    jobs.cancel(&id).unwrap();
+    fixture.release.notify_one();
+    let result = terminal(&jobs, &id).await;
+    assert_eq!(result["state"], "cancelled", "{result}");
+    assert_eq!(result["project_progress"]["firmware_imported"], 1);
+    let m = fixture.model.lock().await;
+    assert_eq!(m.firmware_import_calls, 1);
+    assert_eq!(m.firmware_cleanup_calls, 1);
+    assert!(m.analyze_calls.is_empty());
+}
+
+#[tokio::test]
+async fn firmware_job_never_analyzes_unmatched_import_identity() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        firmware_identity_mismatch: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let (args, transfer) = firmware_spec(&dir, &id, &project);
+    jobs.start_project_analysis_with_export(&pool, args, Some(transfer))
+        .await
+        .unwrap();
+    let result = terminal(&jobs, &id).await;
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap()
+            .contains("identity differs")
+    );
+    assert_eq!(result["project_progress"]["firmware_imported"], 2);
+    let m = fixture.model.lock().await;
+    assert!(m.analyze_calls.is_empty());
+    assert!(m.opened.is_some());
+}
+
+#[tokio::test]
+async fn uefi_typing_is_verified_after_save_and_before_recovery_export() {
+    let (dir, fixture, pool, project, _task) = setup(Model::default()).await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.apply_uefi_types = true;
+    args.recover_direct_calls = true;
+    jobs.start_project_analysis(&pool, args).await.unwrap();
+    let result = terminal(&jobs, &id).await;
+    assert_eq!(result["state"], "succeeded", "{result}");
+    assert_eq!(result["project_progress"]["uefi_typing_verified"], 2);
+    assert_eq!(result["project_progress"]["uefi_typing_changed"], 2);
+    let output = events(&jobs, &id);
+    assert_eq!(
+        output
+            .iter()
+            .filter(|v| v["event"] == "program_verified" && v["uefi_typing"]["complete"] == true)
+            .count(),
+        2
+    );
+    let m = fixture.model.lock().await;
+    assert_eq!(
+        m.typing_calls,
+        [
+            ("/a.elf".into(), false),
+            ("/a.elf".into(), true),
+            ("/nested/b.elf".into(), false),
+            ("/nested/b.elf".into(), true)
+        ]
+    );
+    assert_eq!(m.recovery_calls, 2);
+}
+
+#[tokio::test]
+async fn unresolved_uefi_typing_preserves_independent_analysis_but_fails_stage() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        typing_unresolved_first: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.apply_uefi_types = true;
+    jobs.start_project_analysis(&pool, args).await.unwrap();
+    let result = terminal(&jobs, &id).await;
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(result["project_progress"]["uefi_typing_incomplete"], 1);
+    assert_eq!(result["project_progress"]["uefi_typing_verified"], 1);
+    assert_eq!(result["project_progress"]["verified"], 2);
+    assert_eq!(fixture.model.lock().await.analyze_calls.len(), 2);
+}
+
+#[tokio::test]
+async fn unknown_uefi_typing_fences_worker_without_replay() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        typing_unknown_first: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.apply_uefi_types = true;
+    jobs.start_project_analysis(&pool, args).await.unwrap();
+    let result = terminal(&jobs, &id).await;
+    assert_eq!(result["state"], "outcome_unknown", "{result}");
+    assert_eq!(result["native_termination_confirmed"], false);
+    let m = fixture.model.lock().await;
+    assert_eq!(m.typing_calls.len(), 1);
+    assert_eq!(m.analyze_calls.len(), 1);
+}
+
+#[tokio::test]
+async fn uefi_typing_changed_signature_readback_stops_before_next_program() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        typing_readback_mismatch: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.apply_uefi_types = true;
+    jobs.start_project_analysis(&pool, args).await.unwrap();
+    let result = terminal(&jobs, &id).await;
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap()
+            .contains("signature changed")
+    );
+    assert_eq!(result["project_progress"]["uefi_typing_verified"], 0);
+    let m = fixture.model.lock().await;
+    assert_eq!(m.typing_calls.len(), 2);
+    assert_eq!(m.analyze_calls.len(), 1);
+    assert!(m.opened.is_some());
+}
+
+#[tokio::test]
+async fn guid_discovery_counts_saved_results_and_preserves_partial_scope() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        guid_discovery_blocked_first: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.apply_uefi_types = true;
+    args.discover_uefi_guids = true;
+    jobs.start_project_analysis(&pool, args).await.unwrap();
+    let result = terminal(&jobs, &id).await;
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(result["project_progress"]["verified"], 2);
+    assert_eq!(result["project_progress"]["guid_discovery_verified"], 1);
+    assert_eq!(result["project_progress"]["guid_discovery_incomplete"], 1);
+    assert_eq!(result["project_progress"]["guid_discovery_created"], 2);
+    assert_eq!(result["project_progress"]["guid_discovery_blocked"], 1);
+    let m = fixture.model.lock().await;
+    assert_eq!(
+        m.guid_discovery_calls,
+        [
+            ("/a.elf".into(), false),
+            ("/a.elf".into(), true),
+            ("/nested/b.elf".into(), false),
+            ("/nested/b.elf".into(), true)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn guid_discovery_digest_change_preserves_open_program() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        guid_discovery_mismatch: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.apply_uefi_types = true;
+    args.discover_uefi_guids = true;
+    jobs.start_project_analysis(&pool, args).await.unwrap();
+    let result = terminal(&jobs, &id).await;
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap()
+            .contains("GUID evidence changed")
+    );
+    assert_eq!(result["project_progress"]["guid_discovery_created"], 0);
+    let m = fixture.model.lock().await;
+    assert_eq!(m.guid_discovery_calls.len(), 2);
+    assert!(m.opened.is_some());
+}
+
+#[tokio::test]
+async fn guid_discovery_requires_explicit_uefi_typing() {
+    let (dir, fixture, pool, project, _task) = setup(Model::default()).await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.discover_uefi_guids = true;
+    assert!(jobs.start_project_analysis(&pool, args).await.is_err());
+    let m = fixture.model.lock().await;
+    assert!(m.guid_discovery_calls.is_empty());
+    assert!(m.analyze_calls.is_empty());
+}
+
+#[tokio::test]
+async fn integrated_uefi_stages_run_under_one_job() {
+    let (dir, state, pool, project, server) = setup(Model::default()).await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.apply_uefi_types = true;
+    args.propagate_uefi_tables = true;
+    args.discover_uefi_guids = true;
+    args.recover_direct_calls = true;
+    jobs.start_project_analysis(&pool, args).await.unwrap();
+    let status = terminal(&jobs, &id).await;
+    assert_eq!(status["state"], "succeeded", "{status}");
+    assert_eq!(status["project_progress"]["uefi_table_created"], 2);
+    assert_eq!(status["project_progress"]["uefi_table_verified"], 2);
+    assert_eq!(state.model.lock().await.table_calls.len(), 4);
     server.abort();
 }

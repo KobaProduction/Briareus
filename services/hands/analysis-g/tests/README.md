@@ -91,3 +91,23 @@ supervisor recovery and reconciliation of a previously sent supervisor
 command without replay. They simulate the supervisor protocol; they
 do not establish production JVM restart behavior. Session tests cover
 confirmed save/close on normal shutdown and preservation on a save failure.
+
+## Native firmware entry-typing acceptance
+
+The opt-in `firmware_acceptance` test requires isolated loopback Java,
+Ghidra Hand and Analyzer-G instances as above, a configured disposable
+workspace and job root, and a synthetic `firmware.fv` containing exactly
+two native executable sections: IA32 PEIM and X64 DXE, with consistent
+FFS/DEPEX phase metadata. Run:
+
+```sh
+ANALYZER_G_TEST_MCP_URL=http://127.0.0.1:8000/mcp \
+ANALYZER_G_TEST_WORKSPACE=/path/to/disposable/workspace \
+cargo test --locked --manifest-path services/hands/analysis-g/Cargo.toml \
+  --test firmware_acceptance -- --ignored --nocapture
+```
+
+It asserts public capability gating, private mutation endpoint exclusion,
+native import and entry ABI evidence, matching saved signature digests,
+reused DomainFile identities, and no repeated entry typing on a new UUID.
+This is not acceptance of service-call ABI or full firmware coverage.

@@ -751,9 +751,9 @@ impl Jobs {
         transfers: Option<crate::transfer::Transfers>,
     ) -> Result<Value, EngineError> {
         args.validate()?;
-        if args.export_c && transfers.is_none() {
+        if (args.export_c || args.firmware_sha256.is_some()) && transfers.is_none() {
             return Err(EngineError::Invalid(
-                "Project C export requires a configured Server workspace",
+                "Project C export or firmware import requires a configured Server workspace",
             ));
         }
         let id = job_id(&args.job_id)?;
@@ -806,10 +806,11 @@ impl Jobs {
                     || !previous.state.terminal()
                     || !previous.native_termination_confirmed
                     || previous.output_discarded
-                    || !previous
-                        .project_spec
-                        .as_ref()
-                        .is_some_and(|s| s.export_c && s.folder == args.folder)
+                    || !previous.project_spec.as_ref().is_some_and(|s| {
+                        s.export_c
+                            && s.folder == args.folder
+                            && s.firmware_sha256 == args.firmware_sha256
+                    })
                 {
                     return Err(EngineError::Invalid(
                         "Resume requires a confirmed terminal C-export job of the same project and scope",
@@ -1045,11 +1046,15 @@ impl Jobs {
             } else {
                 None
             };
-            let result =
-                project_analysis::run(&mut lease, spec, cancel, export, |progress, event| {
-                    self.checkpoint(work.id, progress, event)
-                })
-                .await;
+            let result = project_analysis::run(
+                &mut lease,
+                spec,
+                cancel,
+                export,
+                work.transfers.as_ref(),
+                |progress, event| self.checkpoint(work.id, progress, event),
+            )
+            .await;
             return if lease.confirmed() {
                 result
             } else {

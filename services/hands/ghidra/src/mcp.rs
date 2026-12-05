@@ -18,7 +18,8 @@ use crate::{
     engine::{Arguments, EngineError},
     projects::ProjectPool,
     transfer::{
-        ArchiveProject, ExportProgram, ImportFile, ImportProgram, RestoreProject, Transfers,
+        ArchiveProject, ExportProgram, ImportFile, ImportFirmwareSection, ImportProgram,
+        InventoryFirmware, RestoreProject, Transfers,
     },
 };
 
@@ -162,6 +163,9 @@ impl Ghidra {
                         for field in [
                             "recover_direct_calls",
                             "recover_functions",
+                            "apply_uefi_types",
+                            "discover_uefi_guids",
+                            "propagate_uefi_tables",
                             "link_guid_candidates",
                             "link_service_evidence",
                         ] {
@@ -178,9 +182,20 @@ impl Ghidra {
                                 )
                             {
                                 return Err(EngineError::Invalid(
-                                    "Requested native function recovery is unavailable",
+                                    "Requested native analysis capability is unavailable",
                                 ));
                             }
+                        }
+                        if (args.contains_key("firmware_workspace_path")
+                            || args.contains_key("firmware_sha256"))
+                            && self
+                                .catalog
+                                .get("import_workspace_firmware_section")
+                                .is_none()
+                        {
+                            return Err(EngineError::Invalid(
+                                "Managed firmware import is unavailable",
+                            ));
                         }
                         jobs.start_project_analysis_with_export(
                             &self.projects,
@@ -216,6 +231,8 @@ impl Ghidra {
                 }
             }
             LocalTool::ImportWorkspaceFile
+            | LocalTool::InventoryWorkspaceFirmware
+            | LocalTool::ImportWorkspaceFirmwareSection
             | LocalTool::ImportWorkspaceProgram
             | LocalTool::RestoreWorkspaceProject
             | LocalTool::ExportProgramToWorkspace
@@ -228,6 +245,24 @@ impl Ghidra {
                     |_: serde_json::Error| EngineError::Invalid("invalid transfer arguments");
                 let args = Value::Object(args);
                 match kind {
+                    LocalTool::InventoryWorkspaceFirmware => {
+                        transfers
+                            .inventory_firmware(
+                                &self.projects,
+                                serde_json::from_value::<InventoryFirmware>(args)
+                                    .map_err(decode)?,
+                            )
+                            .await
+                    }
+                    LocalTool::ImportWorkspaceFirmwareSection => {
+                        transfers
+                            .import_firmware_section(
+                                &self.projects,
+                                serde_json::from_value::<ImportFirmwareSection>(args)
+                                    .map_err(decode)?,
+                            )
+                            .await
+                    }
                     LocalTool::ImportWorkspaceFile => {
                         transfers
                             .import_file(

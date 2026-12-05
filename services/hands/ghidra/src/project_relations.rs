@@ -1,10 +1,7 @@
 //! Candidate GUID relations are native Program property maps, not call edges.
 //! Index complete scope evidence before writing anything. At most two open
 //! programs are owned at any point, with exact path and saved readback.
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeMap, time::Duration};
 
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -13,13 +10,62 @@ use uuid::Uuid;
 
 use crate::{
     engine::{Arguments, EngineError, NativeSchema},
-    project_analysis::{Progress, close, get, open, request, save_close},
+    project_analysis::{MAX_PROGRAMS, Progress, close, get, open, request, save_close},
     projects::ProjectLease,
 };
 
 const MAX_OBSERVATIONS: usize = 65_536;
-const MAX_PAIRS: usize = 1024;
+const WORDS: usize = MAX_PROGRAMS.div_ceil(64);
 const MAX_EDGES: u64 = 65_536;
+
+// A compact directed adjacency matrix over the bounded project inventory.
+// A dense 512-program graph uses 32 KiB instead of cloning 261,632 path pairs.
+// GUID groups are unioned wordwise; identical observations cannot multiply work.
+type ProgramBits = [u64; WORDS];
+fn mark(bits: &mut ProgramBits, index: usize) {
+    bits[index / 64] |= 1u64 << (index % 64);
+}
+fn contains(bits: &ProgramBits, index: usize) -> bool {
+    bits[index / 64] & (1u64 << (index % 64)) != 0
+}
+struct PairPlan(Vec<ProgramBits>);
+impl PairPlan {
+    fn new(count: usize) -> Result<Self, EngineError> {
+        if count > MAX_PROGRAMS {
+            return Err(EngineError::Invalid("relation scope exceeds program bound"));
+        }
+        Ok(Self(vec![[0; WORDS]; count]))
+    }
+    fn insert(&mut self, source: usize, target: usize) {
+        if source != target {
+            mark(&mut self.0[source], target);
+        }
+    }
+    fn add_group(&mut self, group: &ProgramBits) {
+        for (source, row) in self.0.iter_mut().enumerate() {
+            if contains(group, source) {
+                for (word, members) in row.iter_mut().zip(group) {
+                    *word |= members;
+                }
+                row[source / 64] &= !(1u64 << (source % 64));
+            }
+        }
+    }
+    fn len(&self) -> usize {
+        self.0
+            .iter()
+            .flatten()
+            .map(|word| word.count_ones() as usize)
+            .sum()
+    }
+    fn pairs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.0.iter().enumerate().flat_map(|(source, row)| {
+            (0..self.0.len())
+                .filter(move |&target| contains(row, target))
+                .map(move |target| (source, target))
+        })
+    }
+}
 
 type Parameter = (&'static str, &'static str, &'static str);
 type Contract = (&'static str, &'static str, &'static [Parameter]);
@@ -226,7 +272,6 @@ async fn collect_services(
         return Err(EngineError::InvalidResponse);
     }
     if result["complete"] != true || result["persisted"] != true {
-        close(lease, path).await?;
         checkpoint(
             progress,
             json!({"event":"service_evidence_incomplete","path":path,
@@ -313,7 +358,15 @@ async fn link_services(
         || value["resolved_calls"] != 0
         || value["source_identity"] != identities[source]
         || value["target_identity"] != identities[target]
-        || value["relation_count"].as_u64().is_none_or(|n| n > 4096)
+        || value["relation_count"]
+            .as_u64()
+            .and_then(|n| {
+                n.checked_add(value["dispatch_relation_count"].as_u64().unwrap_or(0))
+                    .and_then(|n| {
+                        n.checked_add(value["interface_candidate_count"].as_u64().unwrap_or(0))
+                    })
+            })
+            .is_none_or(|n| n > 4096)
         || value["changed"].as_bool().is_none()
         || !digest(&value["relation_sha256"])
     {
@@ -333,8 +386,21 @@ pub(crate) async fn link_scope(
 ) -> Result<bool, EngineError> {
     let mut identities = BTreeMap::new();
     let mut service_digests = BTreeMap::new();
-    let mut by_guid: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
-    let mut pairs = BTreeSet::new();
+    let mut by_guid: BTreeMap<Uuid, ProgramBits> = BTreeMap::new();
+    let mut by_ffs: BTreeMap<(String, Uuid), ProgramBits> = BTreeMap::new();
+    let mut order_terms = Vec::new();
+    let mut push_terms = Vec::new();
+    let mut ordered: Vec<_> = paths.iter().collect();
+    ordered.sort_unstable();
+    let indices: BTreeMap<_, _> = ordered
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_str(), i))
+        .collect();
+    if indices.len() != paths.len() {
+        return Err(EngineError::InvalidResponse);
+    }
+    let mut pairs = PairPlan::new(paths.len())?;
     let mut observations = 0usize;
     progress.stage = "guid_inventory".into();
     for path in paths {
@@ -344,13 +410,21 @@ pub(crate) async fn link_scope(
         progress.current_program = Some(path.clone());
         let name = open(lease, path).await?;
         if services {
-            let Some(digest) =
-                collect_services(lease, path, &name, scope, progress, checkpoint).await?
-            else {
-                progress.service_evidence_incomplete = true;
-                return Ok(false);
-            };
-            service_digests.insert(path.clone(), digest);
+            match collect_services(lease, path, &name, scope, progress, checkpoint).await {
+                Ok(Some(digest)) => {
+                    service_digests.insert(path.clone(), digest);
+                }
+                Ok(None) => progress.service_evidence_incomplete = true,
+                Err(EngineError::Rejected(_)) if lease.confirmed() => {
+                    exact_handles(lease, &[path]).await?;
+                    progress.service_evidence_incomplete = true;
+                    checkpoint(
+                        progress,
+                        json!({"event":"service_evidence_incomplete","path":path,"reason":"confirmed native rejection"}),
+                    )?;
+                }
+                Err(error) => return Err(error),
+            }
         }
         progress.stage = "guid_inventory".into();
         let result = get(
@@ -400,7 +474,56 @@ pub(crate) async fn link_scope(
             if guid.is_nil() {
                 return Err(EngineError::InvalidResponse);
             }
-            by_guid.entry(guid).or_default().insert(path.clone());
+            mark(
+                by_guid.entry(guid).or_insert([0; WORDS]),
+                indices[path.as_str()],
+            );
+        }
+        // FFS identities are only meaningful inside one verified container.
+        if let Some(container) = result.get("firmware_container_sha256") {
+            let container = container.as_str().ok_or(EngineError::InvalidResponse)?;
+            if !container.is_empty() {
+                if !crate::firmware_job::valid_sha(container)
+                    || result["dispatch_complete"].as_bool().is_none()
+                {
+                    return Err(EngineError::InvalidResponse);
+                }
+                progress.dispatch_incomplete |= result["dispatch_complete"] == false;
+                let id = Uuid::parse_str(
+                    result["ffs_guid"]
+                        .as_str()
+                        .ok_or(EngineError::InvalidResponse)?,
+                )
+                .map_err(|_| EngineError::InvalidResponse)?;
+                if id.is_nil() {
+                    return Err(EngineError::InvalidResponse);
+                }
+                let index = indices[path.as_str()];
+                mark(
+                    by_ffs
+                        .entry((container.to_owned(), id))
+                        .or_insert([0; WORDS]),
+                    index,
+                );
+                for (field, terms) in [
+                    ("dispatch_order_guids", &mut order_terms),
+                    ("dispatch_push_guids", &mut push_terms),
+                ] {
+                    let values = result[field]
+                        .as_array()
+                        .ok_or(EngineError::InvalidResponse)?;
+                    observations = observations.saturating_add(values.len());
+                    if values.len() > 4096 || observations > MAX_OBSERVATIONS {
+                        return Ok(false);
+                    }
+                    for value in values {
+                        let guid =
+                            Uuid::parse_str(value.as_str().ok_or(EngineError::InvalidResponse)?)
+                                .map_err(|_| EngineError::InvalidResponse)?;
+                        terms.push((index, container.to_owned(), guid));
+                    }
+                }
+            }
         }
         let old = result["previous_targets"]
             .as_array()
@@ -411,12 +534,9 @@ pub(crate) async fn link_scope(
         for t in old {
             let t = t
                 .as_str()
-                .filter(|t| *t != path && paths.iter().any(|p| p == *t))
+                .filter(|t| *t != path && indices.contains_key(*t))
                 .ok_or(EngineError::InvalidResponse)?;
-            pairs.insert((path.clone(), t.to_owned()));
-            if pairs.len() > MAX_PAIRS {
-                return Ok(false);
-            }
+            pairs.insert(indices[path.as_str()], indices[t]);
         }
         if services {
             let prior = result["previous_service_targets"]
@@ -428,12 +548,9 @@ pub(crate) async fn link_scope(
             for item in prior {
                 let t = item
                     .as_str()
-                    .filter(|t| *t != path && paths.iter().any(|p| p == *t))
+                    .filter(|t| *t != path && indices.contains_key(*t))
                     .ok_or(EngineError::InvalidResponse)?;
-                pairs.insert((path.clone(), t.to_owned()));
-                if pairs.len() > MAX_PAIRS {
-                    return Ok(false);
-                }
+                pairs.insert(indices[path.as_str()], indices[t]);
             }
         }
         if let Some(bound) = result.get("bound_targets") {
@@ -443,24 +560,39 @@ pub(crate) async fn link_scope(
             }
             for target in targets {
                 let t = target.as_str().ok_or(EngineError::InvalidResponse)?;
-                if t != path && paths.iter().any(|p| p == t) {
-                    pairs.insert((path.clone(), t.to_owned()));
-                    if pairs.len() > MAX_PAIRS {
-                        return Ok(false);
-                    }
+                if t != path && indices.contains_key(t) {
+                    pairs.insert(indices[path.as_str()], indices[t]);
                 }
             }
         }
         identities.insert(path.clone(), result["program_identity"].clone());
     }
     for group in by_guid.values() {
-        for a in group {
-            for b in group {
-                if a != b {
-                    pairs.insert((a.clone(), b.clone()));
+        if *cancel.borrow() {
+            return Ok(false);
+        }
+        pairs.add_group(group);
+    }
+    for (source, container, guid) in order_terms {
+        if let Some(group) = by_ffs.get(&(container, guid)) {
+            for target in 0..ordered.len() {
+                if contains(group, target) {
+                    pairs.insert(source, target);
                 }
-                if pairs.len() > MAX_PAIRS {
-                    return Ok(false);
+            }
+        } else {
+            progress.dispatch_incomplete = true;
+        }
+    }
+    if services {
+        for (source, _, guid) in push_terms {
+            // The Java owner verifies the container and actual publication.
+            // A GUID occurrence is only a way to plan the comparison.
+            if let Some(group) = by_guid.get(&guid) {
+                for target in 0..ordered.len() {
+                    if contains(group, target) {
+                        pairs.insert(source, target);
+                    }
                 }
             }
         }
@@ -471,7 +603,9 @@ pub(crate) async fn link_scope(
         json!({"event":"guid_candidate_plan","scope_sha256":scope,
         "observations":observations,"pairs":pairs.len(),"kind":"candidate_guid_match"}),
     )?;
-    for (source, target) in pairs {
+    for (a, b) in pairs.pairs() {
+        let source = ordered[a].clone();
+        let target = ordered[b].clone();
         if *cancel.borrow() {
             return Ok(false);
         }
@@ -495,7 +629,12 @@ pub(crate) async fn link_scope(
             .filter(|n| *n <= 4096)
             .ok_or(EngineError::InvalidResponse)?;
         let bindings = result["native_import_binding_count"].as_u64().unwrap_or(0);
-        if count.checked_add(bindings).is_none_or(|n| n > 4096) {
+        let dispatch = result["dispatch_relation_count"].as_u64().unwrap_or(0);
+        if count
+            .checked_add(bindings)
+            .and_then(|n| n.checked_add(dispatch))
+            .is_none_or(|n| n > 4096)
+        {
             return Err(EngineError::InvalidResponse);
         }
         if result["success"] != true
@@ -509,7 +648,10 @@ pub(crate) async fn link_scope(
         {
             return Err(EngineError::InvalidResponse);
         }
-        let service_result = if services {
+        let service_result = if services
+            && service_digests.contains_key(&source)
+            && service_digests.contains_key(&target)
+        {
             Some(
                 link_services(
                     lease,
@@ -557,6 +699,7 @@ pub(crate) async fn link_scope(
                 .as_u64()
                 .unwrap_or(0)
                 != bindings
+            || readback["dispatch_relation_count"].as_u64().unwrap_or(0) != dispatch
             || readback["relation_sha256"] != result["relation_sha256"]
         {
             return Err(EngineError::Rejected(
@@ -580,6 +723,10 @@ pub(crate) async fn link_scope(
                 || current["target_path"] != target
                 || current["scope_sha256"] != scope
                 || current["relation_count"] != service["relation_count"]
+                || current["dispatch_relation_count"].as_u64().unwrap_or(0)
+                    != service["dispatch_relation_count"].as_u64().unwrap_or(0)
+                || current["interface_candidate_count"].as_u64().unwrap_or(0)
+                    != service["interface_candidate_count"].as_u64().unwrap_or(0)
                 || current["relation_sha256"] != service["relation_sha256"]
                 || current["resolved_calls"] != 0
             {
@@ -587,13 +734,16 @@ pub(crate) async fn link_scope(
                     "Native static dependency readback differs".into(),
                 ));
             }
+            progress.dispatch_relations += service["dispatch_relation_count"].as_u64().unwrap_or(0);
+            progress.interface_method_candidates +=
+                service["interface_candidate_count"].as_u64().unwrap_or(0);
             progress.static_service_dependencies += service["relation_count"]
                 .as_u64()
                 .ok_or(EngineError::InvalidResponse)?;
             checkpoint(
                 progress,
                 json!({"event":"service_dependency_pair_verified","source":source,
-                "target":target,"relation_count":service["relation_count"],
+                "target":target,"relation_count":service["relation_count"],"dispatch_relation_count":service["dispatch_relation_count"],"interface_candidate_count":service["interface_candidate_count"],
                 "relation_sha256":service["relation_sha256"],"kind":"static_service_dependency","resolved_calls":0}),
             )?;
         }
@@ -601,18 +751,56 @@ pub(crate) async fn link_scope(
         progress.guid_candidate_pairs += 1;
         progress.guid_candidate_relations += count;
         progress.native_import_bindings += bindings;
+        progress.dispatch_relations += dispatch;
         checkpoint(
             progress,
             json!({"event":"guid_candidate_pair_verified","source":source,"target":target,
-            "relation_count":count,"native_import_binding_count":bindings,"relation_sha256":result["relation_sha256"],"kind":"candidate_guid_match"}),
+            "relation_count":count,"native_import_binding_count":bindings,"dispatch_relation_count":dispatch,"relation_sha256":result["relation_sha256"],"kind":"candidate_guid_match"}),
         )?;
         if progress.guid_candidate_relations
             + progress.native_import_bindings
             + progress.static_service_dependencies
+            + progress.dispatch_relations
+            + progress.interface_method_candidates
             > MAX_EDGES
         {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod planner_tests {
+    use super::*;
+
+    #[test]
+    fn shared_guid_in_33_programs_retains_all_directed_pairs() {
+        let mut group = [0; WORDS];
+        for index in 0..33 {
+            mark(&mut group, index);
+        }
+        let mut plan = PairPlan::new(33).unwrap();
+        plan.insert(0, 1);
+        plan.add_group(&group);
+        plan.add_group(&group);
+        assert_eq!(plan.len(), 1056);
+        assert_eq!(plan.pairs().count(), 1056);
+        assert!(plan.pairs().all(|(a, b)| a != b));
+    }
+
+    #[test]
+    fn bounded_dense_plan_includes_cross_word_and_prior_pairs() {
+        let mut group = [0; WORDS];
+        for index in 0..MAX_PROGRAMS - 1 {
+            mark(&mut group, index);
+        }
+        let mut plan = PairPlan::new(MAX_PROGRAMS).unwrap();
+        plan.insert(MAX_PROGRAMS - 1, 64);
+        plan.add_group(&group);
+        assert_eq!(plan.len(), (MAX_PROGRAMS - 1) * (MAX_PROGRAMS - 2) + 1);
+        assert!(plan.pairs().any(|p| p == (MAX_PROGRAMS - 1, 64)));
+        assert!(!plan.pairs().any(|p| p == (64, MAX_PROGRAMS - 1)));
+        assert!(PairPlan::new(MAX_PROGRAMS + 1).is_err());
+    }
 }
