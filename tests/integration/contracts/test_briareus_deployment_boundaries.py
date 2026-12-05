@@ -373,18 +373,13 @@ class DeploymentIsolationContracts(unittest.TestCase):
                             self.assertTrue((context / source).is_file(), source)
 
     def test_narrow_policy_modules_select_only_their_semantic_consumers(self) -> None:
-        expected = {
-            "github": {"control-panel-api"},
-            "gitlab": {"control-panel-api"},
-            "terminal": {"control-panel-api"},
-            "browser": {"control-panel-api"},
-        }
+        expected = {capability: set() for capability in ("github", "gitlab", "terminal", "browser")}
         for capability, owners in expected.items():
             path = f"shared/policies/{capability}/src/briareus_{capability}_policy/__init__.py"
             with self.subTest(capability=capability):
                 self.assertEqual(consumers(path), owners)
                 selected = plan([path])
-                self.assertEqual(set(selected["areas"]), owners)
+                self.assertEqual(set(selected["areas"]), owners or {"non-code"})
                 self.assertNotIn("dependencies", selected["areas"])
         for unit in deployments():
             self.assertNotIn("shared/contracts/**", unit.watchers)
@@ -415,10 +410,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
         }
         watched = consumers("shared/server/workspace-mount/src/briareus_server_mount/__init__.py")
         # Native owners retain the mount contract without importing the Python package.
-        self.assertEqual(
-            watched,
-            expected - {"server", "github", "gitlab", "ghidra", "serena", "radare2", "playwright"},
-        )
+        self.assertEqual(watched, set())
         self.assertEqual(consumers("shared/git/src/local_git.rs"), {"github", "gitlab"})
         volumes = set()
         for unit in deployments():
@@ -664,17 +656,17 @@ class DeploymentIsolationContracts(unittest.TestCase):
             consumers("services/hands/web/playwright/src/main.rs"),
         )
         self.assertEqual(
-            consumers("services/control-panel/api/src/control_panel_api/application/identity.py"),
+            consumers("services/control-panel/api/src/identity.rs"),
             {"control-panel-api"},
         )
 
     def test_owner_globs_select_new_files_without_redeploying_unrelated_resources(self) -> None:
         examples = {
             "services/control-panel/ui/src/features/new-view.vue": {"control-panel-ui"},
-            "services/control-panel/api/src/control_panel_api/new_feature/handler.py": {
+            "services/control-panel/api/src/new_feature/handler.rs": {
                 "control-panel-api"
             },
-            "services/control-panel/api/src/control_panel_api/new_policy.py": {"control-panel-api"},
+            "services/control-panel/api/src/new_policy.rs": {"control-panel-api"},
             "services/hands/web/playwright/src/new_browser_action.rs": {"playwright"},
             "services/hands/svc/github/src/provider/new_provider_action.rs": {"github"},
             "services/hands/svc/gitlab/src/provider/new_provider_action.rs": {"gitlab"},
@@ -793,7 +785,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
     def test_shared_identity_transport_only_selects_actual_identity_consumers(self) -> None:
         self.assertEqual(
             consumers("shared/contracts/identity/src/briareus_identity_contracts/gateway.py"),
-            {"control-panel-api"},
+            set(),
         )
         self.assertEqual(
             consumers("services/hands/web/playwright/src/main.rs"),
@@ -810,24 +802,21 @@ class DeploymentIsolationContracts(unittest.TestCase):
                     )
             compose = service.compose.relative_to(ROOT).as_posix()
             self.assertTrue(fnmatch.fnmatchcase(compose, service.watch_paths(ROOT)[0]))
-        template = (
-            ROOT
-            / "services/control-panel/api/src/control_panel_api"
-            / "infrastructure/alembic/script.py.mako"
-        )
-        self.assertTrue(template.is_file())
-        image = (ROOT / "services/control-panel/api/Dockerfile").read_text()
-        self.assertIn(
-            "COPY services/control-panel/api/src/control_panel_api /app/src/control_panel_api",
-            image,
-        )
+        owner = ROOT / "services/control-panel/api"
+        self.assertTrue((owner / "migrations/postgresql/0001_initial.sql").is_file())
+        self.assertTrue((owner / "migrations/sqlite/0001_initial.sql").is_file())
+        self.assertFalse((owner / "pyproject.toml").exists())
+        self.assertFalse((owner / "src/control_panel_api").exists())
+        image = (owner / "Dockerfile").read_text()
+        self.assertIn("cargo build --locked --release", image)
+        self.assertNotIn("python", image.lower())
 
     def test_targeted_ci_keeps_renamed_owners_separate(self) -> None:
         for owner, path in (
             ("gateway", "services/gateway/src/main.rs"),
             (
                 "control-panel-api",
-                "services/control-panel/api/src/control_panel_api/application/identity.py",
+                "services/control-panel/api/src/identity.rs",
             ),
             ("server", "services/hands/server/src/main.rs"),
             (
@@ -848,7 +837,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
 
     def test_ci_selects_contracts_from_changed_owners_and_test_files(self) -> None:
         self.assertTrue(
-            plan(["services/control-panel/api/tests/integration/postgres_migrations.py"])[
+            plan(["services/control-panel/api/tests/native_postgres.rs"])[
                 "postgres"
             ]
         )
@@ -863,12 +852,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
             plan(["services/dependencies/chromium/Dockerfile"])["mypy_paths"],
             [],
         )
-        self.assertEqual(
-            plan(["services/control-panel/api/tests/test_briareus_panel_tokens.py"])[
-                "contract_modules"
-            ],
-            ["test_briareus_panel_tokens"],
-        )
+        self.assertTrue(plan(["services/control-panel/api/tests/native_storage.rs"])["postgres"])
         template = plan(["deploy/templates/mcp-service.yaml"])
         self.assertTrue(template["compose"])
         self.assertTrue(
@@ -887,7 +871,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
         result = plan(
             [
                 owner + "/src/briareus_identity_contracts/gateway.py",
-                "services/control-panel/api/tests/test_briareus_panel_tokens.py",
+                "services/control-panel/api/tests/native_storage.rs",
                 "shared/cache/src/briareus_cache/cache.py",
             ]
         )
@@ -898,7 +882,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
         self.assertTrue(all((ROOT / path).is_dir() for path in paths))
         for path in paths:
             self.assertFalse(any(path.startswith(other + "/") for other in paths if path != other))
-        self.assertIn("test_briareus_panel_tokens", result["contract_modules"])
+        self.assertTrue(result["postgres"])
 
     def test_signoz_native_owner_and_deployment_validation(self) -> None:
         source = "services/hands/observability/signoz/"
@@ -938,7 +922,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
         self.assertTrue(expected)
         for paths in (
             ["uv.lock"],
-            ["tests/support/briareus_support.py"],
+            ["tests/support/zitadel_test_support.py"],
             [".github/workflows/ci.yaml"],
         ):
             with self.subTest(paths=paths):

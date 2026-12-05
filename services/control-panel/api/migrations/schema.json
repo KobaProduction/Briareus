@@ -1,0 +1,1072 @@
+[
+  {
+    "name": "browser_runtime_settings",
+    "columns": [
+      {
+        "name": "auto_disconnect_enabled",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      },
+      {
+        "name": "call_timeout_seconds",
+        "kind": "integer",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "integer",
+        "serial": false
+      },
+      {
+        "name": "encrypted_extension_token",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "external_enabled",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      },
+      {
+        "name": "external_mcp_url",
+        "kind": "character varying(2048)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(2048)",
+        "serial": false
+      },
+      {
+        "name": "id",
+        "kind": "integer",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "integer",
+        "serial": true
+      },
+      {
+        "name": "idle_timeout_seconds",
+        "kind": "integer",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "integer",
+        "serial": false
+      },
+      {
+        "name": "profile_dir_name",
+        "kind": "character varying(128)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(128)",
+        "serial": false
+      }
+    ],
+    "indexes": []
+  },
+  {
+    "name": "cached_snapshots",
+    "columns": [
+      {
+        "name": "attempted_at",
+        "kind": "timestamp without time zone",
+        "nullable": true,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      },
+      {
+        "name": "category",
+        "kind": "character varying(64)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(64)",
+        "serial": false
+      },
+      {
+        "name": "created_at",
+        "kind": "timestamp without time zone",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      },
+      {
+        "name": "error_message",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "error_type",
+        "kind": "character varying(256)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(256)",
+        "serial": false
+      },
+      {
+        "name": "key",
+        "kind": "character varying(256)",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "varchar(256)",
+        "serial": false
+      },
+      {
+        "name": "parameters_json",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "payload_json",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "refresh_after_seconds",
+        "kind": "integer",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "integer",
+        "serial": false
+      },
+      {
+        "name": "status",
+        "kind": "character varying(32)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(32)",
+        "serial": false
+      },
+      {
+        "name": "updated_at",
+        "kind": "timestamp without time zone",
+        "nullable": true,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      }
+    ],
+    "indexes": [
+      {
+        "name": "ix_cached_snapshots_attempted_at",
+        "columns": [
+          "attempted_at"
+        ],
+        "unique": false
+      },
+      {
+        "name": "ix_cached_snapshots_category",
+        "columns": [
+          "category"
+        ],
+        "unique": false
+      },
+      {
+        "name": "ix_cached_snapshots_status",
+        "columns": [
+          "status"
+        ],
+        "unique": false
+      },
+      {
+        "name": "ix_cached_snapshots_updated_at",
+        "columns": [
+          "updated_at"
+        ],
+        "unique": false
+      }
+    ]
+  },
+  {
+    "name": "coolify_accounts",
+    "columns": [
+      {
+        "name": "alias",
+        "kind": "character varying(128)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(128)",
+        "serial": false
+      },
+      {
+        "name": "auth_type",
+        "kind": "character varying(32)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(32)",
+        "serial": false
+      },
+      {
+        "name": "base_url",
+        "kind": "character varying(2048)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(2048)",
+        "serial": false
+      },
+      {
+        "name": "ca_cert_pem",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "created_at",
+        "kind": "timestamp without time zone",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      },
+      {
+        "name": "enabled",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      },
+      {
+        "name": "encrypted_credential",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "id",
+        "kind": "character varying(36)",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "varchar(36)",
+        "serial": false
+      },
+      {
+        "name": "updated_at",
+        "kind": "timestamp without time zone",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      },
+      {
+        "name": "verify_tls",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      }
+    ],
+    "indexes": [
+      {
+        "name": "ix_coolify_accounts_alias",
+        "columns": [
+          "alias"
+        ],
+        "unique": true
+      },
+      {
+        "name": "ix_coolify_accounts_enabled",
+        "columns": [
+          "enabled"
+        ],
+        "unique": false
+      }
+    ]
+  },
+  {
+    "name": "github_accounts",
+    "columns": [
+      {
+        "name": "alias",
+        "kind": "character varying(128)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(128)",
+        "serial": false
+      },
+      {
+        "name": "app_id",
+        "kind": "character varying(512)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(512)",
+        "serial": false
+      },
+      {
+        "name": "auth_type",
+        "kind": "character varying(32)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(32)",
+        "serial": false
+      },
+      {
+        "name": "created_at",
+        "kind": "timestamp without time zone",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      },
+      {
+        "name": "enabled",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      },
+      {
+        "name": "encrypted_credential",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "id",
+        "kind": "character varying(36)",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "varchar(36)",
+        "serial": false
+      },
+      {
+        "name": "updated_at",
+        "kind": "timestamp without time zone",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      }
+    ],
+    "indexes": [
+      {
+        "name": "ix_github_accounts_alias",
+        "columns": [
+          "alias"
+        ],
+        "unique": true
+      },
+      {
+        "name": "ix_github_accounts_enabled",
+        "columns": [
+          "enabled"
+        ],
+        "unique": false
+      }
+    ]
+  },
+  {
+    "name": "github_runtime_settings",
+    "columns": [
+      {
+        "name": "id",
+        "kind": "integer",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "integer",
+        "serial": true
+      },
+      {
+        "name": "local_first_guidance",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      },
+      {
+        "name": "local_git_transport_enabled",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      },
+      {
+        "name": "remote_source_mutations_enabled",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      }
+    ],
+    "indexes": []
+  },
+  {
+    "name": "gitlab_accounts",
+    "columns": [
+      {
+        "name": "alias",
+        "kind": "character varying(128)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(128)",
+        "serial": false
+      },
+      {
+        "name": "auth_type",
+        "kind": "character varying(32)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(32)",
+        "serial": false
+      },
+      {
+        "name": "base_url",
+        "kind": "character varying(2048)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(2048)",
+        "serial": false
+      },
+      {
+        "name": "ca_cert_pem",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "created_at",
+        "kind": "timestamp without time zone",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      },
+      {
+        "name": "enabled",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      },
+      {
+        "name": "encrypted_credential",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "id",
+        "kind": "character varying(36)",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "varchar(36)",
+        "serial": false
+      },
+      {
+        "name": "updated_at",
+        "kind": "timestamp without time zone",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      },
+      {
+        "name": "verify_tls",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      }
+    ],
+    "indexes": [
+      {
+        "name": "ix_gitlab_accounts_alias",
+        "columns": [
+          "alias"
+        ],
+        "unique": true
+      },
+      {
+        "name": "ix_gitlab_accounts_enabled",
+        "columns": [
+          "enabled"
+        ],
+        "unique": false
+      }
+    ]
+  },
+  {
+    "name": "gitlab_runtime_settings",
+    "columns": [
+      {
+        "name": "id",
+        "kind": "integer",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "integer",
+        "serial": true
+      },
+      {
+        "name": "local_first_guidance",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      },
+      {
+        "name": "local_git_transport_enabled",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      },
+      {
+        "name": "remote_source_mutations_enabled",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      }
+    ],
+    "indexes": []
+  },
+  {
+    "name": "grafana_accounts",
+    "columns": [
+      {
+        "name": "alias",
+        "kind": "character varying(128)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(128)",
+        "serial": false
+      },
+      {
+        "name": "auth_type",
+        "kind": "character varying(32)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(32)",
+        "serial": false
+      },
+      {
+        "name": "base_url",
+        "kind": "character varying(2048)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(2048)",
+        "serial": false
+      },
+      {
+        "name": "ca_cert_pem",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "created_at",
+        "kind": "timestamp without time zone",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      },
+      {
+        "name": "enabled",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      },
+      {
+        "name": "encrypted_credential",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "id",
+        "kind": "character varying(36)",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "varchar(36)",
+        "serial": false
+      },
+      {
+        "name": "updated_at",
+        "kind": "timestamp without time zone",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      },
+      {
+        "name": "verify_tls",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      }
+    ],
+    "indexes": [
+      {
+        "name": "ix_grafana_accounts_alias",
+        "columns": [
+          "alias"
+        ],
+        "unique": true
+      },
+      {
+        "name": "ix_grafana_accounts_enabled",
+        "columns": [
+          "enabled"
+        ],
+        "unique": false
+      }
+    ]
+  },
+  {
+    "name": "grafana_runtime_settings",
+    "columns": [
+      {
+        "name": "enabled_categories_json",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "id",
+        "kind": "integer",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "integer",
+        "serial": true
+      },
+      {
+        "name": "revision",
+        "kind": "integer",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "integer",
+        "serial": false
+      },
+      {
+        "name": "writes_enabled",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      }
+    ],
+    "indexes": []
+  },
+  {
+    "name": "invocations",
+    "columns": [
+      {
+        "name": "account_id",
+        "kind": "character varying(128)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(128)",
+        "serial": false
+      },
+      {
+        "name": "arguments_json",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "duration_ms",
+        "kind": "double precision",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "float",
+        "serial": false
+      },
+      {
+        "name": "error_message",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "error_type",
+        "kind": "character varying(256)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(256)",
+        "serial": false
+      },
+      {
+        "name": "id",
+        "kind": "character varying(36)",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "varchar(36)",
+        "serial": false
+      },
+      {
+        "name": "module",
+        "kind": "character varying(64)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(64)",
+        "serial": false
+      },
+      {
+        "name": "occurred_at",
+        "kind": "timestamp without time zone",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      },
+      {
+        "name": "provider",
+        "kind": "character varying(32)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(32)",
+        "serial": false
+      },
+      {
+        "name": "request_id",
+        "kind": "character varying(128)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(128)",
+        "serial": false
+      },
+      {
+        "name": "result_json",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "status",
+        "kind": "character varying(16)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(16)",
+        "serial": false
+      },
+      {
+        "name": "tool",
+        "kind": "character varying(256)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(256)",
+        "serial": false
+      }
+    ],
+    "indexes": [
+      {
+        "name": "ix_invocations_account_id",
+        "columns": [
+          "account_id"
+        ],
+        "unique": false
+      },
+      {
+        "name": "ix_invocations_module",
+        "columns": [
+          "module"
+        ],
+        "unique": false
+      },
+      {
+        "name": "ix_invocations_occurred_at",
+        "columns": [
+          "occurred_at"
+        ],
+        "unique": false
+      },
+      {
+        "name": "ix_invocations_provider",
+        "columns": [
+          "provider"
+        ],
+        "unique": false
+      },
+      {
+        "name": "ix_invocations_request_id",
+        "columns": [
+          "request_id"
+        ],
+        "unique": false
+      },
+      {
+        "name": "ix_invocations_status",
+        "columns": [
+          "status"
+        ],
+        "unique": false
+      },
+      {
+        "name": "ix_invocations_tool",
+        "columns": [
+          "tool"
+        ],
+        "unique": false
+      }
+    ]
+  },
+  {
+    "name": "management_config",
+    "columns": [
+      {
+        "name": "id",
+        "kind": "integer",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "integer",
+        "serial": true
+      },
+      {
+        "name": "logging_capture_payloads",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      },
+      {
+        "name": "logging_enabled",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      },
+      {
+        "name": "logging_max_records",
+        "kind": "integer",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "integer",
+        "serial": false
+      },
+      {
+        "name": "logging_retention_days",
+        "kind": "integer",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "integer",
+        "serial": false
+      },
+      {
+        "name": "maintenance_interval_minutes",
+        "kind": "integer",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "integer",
+        "serial": false
+      }
+    ],
+    "indexes": []
+  },
+  {
+    "name": "mcp_runtime_settings",
+    "columns": [
+      {
+        "name": "call_timeout_seconds",
+        "kind": "integer",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "integer",
+        "serial": false
+      },
+      {
+        "name": "id",
+        "kind": "integer",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "integer",
+        "serial": true
+      }
+    ],
+    "indexes": []
+  },
+  {
+    "name": "runtime_settings",
+    "columns": [
+      {
+        "name": "id",
+        "kind": "integer",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "integer",
+        "serial": true
+      },
+      {
+        "name": "terminal_max_concurrent_processes",
+        "kind": "integer",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "integer",
+        "serial": false
+      },
+      {
+        "name": "terminal_max_exec_timeout_seconds",
+        "kind": "integer",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "integer",
+        "serial": false
+      },
+      {
+        "name": "terminal_max_job_runtime_seconds",
+        "kind": "integer",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "integer",
+        "serial": false
+      }
+    ],
+    "indexes": []
+  },
+  {
+    "name": "signoz_accounts",
+    "columns": [
+      {
+        "name": "alias",
+        "kind": "character varying(128)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(128)",
+        "serial": false
+      },
+      {
+        "name": "auth_type",
+        "kind": "character varying(32)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(32)",
+        "serial": false
+      },
+      {
+        "name": "base_url",
+        "kind": "character varying(2048)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(2048)",
+        "serial": false
+      },
+      {
+        "name": "ca_cert_pem",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "created_at",
+        "kind": "timestamp without time zone",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      },
+      {
+        "name": "enabled",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      },
+      {
+        "name": "encrypted_credential",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "id",
+        "kind": "character varying(36)",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "varchar(36)",
+        "serial": false
+      },
+      {
+        "name": "updated_at",
+        "kind": "timestamp without time zone",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "datetime",
+        "serial": false
+      },
+      {
+        "name": "verify_tls",
+        "kind": "boolean",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "boolean",
+        "serial": false
+      }
+    ],
+    "indexes": [
+      {
+        "name": "ix_signoz_accounts_alias",
+        "columns": [
+          "alias"
+        ],
+        "unique": true
+      },
+      {
+        "name": "ix_signoz_accounts_enabled",
+        "columns": [
+          "enabled"
+        ],
+        "unique": false
+      }
+    ]
+  }
+]

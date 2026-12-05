@@ -17,10 +17,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.deployment_layout import owner_directories  # noqa: E402
 
 IMAGE = "briareus-v1-contracts:local"
-TARGETED = (
-    "test_briareus_browser_admin_contracts",
-    "test_briareus_websocket_authority",
-)
+TARGETED = ("test_briareus_gateway_runtime", "test_briareus_operational_integrity")
 
 
 def source_roots() -> tuple[Path, ...]:

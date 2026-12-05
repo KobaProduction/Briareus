@@ -1,0 +1,680 @@
+//! Typed provider accounts and credentials. Only the API owns this repository.
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::{crypto::CredentialCipher, database::Database};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    Coolify,
+    Github,
+    Gitlab,
+    Grafana,
+    Signoz,
+}
+
+impl Provider {
+    pub const ALL: [Self; 5] = [
+        Self::Coolify,
+        Self::Github,
+        Self::Gitlab,
+        Self::Grafana,
+        Self::Signoz,
+    ];
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthType {
+    GithubApp,
+    GithubToken,
+    PrivateToken,
+    Bearer,
+    JobToken,
+    SignozApiKey,
+    CoolifyApiToken,
+    GrafanaServiceToken,
+}
+
+impl AuthType {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::GithubApp => "github_app",
+            Self::GithubToken => "github_token",
+            Self::PrivateToken => "private_token",
+            Self::Bearer => "bearer",
+            Self::JobToken => "job_token",
+            Self::SignozApiKey => "signoz_api_key",
+            Self::CoolifyApiToken => "coolify_api_token",
+            Self::GrafanaServiceToken => "grafana_service_token",
+        }
+    }
+    fn parse(value: &str) -> Result<Self, AccountError> {
+        [
+            Self::GithubApp,
+            Self::GithubToken,
+            Self::PrivateToken,
+            Self::Bearer,
+            Self::JobToken,
+            Self::SignozApiKey,
+            Self::CoolifyApiToken,
+            Self::GrafanaServiceToken,
+        ]
+        .into_iter()
+        .find(|a| a.as_str() == value)
+        .ok_or(AccountError::Storage)
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum AccountError {
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("account not found")]
+    NotFound,
+    #[error("account changed since it was loaded")]
+    Conflict,
+    #[error("account persistence unavailable")]
+    Storage,
+    #[error("stored credential cannot be decrypted with current key")]
+    Credential,
+}
+fn db_error(error: sqlx::Error) -> AccountError {
+    if error
+        .as_database_error()
+        .is_some_and(|e| e.is_unique_violation())
+    {
+        AccountError::Conflict
+    } else {
+        AccountError::Storage
+    }
+}
+fn enabled() -> bool {
+    true
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPayload {
+    pub alias: String,
+    pub provider: Provider,
+    pub auth_type: AuthType,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub external_id: String,
+    #[serde(default = "enabled")]
+    pub verify_tls: bool,
+    #[serde(default)]
+    pub ca_cert_pem: String,
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub credential: Zeroizing<String>,
+}
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPublic {
+    pub id: String,
+    pub alias: String,
+    pub provider: Provider,
+    pub auth_type: AuthType,
+    pub base_url: String,
+    pub external_id: Option<String>,
+    pub verify_tls: bool,
+    pub ca_cert_pem: Option<String>,
+    pub enabled: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+#[derive(Serialize)]
+pub struct ResolvedAccount {
+    #[serde(flatten)]
+    pub account: AccountPublic,
+    pub credential: Zeroizing<String>,
+}
+#[derive(Serialize)]
+pub struct AccountList {
+    pub accounts: Vec<AccountPublic>,
+    pub count: usize,
+}
+
+#[derive(Clone)]
+struct Account {
+    id: String,
+    alias: String,
+    provider: Provider,
+    auth_type: AuthType,
+    base_url: String,
+    external_id: String,
+    verify_tls: bool,
+    ca_cert_pem: String,
+    enabled: bool,
+    created_at: NaiveDateTime,
+    updated_at: NaiveDateTime,
+}
+impl Account {
+    fn normalize(
+        payload: AccountPayload,
+        id: String,
+        created_at: NaiveDateTime,
+        updated_at: NaiveDateTime,
+    ) -> Result<(Self, Zeroizing<String>), AccountError> {
+        let alias = payload.alias.trim().to_ascii_lowercase();
+        let valid_alias = alias.len() <= 128
+            && alias
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && alias
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'));
+        if !valid_alias {
+            return Err(AccountError::Invalid("invalid account alias"));
+        }
+        let (mut base_url, mut external_id, mut verify_tls, mut ca_cert_pem) = (
+            payload.base_url.trim().trim_end_matches('/').to_owned(),
+            payload.external_id.trim().to_owned(),
+            payload.verify_tls,
+            payload.ca_cert_pem.trim().to_owned(),
+        );
+        if base_url.len() > 2048 || external_id.len() > 512 || ca_cert_pem.len() > 65536 {
+            return Err(AccountError::Invalid(
+                "account field exceeds maximum length",
+            ));
+        }
+        let auth_ok = match payload.provider {
+            Provider::Github => matches!(
+                payload.auth_type,
+                AuthType::GithubApp | AuthType::GithubToken
+            ),
+            Provider::Gitlab => matches!(
+                payload.auth_type,
+                AuthType::PrivateToken | AuthType::Bearer | AuthType::JobToken
+            ),
+            Provider::Signoz => payload.auth_type == AuthType::SignozApiKey,
+            Provider::Coolify => payload.auth_type == AuthType::CoolifyApiToken,
+            Provider::Grafana => payload.auth_type == AuthType::GrafanaServiceToken,
+        };
+        if !auth_ok {
+            return Err(AccountError::Invalid("invalid auth_type for provider"));
+        }
+        if payload.provider == Provider::Github {
+            if payload.auth_type == AuthType::GithubApp && external_id.is_empty() {
+                return Err(AccountError::Invalid(
+                    "GitHub App accounts require external_id=APP_ID",
+                ));
+            }
+            if payload.auth_type == AuthType::GithubToken {
+                external_id.clear();
+            }
+            base_url = "https://api.github.com".into();
+            verify_tls = true;
+            ca_cert_pem.clear();
+        } else {
+            if base_url.is_empty() && payload.provider == Provider::Gitlab {
+                base_url = "https://gitlab.com".into();
+            }
+            let parsed = url::Url::parse(&base_url)
+                .map_err(|_| AccountError::Invalid("invalid provider base_url"))?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+                || base_url.contains('@') && parsed.authority().contains('@')
+            {
+                return Err(AccountError::Invalid(
+                    "provider base_url must be an http(s) URL without credentials/query",
+                ));
+            }
+            external_id.clear();
+        }
+        Ok((
+            Self {
+                id,
+                alias,
+                provider: payload.provider,
+                auth_type: payload.auth_type,
+                base_url,
+                external_id,
+                verify_tls,
+                ca_cert_pem,
+                enabled: payload.enabled,
+                created_at,
+                updated_at,
+            },
+            payload.credential,
+        ))
+    }
+
+    fn public(&self) -> AccountPublic {
+        fn ts(value: NaiveDateTime) -> String {
+            let time = value.and_utc();
+            time.to_rfc3339_opts(
+                if time.timestamp_subsec_micros() == 0 {
+                    SecondsFormat::Secs
+                } else {
+                    SecondsFormat::Micros
+                },
+                false,
+            )
+        }
+        AccountPublic {
+            id: self.id.clone(),
+            alias: self.alias.clone(),
+            provider: self.provider,
+            auth_type: self.auth_type,
+            base_url: self.base_url.clone(),
+            external_id: (!self.external_id.is_empty()).then(|| self.external_id.clone()),
+            verify_tls: self.verify_tls,
+            ca_cert_pem: (!self.ca_cert_pem.is_empty()).then(|| self.ca_cert_pem.clone()),
+            enabled: self.enabled,
+            created_at: ts(self.created_at),
+            updated_at: ts(self.updated_at),
+        }
+    }
+}
+
+type Row = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    bool,
+    String,
+    bool,
+    NaiveDateTime,
+    NaiveDateTime,
+    String,
+    String,
+);
+struct Stored {
+    account: Account,
+    encrypted: String,
+    updated_text: String,
+}
+impl Stored {
+    fn from_row(provider: Provider, row: Row) -> Result<Self, AccountError> {
+        let (
+            id,
+            alias,
+            auth,
+            base_url,
+            external_id,
+            verify_tls,
+            ca_cert_pem,
+            enabled,
+            created_at,
+            updated_at,
+            encrypted,
+            updated_text,
+        ) = row;
+        let payload = AccountPayload {
+            alias,
+            provider,
+            auth_type: AuthType::parse(&auth)?,
+            base_url,
+            external_id,
+            verify_tls,
+            ca_cert_pem,
+            enabled,
+            credential: Zeroizing::new(String::new()),
+        };
+        let (account, _) = Account::normalize(payload, id, created_at, updated_at)?;
+        Ok(Self {
+            account,
+            encrypted,
+            updated_text,
+        })
+    }
+}
+
+// SQL fragments are all compile-time literals. Provider is a closed enum.
+// $NNN placeholders are accepted by both SQLx PostgreSQL and SQLite.
+macro_rules! external_sql {
+    ($provider:expr, $before:literal, $after:literal) => {
+        match $provider {
+            Provider::Gitlab => concat!($before, "gitlab_accounts", $after),
+            Provider::Grafana => concat!($before, "grafana_accounts", $after),
+            Provider::Coolify => concat!($before, "coolify_accounts", $after),
+            Provider::Signoz => concat!($before, "signoz_accounts", $after),
+            Provider::Github => unreachable!("GitHub has distinct columns"),
+        }
+    };
+}
+macro_rules! execute {
+    ($db:expr,$sql:expr,$($arg:expr),*$(,)?) => {{
+        match $db {
+            Database::Postgres(p)=>sqlx::query($sql)$(.bind($arg))*.execute(p).await.map(|r|r.rows_affected()),
+            Database::Sqlite(p)=>sqlx::query($sql)$(.bind($arg))*.execute(p).await.map(|r|r.rows_affected()),
+        }.map_err(db_error)
+    }}
+}
+#[derive(Clone)]
+pub struct Accounts {
+    db: Database,
+    cipher: CredentialCipher,
+}
+fn now() -> NaiveDateTime {
+    let now = Utc::now();
+    DateTime::from_timestamp_micros(now.timestamp_micros())
+        .expect("valid current time")
+        .naive_utc()
+}
+impl Accounts {
+    pub fn new(db: Database, cipher: CredentialCipher) -> Self {
+        Self { db, cipher }
+    }
+
+    async fn read(
+        &self,
+        provider: Provider,
+        selector: &str,
+        enabled_only: bool,
+    ) -> Result<Vec<Stored>, AccountError> {
+        let sql = match provider {
+            Provider::Github => {
+                "SELECT id,alias,auth_type,'https://api.github.com',app_id,TRUE,'',enabled,created_at,updated_at,encrypted_credential,CAST(updated_at AS TEXT) FROM github_accounts WHERE ($1='' OR id=$1 OR alias=$2) AND (enabled OR NOT $3) ORDER BY alias"
+            }
+            p => external_sql!(
+                p,
+                "SELECT id,alias,auth_type,base_url,'',verify_tls,ca_cert_pem,enabled,created_at,updated_at,encrypted_credential,CAST(updated_at AS TEXT) FROM ",
+                " WHERE ($1='' OR id=$1 OR alias=$2) AND (enabled OR NOT $3) ORDER BY alias"
+            ),
+        };
+        let alias = selector.to_ascii_lowercase();
+        let rows: Vec<Row> = match &self.db {
+            Database::Postgres(p) => {
+                sqlx::query_as(sql)
+                    .bind(selector)
+                    .bind(&alias)
+                    .bind(enabled_only)
+                    .fetch_all(p)
+                    .await
+            }
+            Database::Sqlite(p) => {
+                sqlx::query_as(sql)
+                    .bind(selector)
+                    .bind(&alias)
+                    .bind(enabled_only)
+                    .fetch_all(p)
+                    .await
+            }
+        }
+        .map_err(db_error)?;
+        rows.into_iter()
+            .map(|r| Stored::from_row(provider, r))
+            .collect()
+    }
+    async fn get(
+        &self,
+        provider: Provider,
+        selector: &str,
+        enabled_only: bool,
+    ) -> Result<Stored, AccountError> {
+        let selector = selector.trim();
+        if selector.is_empty() {
+            return Err(AccountError::Invalid("account selector is required"));
+        }
+        let mut rows = self.read(provider, selector, enabled_only).await?;
+        // Never resolve an ambiguous ID/alias collision.
+        if rows.len() != 1 {
+            return Err(if rows.is_empty() {
+                AccountError::NotFound
+            } else {
+                AccountError::Conflict
+            });
+        }
+        Ok(rows.remove(0))
+    }
+    pub async fn list(&self, provider: Option<Provider>) -> Result<AccountList, AccountError> {
+        let mut accounts = vec![];
+        for p in Provider::ALL {
+            if provider.is_none_or(|v| v == p) {
+                accounts.extend(
+                    self.read(p, "", false)
+                        .await?
+                        .into_iter()
+                        .map(|s| s.account.public()),
+                );
+            }
+        }
+        Ok(AccountList {
+            count: accounts.len(),
+            accounts,
+        })
+    }
+    pub async fn resolve(
+        &self,
+        provider: Provider,
+        selector: &str,
+    ) -> Result<ResolvedAccount, AccountError> {
+        let stored = self.get(provider, selector, true).await?;
+        if stored.encrypted.is_empty() {
+            return Err(AccountError::NotFound);
+        }
+        let credential = self
+            .cipher
+            .decrypt(&stored.encrypted)
+            .map_err(|_| AccountError::Credential)?;
+        if credential.is_empty() {
+            return Err(AccountError::NotFound);
+        }
+        Ok(ResolvedAccount {
+            account: stored.account.public(),
+            credential,
+        })
+    }
+    pub async fn public(
+        &self,
+        provider: Provider,
+        selector: &str,
+    ) -> Result<AccountPublic, AccountError> {
+        Ok(self.get(provider, selector, false).await?.account.public())
+    }
+    pub async fn candidate(
+        &self,
+        payload: AccountPayload,
+        selector: &str,
+    ) -> Result<ResolvedAccount, AccountError> {
+        let existing = if selector.is_empty() {
+            None
+        } else {
+            Some(self.get(payload.provider, selector, false).await?)
+        };
+        let now = now();
+        let id = existing
+            .as_ref()
+            .map(|s| s.account.id.clone())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let (account, secret) = Account::normalize(payload, id, now, now)?;
+        let credential = if secret.trim().is_empty() {
+            let existing = existing.ok_or(AccountError::Invalid(
+                "credential is required for a new account",
+            ))?;
+            self.cipher
+                .decrypt(&existing.encrypted)
+                .map_err(|_| AccountError::Credential)?
+        } else {
+            Zeroizing::new(secret.trim().to_owned())
+        };
+        if credential.is_empty() {
+            return Err(AccountError::Invalid("credential is required"));
+        }
+        Ok(ResolvedAccount {
+            account: account.public(),
+            credential,
+        })
+    }
+
+    pub async fn create(&self, payload: AccountPayload) -> Result<AccountPublic, AccountError> {
+        let now = now();
+        let (a, secret) = Account::normalize(payload, Uuid::new_v4().to_string(), now, now)?;
+        let secret = secret.trim();
+        if secret.is_empty() {
+            return Err(AccountError::Invalid("credential is required"));
+        }
+        let encrypted = self.cipher.encrypt(secret);
+        if a.provider == Provider::Github {
+            execute!(
+                &self.db,
+                "INSERT INTO github_accounts (id,alias,auth_type,app_id,enabled,encrypted_credential,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+                &a.id,
+                &a.alias,
+                a.auth_type.as_str(),
+                &a.external_id,
+                a.enabled,
+                &encrypted,
+                a.created_at,
+                a.updated_at
+            )?;
+        } else {
+            let sql = external_sql!(
+                a.provider,
+                "INSERT INTO ",
+                " (id,alias,auth_type,base_url,verify_tls,ca_cert_pem,enabled,encrypted_credential,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
+            );
+            execute!(
+                &self.db,
+                sql,
+                &a.id,
+                &a.alias,
+                a.auth_type.as_str(),
+                &a.base_url,
+                a.verify_tls,
+                &a.ca_cert_pem,
+                a.enabled,
+                &encrypted,
+                a.created_at,
+                a.updated_at
+            )?;
+        }
+        Ok(a.public())
+    }
+    pub async fn update(
+        &self,
+        provider: Provider,
+        selector: &str,
+        payload: AccountPayload,
+        expected: Option<NaiveDateTime>,
+    ) -> Result<AccountPublic, AccountError> {
+        if payload.provider != provider {
+            return Err(AccountError::Invalid("provider cannot be changed"));
+        }
+        let prior = self.get(provider, selector, false).await?;
+        if expected.is_some_and(|e| e != prior.account.updated_at) {
+            return Err(AccountError::Conflict);
+        }
+        let updated = now().max(prior.account.updated_at + chrono::Duration::microseconds(1));
+        let (a, secret) =
+            Account::normalize(payload, prior.account.id, prior.account.created_at, updated)?;
+        let encrypted = (!secret.trim().is_empty()).then(|| self.cipher.encrypt(secret.trim()));
+        // Use the exact database text representation as the compare-and-swap
+        // token. This preserves legacy SQLite timestamps with trailing zeros.
+        let changed = if provider == Provider::Github {
+            execute!(
+                &self.db,
+                "UPDATE github_accounts SET alias=$1,auth_type=$2,app_id=$3,enabled=$4,encrypted_credential=COALESCE($5,encrypted_credential),updated_at=$6 WHERE id=$7 AND CAST(updated_at AS TEXT)=$8",
+                &a.alias,
+                a.auth_type.as_str(),
+                &a.external_id,
+                a.enabled,
+                encrypted.as_deref(),
+                a.updated_at,
+                &a.id,
+                &prior.updated_text
+            )?
+        } else {
+            let sql = external_sql!(
+                provider,
+                "UPDATE ",
+                " SET alias=$1,auth_type=$2,base_url=$3,verify_tls=$4,ca_cert_pem=$5,enabled=$6,encrypted_credential=COALESCE($7,encrypted_credential),updated_at=$8 WHERE id=$9 AND CAST(updated_at AS TEXT)=$10"
+            );
+            execute!(
+                &self.db,
+                sql,
+                &a.alias,
+                a.auth_type.as_str(),
+                &a.base_url,
+                a.verify_tls,
+                &a.ca_cert_pem,
+                a.enabled,
+                encrypted.as_deref(),
+                a.updated_at,
+                &a.id,
+                &prior.updated_text
+            )?
+        };
+        if changed != 1 {
+            return Err(AccountError::Conflict);
+        }
+        Ok(a.public())
+    }
+    pub async fn sync_authenticated_github(
+        &self,
+        token: Zeroizing<String>,
+    ) -> Result<AccountPublic, AccountError> {
+        if token.trim().is_empty() {
+            return Err(AccountError::Invalid("credential is required"));
+        }
+        let existing = match self.get(Provider::Github, "authenticated", false).await {
+            Ok(value) => Some(value),
+            Err(AccountError::NotFound) => None,
+            Err(error) => return Err(error),
+        };
+        if existing
+            .as_ref()
+            .is_some_and(|s| s.account.auth_type != AuthType::GithubToken)
+        {
+            return Err(AccountError::Conflict);
+        }
+        let payload = AccountPayload {
+            alias: "authenticated".into(),
+            provider: Provider::Github,
+            auth_type: AuthType::GithubToken,
+            base_url: String::new(),
+            external_id: String::new(),
+            verify_tls: true,
+            ca_cert_pem: String::new(),
+            enabled: true,
+            credential: token,
+        };
+        match existing {
+            Some(value) => {
+                self.update(
+                    Provider::Github,
+                    &value.account.id,
+                    payload,
+                    Some(value.account.updated_at),
+                )
+                .await
+            }
+            None => self.create(payload).await,
+        }
+    }
+
+    pub async fn delete(&self, provider: Provider, selector: &str) -> Result<String, AccountError> {
+        let prior = self.get(provider, selector, false).await?;
+        let sql = if provider == Provider::Github {
+            "DELETE FROM github_accounts WHERE id=$1 AND CAST(updated_at AS TEXT)=$2"
+        } else {
+            external_sql!(
+                provider,
+                "DELETE FROM ",
+                " WHERE id=$1 AND CAST(updated_at AS TEXT)=$2"
+            )
+        };
+        let count = execute!(&self.db, sql, &prior.account.id, &prior.updated_text)?;
+        if count != 1 {
+            return Err(AccountError::Conflict);
+        }
+        Ok(prior.account.id)
+    }
+}

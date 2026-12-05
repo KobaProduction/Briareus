@@ -11,8 +11,7 @@ on:
       - 'shared/services/catalog/**'
       - 'shared/telemetry/**'
       - 'services/hands/server/**'
-      - 'services/control-panel/api/src/control_panel_api/domain/admin_data/terminal.py'
-      - 'services/control-panel/api/src/control_panel_api/infrastructure/terminal.py'
+      - 'services/control-panel/api/**'
       - 'shared/mcp_client/**'
       - '.github/workflows/server.yaml'
   push:
@@ -25,8 +24,7 @@ on:
       - 'shared/services/catalog/**'
       - 'shared/telemetry/**'
       - 'services/hands/server/**'
-      - 'services/control-panel/api/src/control_panel_api/domain/admin_data/terminal.py'
-      - 'services/control-panel/api/src/control_panel_api/infrastructure/terminal.py'
+      - 'services/control-panel/api/**'
       - 'shared/mcp_client/**'
       - '.github/workflows/server.yaml'
   workflow_dispatch:

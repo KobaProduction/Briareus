@@ -5,7 +5,7 @@
 | Path | Responsibility |
 | --- | --- |
 | `services/control-panel/ui` | Static Vue SPA; its own Compose, build context, UI tests |
-| `services/control-panel/api` | API, encrypted provider accounts, PostgreSQL/SQLite adapters and Alembic |
+| `services/control-panel/api` | API, encrypted provider accounts, PostgreSQL/SQLite adapters and native schema migration |
 | `services/gateway` | Public routing, token verification, MCP/resource metadata |
 | `services/dependencies` | Third-party PostgreSQL, Valkey, Chromium and their lifecycle |
 | `services/hands/<owner>` | Independently built/deployed MCP Hands (see source catalog) |

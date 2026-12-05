@@ -1,0 +1,342 @@
+//! One immutable native baseline. Adopt the fully migrated predecessor only
+//! after exact schema verification; no historical migration executor or ORM.
+//! All DDL and marker replacement share the original transaction lock.
+use anyhow::{Result, anyhow, ensure};
+use serde::Deserialize;
+use sqlx::{PgConnection, Row, SqliteConnection};
+
+use crate::database::Database;
+
+pub const HEAD: &str = "0001_initial";
+const LOCK: i64 = 7_109_453_619_238;
+const MARKER: &str = "control_panel_schema";
+const PREVIOUS_MARKER: &str = "alembic_version";
+const PREVIOUS_HEAD: &str = "0004_grafana_policy";
+const PG_SQL: &str = include_str!("../migrations/postgresql/0001_initial.sql");
+const SQLITE_SQL: &str = include_str!("../migrations/sqlite/0001_initial.sql");
+const CREATE_MARKER: &str =
+    "CREATE TABLE control_panel_schema (version VARCHAR(32) NOT NULL PRIMARY KEY)";
+
+#[derive(Debug, Deserialize)]
+struct Table {
+    name: String,
+    columns: Vec<Column>,
+    indexes: Vec<Index>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Column {
+    name: String,
+    kind: String,
+    sqlite_kind: String,
+    nullable: bool,
+    pk: bool,
+    serial: bool,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+struct Index {
+    name: String,
+    columns: Vec<String>,
+    unique: bool,
+}
+
+fn schema() -> Result<Vec<Table>> {
+    Ok(serde_json::from_str(include_str!(
+        "../migrations/schema.json"
+    ))?)
+}
+
+fn marker(name: &str, column: &str) -> Table {
+    Table {
+        name: name.into(),
+        columns: vec![Column {
+            name: column.into(),
+            kind: "character varying(32)".into(),
+            sqlite_kind: "varchar(32)".into(),
+            nullable: false,
+            pk: true,
+            serial: false,
+        }],
+        indexes: vec![],
+    }
+}
+
+enum Start {
+    Fresh,
+    Existing,
+    Adopt,
+}
+
+fn classify(tables: &[String]) -> Result<Start> {
+    let native = tables.iter().any(|t| t == MARKER);
+    let previous = tables.iter().any(|t| t == PREVIOUS_MARKER);
+    match (native, previous) {
+        (true, false) => Ok(Start::Existing),
+        (false, true) => Ok(Start::Adopt),
+        (false, false) if tables.is_empty() => Ok(Start::Fresh),
+        _ => Err(anyhow!(
+            "unversioned or ambiguous Control Panel schema; explicit recovery required"
+        )),
+    }
+}
+
+fn require_version(rows: Vec<String>, expected: &str) -> Result<()> {
+    ensure!(
+        rows.len() == 1 && rows[0] == expected,
+        "unsupported Control Panel schema version; baseline adoption requires the fully migrated predecessor"
+    );
+    Ok(())
+}
+
+fn mismatch(table: &str) -> anyhow::Error {
+    anyhow!("Control Panel schema differs from revision: {table}")
+}
+
+const PG_TABLES: &str = "SELECT tablename::text FROM pg_catalog.pg_tables WHERE schemaname=current_schema() ORDER BY tablename";
+const SQLITE_TABLES: &str =
+    "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name";
+
+async fn pg_validate(conn: &mut PgConnection, expected: &[Table]) -> Result<()> {
+    let names: Vec<String> = sqlx::query_scalar(PG_TABLES).fetch_all(&mut *conn).await?;
+    ensure!(
+        names.iter().eq(expected.iter().map(|t| &t.name)),
+        "Control Panel schema has unexpected or missing tables"
+    );
+    for table in expected {
+        let rows=sqlx::query("SELECT a.attname::text AS name, pg_catalog.format_type(a.atttypid,a.atttypmod) AS kind, NOT a.attnotnull AS nullable, pg_get_expr(d.adbin,d.adrelid) AS default_value, a.attgenerated::text AS generated, a.attidentity::text AS identity FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE n.nspname=current_schema() AND c.relname=$1 AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attname")
+            .bind(&table.name).fetch_all(&mut *conn).await?;
+        ensure!(rows.len() == table.columns.len(), mismatch(&table.name));
+        for (row, col) in rows.iter().zip(&table.columns) {
+            let default: Option<String> = row.try_get("default_value")?;
+            let default_expected = col
+                .serial
+                .then(|| format!("nextval('{}_{}_seq'::regclass)", table.name, col.name));
+            ensure!(
+                row.try_get::<String, _>("name")? == col.name
+                    && row.try_get::<String, _>("kind")? == col.kind
+                    && row.try_get::<bool, _>("nullable")? == col.nullable
+                    && default == default_expected
+                    && row.try_get::<String, _>("generated")?.is_empty()
+                    && row.try_get::<String, _>("identity")?.is_empty(),
+                mismatch(&table.name)
+            );
+        }
+        let constraints=sqlx::query("SELECT x.contype::text AS kind, ARRAY(SELECT a.attname::text FROM unnest(x.conkey) WITH ORDINALITY AS k(num,ord) JOIN pg_attribute a ON a.attrelid=x.conrelid AND a.attnum=k.num ORDER BY k.ord) AS columns, x.condeferrable AS deferred FROM pg_constraint x JOIN pg_class c ON c.oid=x.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname=$1")
+            .bind(&table.name).fetch_all(&mut *conn).await?;
+        let pk: Vec<String> = table
+            .columns
+            .iter()
+            .filter(|c| c.pk)
+            .map(|c| c.name.clone())
+            .collect();
+        ensure!(
+            constraints.len() == 1
+                && constraints[0].try_get::<String, _>("kind")? == "p"
+                && constraints[0].try_get::<Vec<String>, _>("columns")? == pk
+                && !constraints[0].try_get::<bool, _>("deferred")?,
+            mismatch(&table.name)
+        );
+        let indexes=sqlx::query("SELECT i.relname::text AS name, x.indisunique AS unique_index, x.indisvalid AND x.indisready AND x.indpred IS NULL AND x.indexprs IS NULL AND x.indnkeyatts=x.indnatts AND am.amname='btree' AS plain, ARRAY(SELECT a.attname::text FROM unnest(x.indkey::smallint[]) WITH ORDINALITY AS k(num,ord) JOIN pg_attribute a ON a.attrelid=x.indrelid AND a.attnum=k.num ORDER BY k.ord) AS columns FROM pg_index x JOIN pg_class c ON c.oid=x.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_class i ON i.oid=x.indexrelid JOIN pg_am am ON am.oid=i.relam WHERE n.nspname=current_schema() AND c.relname=$1 AND NOT x.indisprimary ORDER BY i.relname")
+            .bind(&table.name).fetch_all(&mut *conn).await?;
+        let mut actual = Vec::new();
+        for row in indexes {
+            ensure!(row.try_get::<bool, _>("plain")?, mismatch(&table.name));
+            actual.push(Index {
+                name: row.try_get("name")?,
+                columns: row.try_get("columns")?,
+                unique: row.try_get("unique_index")?,
+            });
+        }
+        ensure!(actual == table.indexes, mismatch(&table.name));
+    }
+    Ok(())
+}
+
+async fn sqlite_validate(conn: &mut SqliteConnection, expected: &[Table]) -> Result<()> {
+    let names: Vec<String> = sqlx::query_scalar(SQLITE_TABLES)
+        .fetch_all(&mut *conn)
+        .await?;
+    ensure!(
+        names.iter().eq(expected.iter().map(|t| &t.name)),
+        "Control Panel schema has unexpected or missing tables"
+    );
+    for table in expected {
+        let rows=sqlx::query("SELECT name, type AS kind, \"notnull\" AS required, dflt_value, pk, hidden FROM pragma_table_xinfo(?) ORDER BY name")
+            .bind(&table.name).fetch_all(&mut *conn).await?;
+        ensure!(rows.len() == table.columns.len(), mismatch(&table.name));
+        for (row, col) in rows.iter().zip(&table.columns) {
+            ensure!(
+                row.try_get::<String, _>("name")? == col.name
+                    && row.try_get::<String, _>("kind")?.to_ascii_lowercase() == col.sqlite_kind
+                    && (row.try_get::<i64, _>("required")? == 0) == col.nullable
+                    && row.try_get::<Option<String>, _>("dflt_value")?.is_none()
+                    && (row.try_get::<i64, _>("pk")? == 1) == col.pk
+                    && row.try_get::<i64, _>("hidden")? == 0,
+                mismatch(&table.name)
+            );
+        }
+        let ddl: String =
+            sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?")
+                .bind(&table.name)
+                .fetch_one(&mut *conn)
+                .await?;
+        // These immutable definitions have no additional table checks,
+        // collation, foreign keys, generated columns or conflict policies.
+        let tokens: Vec<_> = ddl
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .map(str::to_ascii_uppercase)
+            .collect();
+        ensure!(
+            !tokens.iter().any(|t| matches!(
+                t.as_str(),
+                "CHECK"
+                    | "REFERENCES"
+                    | "COLLATE"
+                    | "GENERATED"
+                    | "CONFLICT"
+                    | "WITHOUT"
+                    | "STRICT"
+            )),
+            mismatch(&table.name)
+        );
+        let rows=sqlx::query("SELECT name, \"unique\" AS unique_index, origin, partial FROM pragma_index_list(?) ORDER BY name").bind(&table.name).fetch_all(&mut *conn).await?;
+        let mut actual = Vec::new();
+        for row in rows {
+            let origin: String = row.try_get("origin")?;
+            if origin == "pk" {
+                continue;
+            }
+            ensure!(
+                origin == "c" && row.try_get::<i64, _>("partial")? == 0,
+                mismatch(&table.name)
+            );
+            let name: String = row.try_get("name")?;
+            let cols=sqlx::query("SELECT name, cid, \"desc\" AS descending, coll FROM pragma_index_xinfo(?) WHERE key=1 ORDER BY seqno").bind(&name).fetch_all(&mut *conn).await?;
+            let mut columns = Vec::new();
+            for c in cols {
+                ensure!(
+                    c.try_get::<i64, _>("cid")? >= 0
+                        && c.try_get::<i64, _>("descending")? == 0
+                        && c.try_get::<String, _>("coll")? == "BINARY",
+                    mismatch(&table.name)
+                );
+                columns.push(c.try_get("name")?);
+            }
+            actual.push(Index {
+                name,
+                columns,
+                unique: row.try_get::<i64, _>("unique_index")? != 0,
+            });
+        }
+        ensure!(actual == table.indexes, mismatch(&table.name));
+    }
+    Ok(())
+}
+
+fn expected_with(marker_table: Table) -> Result<Vec<Table>> {
+    let mut tables = schema()?;
+    tables.push(marker_table);
+    tables.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(tables)
+}
+
+pub async fn run(db: &Database) -> Result<()> {
+    let native = expected_with(marker(MARKER, "version"))?;
+    let predecessor = expected_with(marker(PREVIOUS_MARKER, "version_num"))?;
+    match db {
+        Database::Postgres(pool) => {
+            let mut tx = pool.begin().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(LOCK)
+                .execute(&mut *tx)
+                .await?;
+            let tables: Vec<String> = sqlx::query_scalar(PG_TABLES).fetch_all(&mut *tx).await?;
+            match classify(&tables)? {
+                Start::Existing => {
+                    pg_validate(&mut tx, &native).await?;
+                    require_version(
+                        sqlx::query_scalar("SELECT version FROM control_panel_schema")
+                            .fetch_all(&mut *tx)
+                            .await?,
+                        HEAD,
+                    )?;
+                }
+                Start::Fresh => {
+                    sqlx::raw_sql(PG_SQL).execute(&mut *tx).await?;
+                    sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
+                    sqlx::query("INSERT INTO control_panel_schema (version) VALUES ($1)")
+                        .bind(HEAD)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                Start::Adopt => {
+                    // This is a one-time metadata conversion, not a replay of
+                    // the retired revisions. Verify everything before writing.
+                    pg_validate(&mut tx, &predecessor).await?;
+                    require_version(
+                        sqlx::query_scalar("SELECT version_num FROM alembic_version")
+                            .fetch_all(&mut *tx)
+                            .await?,
+                        PREVIOUS_HEAD,
+                    )?;
+                    sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
+                    sqlx::query("INSERT INTO control_panel_schema (version) VALUES ($1)")
+                        .bind(HEAD)
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query("DROP TABLE alembic_version")
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+            pg_validate(&mut tx, &native).await?;
+            tx.commit().await?;
+        }
+        Database::Sqlite(pool) => {
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let tables: Vec<String> = sqlx::query_scalar(SQLITE_TABLES)
+                .fetch_all(&mut *tx)
+                .await?;
+            match classify(&tables)? {
+                Start::Existing => {
+                    sqlite_validate(&mut tx, &native).await?;
+                    require_version(
+                        sqlx::query_scalar("SELECT version FROM control_panel_schema")
+                            .fetch_all(&mut *tx)
+                            .await?,
+                        HEAD,
+                    )?;
+                }
+                Start::Fresh => {
+                    sqlx::raw_sql(SQLITE_SQL).execute(&mut *tx).await?;
+                    sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
+                    sqlx::query("INSERT INTO control_panel_schema (version) VALUES (?)")
+                        .bind(HEAD)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                Start::Adopt => {
+                    sqlite_validate(&mut tx, &predecessor).await?;
+                    require_version(
+                        sqlx::query_scalar("SELECT version_num FROM alembic_version")
+                            .fetch_all(&mut *tx)
+                            .await?,
+                        PREVIOUS_HEAD,
+                    )?;
+                    sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
+                    sqlx::query("INSERT INTO control_panel_schema (version) VALUES (?)")
+                        .bind(HEAD)
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query("DROP TABLE alembic_version")
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+            sqlite_validate(&mut tx, &native).await?;
+            tx.commit().await?;
+        }
+    }
+    Ok(())
+}

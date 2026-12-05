@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import httpx
-from control_panel_api.infrastructure.terminal import TerminalAdminClient
 from fastmcp import Client
 from fastmcp.skills.client import SkillsClientExtension
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
@@ -46,6 +45,15 @@ class Valkey(socketserver.StreamRequestHandler):
         encoded = value.encode()
         return b"$" + str(len(encoded)).encode() + b"\r\n" + encoded + b"\r\n"
 
+    def set_fixture_value(self, args: list[str]) -> bytes:
+        assert args[1] == CACHE_KEY or args[1].startswith("briareus:v1:services:fixture:")
+        if ":lease:" in args[1]:
+            assert args[3:] == ["EX", "20"]
+        if args[1] == CACHE_KEY:
+            assert args[3:] == ["EX", "30"]
+        self.values[args[1]] = args[2]
+        return b"+OK\r\n"
+
     def handle(self) -> None:
         authenticated = False
         while line := self.rfile.readline():
@@ -67,12 +75,10 @@ class Valkey(socketserver.StreamRequestHandler):
                     self.reads.append(key)
                     value = self.values.get(key)
                     answer = b"$-1\r\n" if value is None else self.bulk(value)
-                elif args[0] == "SET":
-                    assert args[1].startswith("briareus:v1:services:fixture:")
-                    if ":lease:" in args[1]:
-                        assert args[3:] == ["EX", "20"]
-                    self.values[args[1]] = args[2]
+                elif args[:2] == ["CLIENT", "SETINFO"]:
                     answer = b"+OK\r\n"
+                elif args[0] == "SET":
+                    answer = self.set_fixture_value(args)
                 elif args[0] == "DEL":
                     answer = b":1\r\n" if self.values.pop(args[1], None) is not None else b":0\r\n"
                 elif args[0] == "SCAN":
@@ -174,14 +180,10 @@ async def check(url: str) -> None:
             error=True,
         )
         await call("terminal_status")
-        admin = TerminalAdminClient(url + "/mcp", timeout_seconds=15)
-        try:
-            overview = await admin.overview()
-            assert overview.status.workspaces == 1
-            assert overview.workspaces[0].workspace_id == "fixture"
-            assert not overview.jobs
-        finally:
-            await admin._pool.close()
+        status = await call("terminal_status")
+        assert status["workspaces"] == 1
+        assert (await call("workspace_list"))["workspaces"][0]["workspace_id"] == "fixture"
+        assert not (await call("job_list"))["jobs"]
         result = await call(
             "terminal_exec",
             {"workspace_id": "fixture", "command": "printf wire-ok", "timeout_seconds": 100},
@@ -227,28 +229,15 @@ async def check(url: str) -> None:
                 break
         assert "received:wire-fixture" in output, output
         await call("terminal_exec", {"workspace_id": "fixture", "command": "true"}, error=True)
-        admin = TerminalAdminClient(url + "/mcp", timeout_seconds=15)
-        try:
-            status = await admin.job_status(job["job_id"])
-            assert status.state == "running"
-            tail = await admin.job_tail(job["job_id"])
-            assert "received:wire-fixture" in tail.output
-            cancelled = await admin.cancel_job(job["job_id"])
-            assert cancelled.state == "cancelled"
-            await call("job_cancel", jid)
-            await call("job_wait", jid)
-            assert (await admin.delete_job(job["job_id"])).deleted
-            assert (await admin.cleanup_jobs(dry_run=True)).dry_run
-            assert (await admin.delete_workspace("fixture")).deleted
-            await call("workspace_create", {"workspace_id": "fixture"})
-            await call("job_cleanup")
-            await call("workspace_delete", {"workspace_id": "fixture"})
-            seen.add("job_delete")
-            print(
-                "PASS: live TerminalAdminClient overview, status, tail, cancel, delete and cleanup"
-            )
-        finally:
-            await admin._pool.close()
+        assert (await call("job_status", jid))["state"] == "running"
+        assert (await call("job_cancel", jid))["state"] == "cancelled"
+        await call("job_wait", jid)
+        assert (await call("job_delete", jid))["deleted"]
+        assert (await call("job_cleanup", {"dry_run": True}))["dry_run"]
+        assert (await call("workspace_delete", {"workspace_id": "fixture"}))["deleted"]
+        await call("workspace_create", {"workspace_id": "fixture"})
+        await call("job_cleanup")
+        await call("workspace_delete", {"workspace_id": "fixture"})
         await call("file_info", {"path": "../../outside"}, error=True)
         await call("file_info", {"path": "missing-file"}, error=True)
         await call("file_status", {"unexpected": True}, error=True)
@@ -351,7 +340,15 @@ def main() -> None:
             }
             with tempfile.TemporaryFile() as logs:
                 proc = subprocess.Popen(
-                    [ROOT / "target/debug/briareus-server"], env=env, stdout=logs, stderr=logs
+                    [
+                        os.environ.get(
+                            "BRIAREUS_TEST_SERVER_BINARY",
+                            str(ROOT / "target/debug/briareus-server"),
+                        )
+                    ],
+                    env=env,
+                    stdout=logs,
+                    stderr=logs,
                 )
                 try:
                     import time
@@ -378,6 +375,29 @@ def main() -> None:
                         }
                         assert any(":lease:server:" in key for key in Valkey.values)
                     asyncio.run(check(url))
+                    # Keep the actual Control Panel consumer check, now through
+                    # the Rust admin router rather than the retired Python adapter.
+                    subprocess.run(
+                        [
+                            "cargo",
+                            "test",
+                            "--locked",
+                            "--manifest-path",
+                            str(ROOT.parent.parent / "control-panel/api/Cargo.toml"),
+                            "--lib",
+                            "acceptance::server_panel_wire",
+                            "--",
+                            "--ignored",
+                            "--exact",
+                        ],
+                        env={
+                            **os.environ,
+                            "BRIAREUS_TEST_SERVER_FIXTURE_ORIGIN": url,
+                            "BRIAREUS_TEST_SERVER_FIXTURE_CACHE_PORT": str(cache.server_address[1]),
+                        },
+                        check=True,
+                        timeout=300,
+                    )
                 finally:
                     proc.terminate()
                     try:

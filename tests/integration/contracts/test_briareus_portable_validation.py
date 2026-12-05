@@ -1,14 +1,11 @@
-"""Cross-owner CI routing and database gate contracts."""
+"""Cross-owner CI routing and native Compose validation contracts."""
 
 from __future__ import annotations
 
-import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from scripts.compose_yaml import yaml
-from scripts.quality_gate import database_coverage, selected_test_backend
 
 
 class PortableComposeContracts(unittest.TestCase):
@@ -57,35 +54,3 @@ class PortableComposeContracts(unittest.TestCase):
         self.assertIn("cargo test --locked", native["run"])
         self.assertIn("scripts/compose-native/Cargo.toml", native["run"])
         self.assertIn("-- --check", native["run"])
-
-    def test_gate_credits_only_selected_database_backend(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            report = Path(directory) / "artifacts" / "briareus-alembic-postgres-acceptance.json"
-            report.parent.mkdir()
-            report.write_text(
-                '{"passed":true,"database_backend":"sqlite",'
-                '"sqlite_migration_coverage":true,"postgres_coverage":false}'
-            )
-            with patch("scripts.quality_gate.ROOT", Path(directory)):
-                self.assertTrue(database_coverage("sqlite"))
-                with self.assertRaisesRegex(ValueError, "selected backend"):
-                    database_coverage("postgresql")
-            report.write_text(
-                '{"passed":true,"database_backend":"both",'
-                '"sqlite_migration_coverage":true,"postgres_coverage":false}'
-            )
-            with patch("scripts.quality_gate.ROOT", Path(directory)):
-                self.assertFalse(database_coverage("both"))
-            report.write_text(
-                '{"passed":true,"database_backend":"both",'
-                '"sqlite_migration_coverage":true,"postgres_coverage":true}'
-            )
-            with patch("scripts.quality_gate.ROOT", Path(directory)):
-                self.assertTrue(database_coverage("both"))
-
-    def test_sqlite_is_default_and_other_backends_are_explicit(self) -> None:
-        with patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(selected_test_backend(), "sqlite")
-        for backend in ("sqlite", "postgresql", "both"):
-            with patch.dict("os.environ", {"BRIAREUS_TEST_DATABASE_BACKEND": backend}):
-                self.assertEqual(selected_test_backend(), backend)

@@ -5,7 +5,7 @@ This is a documentation view, not a deployment registry. Deployable resources ar
 | Component | Responsibility | Documentation |
 | --- | --- | --- |
 | Control Panel UI | Browser SPA, OIDC client state and operator experience | [Service](../services/control-panel.md) |
-| Control Panel API | Accounts, encrypted credentials, PostgreSQL/Alembic and administration | [Service](../services/control-panel.md) |
+| Control Panel API | Accounts, encrypted credentials, PostgreSQL/SQLx and administration | [Service](../services/control-panel.md) |
 | Gateway | Public bearer/MCP routing and OAuth resource metadata | [Service](../services/gateway.md) |
 | Dependencies | PostgreSQL, Valkey, persistent Chromium | [Service](../services/dependencies.md) |
 | Server | File access, command execution and durable jobs | [Hand](../hands/server.md) |

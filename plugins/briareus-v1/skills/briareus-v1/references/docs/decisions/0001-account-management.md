@@ -8,7 +8,7 @@ The old MCP Bridge bundled a private Management runtime with encrypted provider 
 
 ## Current decision
 
-The **Control Panel API** owns account and credential persistence, invocation audit, configuration and Files administration. It defaults to PostgreSQL with versioned Alembic schema changes. SQLite is available only when explicitly selected for local/test usage. Provider Hands cannot open the API database; they resolve the selected account through authenticated internal calls. Existing provider credentials are encrypted at rest.
+The **Control Panel API** owns account and credential persistence, invocation audit, configuration and Files administration. It defaults to PostgreSQL with versioned native schema changes. SQLite is available only when explicitly selected for local/test usage. Provider Hands cannot open the API database; they resolve the selected account through authenticated internal calls. Existing provider credentials are encrypted at rest.
 
 ## Consequences
 

@@ -18,8 +18,14 @@ runner remains a separate check for Python-owned code.
 At the final review boundary, run the aggregate once:
 
 ```sh
-uv run --frozen --no-env-file --group quality python scripts/quality_gate.py --all --tests
+cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
 ```
+
+The quality-policy crate at `scripts/quality-native` has its own locked
+Cargo tests for Git state, fingerprints, backend-specific receipts and
+failed validation. The Git hooks only validate a matching native receipt;
+Python validators cannot issue it. Component-only native checks are not
+a substitute for the aggregate release receipt.
 
 The default contract runner uses the local frozen development environment
 without Docker on every platform. A separate frozen Linux contract image remains
@@ -34,9 +40,9 @@ SQLite is the default local test engine; PostgreSQL is opt-in. Neither requires
 Docker to run the normal suite:
 
 ```sh
-uv run --frozen --no-env-file --group quality python scripts/quality_gate.py --all --tests
+cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
 BRIAREUS_TEST_DATABASE_BACKEND=both BRIAREUS_TEST_POSTGRES_MODE=native \
-  uv run --frozen --no-env-file --group quality python scripts/quality_gate.py --all --tests
+  cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
 ```
 
 `sqlite`, `postgresql`, and `both` each earn a separate test receipt. Local

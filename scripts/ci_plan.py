@@ -20,7 +20,8 @@ FULL_TRIGGERS = (
     "scripts/ci_plan.py",
     "scripts/deployment_layout.py",
     "scripts/briareus_catalog.py",
-    "scripts/quality_gate.py",
+    "scripts/python_quality_checks.py",
+    "scripts/quality-native/",
     "scripts/compose-native/",
     "scripts/compose_yaml.py",
     ".githooks/",
@@ -48,16 +49,11 @@ AREAS = catalog_areas()
 
 CONTRACTS: dict[str, tuple[str, ...]] = {
     "gateway": ("test_briareus_gateway_runtime",),
-    "control-panel-api": (
-        "test_briareus_postgres",
-        "test_briareus_panel_tokens",
-        "test_briareus_websocket_authority",
-    ),
-    # Native Server owns its process, file, Git and HTTP wire tests.
-    "server": ("test_briareus_operational_integrity", "test_briareus_admin_data_contracts"),
+    "control-panel-api": ("test_briareus_gateway_runtime",),
+    "server": ("test_briareus_operational_integrity",),
     "dependencies": ("test_briareus_deployment_boundaries", "test_briareus_image_packaging"),
     # Native Playwright's own workflow covers its CDP, operator and external MCP.
-    "playwright": ("test_briareus_browser_admin_contracts", "test_briareus_websocket_authority"),
+    "playwright": (),
     "analysis": ("test_briareus_operational_integrity",),
     "analysis-g": ("test_briareus_operational_integrity",),
     "ghidra": ("test_briareus_operational_integrity",),
@@ -235,7 +231,7 @@ def plan(changed_paths: list[str], *, force_full: bool = False) -> dict[str, obj
     deployment = any(deployment_changed(path) for path in paths)
     return {
         "postgres": "control-panel-api" in areas
-        or any(path.endswith("postgres_migrations.py") for path in paths),
+        or any(path.startswith("services/control-panel/api/tests/") for path in paths),
         "full": False,
         "compose": deployment,
         "areas": areas or ["non-code"],

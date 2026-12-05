@@ -1,0 +1,539 @@
+//! Durable runtime policies. Settings are not authorization caches.
+use crate::{crypto::CredentialCipher, database::Database};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use zeroize::Zeroizing;
+
+#[derive(Debug, Error)]
+pub enum PolicyError {
+    #[error("invalid runtime policy: {0}")]
+    Invalid(&'static str),
+    #[error("runtime policy unavailable")]
+    Storage,
+    #[error("Grafana policy revision changed")]
+    Conflict,
+}
+fn storage(_: sqlx::Error) -> PolicyError {
+    PolicyError::Storage
+}
+fn require(valid: bool, field: &'static str) -> Result<(), PolicyError> {
+    if valid {
+        Ok(())
+    } else {
+        Err(PolicyError::Invalid(field))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalPolicy {
+    pub max_concurrent_processes: i32,
+    pub max_exec_timeout_seconds: i32,
+    pub max_job_runtime_seconds: i32,
+}
+impl Default for TerminalPolicy {
+    fn default() -> Self {
+        Self {
+            max_concurrent_processes: 16,
+            max_exec_timeout_seconds: 21600,
+            max_job_runtime_seconds: 43200,
+        }
+    }
+}
+impl TerminalPolicy {
+    pub(crate) fn validate(&self) -> Result<(), PolicyError> {
+        require(
+            (1..=256).contains(&self.max_concurrent_processes),
+            "max_concurrent_processes",
+        )?;
+        require(
+            (1..=86400).contains(&self.max_exec_timeout_seconds),
+            "max_exec_timeout_seconds",
+        )?;
+        require(
+            (1..=604800).contains(&self.max_job_runtime_seconds),
+            "max_job_runtime_seconds",
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct McpPolicy {
+    pub call_timeout_seconds: i32,
+}
+impl McpPolicy {
+    pub(crate) fn validate(&self) -> Result<(), PolicyError> {
+        require(
+            (0..=300).contains(&self.call_timeout_seconds),
+            "call_timeout_seconds",
+        )
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GitPolicy {
+    pub local_first_guidance: bool,
+    pub local_git_transport_enabled: bool,
+    pub remote_source_mutations_enabled: bool,
+}
+impl Default for GitPolicy {
+    fn default() -> Self {
+        Self {
+            local_first_guidance: true,
+            local_git_transport_enabled: true,
+            remote_source_mutations_enabled: false,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub enum GitProvider {
+    Github,
+    Gitlab,
+}
+
+pub const GRAFANA_CATEGORIES: &[&str] = &[
+    "API",
+    "Admin",
+    "Agent Observability",
+    "Alerting",
+    "Annotations",
+    "Asserts",
+    "Assistant",
+    "Azure Monitor",
+    "Cloud Logging",
+    "CloudWatch",
+    "Config",
+    "Connection",
+    "Dashboard",
+    "Database Observability",
+    "Datasources",
+    "Docs",
+    "Elasticsearch/OpenSearch",
+    "Examples",
+    "Graphite",
+    "Incident",
+    "InfluxDB",
+    "Loki",
+    "Navigation",
+    "Notebook",
+    "OnCall",
+    "Plugins",
+    "Prometheus",
+    "Provisioning",
+    "Pyroscope",
+    "Quickwit",
+    "Rendering",
+    "RunPanelQuery",
+    "SQL",
+    "Search",
+    "Snapshot",
+    "Tempo",
+    "User",
+    "X-Ray",
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GrafanaPolicy {
+    pub enabled_categories: Vec<String>,
+    pub writes_enabled: bool,
+    pub revision: i32,
+}
+impl GrafanaPolicy {
+    pub(crate) fn normalized(mut self) -> Result<Self, PolicyError> {
+        require(self.revision >= 1 && self.revision < i32::MAX, "revision")?;
+        require(
+            self.enabled_categories
+                .iter()
+                .all(|c| GRAFANA_CATEGORIES.contains(&c.as_str())),
+            "enabled_categories",
+        )?;
+        self.enabled_categories.sort();
+        require(
+            !self.enabled_categories.windows(2).any(|v| v[0] == v[1]),
+            "duplicate Grafana categories",
+        )?;
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserPolicy {
+    pub external_enabled: bool,
+    pub external_mcp_url: String,
+    pub call_timeout_seconds: i32,
+    pub auto_disconnect_enabled: bool,
+    pub idle_timeout_seconds: i32,
+    pub profile_dir_name: String,
+    pub extension_token_configured: bool,
+}
+impl Default for BrowserPolicy {
+    fn default() -> Self {
+        Self {
+            external_enabled: false,
+            external_mcp_url: String::new(),
+            call_timeout_seconds: 300,
+            auto_disconnect_enabled: false,
+            idle_timeout_seconds: 300,
+            profile_dir_name: "Default".into(),
+            extension_token_configured: false,
+        }
+    }
+}
+impl BrowserPolicy {
+    pub(crate) fn normalized(mut self) -> Result<Self, PolicyError> {
+        require(
+            (1..=1800).contains(&self.call_timeout_seconds),
+            "call_timeout_seconds",
+        )?;
+        require(
+            (30..=86400).contains(&self.idle_timeout_seconds),
+            "idle_timeout_seconds",
+        )?;
+        require(
+            !self.profile_dir_name.is_empty() && self.profile_dir_name.chars().count() <= 128,
+            "profile_dir_name",
+        )?;
+        self.profile_dir_name = self.profile_dir_name.trim().to_owned();
+        if self.profile_dir_name.is_empty() {
+            self.profile_dir_name = "Default".into();
+        }
+        self.external_mcp_url = self.external_mcp_url.trim().into();
+        require(self.external_mcp_url.len() <= 2048, "external_mcp_url")?;
+        if self.external_mcp_url.is_empty() {
+            require(!self.external_enabled, "external browser MCP URL required")?;
+        } else {
+            let parsed = url::Url::parse(&self.external_mcp_url)
+                .map_err(|_| PolicyError::Invalid("external_mcp_url"))?;
+            require(
+                matches!(parsed.scheme(), "http" | "https")
+                    && parsed.host_str().is_some()
+                    && parsed.username().is_empty()
+                    && parsed.password().is_none()
+                    && !parsed.authority().contains('@')
+                    && parsed.fragment().is_none(),
+                "external_mcp_url",
+            )?;
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Serialize)]
+pub struct BrowserLauncherPolicy {
+    #[serde(flatten)]
+    pub policy: BrowserPolicy,
+    pub extension_token: Zeroizing<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AuditPolicy {
+    pub logging_enabled: bool,
+    pub logging_capture_payloads: bool,
+    pub logging_retention_days: i32,
+    pub logging_max_records: i32,
+    pub maintenance_interval_minutes: i32,
+}
+impl Default for AuditPolicy {
+    fn default() -> Self {
+        Self {
+            logging_enabled: true,
+            logging_capture_payloads: true,
+            logging_retention_days: 30,
+            logging_max_records: 10000,
+            maintenance_interval_minutes: 60,
+        }
+    }
+}
+impl AuditPolicy {
+    pub(crate) fn validate(&self) -> Result<(), PolicyError> {
+        require(
+            (1..=3650).contains(&self.logging_retention_days),
+            "logging_retention_days",
+        )?;
+        require(
+            (100..=1000000).contains(&self.logging_max_records),
+            "logging_max_records",
+        )?;
+        require(
+            (1..=1440).contains(&self.maintenance_interval_minutes),
+            "maintenance_interval_minutes",
+        )
+    }
+}
+
+// Both database engines use positional $NNN binds. The statements are
+// compile-time literals; only values are supplied by callers.
+macro_rules! exec {
+    ($db:expr,$sql:expr $(,$arg:expr)* $(,)?)=>{{
+        match $db {
+            Database::Postgres(p)=>sqlx::query($sql)$(.bind($arg))*.execute(p).await.map(|r|r.rows_affected()),
+            Database::Sqlite(p)=>sqlx::query($sql)$(.bind($arg))*.execute(p).await.map(|r|r.rows_affected()),
+        }.map_err(storage)
+    }}
+}
+macro_rules! fetch {
+    ($db:expr,$sql:expr) => {{
+        match $db {
+            Database::Postgres(p) => sqlx::query_as($sql).fetch_one(p).await,
+            Database::Sqlite(p) => sqlx::query_as($sql).fetch_one(p).await,
+        }
+        .map_err(storage)
+    }};
+}
+macro_rules! git_sql {
+    ($p:expr,$before:literal,$after:literal) => {
+        match $p {
+            GitProvider::Github => concat!($before, "github_runtime_settings", $after),
+            GitProvider::Gitlab => concat!($before, "gitlab_runtime_settings", $after),
+        }
+    };
+}
+#[derive(Clone)]
+pub struct Policies {
+    db: Database,
+    cipher: CredentialCipher,
+}
+impl Policies {
+    pub fn new(db: Database, cipher: CredentialCipher) -> Self {
+        Self { db, cipher }
+    }
+
+    pub async fn terminal(&self) -> Result<TerminalPolicy, PolicyError> {
+        exec!(
+            &self.db,
+            "INSERT INTO runtime_settings (id,terminal_max_concurrent_processes,terminal_max_exec_timeout_seconds,terminal_max_job_runtime_seconds) VALUES (1,16,21600,43200) ON CONFLICT (id) DO NOTHING"
+        )?;
+        let (max_concurrent_processes, max_exec_timeout_seconds, max_job_runtime_seconds) = fetch!(
+            &self.db,
+            "SELECT terminal_max_concurrent_processes,terminal_max_exec_timeout_seconds,terminal_max_job_runtime_seconds FROM runtime_settings WHERE id=1"
+        )?;
+        let p = TerminalPolicy {
+            max_concurrent_processes,
+            max_exec_timeout_seconds,
+            max_job_runtime_seconds,
+        };
+        p.validate()?;
+        Ok(p)
+    }
+    pub async fn set_terminal(&self, p: TerminalPolicy) -> Result<TerminalPolicy, PolicyError> {
+        p.validate()?;
+        exec!(
+            &self.db,
+            "INSERT INTO runtime_settings (id,terminal_max_concurrent_processes,terminal_max_exec_timeout_seconds,terminal_max_job_runtime_seconds) VALUES (1,$1,$2,$3) ON CONFLICT (id) DO UPDATE SET terminal_max_concurrent_processes=excluded.terminal_max_concurrent_processes,terminal_max_exec_timeout_seconds=excluded.terminal_max_exec_timeout_seconds,terminal_max_job_runtime_seconds=excluded.terminal_max_job_runtime_seconds",
+            p.max_concurrent_processes,
+            p.max_exec_timeout_seconds,
+            p.max_job_runtime_seconds
+        )?;
+        Ok(p)
+    }
+    pub async fn mcp(&self) -> Result<McpPolicy, PolicyError> {
+        exec!(
+            &self.db,
+            "INSERT INTO mcp_runtime_settings(id,call_timeout_seconds) VALUES (1,0) ON CONFLICT (id) DO NOTHING"
+        )?;
+        let (call_timeout_seconds,) = fetch!(
+            &self.db,
+            "SELECT call_timeout_seconds FROM mcp_runtime_settings WHERE id=1"
+        )?;
+        let p = McpPolicy {
+            call_timeout_seconds,
+        };
+        p.validate()?;
+        Ok(p)
+    }
+    pub async fn set_mcp(&self, p: McpPolicy) -> Result<McpPolicy, PolicyError> {
+        p.validate()?;
+        exec!(
+            &self.db,
+            "INSERT INTO mcp_runtime_settings(id,call_timeout_seconds) VALUES (1,$1) ON CONFLICT (id) DO UPDATE SET call_timeout_seconds=excluded.call_timeout_seconds",
+            p.call_timeout_seconds
+        )?;
+        Ok(p)
+    }
+    pub async fn git(&self, provider: GitProvider) -> Result<GitPolicy, PolicyError> {
+        let sql = git_sql!(
+            provider,
+            "INSERT INTO ",
+            " (id,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled) VALUES (1,TRUE,TRUE,FALSE) ON CONFLICT(id) DO NOTHING"
+        );
+        exec!(&self.db, sql)?;
+        let sql = git_sql!(
+            provider,
+            "SELECT local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled FROM ",
+            " WHERE id=1"
+        );
+        let (local_first_guidance, local_git_transport_enabled, remote_source_mutations_enabled) =
+            fetch!(&self.db, sql)?;
+        Ok(GitPolicy {
+            local_first_guidance,
+            local_git_transport_enabled,
+            remote_source_mutations_enabled,
+        })
+    }
+    pub async fn set_git(
+        &self,
+        provider: GitProvider,
+        p: GitPolicy,
+    ) -> Result<GitPolicy, PolicyError> {
+        let sql = git_sql!(
+            provider,
+            "INSERT INTO ",
+            " (id,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled) VALUES (1,$1,$2,$3) ON CONFLICT(id) DO UPDATE SET local_first_guidance=excluded.local_first_guidance,local_git_transport_enabled=excluded.local_git_transport_enabled,remote_source_mutations_enabled=excluded.remote_source_mutations_enabled"
+        );
+        exec!(
+            &self.db,
+            sql,
+            p.local_first_guidance,
+            p.local_git_transport_enabled,
+            p.remote_source_mutations_enabled
+        )?;
+        Ok(p)
+    }
+    pub async fn grafana(&self) -> Result<GrafanaPolicy, PolicyError> {
+        // A missing policy is a failure, never an implicit allow.
+        let (json, writes_enabled, revision): (String, bool, i32) = fetch!(
+            &self.db,
+            "SELECT enabled_categories_json,writes_enabled,revision FROM grafana_runtime_settings WHERE id=1"
+        )?;
+        GrafanaPolicy {
+            enabled_categories: serde_json::from_str(&json).map_err(|_| PolicyError::Storage)?,
+            writes_enabled,
+            revision,
+        }
+        .normalized()
+    }
+    pub async fn set_grafana(&self, p: GrafanaPolicy) -> Result<GrafanaPolicy, PolicyError> {
+        let mut p = p.normalized()?;
+        let json =
+            serde_json::to_string(&p.enabled_categories).map_err(|_| PolicyError::Storage)?;
+        let changed = exec!(
+            &self.db,
+            "UPDATE grafana_runtime_settings SET enabled_categories_json=$1,writes_enabled=$2,revision=revision+1 WHERE id=1 AND revision=$3",
+            &json,
+            p.writes_enabled,
+            p.revision
+        )?;
+        if changed != 1 {
+            return Err(PolicyError::Conflict);
+        }
+        p.revision += 1;
+        Ok(p)
+    }
+    async fn browser_row(&self) -> Result<(BrowserPolicy, String), PolicyError> {
+        exec!(
+            &self.db,
+            "INSERT INTO browser_runtime_settings(id,external_enabled,external_mcp_url,call_timeout_seconds,auto_disconnect_enabled,idle_timeout_seconds,profile_dir_name,encrypted_extension_token) VALUES(1,FALSE,'',300,FALSE,300,'Default','') ON CONFLICT(id) DO NOTHING"
+        )?;
+        let (
+            external_enabled,
+            external_mcp_url,
+            call_timeout_seconds,
+            auto_disconnect_enabled,
+            idle_timeout_seconds,
+            profile_dir_name,
+            encrypted,
+        ): (bool, String, i32, bool, i32, String, String) = fetch!(
+            &self.db,
+            "SELECT external_enabled,external_mcp_url,call_timeout_seconds,auto_disconnect_enabled,idle_timeout_seconds,profile_dir_name,encrypted_extension_token FROM browser_runtime_settings WHERE id=1"
+        )?;
+        let p = BrowserPolicy {
+            external_enabled,
+            external_mcp_url,
+            call_timeout_seconds,
+            auto_disconnect_enabled,
+            idle_timeout_seconds,
+            profile_dir_name,
+            extension_token_configured: !encrypted.is_empty(),
+        }
+        .normalized()?;
+        Ok((p, encrypted))
+    }
+    pub async fn browser(&self) -> Result<BrowserPolicy, PolicyError> {
+        Ok(self.browser_row().await?.0)
+    }
+    pub async fn browser_launcher(&self) -> Result<BrowserLauncherPolicy, PolicyError> {
+        let (policy, encrypted) = self.browser_row().await?;
+        let extension_token = if encrypted.is_empty() {
+            Zeroizing::new(String::new())
+        } else {
+            self.cipher
+                .decrypt(&encrypted)
+                .map_err(|_| PolicyError::Storage)?
+        };
+        Ok(BrowserLauncherPolicy {
+            policy,
+            extension_token,
+        })
+    }
+    pub async fn set_browser(
+        &self,
+        p: BrowserPolicy,
+        token: Option<&str>,
+        clear: bool,
+    ) -> Result<BrowserPolicy, PolicyError> {
+        let p = p.normalized()?;
+        let encrypted = if clear {
+            Some(String::new())
+        } else {
+            token
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| self.cipher.encrypt(s))
+        };
+        exec!(
+            &self.db,
+            "INSERT INTO browser_runtime_settings(id,external_enabled,external_mcp_url,call_timeout_seconds,auto_disconnect_enabled,idle_timeout_seconds,profile_dir_name,encrypted_extension_token) VALUES(1,$1,$2,$3,$4,$5,$6,COALESCE($7,'')) ON CONFLICT(id) DO UPDATE SET external_enabled=excluded.external_enabled,external_mcp_url=excluded.external_mcp_url,call_timeout_seconds=excluded.call_timeout_seconds,auto_disconnect_enabled=excluded.auto_disconnect_enabled,idle_timeout_seconds=excluded.idle_timeout_seconds,profile_dir_name=excluded.profile_dir_name,encrypted_extension_token=COALESCE($7,browser_runtime_settings.encrypted_extension_token)",
+            p.external_enabled,
+            &p.external_mcp_url,
+            p.call_timeout_seconds,
+            p.auto_disconnect_enabled,
+            p.idle_timeout_seconds,
+            &p.profile_dir_name,
+            encrypted.as_deref()
+        )?;
+        self.browser().await
+    }
+    pub async fn audit(&self) -> Result<AuditPolicy, PolicyError> {
+        exec!(
+            &self.db,
+            "INSERT INTO management_config(id,logging_enabled,logging_capture_payloads,logging_retention_days,logging_max_records,maintenance_interval_minutes) VALUES(1,TRUE,TRUE,30,10000,60) ON CONFLICT(id) DO NOTHING"
+        )?;
+        let (
+            logging_enabled,
+            logging_capture_payloads,
+            logging_retention_days,
+            logging_max_records,
+            maintenance_interval_minutes,
+        ) = fetch!(
+            &self.db,
+            "SELECT logging_enabled,logging_capture_payloads,logging_retention_days,logging_max_records,maintenance_interval_minutes FROM management_config WHERE id=1"
+        )?;
+        let p = AuditPolicy {
+            logging_enabled,
+            logging_capture_payloads,
+            logging_retention_days,
+            logging_max_records,
+            maintenance_interval_minutes,
+        };
+        p.validate()?;
+        Ok(p)
+    }
+    pub async fn set_audit(&self, p: AuditPolicy) -> Result<AuditPolicy, PolicyError> {
+        p.validate()?;
+        exec!(
+            &self.db,
+            "INSERT INTO management_config(id,logging_enabled,logging_capture_payloads,logging_retention_days,logging_max_records,maintenance_interval_minutes) VALUES(1,$1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET logging_enabled=excluded.logging_enabled,logging_capture_payloads=excluded.logging_capture_payloads,logging_retention_days=excluded.logging_retention_days,logging_max_records=excluded.logging_max_records,maintenance_interval_minutes=excluded.maintenance_interval_minutes",
+            p.logging_enabled,
+            p.logging_capture_payloads,
+            p.logging_retention_days,
+            p.logging_max_records,
+            p.maintenance_interval_minutes
+        )?;
+        Ok(p)
+    }
+}

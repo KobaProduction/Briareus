@@ -1,0 +1,2065 @@
+{
+  "AnalysisOverview": {
+    "$defs": {
+      "AnalysisProject": {
+        "additionalProperties": true,
+        "description": "Known panel fields; extension fields belong to the external analysis provider.",
+        "properties": {
+          "group": {
+            "default": "",
+            "title": "Group",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "default": "",
+            "title": "Path",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "session": {
+            "default": "",
+            "title": "Session",
+            "type": "string"
+          },
+          "worker_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Worker Index"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "title": "AnalysisProject",
+        "type": "object"
+      },
+      "AnalysisWorker": {
+        "additionalProperties": true,
+        "properties": {
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
+          },
+          "running": {
+            "default": false,
+            "title": "Running",
+            "type": "boolean"
+          },
+          "worker_index": {
+            "title": "Worker Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "worker_index"
+        ],
+        "title": "AnalysisWorker",
+        "type": "object"
+      }
+    },
+    "additionalProperties": true,
+    "properties": {
+      "projects": {
+        "items": {
+          "$ref": "#/$defs/AnalysisProject"
+        },
+        "title": "Projects",
+        "type": "array"
+      },
+      "workers": {
+        "items": {
+          "$ref": "#/$defs/AnalysisWorker"
+        },
+        "title": "Workers",
+        "type": "array"
+      }
+    },
+    "title": "AnalysisOverview",
+    "type": "object"
+  },
+  "AnalysisSession": {
+    "additionalProperties": true,
+    "properties": {
+      "session": {
+        "title": "Session",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session"
+    ],
+    "title": "AnalysisSession",
+    "type": "object"
+  },
+  "BrowserDebugTarget": {
+    "additionalProperties": false,
+    "properties": {
+      "page_id": {
+        "title": "Page Id",
+        "type": "string"
+      },
+      "target_id": {
+        "title": "Target Id",
+        "type": "string"
+      },
+      "title": {
+        "title": "Title",
+        "type": "string"
+      },
+      "url": {
+        "title": "Url",
+        "type": "string"
+      }
+    },
+    "required": [
+      "page_id",
+      "target_id",
+      "title",
+      "url"
+    ],
+    "title": "BrowserDebugTarget",
+    "type": "object"
+  },
+  "BrowserStatus": {
+    "$defs": {
+      "BrowserBrand": {
+        "additionalProperties": false,
+        "properties": {
+          "brand": {
+            "title": "Brand",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "brand",
+          "version"
+        ],
+        "title": "BrowserBrand",
+        "type": "object"
+      },
+      "BrowserCapabilities": {
+        "additionalProperties": false,
+        "properties": {
+          "remote_devtools": {
+            "title": "Remote Devtools",
+            "type": "boolean"
+          },
+          "set_theme": {
+            "title": "Set Theme",
+            "type": "boolean"
+          },
+          "set_viewport": {
+            "title": "Set Viewport",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "set_viewport",
+          "set_theme",
+          "remote_devtools"
+        ],
+        "title": "BrowserCapabilities",
+        "type": "object"
+      },
+      "BrowserExtension": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "path"
+        ],
+        "title": "BrowserExtension",
+        "type": "object"
+      },
+      "BrowserGraphics": {
+        "additionalProperties": false,
+        "properties": {
+          "renderer": {
+            "title": "Renderer",
+            "type": "string"
+          },
+          "vendor": {
+            "title": "Vendor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "vendor",
+          "renderer"
+        ],
+        "title": "BrowserGraphics",
+        "type": "object"
+      },
+      "BrowserObservedRuntime": {
+        "additionalProperties": false,
+        "properties": {
+          "intl_locale": {
+            "default": "",
+            "title": "Intl Locale",
+            "type": "string"
+          },
+          "language": {
+            "default": "",
+            "title": "Language",
+            "type": "string"
+          },
+          "languages": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Languages",
+            "type": "array"
+          },
+          "screen": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserViewport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "timezone": {
+            "default": "",
+            "title": "Timezone",
+            "type": "string"
+          },
+          "user_agent": {
+            "default": "",
+            "title": "User Agent",
+            "type": "string"
+          },
+          "user_agent_brands": {
+            "items": {
+              "$ref": "#/$defs/BrowserBrand"
+            },
+            "title": "User Agent Brands",
+            "type": "array"
+          },
+          "webdriver": {
+            "default": false,
+            "title": "Webdriver",
+            "type": "boolean"
+          },
+          "webgl": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserGraphics"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "webgl2": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserGraphics"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "BrowserObservedRuntime",
+        "type": "object"
+      },
+      "BrowserPage": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_access": {
+            "default": true,
+            "title": "Agent Access",
+            "type": "boolean"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "locked": {
+            "default": false,
+            "title": "Locked",
+            "type": "boolean"
+          },
+          "page_agent_access": {
+            "default": true,
+            "title": "Page Agent Access",
+            "type": "boolean"
+          },
+          "page_id": {
+            "title": "Page Id",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "default": "",
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "page_id"
+        ],
+        "title": "BrowserPage",
+        "type": "object"
+      },
+      "BrowserTabPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "idle_close_enabled": {
+            "title": "Idle Close Enabled",
+            "type": "boolean"
+          },
+          "idle_timeout_seconds": {
+            "title": "Idle Timeout Seconds",
+            "type": "integer"
+          },
+          "max_tabs": {
+            "title": "Max Tabs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_tabs",
+          "idle_close_enabled",
+          "idle_timeout_seconds"
+        ],
+        "title": "BrowserTabPolicy",
+        "type": "object"
+      },
+      "BrowserViewport": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "title": "Height",
+            "type": "integer"
+          },
+          "width": {
+            "title": "Width",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "BrowserViewport",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "accept_language": {
+        "default": "",
+        "title": "Accept Language",
+        "type": "string"
+      },
+      "agent_access_enabled": {
+        "default": true,
+        "title": "Agent Access Enabled",
+        "type": "boolean"
+      },
+      "browser": {
+        "default": "chromium",
+        "title": "Browser",
+        "type": "string"
+      },
+      "capabilities": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/BrowserCapabilities"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "cdp_reachable": {
+        "default": false,
+        "title": "Cdp Reachable",
+        "type": "boolean"
+      },
+      "chromium_args": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Chromium Args",
+        "type": "array"
+      },
+      "color_scheme": {
+        "default": "system",
+        "enum": [
+          "system",
+          "light",
+          "dark"
+        ],
+        "title": "Color Scheme",
+        "type": "string"
+      },
+      "context_usable": {
+        "default": false,
+        "title": "Context Usable",
+        "type": "boolean"
+      },
+      "dev_extensions": {
+        "items": {
+          "$ref": "#/$defs/BrowserExtension"
+        },
+        "title": "Dev Extensions",
+        "type": "array"
+      },
+      "developer_access_effective": {
+        "default": false,
+        "title": "Developer Access Effective",
+        "type": "boolean"
+      },
+      "developer_access_enabled": {
+        "default": false,
+        "title": "Developer Access Enabled",
+        "type": "boolean"
+      },
+      "developer_backend": {
+        "default": "cdp",
+        "title": "Developer Backend",
+        "type": "string"
+      },
+      "developer_backend_connected": {
+        "default": false,
+        "title": "Developer Backend Connected",
+        "type": "boolean"
+      },
+      "display": {
+        "default": "",
+        "title": "Display",
+        "type": "string"
+      },
+      "executable_path": {
+        "default": "",
+        "title": "Executable Path",
+        "type": "string"
+      },
+      "headless": {
+        "default": true,
+        "title": "Headless",
+        "type": "boolean"
+      },
+      "locale": {
+        "default": "",
+        "title": "Locale",
+        "type": "string"
+      },
+      "managed_user_scripts_extension_count": {
+        "default": 0,
+        "title": "Managed User Scripts Extension Count",
+        "type": "integer"
+      },
+      "manually_stopped": {
+        "default": false,
+        "title": "Manually Stopped",
+        "type": "boolean"
+      },
+      "native_ui_restart_required": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Native Ui Restart Required"
+      },
+      "observed": {
+        "$ref": "#/$defs/BrowserObservedRuntime"
+      },
+      "page_count": {
+        "default": 0,
+        "title": "Page Count",
+        "type": "integer"
+      },
+      "pages": {
+        "items": {
+          "$ref": "#/$defs/BrowserPage"
+        },
+        "title": "Pages",
+        "type": "array"
+      },
+      "posix_locale": {
+        "default": "",
+        "title": "Posix Locale",
+        "type": "string"
+      },
+      "process_running": {
+        "default": false,
+        "title": "Process Running",
+        "type": "boolean"
+      },
+      "profile_dir": {
+        "default": "",
+        "title": "Profile Dir",
+        "type": "string"
+      },
+      "running": {
+        "title": "Running",
+        "type": "boolean"
+      },
+      "tab_policy": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/BrowserTabPolicy"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "timezone": {
+        "default": "",
+        "title": "Timezone",
+        "type": "string"
+      },
+      "updated_pages": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Updated Pages"
+      },
+      "user_scripts_follow_developer_access": {
+        "default": true,
+        "title": "User Scripts Follow Developer Access",
+        "type": "boolean"
+      },
+      "user_scripts_sync_error": {
+        "default": "",
+        "title": "User Scripts Sync Error",
+        "type": "string"
+      },
+      "xvfb_enabled": {
+        "default": false,
+        "title": "Xvfb Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "running"
+    ],
+    "title": "BrowserStatus",
+    "type": "object"
+  },
+  "BrowserStopResult": {
+    "additionalProperties": false,
+    "properties": {
+      "profile_preserved": {
+        "title": "Profile Preserved",
+        "type": "boolean"
+      },
+      "stopped": {
+        "title": "Stopped",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "stopped",
+      "profile_preserved"
+    ],
+    "title": "BrowserStopResult",
+    "type": "object"
+  },
+  "BrowserViewportResult": {
+    "$defs": {
+      "BrowserViewport": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "title": "Height",
+            "type": "integer"
+          },
+          "width": {
+            "title": "Width",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "BrowserViewport",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "agent_access": {
+        "default": true,
+        "title": "Agent Access",
+        "type": "boolean"
+      },
+      "label": {
+        "default": "",
+        "title": "Label",
+        "type": "string"
+      },
+      "locked": {
+        "default": false,
+        "title": "Locked",
+        "type": "boolean"
+      },
+      "page_agent_access": {
+        "default": true,
+        "title": "Page Agent Access",
+        "type": "boolean"
+      },
+      "page_id": {
+        "title": "Page Id",
+        "type": "string"
+      },
+      "requested_viewport": {
+        "$ref": "#/$defs/BrowserViewport"
+      },
+      "title": {
+        "default": "",
+        "title": "Title",
+        "type": "string"
+      },
+      "url": {
+        "default": "",
+        "title": "Url",
+        "type": "string"
+      },
+      "viewport": {
+        "$ref": "#/$defs/BrowserViewport"
+      }
+    },
+    "required": [
+      "page_id",
+      "viewport",
+      "requested_viewport"
+    ],
+    "title": "BrowserViewportResult",
+    "type": "object"
+  },
+  "CoverageResult": {
+    "additionalProperties": false,
+    "properties": {
+      "approximate": {
+        "title": "Approximate",
+        "type": "boolean"
+      },
+      "average_effective_score": {
+        "title": "Average Effective Score",
+        "type": "number"
+      },
+      "average_raw_score": {
+        "title": "Average Raw Score",
+        "type": "number"
+      },
+      "complete_80_plus": {
+        "title": "Complete 80 Plus",
+        "type": "integer"
+      },
+      "complete_80_plus_percent": {
+        "title": "Complete 80 Plus Percent",
+        "type": "number"
+      },
+      "custom_named": {
+        "title": "Custom Named",
+        "type": "integer"
+      },
+      "evaluated_functions": {
+        "title": "Evaluated Functions",
+        "type": "integer"
+      },
+      "low_under_40": {
+        "title": "Low Under 40",
+        "type": "integer"
+      },
+      "low_under_40_percent": {
+        "title": "Low Under 40 Percent",
+        "type": "number"
+      },
+      "partial_40_59": {
+        "title": "Partial 40 59",
+        "type": "integer"
+      },
+      "partial_40_59_percent": {
+        "title": "Partial 40 59 Percent",
+        "type": "number"
+      },
+      "plate_documented": {
+        "title": "Plate Documented",
+        "type": "integer"
+      },
+      "program": {
+        "title": "Program",
+        "type": "string"
+      },
+      "project_id": {
+        "title": "Project Id",
+        "type": "string"
+      },
+      "prototype_set": {
+        "title": "Prototype Set",
+        "type": "integer"
+      },
+      "return_type_resolved": {
+        "title": "Return Type Resolved",
+        "type": "integer"
+      },
+      "sample_size": {
+        "title": "Sample Size",
+        "type": "integer"
+      },
+      "strong_60_79": {
+        "title": "Strong 60 79",
+        "type": "integer"
+      },
+      "strong_60_79_percent": {
+        "title": "Strong 60 79 Percent",
+        "type": "number"
+      },
+      "total_functions": {
+        "title": "Total Functions",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "evaluated_functions",
+      "average_effective_score",
+      "average_raw_score",
+      "complete_80_plus",
+      "complete_80_plus_percent",
+      "strong_60_79",
+      "strong_60_79_percent",
+      "partial_40_59",
+      "partial_40_59_percent",
+      "low_under_40",
+      "low_under_40_percent",
+      "custom_named",
+      "plate_documented",
+      "prototype_set",
+      "return_type_resolved",
+      "project_id",
+      "program",
+      "total_functions",
+      "approximate",
+      "sample_size"
+    ],
+    "title": "CoverageResult",
+    "type": "object"
+  },
+  "ExternalBrowserAction": {
+    "$defs": {
+      "ExternalBrowserError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "http_status": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Http Status"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "next_action": {
+            "title": "Next Action",
+            "type": "string"
+          },
+          "retryable": {
+            "title": "Retryable",
+            "type": "boolean"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "stage",
+          "message",
+          "next_action",
+          "retryable"
+        ],
+        "title": "ExternalBrowserError",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "auto_disconnect_enabled": {
+        "title": "Auto Disconnect Enabled",
+        "type": "boolean"
+      },
+      "browser_ready": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Browser Ready"
+      },
+      "call_timeout_seconds": {
+        "title": "Call Timeout Seconds",
+        "type": "number"
+      },
+      "configured": {
+        "title": "Configured",
+        "type": "boolean"
+      },
+      "connected": {
+        "title": "Connected",
+        "type": "boolean"
+      },
+      "connecting": {
+        "title": "Connecting",
+        "type": "boolean"
+      },
+      "connection_state": {
+        "title": "Connection State",
+        "type": "string"
+      },
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      },
+      "endpoint_origin": {
+        "title": "Endpoint Origin",
+        "type": "string"
+      },
+      "extension_token_configured": {
+        "title": "Extension Token Configured",
+        "type": "boolean"
+      },
+      "grant_state": {
+        "title": "Grant State",
+        "type": "string"
+      },
+      "idle_timeout_seconds": {
+        "title": "Idle Timeout Seconds",
+        "type": "number"
+      },
+      "last_activity_at": {
+        "title": "Last Activity At",
+        "type": "string"
+      },
+      "last_error": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ExternalBrowserError"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "last_successful_tab_probe_at": {
+        "title": "Last Successful Tab Probe At",
+        "type": "string"
+      },
+      "namespace": {
+        "title": "Namespace",
+        "type": "string"
+      },
+      "next_action": {
+        "title": "Next Action",
+        "type": "string"
+      },
+      "ok": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Ok"
+      },
+      "other_client_sessions": {
+        "title": "Other Client Sessions",
+        "type": "string"
+      },
+      "phase": {
+        "title": "Phase",
+        "type": "string"
+      },
+      "profile_dir_name": {
+        "title": "Profile Dir Name",
+        "type": "string"
+      },
+      "provider": {
+        "title": "Provider",
+        "type": "string"
+      },
+      "proxy_connected": {
+        "title": "Proxy Connected",
+        "type": "boolean"
+      },
+      "session_connect_count": {
+        "title": "Session Connect Count",
+        "type": "integer"
+      },
+      "session_scope": {
+        "title": "Session Scope",
+        "type": "string"
+      },
+      "tab_access_state": {
+        "title": "Tab Access State",
+        "type": "string"
+      },
+      "tool_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tool Count"
+      }
+    },
+    "required": [
+      "phase",
+      "connecting",
+      "tool_count",
+      "configured",
+      "enabled",
+      "provider",
+      "namespace",
+      "endpoint_origin",
+      "connected",
+      "proxy_connected",
+      "connection_state",
+      "session_scope",
+      "other_client_sessions",
+      "grant_state",
+      "tab_access_state",
+      "browser_ready",
+      "last_successful_tab_probe_at",
+      "last_error",
+      "next_action",
+      "session_connect_count",
+      "last_activity_at",
+      "call_timeout_seconds",
+      "auto_disconnect_enabled",
+      "idle_timeout_seconds",
+      "profile_dir_name",
+      "extension_token_configured",
+      "ok"
+    ],
+    "title": "ExternalBrowserAction",
+    "type": "object"
+  },
+  "ExternalBrowserStatus": {
+    "$defs": {
+      "ExternalBrowserError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "http_status": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Http Status"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "next_action": {
+            "title": "Next Action",
+            "type": "string"
+          },
+          "retryable": {
+            "title": "Retryable",
+            "type": "boolean"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "stage",
+          "message",
+          "next_action",
+          "retryable"
+        ],
+        "title": "ExternalBrowserError",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "auto_disconnect_enabled": {
+        "title": "Auto Disconnect Enabled",
+        "type": "boolean"
+      },
+      "browser_ready": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Browser Ready"
+      },
+      "call_timeout_seconds": {
+        "title": "Call Timeout Seconds",
+        "type": "number"
+      },
+      "configured": {
+        "title": "Configured",
+        "type": "boolean"
+      },
+      "connected": {
+        "title": "Connected",
+        "type": "boolean"
+      },
+      "connecting": {
+        "title": "Connecting",
+        "type": "boolean"
+      },
+      "connection_state": {
+        "title": "Connection State",
+        "type": "string"
+      },
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      },
+      "endpoint_origin": {
+        "title": "Endpoint Origin",
+        "type": "string"
+      },
+      "extension_token_configured": {
+        "title": "Extension Token Configured",
+        "type": "boolean"
+      },
+      "grant_state": {
+        "title": "Grant State",
+        "type": "string"
+      },
+      "idle_timeout_seconds": {
+        "title": "Idle Timeout Seconds",
+        "type": "number"
+      },
+      "last_activity_at": {
+        "title": "Last Activity At",
+        "type": "string"
+      },
+      "last_error": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ExternalBrowserError"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "last_successful_tab_probe_at": {
+        "title": "Last Successful Tab Probe At",
+        "type": "string"
+      },
+      "namespace": {
+        "title": "Namespace",
+        "type": "string"
+      },
+      "next_action": {
+        "title": "Next Action",
+        "type": "string"
+      },
+      "other_client_sessions": {
+        "title": "Other Client Sessions",
+        "type": "string"
+      },
+      "phase": {
+        "title": "Phase",
+        "type": "string"
+      },
+      "profile_dir_name": {
+        "title": "Profile Dir Name",
+        "type": "string"
+      },
+      "provider": {
+        "title": "Provider",
+        "type": "string"
+      },
+      "proxy_connected": {
+        "title": "Proxy Connected",
+        "type": "boolean"
+      },
+      "session_connect_count": {
+        "title": "Session Connect Count",
+        "type": "integer"
+      },
+      "session_scope": {
+        "title": "Session Scope",
+        "type": "string"
+      },
+      "tab_access_state": {
+        "title": "Tab Access State",
+        "type": "string"
+      },
+      "tool_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tool Count"
+      }
+    },
+    "required": [
+      "phase",
+      "connecting",
+      "tool_count",
+      "configured",
+      "enabled",
+      "provider",
+      "namespace",
+      "endpoint_origin",
+      "connected",
+      "proxy_connected",
+      "connection_state",
+      "session_scope",
+      "other_client_sessions",
+      "grant_state",
+      "tab_access_state",
+      "browser_ready",
+      "last_successful_tab_probe_at",
+      "last_error",
+      "next_action",
+      "session_connect_count",
+      "last_activity_at",
+      "call_timeout_seconds",
+      "auto_disconnect_enabled",
+      "idle_timeout_seconds",
+      "profile_dir_name",
+      "extension_token_configured"
+    ],
+    "title": "ExternalBrowserStatus",
+    "type": "object"
+  },
+  "FileStats": {
+    "additionalProperties": false,
+    "properties": {
+      "files": {
+        "title": "Files",
+        "type": "integer"
+      },
+      "free_bytes": {
+        "title": "Free Bytes",
+        "type": "integer"
+      },
+      "free_display": {
+        "title": "Free Display",
+        "type": "string"
+      },
+      "root": {
+        "title": "Root",
+        "type": "string"
+      },
+      "size_bytes": {
+        "title": "Size Bytes",
+        "type": "integer"
+      },
+      "size_display": {
+        "title": "Size Display",
+        "type": "string"
+      },
+      "total_bytes": {
+        "title": "Total Bytes",
+        "type": "integer"
+      },
+      "total_display": {
+        "title": "Total Display",
+        "type": "string"
+      },
+      "used_bytes": {
+        "title": "Used Bytes",
+        "type": "integer"
+      },
+      "used_display": {
+        "title": "Used Display",
+        "type": "string"
+      }
+    },
+    "required": [
+      "root",
+      "free_bytes",
+      "used_bytes",
+      "total_bytes",
+      "free_display",
+      "used_display",
+      "total_display",
+      "files",
+      "size_bytes",
+      "size_display"
+    ],
+    "title": "FileStats",
+    "type": "object"
+  },
+  "JobCleanup": {
+    "additionalProperties": false,
+    "properties": {
+      "candidate_bytes": {
+        "title": "Candidate Bytes",
+        "type": "integer"
+      },
+      "count": {
+        "title": "Count",
+        "type": "integer"
+      },
+      "dry_run": {
+        "title": "Dry Run",
+        "type": "boolean"
+      },
+      "freed_bytes": {
+        "title": "Freed Bytes",
+        "type": "integer"
+      },
+      "job_ids": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Job Ids",
+        "type": "array"
+      },
+      "older_than_hours": {
+        "title": "Older Than Hours",
+        "type": "integer"
+      },
+      "reason": {
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "dry_run",
+      "older_than_hours",
+      "job_ids",
+      "count",
+      "candidate_bytes",
+      "freed_bytes",
+      "reason"
+    ],
+    "title": "JobCleanup",
+    "type": "object"
+  },
+  "JobDeletion": {
+    "additionalProperties": false,
+    "properties": {
+      "deleted": {
+        "title": "Deleted",
+        "type": "boolean"
+      },
+      "freed_bytes": {
+        "title": "Freed Bytes",
+        "type": "integer"
+      },
+      "job_id": {
+        "title": "Job Id",
+        "type": "string"
+      },
+      "reason": {
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "job_id",
+      "deleted",
+      "reason",
+      "freed_bytes"
+    ],
+    "title": "JobDeletion",
+    "type": "object"
+  },
+  "JobList": {
+    "$defs": {
+      "JobState": {
+        "enum": [
+          "running",
+          "cancelling",
+          "completed",
+          "failed",
+          "cancelled",
+          "interrupted",
+          "timed_out"
+        ],
+        "type": "string"
+      },
+      "TerminalJob": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "duration_seconds": {
+            "title": "Duration Seconds",
+            "type": "number"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "interactive": {
+            "title": "Interactive",
+            "type": "boolean"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "output_bytes": {
+            "title": "Output Bytes",
+            "type": "integer"
+          },
+          "output_truncated": {
+            "title": "Output Truncated",
+            "type": "boolean"
+          },
+          "pid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pid"
+          },
+          "signal": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signal"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/JobState"
+          },
+          "timeout_seconds": {
+            "title": "Timeout Seconds",
+            "type": "number"
+          },
+          "workspace_id": {
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "workspace_id",
+          "label",
+          "command",
+          "cwd",
+          "interactive",
+          "state",
+          "pid",
+          "exit_code",
+          "signal",
+          "created_at",
+          "started_at",
+          "ended_at",
+          "duration_seconds",
+          "output_bytes",
+          "output_truncated",
+          "timeout_seconds"
+        ],
+        "title": "TerminalJob",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "count": {
+        "title": "Count",
+        "type": "integer"
+      },
+      "jobs": {
+        "items": {
+          "$ref": "#/$defs/TerminalJob"
+        },
+        "title": "Jobs",
+        "type": "array"
+      },
+      "limit": {
+        "title": "Limit",
+        "type": "integer"
+      },
+      "offset": {
+        "title": "Offset",
+        "type": "integer"
+      },
+      "total": {
+        "title": "Total",
+        "type": "integer"
+      },
+      "truncated": {
+        "title": "Truncated",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "jobs",
+      "count",
+      "total",
+      "offset",
+      "limit",
+      "truncated"
+    ],
+    "title": "JobList",
+    "type": "object"
+  },
+  "JobTail": {
+    "$defs": {
+      "JobState": {
+        "enum": [
+          "running",
+          "cancelling",
+          "completed",
+          "failed",
+          "cancelled",
+          "interrupted",
+          "timed_out"
+        ],
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "cursor": {
+        "title": "Cursor",
+        "type": "integer"
+      },
+      "eof": {
+        "title": "Eof",
+        "type": "boolean"
+      },
+      "job_id": {
+        "title": "Job Id",
+        "type": "string"
+      },
+      "next_cursor": {
+        "title": "Next Cursor",
+        "type": "integer"
+      },
+      "output": {
+        "title": "Output",
+        "type": "string"
+      },
+      "output_truncated": {
+        "title": "Output Truncated",
+        "type": "boolean"
+      },
+      "state": {
+        "$ref": "#/$defs/JobState"
+      },
+      "total_output_bytes": {
+        "title": "Total Output Bytes",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "job_id",
+      "cursor",
+      "next_cursor",
+      "output",
+      "total_output_bytes",
+      "state",
+      "eof",
+      "output_truncated"
+    ],
+    "title": "JobTail",
+    "type": "object"
+  },
+  "TerminalJob": {
+    "$defs": {
+      "JobState": {
+        "enum": [
+          "running",
+          "cancelling",
+          "completed",
+          "failed",
+          "cancelled",
+          "interrupted",
+          "timed_out"
+        ],
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "command": {
+        "title": "Command",
+        "type": "string"
+      },
+      "created_at": {
+        "title": "Created At",
+        "type": "string"
+      },
+      "cwd": {
+        "title": "Cwd",
+        "type": "string"
+      },
+      "duration_seconds": {
+        "title": "Duration Seconds",
+        "type": "number"
+      },
+      "ended_at": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Ended At"
+      },
+      "exit_code": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Exit Code"
+      },
+      "interactive": {
+        "title": "Interactive",
+        "type": "boolean"
+      },
+      "job_id": {
+        "title": "Job Id",
+        "type": "string"
+      },
+      "label": {
+        "title": "Label",
+        "type": "string"
+      },
+      "output_bytes": {
+        "title": "Output Bytes",
+        "type": "integer"
+      },
+      "output_truncated": {
+        "title": "Output Truncated",
+        "type": "boolean"
+      },
+      "pid": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Pid"
+      },
+      "signal": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Signal"
+      },
+      "started_at": {
+        "title": "Started At",
+        "type": "string"
+      },
+      "state": {
+        "$ref": "#/$defs/JobState"
+      },
+      "timeout_seconds": {
+        "title": "Timeout Seconds",
+        "type": "number"
+      },
+      "workspace_id": {
+        "title": "Workspace Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "job_id",
+      "workspace_id",
+      "label",
+      "command",
+      "cwd",
+      "interactive",
+      "state",
+      "pid",
+      "exit_code",
+      "signal",
+      "created_at",
+      "started_at",
+      "ended_at",
+      "duration_seconds",
+      "output_bytes",
+      "output_truncated",
+      "timeout_seconds"
+    ],
+    "title": "TerminalJob",
+    "type": "object"
+  },
+  "TerminalStatus": {
+    "$defs": {
+      "ContainerResources": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "cpu_cores": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Cores"
+          },
+          "memory_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Bytes"
+          },
+          "pids_current": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pids Current"
+          },
+          "pids_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pids Limit"
+          },
+          "zombie_processes": {
+            "title": "Zombie Processes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "available",
+          "cpu_cores",
+          "memory_bytes",
+          "pids_limit",
+          "pids_current",
+          "zombie_processes"
+        ],
+        "title": "ContainerResources",
+        "type": "object"
+      },
+      "DiskUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "free_bytes": {
+            "title": "Free Bytes",
+            "type": "integer"
+          },
+          "total_bytes": {
+            "title": "Total Bytes",
+            "type": "integer"
+          },
+          "used_bytes": {
+            "title": "Used Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_bytes",
+          "used_bytes",
+          "free_bytes"
+        ],
+        "title": "DiskUsage",
+        "type": "object"
+      },
+      "JobState": {
+        "enum": [
+          "running",
+          "cancelling",
+          "completed",
+          "failed",
+          "cancelled",
+          "interrupted",
+          "timed_out"
+        ],
+        "type": "string"
+      },
+      "SerialDevice": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "readable": {
+            "title": "Readable",
+            "type": "boolean"
+          },
+          "writable": {
+            "title": "Writable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "readable",
+          "writable"
+        ],
+        "title": "SerialDevice",
+        "type": "object"
+      },
+      "UserGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "gid": {
+            "title": "Gid",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "gid",
+          "name"
+        ],
+        "title": "UserGroup",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "disk": {
+        "$ref": "#/$defs/DiskUsage"
+      },
+      "gid": {
+        "title": "Gid",
+        "type": "integer"
+      },
+      "git_configured": {
+        "title": "Git Configured",
+        "type": "boolean"
+      },
+      "groups": {
+        "items": {
+          "$ref": "#/$defs/UserGroup"
+        },
+        "title": "Groups",
+        "type": "array"
+      },
+      "home": {
+        "title": "Home",
+        "type": "string"
+      },
+      "jobs": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "propertyNames": {
+          "$ref": "#/$defs/JobState"
+        },
+        "title": "Jobs",
+        "type": "object"
+      },
+      "resources": {
+        "$ref": "#/$defs/ContainerResources"
+      },
+      "serial_devices": {
+        "items": {
+          "$ref": "#/$defs/SerialDevice"
+        },
+        "title": "Serial Devices",
+        "type": "array"
+      },
+      "shell": {
+        "title": "Shell",
+        "type": "string"
+      },
+      "ssh_public_keys": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Ssh Public Keys",
+        "type": "array"
+      },
+      "tools": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Tools",
+        "type": "object"
+      },
+      "uid": {
+        "title": "Uid",
+        "type": "integer"
+      },
+      "workspace_root": {
+        "title": "Workspace Root",
+        "type": "string"
+      },
+      "workspaces": {
+        "title": "Workspaces",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "resources",
+      "uid",
+      "gid",
+      "groups",
+      "home",
+      "workspace_root",
+      "shell",
+      "workspaces",
+      "jobs",
+      "disk",
+      "tools",
+      "serial_devices",
+      "ssh_public_keys",
+      "git_configured"
+    ],
+    "title": "TerminalStatus",
+    "type": "object"
+  },
+  "WorkspaceDeletion": {
+    "additionalProperties": false,
+    "properties": {
+      "deleted": {
+        "title": "Deleted",
+        "type": "boolean"
+      },
+      "freed_bytes": {
+        "title": "Freed Bytes",
+        "type": "integer"
+      },
+      "reason": {
+        "title": "Reason",
+        "type": "string"
+      },
+      "workspace_id": {
+        "title": "Workspace Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "workspace_id",
+      "deleted",
+      "freed_bytes",
+      "reason"
+    ],
+    "title": "WorkspaceDeletion",
+    "type": "object"
+  },
+  "WorkspaceList": {
+    "$defs": {
+      "WorkspaceSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "active_jobs": {
+            "title": "Active Jobs",
+            "type": "integer"
+          },
+          "modified_at": {
+            "title": "Modified At",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "workspace_id": {
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "path",
+          "modified_at",
+          "active_jobs"
+        ],
+        "title": "WorkspaceSummary",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "count": {
+        "title": "Count",
+        "type": "integer"
+      },
+      "workspaces": {
+        "items": {
+          "$ref": "#/$defs/WorkspaceSummary"
+        },
+        "title": "Workspaces",
+        "type": "array"
+      }
+    },
+    "required": [
+      "workspaces",
+      "count"
+    ],
+    "title": "WorkspaceList",
+    "type": "object"
+  }
+}

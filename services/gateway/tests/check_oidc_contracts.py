@@ -236,10 +236,6 @@ async def rust_gateway(
 
 class OidcContract(unittest.IsolatedAsyncioTestCase):
     async def test_gateway_private_identity_contract(self) -> None:
-        sys.path.insert(0, str(ROOT / "services/control-panel/api/src"))
-        from briareus_identity_contracts.gateway import GatewayIdentityUnavailable
-        from control_panel_api.infrastructure.gateway_identity import GatewayIdentityClient
-
         async with issuer_fixture() as (issuer, pem):
             now = int(time.time())
             claims = {
@@ -261,89 +257,98 @@ class OidcContract(unittest.IsolatedAsyncioTestCase):
                 endpoint,
             ):
                 base = endpoint.removesuffix("/observability/signoz/mcp")
-                remote = GatewayIdentityClient("synthetic-private-service", origin=base)
-                try:
-                    metadata = await asyncio.to_thread(remote.bootstrap)
-                    self.assertEqual(metadata.node_id, "tambov")
-                    self.assertEqual(metadata.public_origin, "https://briareus.example")
-                    native = await remote.verify_async(token)
-                    self.assertEqual(native.subject, "fixture-user")
-                    self.assertEqual(native.username, "operator")
-                    self.assertEqual(native.display_name, "Verified operator")
-                    self.assertEqual(native.roles, ("tambov", "viewer"))
-                    self.assertEqual(native.scopes, ("openid", "profile"))
-                    self.assertEqual(native.client_id, "external-client")
-                    self.assertEqual(native.expires_at, now + 120)
-                    self.assertEqual(native.claims, {})
-                    self.assertEqual(
-                        (await client.get(base + "/api/identity/config")).status_code, 404
-                    )
-                    self.assertEqual(
-                        (await client.get(base + "/api/identity/session")).status_code, 401
-                    )
-                    login = await client.get(base + "/api/identity/login", follow_redirects=False)
-                    self.assertEqual(login.status_code, 303)
-                    from urllib.parse import parse_qs, urlsplit
+                private = {
+                    "Host": "gateway:8000",
+                    "Authorization": "Bearer synthetic-private-service",
+                }
+                metadata = await client.get(
+                    base + "/internal/identity/v1/metadata", headers=private
+                )
+                self.assertEqual(metadata.status_code, 200)
+                self.assertEqual(
+                    metadata.json(),
+                    {
+                        "version": 1,
+                        "node_id": "tambov",
+                        "public_origin": "https://briareus.example",
+                    },
+                )
+                native = await client.post(
+                    base + "/internal/identity/v1/verify", headers=private, json={"token": token}
+                )
+                self.assertEqual(native.status_code, 200)
+                self.assertEqual(
+                    native.json(),
+                    {
+                        "version": 1,
+                        "node_id": "tambov",
+                        "subject": "fixture-user",
+                        "username": "operator",
+                        "display_name": "Verified operator",
+                        "roles": ["tambov", "viewer"],
+                        "scopes": ["openid", "profile"],
+                        "client_id": "external-client",
+                        "expires_at": now + 120,
+                    },
+                )
+                self.assertEqual((await client.get(base + "/api/identity/config")).status_code, 404)
+                self.assertEqual(
+                    (await client.get(base + "/api/identity/session")).status_code, 401
+                )
+                login = await client.get(base + "/api/identity/login", follow_redirects=False)
+                self.assertEqual(login.status_code, 303)
+                from urllib.parse import parse_qs, urlsplit
 
-                    query = parse_qs(urlsplit(login.headers["location"]).query)
-                    self.assertEqual(query["client_id"], ["fixture-panel-client"])
-                    self.assertEqual(
-                        query["redirect_uri"],
-                        ["https://briareus.example/admin/"],
-                    )
-                    self.assertEqual(query["code_challenge_method"], ["S256"])
-                    self.assertNotIn("s3cret", login.headers["location"])
-                    self.assertIn("HttpOnly", login.headers["set-cookie"])
-                    self.assertIn("Secure", login.headers["set-cookie"])
-                    route = base + "/internal/identity/v1/verify"
-                    self.assertEqual(
-                        (await client.post(route, json={"token": token})).status_code, 404
+                query = parse_qs(urlsplit(login.headers["location"]).query)
+                self.assertEqual(query["client_id"], ["fixture-panel-client"])
+                self.assertEqual(
+                    query["redirect_uri"],
+                    ["https://briareus.example/admin/"],
+                )
+                self.assertEqual(query["code_challenge_method"], ["S256"])
+                self.assertNotIn("s3cret", login.headers["location"])
+                self.assertIn("HttpOnly", login.headers["set-cookie"])
+                self.assertIn("Secure", login.headers["set-cookie"])
+                route = base + "/internal/identity/v1/verify"
+                self.assertEqual((await client.post(route, json={"token": token})).status_code, 404)
+                self.assertEqual(
+                    (
+                        await client.post(
+                            route, headers={"Host": "gateway:8000"}, json={"token": token}
+                        )
+                    ).status_code,
+                    401,
+                )
+                self.assertEqual(
+                    (
+                        await client.post(
+                            route, headers=private, json={"token": token, "forged": True}
+                        )
+                    ).status_code,
+                    400,
+                )
+                for changes, expected in (
+                    ({"aud": "other"}, 401),
+                    ({"roles": ["other"]}, 403),
+                    ({"exp": 1}, 401),
+                ):
+                    invalid = jwt.encode(
+                        {**claims, **changes},
+                        pem,
+                        algorithm="RS256",
+                        headers={"kid": "fixture-key-1"},
                     )
                     self.assertEqual(
                         (
-                            await client.post(
-                                route, headers={"Host": "gateway:8000"}, json={"token": token}
-                            )
+                            await client.post(route, headers=private, json={"token": invalid})
                         ).status_code,
-                        401,
+                        expected,
                     )
-                    private = {
-                        "Host": "gateway:8000",
-                        "Authorization": "Bearer synthetic-private-service",
-                    }
-                    self.assertEqual(
-                        (
-                            await client.post(
-                                route, headers=private, json={"token": token, "forged": True}
-                            )
-                        ).status_code,
-                        400,
-                    )
-                    for changes, expected in (
-                        ({"aud": "other"}, 401),
-                        ({"roles": ["other"]}, 403),
-                        ({"exp": 1}, 401),
-                    ):
-                        invalid = jwt.encode(
-                            {**claims, **changes},
-                            pem,
-                            algorithm="RS256",
-                            headers={"kid": "fixture-key-1"},
-                        )
-                        self.assertEqual(
-                            (
-                                await client.post(route, headers=private, json={"token": invalid})
-                            ).status_code,
-                            expected,
-                        )
-                    wrong = GatewayIdentityClient("wrong-service", origin=base)
-                    try:
-                        with self.assertRaises(GatewayIdentityUnavailable):
-                            await asyncio.to_thread(wrong.bootstrap)
-                    finally:
-                        await wrong.close()
-                finally:
-                    await remote.close()
+                wrong = await client.get(
+                    base + "/internal/identity/v1/metadata",
+                    headers={"Host": "gateway:8000", "Authorization": "Bearer wrong-service"},
+                )
+                self.assertEqual(wrong.status_code, 401)
 
     async def test_signed_jwt_and_invalid_claims(self) -> None:
         async with issuer_fixture() as (issuer, pem):

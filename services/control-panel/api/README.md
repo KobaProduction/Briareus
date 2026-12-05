@@ -1,9 +1,23 @@
 # Briareus V1 Control Panel API
 
-Panel API, account configuration and encrypted integration credentials. PostgreSQL schema is managed by packaged Alembic revisions.
+Native Rust API for account administration, encrypted provider credentials,
+runtime policies, invocation audit, cached snapshots and panel HTTP/realtime
+contracts. It owns PostgreSQL/SQLite persistence through SQLx and the single
+[`0001_initial` schema](migrations/README.md). No Python runtime is needed.
 
-Gateway is the sole OIDC authority. API has no OIDC configuration, verifier, provider token exchange or provisioning credential. It uses the authenticated private Gateway identity contract and checks node, role and expiry before protected operations. Its source image includes only the provider-neutral identity contract. GitHub App authentication for selected integrations remains a separate provider-specific responsibility.
+Gateway is the sole OIDC authority. API has no OIDC configuration, verifier,
+provider token exchange or provisioning credential. It uses the authenticated
+private Gateway identity contract and checks node, role and expiry before
+protected operations. GitHub App authentication for selected integrations
+remains a separate provider-specific responsibility.
 
-External clients can supply an access bearer; Gateway converts browser session context into a private ticket. API WebSockets receive a verified bearer/ticket from Gateway and preserve the `briareus.v1` protocol. Machine-only internal routes use `BRIAREUS_SERVICE_TOKEN`. Start Gateway before API. See [OIDC](../../../docs/oidc.md).
+External clients can supply an access bearer; Gateway converts browser session
+context into a private ticket. API WebSockets receive a verified bearer/ticket
+from Gateway and preserve the `briareus.v1` protocol. Machine-only internal
+routes use `BRIAREUS_SERVICE_TOKEN`. Start Gateway before API.
+See [OIDC](../../../docs/oidc.md).
 
-Deploy this owner with its service-owned generic or generated Coolify Compose on the common node network. Preserve the existing PostgreSQL data and encryption key.
+Deploy this owner with its service-owned generic or generated Coolify Compose
+on the common node network. Preserve the existing PostgreSQL data and
+encryption key. Review the baseline adoption and rollback procedure before
+switching the existing service. See [validation](tests/README.md).

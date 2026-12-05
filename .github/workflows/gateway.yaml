@@ -85,6 +85,7 @@ jobs:
           cargo test --locked --manifest-path services/gateway/Cargo.toml
           cargo clippy --locked --all-targets --manifest-path services/gateway/Cargo.toml -- -D warnings
           cargo build --locked --manifest-path services/gateway/Cargo.toml
+          cargo build --locked --manifest-path services/control-panel/api/Cargo.toml
           cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
           cargo build --locked --manifest-path services/hands/server/Cargo.toml
       - name: Install frozen Python fixture dependencies (no Docker)
@@ -106,6 +107,7 @@ jobs:
           .venv/bin/python services/gateway/tests/check_telemetry.py -q
       - name: Verify native Gateway and Control Panel identity runtime
         run: |
+          BRIAREUS_TEST_API_BINARY="$PWD/services/control-panel/api/target/debug/briareus-control-panel-api" \
           BRIAREUS_TEST_GATEWAY_BINARY="$PWD/services/gateway/target/debug/briareus-gateway" \
           BRIAREUS_TEST_GITLAB_BINARY="$PWD/services/hands/svc/gitlab/target/debug/briareus-gitlab" \
           python tests/run_briareus_contracts.py test_briareus_gateway_runtime

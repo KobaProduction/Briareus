@@ -122,8 +122,6 @@ def main() -> None:
     parser.add_argument("--check", action="store_true")
     arguments = parser.parse_args()
     paths = image_paths()
-    if not paths:
-        raise ValueError("No Briareus Python source images were found")
     for path in paths:
         owner = path.parent.relative_to(ROOT).as_posix()
         source = path.read_text(encoding="utf-8")

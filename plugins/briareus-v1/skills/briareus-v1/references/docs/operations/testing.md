@@ -13,8 +13,27 @@ Compose generation, template resolution and portable validation share one native
 For the final source review, use the established quality gate:
 
 ```sh
-BRIAREUS_TEST_DATABASE_BACKEND=sqlite uv run --frozen --no-env-file --group quality python scripts/quality_gate.py --all --tests
+BRIAREUS_TEST_DATABASE_BACKEND=sqlite cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
 ```
+
+The native gate owns source/index SHA-256 fingerprints, atomic receipts and
+both Git hooks. Receipts from the former Python gate are not accepted.
+The hooks require an exact full-suite receipt for the selected database
+backend and never bootstrap the Python environment themselves.
+
+For isolated Rust component development, run:
+
+```sh
+cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --native-only services/hands/ghidra/Cargo.toml
+```
+
+This runs format, Clippy and tests without Python or uv. It does not issue
+an aggregate release receipt. The aggregate still runs actual Python
+lint/type/complexity checks, Python-owned contracts where those sources remain. The Control Panel API
+and its database acceptance are native Rust checks, with an additional
+mandatory PostgreSQL test for the `postgresql` and `both` modes. Python validators are leaf checks,
+not receipt owners. The existing CI selection planner remains transitional.
+Do not skip the full suite merely because native checks succeed.
 
 See [test README](https://github.com/KobaProduction/Briareus/blob/v1/tests/README.md), [API database modes](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/tests/README.md), [source workflows](https://github.com/KobaProduction/Briareus/blob/v1/.github/workflows/ci.yaml), and [deployment](deployment.md). Do not claim CI checks or a running container prove browser login or database contents.
 

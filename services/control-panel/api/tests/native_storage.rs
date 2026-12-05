@@ -1,0 +1,187 @@
+use briareus_control_panel_api::{
+    crypto::CredentialCipher,
+    database::{Database, DatabaseSettings},
+    migrations::HEAD,
+};
+
+#[tokio::test]
+async fn sqlite_fresh_idempotent_and_concurrent() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::connect(DatabaseSettings::Sqlite(dir.path().join("test.sqlite3")))
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(db.migrate(), db.migrate());
+    a.unwrap();
+    b.unwrap();
+    let Database::Sqlite(pool) = &db else {
+        unreachable!()
+    };
+    let rev: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(rev, HEAD);
+    let policy:(String,bool,i32)=sqlx::query_as("SELECT enabled_categories_json,writes_enabled,revision FROM grafana_runtime_settings WHERE id=1").fetch_one(pool).await.unwrap();
+    assert!(policy.0.contains("Dashboard"));
+    assert!(!policy.1);
+    assert_eq!(policy.2, 1);
+    db.migrate().await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_rejects_unknown_revision_and_partial_schema() {
+    let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+        .await
+        .unwrap();
+    let Database::Sqlite(pool) = &db else {
+        unreachable!()
+    };
+    sqlx::query("CREATE TABLE github_accounts (id VARCHAR(36) NOT NULL PRIMARY KEY)")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(db.migrate().await.is_err());
+    let tables: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE type='table'")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(tables, vec!["github_accounts"]);
+    sqlx::query("DROP TABLE github_accounts")
+        .execute(pool)
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    sqlx::query("UPDATE control_panel_schema SET version='9999_future'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(db.migrate().await.is_err());
+    let rev: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(rev, "9999_future");
+}
+
+#[tokio::test]
+async fn sqlite_rejects_schema_drift_at_existing_head() {
+    let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    let Database::Sqlite(pool) = &db else {
+        unreachable!()
+    };
+    sqlx::query("DROP INDEX ix_github_accounts_alias")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(db.migrate().await.is_err());
+    let rev: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(rev, HEAD);
+}
+
+#[tokio::test]
+async fn sqlite_baseline_adoption_is_metadata_only() {
+    let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+        .await
+        .unwrap();
+    let Database::Sqlite(pool) = &db else {
+        unreachable!()
+    };
+    sqlx::raw_sql(include_str!("../migrations/sqlite/0001_initial.sql"))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY); INSERT INTO alembic_version VALUES ('0004_grafana_policy');").execute(pool).await.unwrap();
+    sqlx::query("UPDATE grafana_runtime_settings SET writes_enabled=TRUE, revision=17")
+        .execute(pool)
+        .await
+        .unwrap();
+    let root: i64 =
+        sqlx::query_scalar("SELECT rootpage FROM sqlite_schema WHERE name='github_accounts'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    db.migrate().await.unwrap();
+    let new_root: i64 =
+        sqlx::query_scalar("SELECT rootpage FROM sqlite_schema WHERE name='github_accounts'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(root, new_root);
+    let marker: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(marker, HEAD);
+    let legacy: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sqlite_schema WHERE name='alembic_version'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(legacy, 0);
+    let policy: (bool, i32) =
+        sqlx::query_as("SELECT writes_enabled,revision FROM grafana_runtime_settings WHERE id=1")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(policy, (true, 17));
+    db.migrate().await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_rejects_older_marker_and_incompatible_head_without_adoption() {
+    let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+        .await
+        .unwrap();
+    let Database::Sqlite(pool) = &db else {
+        unreachable!()
+    };
+    sqlx::raw_sql(include_str!("../migrations/sqlite/0001_initial.sql"))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY); INSERT INTO alembic_version VALUES ('0003_grafana_accounts');").execute(pool).await.unwrap();
+    assert!(db.migrate().await.is_err());
+    let old: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(old, "0003_grafana_accounts");
+    sqlx::query("UPDATE alembic_version SET version_num='0004_grafana_policy'")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP INDEX ix_github_accounts_alias")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(db.migrate().await.is_err());
+    let old: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(old, "0004_grafana_policy");
+    let new: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sqlite_schema WHERE name='control_panel_schema'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(new, 0);
+}
+
+#[test]
+fn decrypts_old_python_fernet_vector() {
+    let vector: serde_json::Value =
+        serde_json::from_str(include_str!("native/fernet_fixture.json")).unwrap();
+    let cipher = CredentialCipher::new(vector["key"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        &**cipher.decrypt(vector["token"].as_str().unwrap()).unwrap(),
+        vector["plaintext"].as_str().unwrap()
+    );
+}

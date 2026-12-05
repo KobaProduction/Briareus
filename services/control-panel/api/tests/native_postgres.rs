@@ -1,0 +1,215 @@
+//! Test only an isolated PostgreSQL process on a private Unix socket.
+//! No external connection string or production credential is accepted.
+#[path = "native/accounts_contract.rs"]
+mod accounts_contract;
+#[path = "native/audit_contract.rs"]
+mod audit_contract;
+#[path = "native/internal_contract.rs"]
+mod internal_contract;
+#[path = "native/policy_contract.rs"]
+mod policy_contract;
+
+use briareus_control_panel_api::{crypto::CredentialCipher, database::Database, migrations::HEAD};
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
+use std::{path::PathBuf, process::Command};
+
+struct Postgres {
+    root: tempfile::TempDir,
+    bin: PathBuf,
+}
+impl Postgres {
+    fn start() -> Self {
+        let bin = PathBuf::from(
+            std::env::var("BRIAREUS_TEST_PG_BIN_DIR")
+                .expect("explicit test PostgreSQL binaries required"),
+        );
+        let root = tempfile::Builder::new()
+            .prefix("briareus-native-api-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        std::fs::create_dir(root.path().join("socket")).unwrap();
+        let data = root.path().join("data");
+        let result = Command::new(bin.join("initdb"))
+            .args([
+                "--no-instructions",
+                "--auth-local=trust",
+                "--auth-host=reject",
+                "-U",
+                "postgres",
+                "-D",
+            ])
+            .arg(&data)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "initdb failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let options = format!(
+            "-c listen_addresses='' -c unix_socket_directories={} -p 5432",
+            root.path().join("socket").display()
+        );
+        let result = Command::new(bin.join("pg_ctl"))
+            .arg("-D")
+            .arg(&data)
+            .args(["-o", &options, "-l"])
+            .arg(root.path().join("postgres.log"))
+            .args(["-w", "start"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "pg_ctl failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Self { root, bin }
+    }
+    async fn database(&self, name: &str) -> PgPool {
+        assert!(name.starts_with("briareus_native_test_"));
+        let opts = PgConnectOptions::new_without_pgpass()
+            .socket(self.root.path().join("socket"))
+            .port(5432)
+            .username("postgres")
+            .database("postgres");
+        let admin = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts.clone())
+            .await
+            .unwrap();
+        let create = match name {
+            "briareus_native_test_fresh" => "CREATE DATABASE briareus_native_test_fresh",
+            "briareus_native_test_adopt" => "CREATE DATABASE briareus_native_test_adopt",
+            _ => panic!("unexpected fixture database"),
+        };
+        sqlx::query(create).execute(&admin).await.unwrap();
+        admin.close().await;
+        PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(opts.database(name))
+            .await
+            .unwrap()
+    }
+}
+impl Drop for Postgres {
+    fn drop(&mut self) {
+        let data = self.root.path().join("data");
+        let result = Command::new(self.bin.join("pg_ctl"))
+            .arg("-D")
+            .arg(data)
+            .args(["-m", "immediate", "-w", "stop"])
+            .output();
+        if !result.is_ok_and(|r| r.status.success()) {
+            // Do not remove the data directory of an unconfirmed live process.
+            let keep = tempfile::tempdir().unwrap();
+            let root = std::mem::replace(&mut self.root, keep).keep();
+            eprintln!(
+                "Disposable PostgreSQL shutdown not confirmed; retained {}",
+                root.display()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires explicit disposable local PostgreSQL toolchain"]
+async fn postgres_baseline_fresh_adoption_and_fail_closed() {
+    let postgres = Postgres::start();
+    let pool = postgres.database("briareus_native_test_fresh").await;
+    let db = Database::Postgres(pool.clone());
+    let (a, b) = tokio::join!(db.migrate(), db.migrate());
+    a.unwrap();
+    b.unwrap();
+    let rev: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rev, HEAD);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname=current_schema()",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 15);
+    accounts_contract::exercise(db.clone()).await;
+    policy_contract::exercise(db.clone()).await;
+    audit_contract::exercise(db.clone()).await;
+    internal_contract::exercise(db.clone()).await;
+    db.close().await;
+
+    let pool = postgres.database("briareus_native_test_adopt").await;
+    sqlx::raw_sql(include_str!("../migrations/postgresql/0001_initial.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE alembic_version(version_num VARCHAR(32) NOT NULL PRIMARY KEY); INSERT INTO alembic_version VALUES ('0004_grafana_policy');").execute(&pool).await.unwrap();
+    let vector: serde_json::Value =
+        serde_json::from_str(include_str!("native/fernet_fixture.json")).unwrap();
+    let cipher = CredentialCipher::new(vector["key"].as_str().unwrap()).unwrap();
+    let token = vector["token"].as_str().unwrap();
+    sqlx::query("INSERT INTO github_accounts (id,alias,auth_type,app_id,enabled,encrypted_credential,created_at,updated_at) VALUES ('00000000-0000-0000-0000-000000000001','fixture','github_token','',TRUE,$1,NOW(),NOW())").bind(token).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE grafana_runtime_settings SET writes_enabled=TRUE, revision=17")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let oid: i64 = sqlx::query_scalar("SELECT 'github_accounts'::regclass::oid::bigint")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let db = Database::Postgres(pool.clone());
+    // An incompatible schema must not update migration metadata or rewrite data.
+    sqlx::query("ALTER TABLE github_accounts ALTER COLUMN alias TYPE VARCHAR(127)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(db.migrate().await.is_err());
+    let old: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(old, "0004_grafana_policy");
+    let new: bool = sqlx::query_scalar("SELECT to_regclass('control_panel_schema') IS NOT NULL")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!new);
+    sqlx::query("ALTER TABLE github_accounts ALTER COLUMN alias TYPE VARCHAR(128)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(db.migrate(), db.migrate());
+    a.unwrap();
+    b.unwrap();
+    let new_oid: i64 = sqlx::query_scalar("SELECT 'github_accounts'::regclass::oid::bigint")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(oid, new_oid);
+    let retained: String = sqlx::query_scalar(
+        "SELECT encrypted_credential FROM github_accounts WHERE alias='fixture'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(retained, token);
+    assert_eq!(
+        &**cipher.decrypt(&retained).unwrap(),
+        vector["plaintext"].as_str().unwrap()
+    );
+    let policy: (bool, i32) =
+        sqlx::query_as("SELECT writes_enabled,revision FROM grafana_runtime_settings WHERE id=1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(policy, (true, 17));
+    let old: bool = sqlx::query_scalar("SELECT to_regclass('alembic_version') IS NOT NULL")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!old);
+    db.close().await;
+}

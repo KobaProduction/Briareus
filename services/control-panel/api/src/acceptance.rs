@@ -1,0 +1,923 @@
+//! Real loopback HTTP/MCP/WebSocket integration. No production service or data.
+use crate::{
+    accounts::Accounts,
+    admin::AdminState,
+    audit::Audit,
+    crypto::CredentialCipher,
+    database::{Database, DatabaseSettings},
+    dependencies::{Directory, Hands},
+    events::Events,
+    files::Files,
+    frontend_telemetry::Telemetry,
+    identity::{GatewayIdentity, ServiceToken},
+    internal::InternalState,
+    policies::Policies,
+    runtime,
+    snapshots::Snapshots,
+};
+use axum::{
+    Json, Router,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
+use briareus_service_discovery_rs::ServiceIdentity;
+use futures_util::{SinkExt, StreamExt};
+use reqwest::Client;
+use rmcp::{
+    ErrorData, ServerHandler,
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ServerCapabilities, ServerConfig,
+    },
+    service::{RequestContext, RoleServer},
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use tokio::sync::Mutex;
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+
+const ORIGIN: &str = "https://panel.fixture.test";
+const TOKEN: &str = "fixture-user";
+const SERVICE: &str = "fixture-service";
+const API: &str = "/admin/api";
+
+async fn metadata(headers: HeaderMap) -> Response {
+    assert_eq!(headers["host"], "gateway:8000");
+    assert_eq!(headers["authorization"], format!("Bearer {SERVICE}"));
+    Json(json!({"version":1,"node_id":"fixture-node","public_origin":ORIGIN})).into_response()
+}
+async fn verify(headers: HeaderMap, Json(v): Json<Value>) -> Response {
+    assert_eq!(headers["authorization"], format!("Bearer {SERVICE}"));
+    let token = v["token"].as_str().unwrap_or("");
+    if token == "denied" {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if token != "fixture-short" && token != TOKEN {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    Json(json!({"version":1,"node_id":"fixture-node","subject":"fixture-sub","username":"fixture","display_name":"Fixture User","roles":["fixture-node"],"expires_at":chrono::Utc::now().timestamp()+if token=="fixture-short"{2}else{120},"client_id":"fixture","scopes":["openid"]})).into_response()
+}
+fn fixture_job(id: &str) -> Value {
+    json!({"job_id":id,"workspace_id":"fixture","label":"fixture","command":"true","cwd":"/workspace","interactive":false,"state":"completed","pid":null,"exit_code":0,"signal":null,"created_at":"2026-01-01T00:00:00Z","started_at":"2026-01-01T00:00:00Z","ended_at":"2026-01-01T00:00:01Z","duration_seconds":1.0,"output_bytes":20000,"output_truncated":false,"timeout_seconds":10.0})
+}
+#[derive(Clone, Default)]
+struct ProviderFixture {
+    calls: Arc<Mutex<Vec<(String, Value)>>>,
+    idle: Arc<Mutex<f64>>,
+}
+impl ServerHandler for ProviderFixture {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let name = request.name.to_string();
+        let args = Value::Object(request.arguments.unwrap_or_default());
+        self.calls.lock().await.push((name.clone(), args.clone()));
+        let r = match name.as_str() {
+            "project_session_settings" => {
+                json!({"idle_timeout_seconds":*self.idle.lock().await,"auto_release_enabled":true,"source":"fixture"})
+            }
+            "set_project_idle_timeout" => {
+                *self.idle.lock().await = args["idle_timeout_seconds"].as_f64().unwrap();
+                json!({"idle_timeout_seconds":*self.idle.lock().await,"auto_release_enabled":true,"source":"fixture"})
+            }
+            "list_projects" => {
+                json!({"projects":[{"project_id":"ghp_fixture","name":"Fixture","path":"/projects/team/Fixture","session":"active"}],"workers":[{"worker_index":0,"project_id":"ghp_fixture","running":true}]})
+            }
+            "project_session_info" => json!({"session":"active","project_id":args["project_id"]}),
+            "list_project_files" => json!({"files":[]}),
+            "list_active_programs" => json!({"programs":[{"name":"fixture.elf"}]}),
+            "create_project" => json!({"project_id":"ghp_created","name":args["name"]}),
+            "open_project" | "release_project_session" | "delete_project" => {
+                json!({"project_id":args["project_id"],"ok":true})
+            }
+            "worker_heap_settings" | "set_worker_max_heap_mb" => {
+                json!({"worker_index":args["worker_index"],"max_heap_mb":4096})
+            }
+            "set_worker_enabled" | "hard_stop_worker" | "start_worker" | "clear_worker_queue"
+            | "recover_worker" => json!({"worker_index":args["worker_index"],"ok":true}),
+            "get_action_count" => json!({"action_count":100}),
+            "list_actions_enhanced" => {
+                json!({"actions":(0..100).map(|i|json!({"address":format!("{i:04x}")})).collect::<Vec<_>>()})
+            }
+            "measure_action_documentation" => {
+                json!({"results":args["addresses"].as_str().unwrap().split(',').map(|_|json!({"effective_score":80,"completeness_score":50,"has_custom_name":true})).collect::<Vec<_>>()})
+            }
+            "terminal_status" => {
+                json!({"resources":{"available":true,"cpu_cores":2.0,"memory_bytes":1024,"pids_limit":100,"pids_current":10,"zombie_processes":0},"uid":1000,"gid":1000,"groups":[],"home":"/home/agent","workspace_root":"/workspace","shell":"/bin/sh","workspaces":1,"jobs":{},"disk":{"total_bytes":10000,"used_bytes":2000,"free_bytes":8000},"tools":{},"serial_devices":[],"ssh_public_keys":[],"git_configured":false})
+            }
+            "workspace_list" => {
+                json!({"workspaces":[{"workspace_id":"fixture","path":"projects/fixture","modified_at":"2026-01-01T00:00:00Z","active_jobs":0}],"count":1})
+            }
+            "job_list" => {
+                json!({"jobs":[fixture_job("fixture")],"count":1,"total":1,"offset":0,"limit":100,"truncated":false})
+            }
+            "job_status" | "job_cancel" => {
+                fixture_job(args["job_id"].as_str().unwrap_or("fixture"))
+            }
+            "job_read" => {
+                json!({"job_id":args["job_id"],"cursor":args["cursor"],"next_cursor":20000,"output":"fixture output","total_output_bytes":20000,"state":"completed","eof":true,"output_truncated":false})
+            }
+            "job_delete" => {
+                json!({"job_id":args["job_id"],"deleted":true,"reason":"","freed_bytes":1})
+            }
+            "job_cleanup" => {
+                json!({"dry_run":false,"older_than_hours":args["older_than_hours"],"job_ids":[],"count":0,"candidate_bytes":0,"freed_bytes":0,"reason":""})
+            }
+            "workspace_delete" => {
+                json!({"workspace_id":args["workspace_id"],"deleted":true,"reason":"","freed_bytes":1})
+            }
+            "browser_status" => json!({"running":true,"pages":[{"page_id":"fixture-page"}]}),
+            "browser_set_theme" => json!({"running":true,"color_scheme":args["color_scheme"]}),
+            "browser_set_tab_policy" => json!({"running":true,"tab_policy":args}),
+            "browser_set_viewport" => {
+                json!({"page_id":args["page_id"],"viewport":{"width":args["width"],"height":args["height"]},"requested_viewport":{"width":args["width"],"height":args["height"]}})
+            }
+            "browser_debug_target" => {
+                json!({"page_id":args["page_id"],"target_id":"fixture-target","title":"Fixture","url":"https://example.test/"})
+            }
+            "browser_hard_stop" => json!({"stopped":true,"profile_preserved":true}),
+            "browser_restart" => json!({"running":true}),
+            "browser_external_status" => serde_json::from_str(include_str!(
+                "../../../hands/web/playwright/tests/fixtures/external-disabled.json"
+            ))
+            .unwrap(),
+            "browser_external_connect"
+            | "browser_external_disconnect"
+            | "browser_external_reset" => {
+                let mut v: Value = serde_json::from_str(include_str!(
+                    "../../../hands/web/playwright/tests/fixtures/external-disabled.json"
+                ))
+                .unwrap();
+                v["ok"] = json!(true);
+                v
+            }
+            _ => return Err(ErrorData::invalid_params("unexpected fixture call", None)),
+        };
+        Ok(CallToolResponse::Complete(CallToolResult::structured(r)))
+    }
+}
+async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, task)
+}
+struct Fixture {
+    root: tempfile::TempDir,
+    db: Database,
+    admin: AdminState,
+    base: String,
+    http: Client,
+    active: Arc<Mutex<BTreeSet<String>>>,
+    provider: ProviderFixture,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+impl Fixture {
+    async fn start() -> Self {
+        Self::start_at(None).await
+    }
+    async fn start_at(server: Option<&str>) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::connect(DatabaseSettings::Sqlite(root.path().join("db.sqlite")))
+            .await
+            .unwrap();
+        db.migrate().await.unwrap();
+        let (authority, t1) = serve(
+            Router::new()
+                .route("/internal/identity/v1/metadata", get(metadata))
+                .route("/internal/identity/v1/verify", post(verify)),
+        )
+        .await;
+        let token = ServiceToken::new(SERVICE).unwrap();
+        let identity = GatewayIdentity::connect_at(&token, &authority)
+            .await
+            .unwrap();
+        let provider = ProviderFixture::default();
+        *provider.idle.lock().await = 300.0;
+        let (backend, t2) = serve(private_mcp_router(
+            provider.clone(),
+            ServiceIdentity::new("fixture", "Fixture", "svc").unwrap(),
+            "fixture".into(),
+            PrivateMcpSettings::from_csv(None, None),
+        ))
+        .await;
+        let active = Arc::new(Mutex::new(BTreeSet::from([
+            "server".into(),
+            "ghidra".into(),
+            "playwright".into(),
+        ])));
+        let directory = Directory::fixture(active.clone());
+        let mock = format!("{backend}/mcp");
+        let hands = Hands::fixture(directory.clone(), server.unwrap_or(&mock));
+        let cipher = CredentialCipher::new(&fernet::Fernet::generate_key()).unwrap();
+        let accounts = Accounts::new(db.clone(), cipher.clone());
+        let policies = Policies::new(db.clone(), cipher);
+        let audit = Audit::new(db.clone(), policies.clone());
+        let snapshots = Snapshots::new(db.clone());
+        let files = Files::new(root.path().join("workspace"), 1024 * 1024).unwrap();
+        let telemetry =
+            Telemetry::new(String::new(), zeroize::Zeroizing::new(String::new())).unwrap();
+        let events = Events::local();
+        let admin = AdminState::new(
+            InternalState {
+                accounts,
+                policies,
+                audit,
+                token,
+                events,
+            },
+            identity,
+            directory,
+            hands,
+            files,
+            snapshots,
+            telemetry,
+        );
+        let (base, t3) = serve(runtime::app(admin.clone())).await;
+        Self {
+            root,
+            db,
+            admin,
+            base,
+            http: Client::builder().no_proxy().build().unwrap(),
+            active,
+            provider,
+            tasks: vec![t1, t2, t3],
+        }
+    }
+    fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        self.http
+            .request(method, format!("{}{API}{path}", self.base))
+            .bearer_auth(TOKEN)
+            .header("Origin", ORIGIN)
+    }
+    async fn get(&self, path: &str) -> Value {
+        let r = self.req(reqwest::Method::GET, path).send().await.unwrap();
+        let status = r.status();
+        let body = r.text().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        serde_json::from_str(&body).unwrap()
+    }
+    async fn mutate(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        payload: Value,
+        status: StatusCode,
+    ) -> Value {
+        let r = self.req(method, path).json(&payload).send().await.unwrap();
+        let actual = r.status();
+        let body = r.text().await.unwrap();
+        assert_eq!(actual, status, "{path}: {body}");
+        serde_json::from_str(&body).unwrap()
+    }
+    async fn ws(
+        &self,
+        token: &str,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
+    {
+        let mut req = format!(
+            "{}/admin/api/realtime",
+            self.base.replace("http://", "ws://")
+        )
+        .into_client_request()
+        .unwrap();
+        req.headers_mut().insert("origin", ORIGIN.parse().unwrap());
+        req.headers_mut().insert(
+            "sec-websocket-protocol",
+            format!("briareus.v1, bearer.{token}").parse().unwrap(),
+        );
+        let (ws, r) = connect_async(req).await.unwrap();
+        assert_eq!(r.headers()["sec-websocket-protocol"], "briareus.v1");
+        ws
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+async fn read_ws(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> Value {
+    let m = tokio::time::timeout(Duration::from_secs(8), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(m.to_text().unwrap()).unwrap()
+}
+#[tokio::test]
+async fn admin_accounts_settings_audit_and_identity() {
+    let (delete, get, post, put) = (
+        reqwest::Method::DELETE,
+        reqwest::Method::GET,
+        reqwest::Method::POST,
+        reqwest::Method::PUT,
+    );
+    let f = Fixture::start().await;
+    assert_eq!(
+        f.http
+            .get(format!("{}{API}/dashboard", f.base))
+            .header("cookie", "session=forged")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        f.http
+            .get(format!("{}{API}/identity", f.base))
+            .bearer_auth("denied")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        f.get("/identity").await,
+        json!({"authenticated":true,"username":"Fixture User","subject":"fixture-sub"})
+    );
+    assert_eq!(f.get("/bootstrap").await["node"]["id"], "fixture-node");
+    let payload = json!({"provider":"github","auth_type":"github_token","alias":"Fixture","credential":"fixture-secret"});
+    assert_eq!(
+        f.http
+            .post(format!("{}{API}/accounts", f.base))
+            .bearer_auth(TOKEN)
+            .json(&payload)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let account = f
+        .mutate(
+            post.clone(),
+            "/accounts",
+            payload.clone(),
+            StatusCode::CREATED,
+        )
+        .await;
+    let id = account["id"].as_str().unwrap();
+    assert!(account.get("credential").is_none());
+    assert_eq!(f.get("/accounts").await["count"], 1);
+    let mut update = payload.clone();
+    update["alias"] = json!("renamed");
+    update["credential"] = json!("");
+    update["expected_updated_at"] = account["updated_at"].clone();
+    let path = format!("/accounts/github/{id}");
+    let saved = f
+        .mutate(put.clone(), &path, update.clone(), StatusCode::OK)
+        .await;
+    assert_eq!(saved["alias"], "renamed");
+    f.mutate(put.clone(), &path, update, StatusCode::CONFLICT)
+        .await;
+    let r = f
+        .http
+        .get(format!(
+            "{}/internal/accounts/renamed/resolve?provider=github",
+            f.base
+        ))
+        .bearer_auth(SERVICE)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r.json::<Value>().await.unwrap()["credential"],
+        "fixture-secret"
+    );
+    f.mutate(delete.clone(), &path, json!({}), StatusCode::OK)
+        .await;
+    assert_eq!(f.get("/accounts").await["count"], 0);
+    let g = f.get("/settings/grafana").await;
+    let p = json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":g["revision"]});
+    assert_eq!(
+        f.mutate(put.clone(), "/settings/grafana", p.clone(), StatusCode::OK)
+            .await["revision"],
+        2
+    );
+    f.mutate(put.clone(), "/settings/grafana", p, StatusCode::CONFLICT)
+        .await;
+    f.mutate(
+        put.clone(),
+        "/settings/grafana",
+        json!({"enabled_categories":["unknown"],"writes_enabled":false,"revision":2}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let settings = f.get("/settings").await;
+    let payload = json!({"expected_revision":settings["revision"],"reverse_idle_timeout_seconds":300.0,"browser_external_enabled":true,"browser_external_mcp_url":"https://example.test/mcp","browser_extension_token":"fixture-browser-token","browser_auto_disconnect_enabled":true,"browser_idle_timeout_seconds":720,"browser_profile_dir_name":"Profile A"});
+    let updated = f
+        .mutate(put.clone(), "/settings", payload.clone(), StatusCode::OK)
+        .await;
+    assert_eq!(updated["browser"]["extension_token_configured"], true);
+    f.mutate(put.clone(), "/settings", payload, StatusCode::CONFLICT)
+        .await;
+    let partial=f.mutate(put.clone(),"/settings",json!({"expected_revision":updated["revision"],"reverse_idle_timeout_seconds":300.0,"browser_external_enabled":false}),StatusCode::OK).await;
+    assert_eq!(partial["browser"]["external_enabled"], false);
+    assert_eq!(partial["browser"]["auto_disconnect_enabled"], true);
+    assert_eq!(partial["browser"]["idle_timeout_seconds"], 720);
+    assert_eq!(partial["browser"]["profile_dir_name"], "Profile A");
+    let event = json!({"module":"fixture","tool":"test","status":"success","duration_ms":42,"arguments_json":"{\"token\":\"secret-marker\"}"});
+    for _ in 0..3 {
+        let r = f
+            .http
+            .post(format!("{}/internal/events", f.base))
+            .bearer_auth(SERVICE)
+            .json(&event)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+    let page = f.get("/calls?limit=2").await;
+    assert_eq!(page["count"], 2);
+    assert_eq!(page["total"], 3);
+    assert!(!page.to_string().contains("secret-marker"));
+    let next = f
+        .get(&format!(
+            "/calls?limit=2&cursor={}",
+            page["next_cursor"].as_str().unwrap()
+        ))
+        .await;
+    assert_eq!(next["count"], 1);
+    assert_eq!(f.get("/dashboard").await["calls"]["total"], 3);
+    let stream = f.req(get.clone(), "/calls/stream").send().await.unwrap();
+    assert!(
+        stream.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
+    let mut chunks = stream.bytes_stream();
+    let chunk = tokio::time::timeout(Duration::from_secs(5), chunks.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&chunk).starts_with("data:"));
+    drop(chunks);
+    let telemetry=f.mutate(post.clone(),"/telemetry",json!({"events":[{"id":"fixture","name":"event","level":"info","occurredAt":"2026-01-01T00:00:00Z","route":"/test","attributes":{"password":"secret"}}]}),StatusCode::OK).await;
+    assert_eq!(telemetry["accepted"], 1);
+    f.mutate(delete.clone(), "/calls", json!({}), StatusCode::OK)
+        .await;
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn admin_hand_calls_files_coverage_and_realtime() {
+    let (delete, get, post, put) = (
+        reqwest::Method::DELETE,
+        reqwest::Method::GET,
+        reqwest::Method::POST,
+        reqwest::Method::PUT,
+    );
+    let f = Fixture::start().await;
+    let v = f.get("/terminal").await;
+    assert_eq!(v["status"]["uid"], 1000);
+    let v = f.get("/terminal/jobs/fixture").await;
+    assert_eq!(v["tail"]["cursor"], 3616);
+    f.mutate(
+        post.clone(),
+        "/terminal/jobs/fixture/cancel",
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    f.mutate(
+        delete.clone(),
+        "/terminal/jobs/fixture",
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    f.mutate(
+        post.clone(),
+        "/terminal/jobs/cleanup?older_than_hours=168",
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    f.mutate(
+        delete.clone(),
+        "/terminal/workspaces/fixture",
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        f.get("/analysis/projects/ghp_fixture").await["programs"][0]["name"],
+        "fixture.elf"
+    );
+    f.mutate(
+        post.clone(),
+        "/analysis/projects",
+        json!({"name":"Fixture"}),
+        StatusCode::OK,
+    )
+    .await;
+    for path in [
+        "/analysis/projects/ghp_fixture/open",
+        "/analysis/projects/ghp_fixture/release",
+    ] {
+        f.mutate(post.clone(), path, json!({}), StatusCode::OK)
+            .await;
+    }
+    f.mutate(
+        delete.clone(),
+        "/analysis/projects/ghp_fixture",
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(f.get("/analysis/workers").await["count"], 1);
+    assert_eq!(f.get("/analysis/workers/0").await["worker_index"], 0);
+    assert_eq!(f.get("/analysis/workers/0/heap").await["max_heap_mb"], 4096);
+    f.mutate(
+        put.clone(),
+        "/analysis/workers/0",
+        json!({"enabled":false}),
+        StatusCode::OK,
+    )
+    .await;
+    f.mutate(
+        put.clone(),
+        "/analysis/workers/0/heap",
+        json!({"max_heap_mb":4096}),
+        StatusCode::OK,
+    )
+    .await;
+    for path in ["hard-stop", "start", "clear-queue", "recover"] {
+        f.mutate(
+            post.clone(),
+            &format!("/analysis/workers/0/{path}"),
+            json!({}),
+            StatusCode::OK,
+        )
+        .await;
+    }
+    let coverage = f
+        .get("/analysis/projects/ghp_fixture/coverage?program=fixture.elf")
+        .await;
+    assert_eq!(coverage["meta"]["status"], "pending");
+    let due = f.admin.snapshots.coverage_due().await.unwrap();
+    assert_eq!(due.len(), 1);
+    let result = crate::snapshots::coverage(&f.admin.hands, &due[0].1)
+        .await
+        .unwrap();
+    assert_eq!(result["sample_size"], 50);
+    assert_eq!(result["total_functions"], 100);
+    f.admin.snapshots.success(&due[0].0, result).await.unwrap();
+    assert_eq!(
+        f.get("/analysis/projects/ghp_fixture/coverage?program=fixture.elf")
+            .await["coverage"]["evaluated_functions"],
+        50
+    );
+    assert_eq!(f.get("/browser/state").await["running"], true);
+    f.mutate(
+        put.clone(),
+        "/browser/theme",
+        json!({"color_scheme":"dark"}),
+        StatusCode::OK,
+    )
+    .await;
+    f.mutate(
+        put.clone(),
+        "/browser/tabs/policy",
+        json!({"max_tabs":2,"idle_close_enabled":true,"idle_timeout_seconds":300}),
+        StatusCode::OK,
+    )
+    .await;
+    f.mutate(
+        put.clone(),
+        "/browser/tabs/policy",
+        json!({"max_tabs":0,"idle_close_enabled":true,"idle_timeout_seconds":300}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    f.mutate(
+        put.clone(),
+        "/browser/viewport",
+        json!({"page_id":"fixture-page","width":800,"height":600}),
+        StatusCode::OK,
+    )
+    .await;
+    let debug = f
+        .mutate(
+            post.clone(),
+            "/browser/remote-debug",
+            json!({"page_id":"fixture-page"}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(debug["protocol"], "briareus.v1");
+    assert_eq!(
+        debug["websocket_path"],
+        "/api/browser/cdp/page/fixture-target"
+    );
+    for path in [
+        "hard-stop",
+        "restart",
+        "external/connect",
+        "external/disconnect",
+        "external/reset",
+    ] {
+        f.mutate(
+            post.clone(),
+            &format!("/browser/{path}"),
+            json!({}),
+            StatusCode::OK,
+        )
+        .await;
+    }
+    assert_eq!(f.get("/browser/external/status").await["connected"], false);
+    let before = f.provider.calls.lock().await.len();
+    f.active.lock().await.remove("playwright");
+    assert_eq!(
+        f.req(get.clone(), "/browser/state")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(before, f.provider.calls.lock().await.len());
+    f.active.lock().await.insert("playwright".into());
+    assert_eq!(f.get("/browser/state").await["running"], true);
+    let upload = |content: &str| {
+        format!(
+            "--fixture\r\nContent-Disposition: form-data; name=\"file\"; filename=\"fixture.txt\"\r\nContent-Type: text/plain\r\n\r\n{content}\r\n--fixture\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\nproject\r\n--fixture--\r\n"
+        )
+    };
+    let response = f
+        .req(post.clone(), "/files/upload")
+        .header("content-type", "multipart/form-data; boundary=fixture")
+        .body(upload("test-content"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let listing = f.get("/files?path=project").await;
+    assert_eq!(listing["listing"]["entries"][0]["name"], "fixture.txt");
+    assert_eq!(
+        f.req(get.clone(), "/files/download?path=project/fixture.txt")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "test-content"
+    );
+    let response = f
+        .req(post.clone(), "/files/upload")
+        .header("content-type", "multipart/form-data; boundary=fixture")
+        .body(upload("must-not-overwrite"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc/passwd", f.root.path().join("workspace/escape")).unwrap();
+    assert_ne!(
+        f.req(get.clone(), "/files/download?path=escape")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_ne!(
+        f.req(get.clone(), "/files/download?path=../db.sqlite")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    f.mutate(
+        delete.clone(),
+        "/files?path=project/fixture.txt",
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    let mut ws = f.ws(TOKEN).await;
+    assert_eq!(read_ws(&mut ws).await["type"], "ready");
+    ws.send(Message::Text(
+        json!({"type":"subscribe","topics":["mcp.calls"]})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(read_ws(&mut ws).await["type"], "subscribed");
+    assert_eq!(read_ws(&mut ws).await["type"], "snapshot");
+    f.admin
+        .publish("mcp.calls", "batch", json!({"events":[],"count":0}))
+        .await;
+    assert_eq!(read_ws(&mut ws).await["type"], "batch");
+    ws.send(Message::Text(
+        json!({"type":"subscribe","topic":"invalid"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(read_ws(&mut ws).await["code"], "invalid_topic");
+    ws.send(Message::Text(json!({"type":"ping"}).to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(read_ws(&mut ws).await["type"], "pong");
+    let mut short = f.ws("fixture-short").await;
+    assert_eq!(read_ws(&mut short).await["type"], "ready");
+    let close = tokio::time::timeout(Duration::from_secs(4), short.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(close,Message::Close(Some(frame)) if u16::from(frame.code)==4401));
+    f.db.close().await;
+}
+
+/// Exercised by Server's real isolated wire fixture. This test never accepts
+/// production destinations or credentials.
+#[tokio::test]
+#[ignore = "requires the disposable native Server HTTP fixture"]
+async fn server_panel_wire() {
+    let origin = std::env::var("BRIAREUS_TEST_SERVER_FIXTURE_ORIGIN")
+        .expect("isolated Server fixture required");
+    let parsed = url::Url::parse(&origin).unwrap();
+    assert_eq!(parsed.scheme(), "http");
+    assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+    assert!(
+        parsed.port().is_some()
+            && parsed.path() == "/"
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+    );
+    let probe: Value = Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!("{origin}/health/discovery"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(probe["environment"], "fixture");
+    assert_eq!(probe["service"]["id"], "server");
+    let f = Fixture::start_at(Some(&format!("{origin}/mcp"))).await;
+    let hands = &f.admin.hands;
+    let cache_port: u16 = std::env::var("BRIAREUS_TEST_SERVER_FIXTURE_CACHE_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let cache = Events::new(&briareus_service_discovery_rs::DiscoveryConfig {
+        enabled: true,
+        valkey_url: format!("redis://127.0.0.1:{cache_port}/0"),
+        username: "default".into(),
+        password: "fixture-token".into(),
+        namespace: "briareus:v1".into(),
+        environment: "fixture".into(),
+    })
+    .unwrap();
+    cache
+        .terminal_policy(
+            &f.admin.core.policies,
+            Some(crate::policies::TerminalPolicy {
+                max_concurrent_processes: 1,
+                max_exec_timeout_seconds: 6,
+                max_job_runtime_seconds: 30,
+            }),
+        )
+        .await
+        .unwrap();
+
+    let id = "panel-admin-contract";
+    assert!(
+        !f.get("/terminal").await["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["workspace_id"] == id)
+    );
+    hands
+        .call("server", "workspace_create", json!({"workspace_id":id}))
+        .await
+        .unwrap();
+    let exec = hands
+        .call(
+            "server",
+            "terminal_exec",
+            json!({"workspace_id":id,"command":"true","timeout_seconds":100}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        exec["timeout_seconds"].as_f64(),
+        Some(6.0),
+        "Server must use the native panel's published policy"
+    );
+    cache
+        .terminal_policy(
+            &f.admin.core.policies,
+            Some(crate::policies::TerminalPolicy {
+                max_concurrent_processes: 1,
+                max_exec_timeout_seconds: 10,
+                max_job_runtime_seconds: 30,
+            }),
+        )
+        .await
+        .unwrap();
+    let overview = f.get("/terminal").await;
+    assert!(
+        overview["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["workspace_id"] == id)
+    );
+    let job=hands.call("server","job_start",json!({"workspace_id":id,"command":"printf panel-wire-ok; sleep 20","timeout_seconds":30})).await.unwrap();
+    let job_id = job["job_id"].as_str().unwrap();
+    let path = format!("/terminal/jobs/{job_id}");
+    let mut output = false;
+    for _ in 0..20 {
+        let response = f.get(&path).await;
+        assert_eq!(response["job"]["job_id"], job_id);
+        if response["tail"]["output"]
+            .as_str()
+            .unwrap_or("")
+            .contains("panel-wire-ok")
+        {
+            output = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(output);
+    let response = f
+        .mutate(
+            reqwest::Method::POST,
+            &format!("{path}/cancel"),
+            json!({}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(response["state"], "cancelled");
+    assert_eq!(
+        f.mutate(reqwest::Method::DELETE, &path, json!({}), StatusCode::OK)
+            .await["deleted"],
+        true
+    );
+    assert_eq!(
+        f.mutate(
+            reqwest::Method::POST,
+            "/terminal/jobs/cleanup?older_than_hours=168",
+            json!({}),
+            StatusCode::OK
+        )
+        .await["dry_run"],
+        false
+    );
+    assert_eq!(
+        f.mutate(
+            reqwest::Method::DELETE,
+            &format!("/terminal/workspaces/{id}"),
+            json!({}),
+            StatusCode::OK
+        )
+        .await["deleted"],
+        true
+    );
+    assert!(
+        !f.get("/terminal").await["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["workspace_id"] == id)
+    );
+    f.db.close().await;
+}

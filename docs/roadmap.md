@@ -9,7 +9,7 @@ This page tracks the **current V1 direction**. It is not the previous MCP Bridge
 - Provider accounts, encrypted credentials and audit in Control Panel API.
 - Server Hand combines workspace files, terminal execution and persistent jobs; Playwright owns internal/external browser modes.
 - Shared capability libraries, discovery and explicit build/Watch Path dependencies.
-- PostgreSQL/Alembic default plus explicitly selectable SQLite local/test backend.
+- PostgreSQL/SQLx default plus explicitly selectable SQLite local/test backend.
 
 These are statements about source/contracts; they do not certify every possible service is currently deployed or all consumer flows accepted.
 

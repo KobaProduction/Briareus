@@ -35,20 +35,10 @@ SERVICE_TOKEN = "synthetic-runtime-service-token"
 PROVISIONER = "synthetic-runtime-provisioner"
 PANEL_CLIENT = "registered-public-client"
 RESOURCE_CLIENT = "runtime-resource"
-# Override only the transport origin at the API composition root, using the
-# existing client constructor. All real startup, HTTP and authorization code runs.
-API_ENTRYPOINT = """
-import sys
-import uvicorn
-from functools import partial
-from unittest.mock import patch
-from control_panel_api.infrastructure.gateway_identity import GatewayIdentityClient
-with patch('control_panel_api.infrastructure.gateway_identity.GatewayIdentityClient',
-           partial(GatewayIdentityClient, origin=f'http://127.0.0.1:{sys.argv[1]}')):
-    from control_panel_api.runtime import app
-uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[2]),
-            access_log=False, log_level='warning')
-"""
+API_BINARY = Path(
+    os.environ.get("BRIAREUS_TEST_API_BINARY")
+    or ROOT / "services/control-panel/api/target/debug/briareus-control-panel-api"
+)
 
 
 def free_port() -> int:
@@ -418,11 +408,14 @@ class GatewayRuntimeContracts(unittest.TestCase):
 
     def api(self) -> AbstractContextManager[subprocess.Popen[bytes]]:
         self.assertFalse(any(k.startswith("OIDC_") for k in self.api_env))
-        return process(
-            [sys.executable, "-c", API_ENTRYPOINT, str(self.gateway_port), str(self.api_port)],
-            self.api_env,
-            self.api_port,
-        )
+        self.assertTrue(API_BINARY.is_file(), "Build the native Control Panel API")
+        env = {
+            **self.api_env,
+            "CONTROL_PANEL_TEST_GATEWAY_ORIGIN": base_url(self.gateway_port),
+            "BIND_HOST": "127.0.0.1",
+            "PORT": str(self.api_port),
+        }
+        return process([str(API_BINARY)], env, self.api_port)
 
     def assert_identity(self, caller: httpx.Client, token: str) -> None:
         result = caller.get("/api/identity", headers={"Authorization": "Bearer " + token})

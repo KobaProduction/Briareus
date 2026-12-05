@@ -21,7 +21,7 @@ The shared Valkey holds discovery leases and bounded caches, **not user authoriz
 
 ## Persistence and failure isolation
 
-Control Panel API owns application data and Alembic schema updates. Production defaults to PostgreSQL; **SQLite is an explicit lightweight local/test backend**, never an implicit production fallback or migration mechanism. See [API database tests](../../services/control-panel/api/tests/README.md). Server and authorized consumers share the configured persistent workspace; Chromium's browser profile and transfer storage are separately owned. Ghidra native project data is external and does not become a shared Files directory.
+Control Panel API owns application data and native schema updates. Production defaults to PostgreSQL; **SQLite is an explicit lightweight local/test backend**, never an implicit production fallback or migration mechanism. See [API database tests](../../services/control-panel/api/tests/README.md). Server and authorized consumers share the configured persistent workspace; Chromium's browser profile and transfer storage are separately owned. Ghidra native project data is external and does not become a shared Files directory.
 
 Deployments have independent builds, locks, Watch Paths and image lifecycles. Rebuilding a Hand should not select the Dependencies application. Coolify's live network, persistent volumes, variables, saved Watch Paths and rollout state remain separate from source declarations.
 

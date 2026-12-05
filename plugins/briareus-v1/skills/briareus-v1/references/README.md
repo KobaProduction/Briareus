@@ -46,6 +46,6 @@ Services own manifests/locks/build inputs; shared packages serve explicit consum
 
 ## Identity, data and validation
 
-Gateway alone verifies external OIDC tokens (JWT locally by default, explicit introspection mode available), owns browser Code + PKCE sessions and node-role provisioning. API delegates identity verification to Gateway; UI has no provider SDK. The required node role is `BRIAREUS_NODE_ID`. Control Panel persistence defaults to **PostgreSQL/Alembic**, with SQLite supported only when explicitly selected for local/testing. Shared workspace files belong to the Server data plane; Ghidra native projects remain isolated.
+Gateway alone verifies external OIDC tokens (JWT locally by default, explicit introspection mode available), owns browser Code + PKCE sessions and node-role provisioning. API delegates identity verification to Gateway; UI has no provider SDK. The required node role is `BRIAREUS_NODE_ID`. Control Panel persistence defaults to **PostgreSQL/SQLx**, with SQLite supported only when explicitly selected for local/testing. Shared workspace files belong to the Server data plane; Ghidra native projects remain isolated.
 
 Start with [OIDC configuration](docs/oidc.md), [MCP OAuth](docs/oauth-chatgpt.md), [database/recovery](docs/operations/database-and-recovery.md) and [validation](docs/operations/testing.md). Source state, CI, Coolify saved configuration and authenticated consumer acceptance are separate evidence.

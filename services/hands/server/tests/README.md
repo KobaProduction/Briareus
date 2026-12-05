@@ -33,7 +33,7 @@ cleanup, old job metadata, shared mount behavior, symlink races, and
 streamed HTTPS attachments against an isolated TLS fixture. The fixture
 resolver does not change the production public-address validation.
 
-The native suite also exercises the actual Control Panel TerminalAdminClient
+The native suite also exercises the actual native Control Panel administrative router
 against the Rust endpoint, including overview, job status/tail, cancellation,
 deletion, cleanup and workspace deletion. The legacy Python runtime and its
 service-local tests have been retired; their recoverable source remains in

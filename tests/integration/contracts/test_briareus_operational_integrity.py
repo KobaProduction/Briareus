@@ -24,7 +24,6 @@ from briareus_json_values import JsonValue
 from briareus_telemetry.observability import _otlp_bearer_headers, _resource_attributes
 from briareus_telemetry.settings import ObservabilitySettings
 from briareus_workspace.workspace_store import WorkspaceFileError, WorkspaceFileStore
-from control_panel_api.realtime import RealtimeBus
 
 
 class ValkeyCredentialContracts(unittest.TestCase):
@@ -35,19 +34,16 @@ class ValkeyCredentialContracts(unittest.TestCase):
             ValkeySettings(url="redis://user:must-stay-private@valkey:6379/0", password="other")
         self.assertNotIn("must-stay-private", str(raised.exception))
 
-    def test_cache_and_realtime_clients_use_exact_separate_credentials(self) -> None:
+    def test_cache_client_uses_exact_separate_credentials(self) -> None:
         settings = ValkeySettings(username="briareus-service", password=" exact secret= @ ")
         cache = SharedCache(settings)
-        realtime = RealtimeBus(cache, settings)
         try:
-            for client in (cache._client, realtime._redis):
-                options = client.connection_pool.connection_kwargs
-                self.assertEqual(options["username"], "briareus-service")
-                self.assertEqual(options["password"], " exact secret= @ ")
-                self.assertEqual(options["host"], "valkey")
+            options = cache._client.connection_pool.connection_kwargs
+            self.assertEqual(options["username"], "briareus-service")
+            self.assertEqual(options["password"], " exact secret= @ ")
+            self.assertEqual(options["host"], "valkey")
         finally:
             cache._client.connection_pool.close()
-            realtime._redis.connection_pool.close()
 
 
 class UnusedCache:
