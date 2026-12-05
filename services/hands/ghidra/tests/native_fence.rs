@@ -4,7 +4,7 @@ use axum::{
     extract::State,
     routing::{get, post},
 };
-use briareus_analyzer_g::{
+use briareus_ghidra::{
     engine::{Engine, EngineError},
     supervisor::Supervisor,
 };

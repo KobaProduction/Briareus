@@ -14,8 +14,9 @@ Service-local behavior belongs in this directory. Cross-service authority, telem
 cargo test --locked --manifest-path services/hands/analysis-g/Cargo.toml
 ```
 
-The default native tests use deterministic HTTP fixtures and real
-Streamable HTTP MCP clients. They cover project routing, cancellation and
+Ghidra owner tests use deterministic HTTP fixtures and real
+Streamable HTTP MCP clients. Run those with
+`cargo test --locked --manifest-path services/hands/ghidra/Cargo.toml`. They cover project routing, cancellation and
 request replay, invalid staging/download offsets, cleanup on confirmed
 failure, quarantine on ambiguous import, and workspace path confinement.
 They do not access saved user projects.
@@ -27,15 +28,16 @@ installation. Start a test worker on loopback with fresh project and
 artifact roots outside dot-prefixed path components (Ghidra rejects
 those project paths). Create a disposable project whose name starts with
 `analyzer_g_acceptance_`, import a small ELF containing an analyzed
-`main` function, then close the project. Start the development Rust
-Analyzer-G on loopback, selecting only that test worker via
-`GHIDRA_MCP_WORKER_URLS`. Disable audit, external telemetry and service discovery
+`main` function, then close the project. Start the Rust Ghidra Hand on loopback, selecting only that test worker via
+`GHIDRA_MCP_WORKER_URLS`. Start Analyzer-G on a different loopback port
+with `GHIDRA_MCP_URL` pointing to the Ghidra Hand `/mcp`. Disable audit, external telemetry and service discovery
 (`RUST_MCP_DISCOVERY_ENABLED=false`) in this fixture. Never point either process at production project roots.
 
 Run against the local Rust MCP endpoint:
 
 ```sh
 ANALYZER_G_TEST_MCP_URL=http://127.0.0.1:8000/mcp \
+GHIDRA_TEST_MCP_URL=http://127.0.0.1:8001/mcp \
 ANALYZER_G_TEST_PROJECT=analyzer_g_acceptance_example \
 ANALYZER_G_TEST_PROGRAM=fixture.elf \
 cargo test --locked --manifest-path services/hands/analysis-g/Cargo.toml \
@@ -43,12 +45,14 @@ cargo test --locked --manifest-path services/hands/analysis-g/Cargo.toml \
 ```
 
 This test deliberately changes and saves one annotation in the disposable
-project. To include all five workspace transfer tools, configure the Rust
-process with `SERVER_MOUNT_PATH` pointing to a separate disposable directory
+project. To include all five workspace transfer tools, configure the Ghidra Hand
+with `SERVER_MOUNT_PATH` pointing to a separate disposable directory
 named `workspace`, put an ELF named `input.elf` larger than 1 MiB in that
 directory, ensure the native file root has an `exports` subdirectory, and
 set `ANALYZER_G_TEST_WORKSPACE` to the same workspace path when running the
-test. It verifies ELF staging, GZF export/reimport, GAR archive/restore,
+test. To seed a new isolated fixture via both Hands instead of precreating
+it, set `ANALYZER_G_TEST_CREATE_FIXTURE=1` and place the selected ELF
+in the disposable workspace under its exact program name. It verifies ELF staging, GZF export/reimport, GAR archive/restore,
 no-clobber publication, and the original/restored project routing and
 saved annotation. Verify the native `.koba-stage` and `exports`
 directories and local partial outputs are empty after a successful run.
@@ -62,11 +66,11 @@ production acceptance.
 The default Rust fixtures cover exclusive journal ownership, persisted
 native failure output, UUID deduplication, cancellation quarantine, and
 reopening an interrupted running record with supervisor-generation proof.
-For the opt-in Java acceptance, set `ANALYZER_G_JOB_ROOT` to an existing
+For the opt-in Java acceptance, set `GHIDRA_MCP_JOB_ROOT` to an existing
 disposable directory or mount the fixture supervisor directory. For the
 inline script scenario, explicitly enable both
-`ANALYZER_G_ALLOW_SCRIPTS=true` and `GHIDRA_MCP_ALLOW_SCRIPTS=1` on their
-respective test processes. The acceptance script only prints a marker.
+`GHIDRA_MCP_ALLOW_SCRIPTS` on both the test Ghidra Hand and Java
+engine. The acceptance script only prints a marker.
 If a supervisor directory is configured, its worker PID must describe
 the test worker. The real acceptance verifies managed behavior and
 script results and duplicate UUID submission, not a real forced JVM

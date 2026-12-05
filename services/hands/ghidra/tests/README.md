@@ -1,9 +1,8 @@
-# Briareus service validation
+# Ghidra Hand validation
 
-Run from the repository root:
-
-```sh
-python tests/run_briareus_contracts.py test_briareus_deployment_boundaries test_briareus_image_packaging
-```
-
-Service-local behavior belongs in this directory. Cross-service authority, telemetry and deployment contracts are owned by `tests/integration/contracts`; test helpers are in `tests/support`. The runner resolves each service and shared module from its independent source root.
+Run `cargo test --locked --manifest-path services/hands/ghidra/Cargo.toml`
+for the native project, routing, fence, job, script and transfer fixtures.
+The full two-Hand Java acceptance lives in
+[Analyzer-G tests](../../analysis-g/tests/README.md); both private MCP
+endpoints must be separate, and Ghidra alone owns the disposable engine
+and storage. Never use live project roots for the fixture.

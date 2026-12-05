@@ -9,6 +9,5 @@ pub mod scripts;
 pub mod session_settings;
 pub mod supervisor;
 pub mod transfer;
-pub mod vocabulary;
 
 mod worker_fence;

@@ -65,7 +65,6 @@ packages = [
   "shared/python/secret-files/src/briareus_secret_files",
   "shared/contracts/identity/src/briareus_identity_contracts",
   "services/control-panel/api/src/control_panel_api",
-  "services/hands/ghidra/src/briareus_ghidra",
   "shared/services/catalog/src/briareus_service_catalog",
   "shared/services/discovery/src/briareus_service_discovery",
   "shared/cache/src/briareus_cache",
@@ -125,7 +124,6 @@ max-statements = 50
 platform = "linux"
 mypy_path = [
   "services/control-panel/api/src",
-  "services/hands/ghidra/src",
   "services/hands/server/src",
   "shared/services/catalog/src",
   "shared/services/discovery/src",
@@ -197,7 +195,6 @@ module = [
   "briareus_cache.*",
   "briareus_control_panel_client.*",
   "briareus_server.files.*",
-  "briareus_ghidra.*",
   "briareus_hand_runtime.*",
   "briareus_http_transport.*",
   "briareus_mcp_client.*",

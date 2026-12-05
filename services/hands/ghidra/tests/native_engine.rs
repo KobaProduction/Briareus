@@ -12,7 +12,7 @@ use axum::{
     extract::{Query, State},
     routing::{get, post},
 };
-use briareus_analyzer_g::{
+use briareus_ghidra::{
     dispatch::NativeRequest,
     engine::{Arguments, Engine, EngineError, NativeTool},
     projects::{Project, ProjectPool},
@@ -316,8 +316,8 @@ fn batch_timeout_accounts_for_every_action_and_scripts_require_jobs() {
 
 #[test]
 fn public_catalog_rejects_collisions_and_unreviewed_routes() {
-    use briareus_analyzer_g::{
-        catalog::{Catalog, Target, adapt_result, prepare_native},
+    use briareus_ghidra::{
+        catalog::{Catalog, Target},
         engine::NativeSchema,
     };
     let native = json!({
@@ -333,8 +333,8 @@ fn public_catalog_rejects_collisions_and_unreviewed_routes() {
     ]}))
     .unwrap();
     let catalog = Catalog::from_schema(schema).unwrap();
-    assert!(catalog.get("run_analysis_script_inline").is_none());
-    let entry = catalog.get("get_high_level_behavior_view").unwrap();
+    assert!(catalog.get("run_script_inline").is_none());
+    let entry = catalog.get("decompile_function").unwrap();
     assert_eq!(
         entry.tool.input_schema["properties"]["timeout"]["default"],
         60
@@ -342,7 +342,7 @@ fn public_catalog_rejects_collisions_and_unreviewed_routes() {
     assert!(
         entry.tool.input_schema["properties"]
             .get("address")
-            .is_none()
+            .is_some()
     );
     assert_eq!(
         entry.tool.input_schema["required"],
@@ -351,28 +351,30 @@ fn public_catalog_rejects_collisions_and_unreviewed_routes() {
     let Target::Native(descriptor) = &entry.target else {
         panic!("native target expected")
     };
-    let request = prepare_native(
+    let request = NativeRequest::from_descriptor(
         descriptor,
         Arguments::from_iter([
             ("project_id".into(), json!("ghp_example")),
             ("program".into(), json!("sample")),
-            ("actions".into(), json!("one,two")),
+            ("functions".into(), json!("one,two")),
             ("timeout".into(), json!(30)),
         ]),
+        true,
     )
     .unwrap();
     assert_eq!(request.query["functions"], "one,two");
     assert!(!request.query.contains_key("project_id"));
-    assert_eq!(adapt_result(json!({"functions":[{"function_name":"f","decompiled_code":"int function(void) { return 1; }"}]})).unwrap(),
-        json!({"actions":[{"action_name":"f","behavior":"int function(void) { return 1; }"}]}));
-    assert!(adapt_result(json!({"function":"a","action":"b"})).is_err());
+    assert_eq!(
+        entry.tool.meta.as_ref().unwrap().0["briareus"]["native_group"],
+        "function"
+    );
     let duplicate = serde_json::from_value(json!({"tools":[native.clone(),native]})).unwrap();
     assert!(Catalog::from_schema(duplicate).is_err());
 }
 
 #[tokio::test]
 async fn native_mcp_roundtrip_preserves_project_and_tool_contract() {
-    use briareus_analyzer_g::{catalog::Catalog, mcp::Analyzer};
+    use briareus_ghidra::{catalog::Catalog, mcp::Ghidra};
     use briareus_hand_core::{AuditReporter, AuditReporterConfig, Telemetry, TelemetryConfig};
     use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
     use rmcp::{
@@ -386,7 +388,7 @@ async fn native_mcp_roundtrip_preserves_project_and_tool_contract() {
     let (a, engine, worker_task) = fixture().await;
     let catalog = Catalog::from_schema(engine.schema().await.unwrap()).unwrap();
     let pool = ProjectPool::connect(vec![engine]).await.unwrap();
-    let handler = Analyzer {
+    let handler = Ghidra {
         catalog,
         projects: pool,
         transfers: None,
@@ -399,8 +401,8 @@ async fn native_mcp_roundtrip_preserves_project_and_tool_contract() {
             endpoint: String::new(),
             bearer_token: String::new(),
             environment: "test".into(),
-            service_name: "briareus-analysis-g-test".into(),
-            scope: "analysis-g".into(),
+            service_name: "briareus-ghidra-test".into(),
+            scope: "ghidra".into(),
             namespace: "briareus".into(),
             metric_interval: Duration::from_secs(30),
         })
@@ -409,7 +411,7 @@ async fn native_mcp_roundtrip_preserves_project_and_tool_contract() {
     let identity = briareus_service_catalog::builtin_services()
         .unwrap()
         .into_iter()
-        .find(|service| service.id == "analysis-g")
+        .find(|service| service.id == "ghidra")
         .unwrap();
     let app = private_mcp_router(
         handler,
@@ -427,8 +429,8 @@ async fn native_mcp_roundtrip_preserves_project_and_tool_contract() {
     let mut client = ().serve(transport).await.unwrap();
     let tools = client.peer().list_all_tools().await.unwrap();
     assert_eq!(tools.len(), 7);
-    assert!(tools.iter().any(|tool| tool.name == "list_actions"));
-    assert!(!tools.iter().any(|tool| tool.name == "list_functions"));
+    assert!(tools.iter().any(|tool| tool.name == "list_functions"));
+    assert!(!tools.iter().any(|tool| tool.name == "list_actions"));
     let call = |name: &'static str, args: Value| {
         CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone())
     };
@@ -447,7 +449,7 @@ async fn native_mcp_roundtrip_preserves_project_and_tool_contract() {
     assert_eq!(result.structured_content.unwrap()["session"], "active");
     let rejected = client
         .peer()
-        .call_tool(call("list_actions", json!({"project_id":id})))
+        .call_tool(call("list_functions", json!({"project_id":id})))
         .await
         .unwrap();
     assert_eq!(rejected.is_error, Some(true));
@@ -455,18 +457,18 @@ async fn native_mcp_roundtrip_preserves_project_and_tool_contract() {
     let result = client
         .peer()
         .call_tool(call(
-            "list_actions",
+            "list_functions",
             json!({"project_id":id,"program":"alpha.bin"}),
         ))
         .await
         .unwrap();
     let data = result.structured_content.unwrap();
     assert_eq!(data["project"], "alpha");
-    assert_eq!(data["actions"], json!([]));
+    assert_eq!(data["functions"], json!([]));
     let rejected = client
         .peer()
         .call_tool(call(
-            "list_functions",
+            "list_actions",
             json!({"project_id":id,"program":"alpha.bin"}),
         ))
         .await
@@ -486,7 +488,7 @@ async fn native_mcp_roundtrip_preserves_project_and_tool_contract() {
 
 #[test]
 fn same_public_shape_does_not_hide_native_source_difference() {
-    use briareus_analyzer_g::catalog::Catalog;
+    use briareus_ghidra::catalog::Catalog;
     let native = json!({"path":"/load_program_from_project","method":"POST",
         "params":[{"name":"path","type":"string","source":"body","required":true}]});
     let a =

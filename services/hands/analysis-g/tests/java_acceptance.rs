@@ -83,6 +83,21 @@ async fn real_java_project_roundtrip() {
             serde_json::from_str(&text).unwrap_or(Value::String(text))
         })
     };
+    if std::env::var("ANALYZER_G_TEST_CREATE_FIXTURE").as_deref() == Ok("1") {
+        assert_eq!(
+            call("list_projects", json!({"query":name})).await["count"],
+            0
+        );
+        let created = call("create_project", json!({"name":name})).await;
+        let id = created["project_id"].as_str().unwrap();
+        let imported = call(
+            "import_workspace_file",
+            json!({"project_id":id,"workspace_path":program,"auto_analyze":true}),
+        )
+        .await;
+        assert_eq!(imported["result"]["success"], true);
+        call("release_project_session", json!({"project_id":id})).await;
+    }
     if tools.iter().any(|tool| tool.name == "create_project") {
         let created_name = format!("{name}_lifecycle");
         let created = call("create_project", json!({"name":created_name})).await;
@@ -220,9 +235,7 @@ async fn real_java_project_roundtrip() {
         .serve(StreamableHttpClientTransport::with_client(
             reqwest::Client::new(),
             StreamableHttpClientTransportConfig::with_uri(
-                std::env::var("ANALYZER_G_TEST_MCP_URL")
-                    .unwrap()
-                    .replace("/mcp", "/native/mcp"),
+                std::env::var("GHIDRA_TEST_MCP_URL").expect("Ghidra Hand endpoint is required"),
             )
             .reinit_on_expired_session(false),
         ))
@@ -521,7 +534,13 @@ async fn real_java_project_roundtrip() {
             json!({"project_id":id,"workspace_path":"input.elf","auto_analyze":true}),
         )
         .await;
-        assert_eq!(input["sha256"], format!("{:x}", Sha256::digest(&source)));
+        assert_eq!(
+            input["sha256"],
+            Sha256::digest(&source)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
         assert_eq!(input["transfer_method"], "native_rest_stage");
         assert_eq!(input["transfer_cleanup_error"], "");
         assert_eq!(input["result"]["success"], true);
@@ -546,7 +565,13 @@ async fn real_java_project_roundtrip() {
         .await;
         let packed = std::fs::read(root.join("exports/fixture.gzf")).unwrap();
         assert_eq!(exported["size_bytes"], packed.len());
-        assert_eq!(exported["sha256"], format!("{:x}", Sha256::digest(&packed)));
+        assert_eq!(
+            exported["sha256"],
+            Sha256::digest(&packed)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
         assert_eq!(exported["source_deleted"], true);
         let existing = client.peer().call_tool(CallToolRequestParams::new("export_program_to_workspace")
             .with_arguments(json!({"project_id":id,"program_name":program,"workspace_path":"exports/fixture.gzf"}).as_object().unwrap().clone())).await.unwrap();
@@ -605,7 +630,13 @@ async fn real_java_project_roundtrip() {
         .await;
         let bytes = std::fs::read(root.join("exports/fixture.gar")).unwrap();
         assert_eq!(archive["size_bytes"], bytes.len());
-        assert_eq!(archive["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+        assert_eq!(
+            archive["sha256"],
+            Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
         assert_eq!(archive["source_deleted"], true);
         let rejected = client
             .peer()

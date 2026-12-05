@@ -12,7 +12,7 @@ records a direct `run_analysis_script_inline` call timing out while
 the analysis worker still had an in-flight operation. No durable
 `job_id` was returned, so repeating the call risked duplicate heavy work.
 
-The native migration candidate implements `start_script_job` (inline Java)
+The Ghidra Hand owns and implements `start_script_job` (inline Java)
 and `start_behavior_job` with durable UUID-based status/output/cancel.
 Confirm availability in the actual deployed tool list; the old deployed
 surface did not provide these managed tools. Do **not** invent availability or
@@ -25,14 +25,14 @@ approved runner is unavailable, report the missing capability.
 
 ## Exact public tools and permissions
 
-In the native migration candidate, `start_script_job(job_id, project_id,
+Through the Analyzer-G decorator, `start_script_job(job_id, project_id,
 program, code, args, timeout_seconds)` is available only when both the
 Analyzer and native engine allow scripts. Generate and retain one UUID
 before submission. Reuse it for identical retries; different arguments
 with that UUID are rejected. The script runs only through the durable
 job executor, not an ordinary direct RPC. The code is authorized Java
 execution; there is no dry-run or sandbox guarantee. The timeout is the
-outer HTTP deadline, not proof of native termination. The native candidate
+outer HTTP deadline, not proof of native termination. Ghidra Hand
 also supports stored Java sources under the existing Server workspace
 `analysis-scripts/<project_id>/` directory. Discover them with
 `list_scripts(project_id)`, review the exact source with
@@ -55,7 +55,7 @@ Do not overwrite unrelated scripts or write into engine internals.
 
 Retain the `job_id`, project/program, source identity and execution budgets.
 Inspect `job_status(job_id)` and `job_read(job_id, cursor, max_bytes)`
-before retrying. The candidate returns retained native JSON output after
+before retrying. The Ghidra Hand returns retained native JSON output after
 execution, in UTF-8 byte-cursor chunks, rather than a live stdout stream.
 `job_cancel(job_id)` after dispatch stops the local wait and records an
 unknown native outcome, not a confirmed Java interrupt. Recovery of the
@@ -78,7 +78,7 @@ a normal cancel. Preserve unsaved analysis and get operator approval.
 
 Prefer read-only scripts. Mutations require narrow authorization and
 save/readback. Report actual coverage and persistence, not elapsed-time
-progress estimates. See the [service README](../../../services/hands/analysis-g/README.md).
+progress estimates. Execution owner: [Ghidra Hand](../../../services/hands/ghidra/README.md).
 
 **Acceptance:** traceable job identity exists, result and logs are
 retrievable without replay, the saved canonical project remains intact

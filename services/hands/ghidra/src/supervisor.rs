@@ -1,5 +1,5 @@
 //! Use the existing engine supervisor protocol. No process signals are sent
-//! directly by Analyzer-G, and a queued command is not evidence of recovery.
+//! directly by Ghidra Hand, and a queued command is not evidence of recovery.
 use crate::engine::EngineError;
 use cap_std::{
     ambient_authority,

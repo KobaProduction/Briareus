@@ -183,8 +183,9 @@ impl Journal {
         }
         let lock = lock.into_std();
         #[cfg(unix)]
-        rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-            .map_err(|_| EngineError::Rejected("Another Analyzer-G owns the job journal".into()))?;
+        rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
+            |_| EngineError::Rejected("Another Ghidra router owns the job journal".into()),
+        )?;
         #[cfg(not(unix))]
         return Err(EngineError::Configuration);
         let mut records = HashMap::new();

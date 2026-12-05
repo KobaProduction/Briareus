@@ -6,20 +6,15 @@ use briareus_hand_core::{AuditReporterConfig, DiscoveryConfig, ServiceIdentity, 
 use briareus_mcp_runtime::PrivateMcpSettings;
 
 pub struct Config {
-    pub worker_urls: Vec<String>,
-    pub exclusive_workers: bool,
-    pub allow_scripts: bool,
-    pub engine_token: String,
-    pub trusted_hosts: Vec<String>,
+    pub backend_url: String,
     pub panel_url: String,
     pub service_token: String,
     pub audit: AuditReporterConfig,
     pub telemetry: TelemetryConfig,
-
+    pub discovery: DiscoveryConfig,
     pub identity: ServiceIdentity,
     pub private_http: PrivateMcpSettings,
     pub listen: SocketAddr,
-    pub discovery: DiscoveryConfig,
 }
 
 fn value(name: &str, default: &str) -> String {
@@ -33,15 +28,6 @@ fn enabled(name: &str, default: bool) -> anyhow::Result<bool> {
         Err(env::VarError::NotPresent) => Ok(default),
         _ => anyhow::bail!("invalid boolean configuration: {name}"),
     }
-}
-
-fn csv(name: &str) -> Vec<String> {
-    value(name, "")
-        .split(',')
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 impl Config {
@@ -70,11 +56,7 @@ impl Config {
             .allowed_hosts
             .push(format!("{}-mcp-hand:*", identity.id));
         Ok(Self {
-            worker_urls: csv("GHIDRA_MCP_WORKER_URLS"),
-            exclusive_workers: enabled("GHIDRA_MCP_EXCLUSIVE_WORKERS", false)?,
-            allow_scripts: enabled("ANALYZER_G_ALLOW_SCRIPTS", false)?,
-            engine_token: value("GHIDRA_MCP_AUTH_TOKEN", ""),
-            trusted_hosts: csv("GHIDRA_MCP_TRUSTED_HOSTS"),
+            backend_url: value("GHIDRA_MCP_URL", "http://ghidra-mcp-hand:8000/mcp"),
             panel_url: value("CONTROL_PANEL_URL", "http://control-panel-api:8000"),
             service_token,
             audit,

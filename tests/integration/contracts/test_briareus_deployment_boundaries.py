@@ -221,7 +221,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
                     self.assertIn("${DEPLOYMENT_ENVIRONMENT:?}", str(mapping(value)["name"]))
                 for key, value in mapping(model.get("volumes", {})).items():
                     volume = mapping(value)
-                    if Path(unit.compose).parent.name == "analysis-g" and key in {
+                    if Path(unit.compose).parent.name == "ghidra" and key in {
                         "ghidra-projects",
                         "ghidra-control",
                     }:
@@ -241,15 +241,19 @@ class DeploymentIsolationContracts(unittest.TestCase):
             set(mapping(model["services"])),
             {"postgres", "valkey", "chromium"},
         )
-        adapter = load_model(ROOT / "services/hands/ghidra/docker-compose.yaml")
+        adapter = load_model(ROOT / "services/hands/analysis-g/docker-compose.yaml")
         environment = mapping(
-            mapping(mapping(adapter["services"])["ghidra-mcp-hand"])["environment"]
+            mapping(mapping(adapter["services"])["analysis-g-mcp-hand"])["environment"]
         )
         self.assertEqual(
-            environment["GHIDRA_MCP_URL"], "http://analysis-g-mcp-hand:8000/native/mcp"
+            environment["GHIDRA_MCP_URL"], "http://ghidra-mcp-hand:8000/mcp"
         )
-        analysis = load_model(ROOT / "services/hands/analysis-g/docker-compose.yaml")
-        service = mapping(mapping(analysis["services"])["analysis-g-mcp-hand"])
+        analysis = load_model(ROOT / "services/hands/ghidra/docker-compose.yaml")
+        service = mapping(mapping(analysis["services"])["ghidra-mcp-hand"])
+        self.assertNotIn("volumes", mapping(mapping(adapter["services"])["analysis-g-mcp-hand"]))
+        self.assertNotIn("GHIDRA_MCP_WORKER_URLS", environment)
+        self.assertNotIn("GHIDRA_MCP_AUTH_TOKEN", environment)
+        self.assertNotIn("GHIDRA_WORKER_CONTROL_DIR", environment)
         native = mapping(service["environment"])
         self.assertEqual(native["GHIDRA_MCP_WORKER_URLS"], "${GHIDRA_MCP_WORKER_URLS:?}")
         self.assertEqual(native["GHIDRA_MCP_AUTH_TOKEN"], "${GHIDRA_MCP_AUTH_TOKEN:?}")
@@ -265,10 +269,10 @@ class DeploymentIsolationContracts(unittest.TestCase):
         self.assertEqual(mounts["ghidra-projects"]["target"], "/projects")
         self.assertEqual(mapping(mounts["ghidra-control"]["volume"])["subpath"], "bridge")
         self.assertEqual(mounts["ghidra-control"]["target"], "/run/ghidra-control")
-        owner = ROOT / "services/hands/analysis-g"
+        owner = ROOT / "services/hands/ghidra"
         self.assertTrue((owner / "Cargo.toml").is_file())
         self.assertFalse((owner / "pyproject.toml").exists())
-        self.assertFalse((owner / "src/briareus_analysis_g").exists())
+        self.assertFalse((owner / "src/briareus_ghidra").exists())
         recipe = (owner / "Dockerfile").read_text()
         self.assertIn("FROM rust:", recipe)
         self.assertNotIn("python", recipe.lower())
@@ -389,14 +393,14 @@ class DeploymentIsolationContracts(unittest.TestCase):
             "gitlab",
             "control-panel-api",
             "radare2",
-            "analysis-g",
+            "ghidra",
             "serena",
         }
         watched = consumers("shared/server/workspace-mount/src/briareus_server_mount/__init__.py")
         # Native owners retain the mount contract without importing the Python package.
         self.assertEqual(
             watched,
-            expected - {"github", "gitlab", "analysis-g", "serena", "radare2", "playwright"},
+            expected - {"github", "gitlab", "ghidra", "serena", "radare2", "playwright"},
         )
         self.assertEqual(consumers("shared/git/src/local_git.rs"), {"github", "gitlab"})
         volumes = set()

@@ -1,4 +1,4 @@
-//! Native public MCP facade. The Gateway remains the authorization boundary.
+//! Analyzer-G decorates the public MCP contract of the independent Ghidra Hand.
 use std::time::Instant;
 
 use briareus_hand_core::{AuditReporter, HandError, Telemetry};
@@ -12,598 +12,52 @@ use rmcp::{
 };
 use serde_json::Value;
 
-use crate::{
-    catalog::{Catalog, LocalTool, Target, adapt_result, prepare_native},
-    engine::{Arguments, EngineError},
-    projects::ProjectPool,
-    transfer::{
-        ArchiveProject, ExportProgram, ImportFile, ImportProgram, RestoreProject, Transfers,
-    },
-};
+use crate::{backend::Backend, catalog::adapt_result};
 
 #[derive(Clone)]
 pub struct Analyzer {
-    pub catalog: Catalog,
-    pub projects: ProjectPool,
+    pub backend: Backend,
     pub audit: AuditReporter,
     pub telemetry: Telemetry,
-    pub transfers: Option<Transfers>,
-    pub supervisor: Option<crate::supervisor::Supervisor>,
-    pub session_settings: Option<crate::session_settings::SessionSettings>,
-    pub jobs: Option<crate::jobs::Jobs>,
-}
-
-fn string_arg<'a>(args: &'a Arguments, name: &str, required: bool) -> Result<&'a str, EngineError> {
-    match args.get(name) {
-        Some(Value::String(value)) if !required || !value.trim().is_empty() => Ok(value),
-        None if !required => Ok(""),
-        _ => Err(EngineError::Invalid("missing or invalid string argument")),
-    }
-}
-
-fn local_args(args: &Arguments, allowed: &[&str]) -> Result<(), EngineError> {
-    if args.keys().any(|name| !allowed.contains(&name.as_str())) {
-        return Err(EngineError::Invalid("unknown parameter"));
-    }
-    Ok(())
-}
-
-fn bool_arg(args: &Arguments, name: &str, default: Option<bool>) -> Result<bool, EngineError> {
-    match args.get(name) {
-        Some(value) => value
-            .as_bool()
-            .ok_or(EngineError::Invalid("invalid boolean argument")),
-        None => default.ok_or(EngineError::Invalid("missing boolean argument")),
-    }
-}
-
-fn worker_index(args: &Arguments) -> Result<usize, EngineError> {
-    args.get("worker_index")
-        .and_then(Value::as_u64)
-        .and_then(|value| usize::try_from(value).ok())
-        .ok_or(EngineError::Invalid("worker_index"))
 }
 
 impl Analyzer {
-    async fn local(&self, kind: LocalTool, args: Arguments) -> Result<Value, EngineError> {
-        match kind {
-            LocalTool::ListScripts | LocalTool::ReadScript | LocalTool::StartStoredScriptJob => {
-                let transfers = self
-                    .transfers
-                    .as_ref()
-                    .ok_or(EngineError::Invalid("workspace not configured"))?;
-                let id = string_arg(&args, "project_id", true)?;
-                self.projects.session_info(id).await?;
-                match kind {
-                    LocalTool::ListScripts => {
-                        local_args(&args, &["project_id", "filter"])?;
-                        transfers.list_scripts(id, string_arg(&args, "filter", false)?)
-                    }
-                    LocalTool::ReadScript => {
-                        local_args(&args, &["project_id", "script_name"])?;
-                        let source =
-                            transfers.read_script(id, string_arg(&args, "script_name", true)?)?;
-                        Ok(
-                            serde_json::json!({"project_id":id,"script_name":source.identity.script_name,"source_sha256":source.identity.source_sha256,"code":source.code}),
-                        )
-                    }
-                    _ => {
-                        let jobs = self
-                            .jobs
-                            .as_ref()
-                            .ok_or(EngineError::Invalid("managed jobs not configured"))?;
-                        let decoded =
-                            serde_json::from_value(Value::Object(args)).map_err(|_| {
-                                EngineError::Invalid("invalid stored script job arguments")
-                            })?;
-                        jobs.start_stored_script(&self.projects, decoded, transfers)
-                            .await
-                    }
-                }
-            }
-            LocalTool::JobList | LocalTool::JobDiscardOutput => {
-                let jobs = self
-                    .jobs
-                    .as_ref()
-                    .ok_or(EngineError::Invalid("managed jobs not configured"))?;
-                if kind == LocalTool::JobDiscardOutput {
-                    local_args(&args, &["job_id", "output_sha256"])?;
-                    jobs.discard_output(
-                        string_arg(&args, "job_id", true)?,
-                        args.get("output_sha256")
-                            .and_then(Value::as_str)
-                            .ok_or(EngineError::Invalid("output_sha256"))?,
-                    )
-                } else {
-                    local_args(&args, &["project_id", "offset", "limit"])?;
-                    let integer = |name: &str, default: usize| match args.get(name) {
-                        None => Ok(default),
-                        Some(v) => v
-                            .as_u64()
-                            .and_then(|v| usize::try_from(v).ok())
-                            .ok_or(EngineError::Invalid("invalid job list pagination")),
-                    };
-                    jobs.list(
-                        string_arg(&args, "project_id", true)?,
-                        integer("offset", 0)?,
-                        integer("limit", 50)?,
-                    )
-                }
-            }
-            LocalTool::StartScriptJob
-            | LocalTool::StartBehaviorJob
-            | LocalTool::JobStatus
-            | LocalTool::JobRead
-            | LocalTool::JobCancel => {
-                let jobs = self
-                    .jobs
-                    .as_ref()
-                    .ok_or(EngineError::Invalid("managed jobs not configured"))?;
-                let decode =
-                    |_: serde_json::Error| EngineError::Invalid("invalid managed job arguments");
-                match kind {
-                    LocalTool::StartScriptJob => {
-                        jobs.start_script(
-                            &self.projects,
-                            serde_json::from_value(Value::Object(args)).map_err(decode)?,
-                        )
-                        .await
-                    }
-                    LocalTool::StartBehaviorJob => {
-                        jobs.start_behavior(
-                            &self.projects,
-                            serde_json::from_value(Value::Object(args)).map_err(decode)?,
-                        )
-                        .await
-                    }
-                    LocalTool::JobStatus | LocalTool::JobCancel => {
-                        local_args(&args, &["job_id"])?;
-                        let id = string_arg(&args, "job_id", true)?;
-                        if kind == LocalTool::JobStatus {
-                            jobs.status(id)
-                        } else {
-                            jobs.cancel(id)
-                        }
-                    }
-                    _ => {
-                        local_args(&args, &["job_id", "cursor", "max_bytes"])?;
-                        let integer = |name: &str, default: usize| match args.get(name) {
-                            None => Ok(default),
-                            Some(value) => value
-                                .as_u64()
-                                .and_then(|v| usize::try_from(v).ok())
-                                .ok_or(EngineError::Invalid("invalid job cursor or size")),
-                        };
-                        jobs.read(
-                            string_arg(&args, "job_id", true)?,
-                            integer("cursor", 0)?,
-                            integer("max_bytes", 65536)?,
-                        )
-                    }
-                }
-            }
-            LocalTool::ImportWorkspaceFile
-            | LocalTool::ImportWorkspaceProgram
-            | LocalTool::RestoreWorkspaceProject
-            | LocalTool::ExportProgramToWorkspace
-            | LocalTool::ArchiveProjectToWorkspace => {
-                let transfers = self
-                    .transfers
-                    .as_ref()
-                    .ok_or(EngineError::Invalid("workspace transfer is not configured"))?;
-                let decode =
-                    |_: serde_json::Error| EngineError::Invalid("invalid transfer arguments");
-                let args = Value::Object(args);
-                match kind {
-                    LocalTool::ImportWorkspaceFile => {
-                        transfers
-                            .import_file(
-                                &self.projects,
-                                serde_json::from_value::<ImportFile>(args).map_err(decode)?,
-                            )
-                            .await
-                    }
-                    LocalTool::ImportWorkspaceProgram => {
-                        transfers
-                            .import_program(
-                                &self.projects,
-                                serde_json::from_value::<ImportProgram>(args).map_err(decode)?,
-                            )
-                            .await
-                    }
-                    LocalTool::RestoreWorkspaceProject => {
-                        transfers
-                            .restore_project(
-                                &self.projects,
-                                serde_json::from_value::<RestoreProject>(args).map_err(decode)?,
-                            )
-                            .await
-                    }
-                    LocalTool::ExportProgramToWorkspace => {
-                        transfers
-                            .export_program(
-                                &self.projects,
-                                serde_json::from_value::<ExportProgram>(args).map_err(decode)?,
-                            )
-                            .await
-                    }
-                    _ => {
-                        transfers
-                            .archive_project(
-                                &self.projects,
-                                serde_json::from_value::<ArchiveProject>(args).map_err(decode)?,
-                            )
-                            .await
-                    }
-                }
-            }
-            LocalTool::RecoverWorker
-            | LocalTool::StopWorker
-            | LocalTool::StartWorker
-            | LocalTool::HeapSettings
-            | LocalTool::SetHeap => {
-                let supervisor = self
-                    .supervisor
-                    .as_ref()
-                    .ok_or(EngineError::Invalid("native supervisor not configured"))?;
-                let index = worker_index(&args)?;
-                if kind == LocalTool::HeapSettings {
-                    local_args(&args, &["worker_index"])?;
-                    return self.projects.worker_heap_settings(supervisor, index).await;
-                }
-                let (action, heap, timeout) = if kind == LocalTool::SetHeap {
-                    local_args(&args, &["worker_index", "max_heap_mb"])?;
-                    (
-                        "heap",
-                        Some(
-                            args.get("max_heap_mb")
-                                .and_then(Value::as_u64)
-                                .and_then(|v| u32::try_from(v).ok())
-                                .ok_or(EngineError::Invalid("max_heap_mb"))?,
-                        ),
-                        30.0,
-                    )
-                } else {
-                    local_args(&args, &["worker_index", "timeout_seconds"])?;
-                    let seconds = match args.get("timeout_seconds") {
-                        Some(v) => v
-                            .as_f64()
-                            .filter(|v| v.is_finite() && (1.0..=60.0).contains(v))
-                            .ok_or(EngineError::Invalid("timeout_seconds"))?,
-                        None => 30.0,
-                    };
-                    (
-                        match kind {
-                            LocalTool::RecoverWorker => "recover",
-                            LocalTool::StopWorker => "stop",
-                            _ => "start",
-                        },
-                        None,
-                        seconds,
-                    )
-                };
-                let value = self
-                    .projects
-                    .control_worker(
-                        supervisor,
-                        index,
-                        action,
-                        heap,
-                        std::time::Duration::from_secs_f64(timeout),
-                    )
-                    .await?;
-                if let Some(jobs) = &self.jobs {
-                    jobs.reconcile_worker(index)?;
-                }
-                Ok(value)
-            }
-            LocalTool::Vocabulary => {
-                local_args(&args, &[])?;
-                Ok(crate::vocabulary::vocabulary())
-            }
-            LocalTool::ListToolGroups => {
-                local_args(&args, &[])?;
-                Ok(self.catalog.groups())
-            }
-            LocalTool::LoadToolGroup => {
-                local_args(&args, &["group"])?;
-                self.catalog.load_group(string_arg(&args, "group", true)?)
-            }
-            LocalTool::SessionSettings | LocalTool::SetIdleTimeout => {
-                let settings = self
-                    .session_settings
-                    .as_ref()
-                    .ok_or(EngineError::Invalid("session settings not configured"))?;
-                if kind == LocalTool::SessionSettings {
-                    local_args(&args, &[])?;
-                    settings.get()
-                } else {
-                    local_args(&args, &["idle_timeout_seconds"])?;
-                    settings.set(
-                        args.get("idle_timeout_seconds")
-                            .and_then(Value::as_f64)
-                            .ok_or(EngineError::Invalid("idle_timeout_seconds"))?,
-                    )
-                }
-            }
-            LocalTool::CreateProject => {
-                local_args(&args, &["name", "parent_dir"])?;
-                self.projects
-                    .create_project(
-                        string_arg(&args, "name", true)?,
-                        string_arg(&args, "parent_dir", false)?,
-                    )
-                    .await
-            }
-            LocalTool::DeleteProject => {
-                local_args(&args, &["project_id"])?;
-                self.projects
-                    .delete_project(string_arg(&args, "project_id", true)?)
-                    .await
-            }
-            LocalTool::ReleaseSession => {
-                local_args(&args, &["project_id", "close_project"])?;
-                if !bool_arg(&args, "close_project", Some(true))? {
-                    return Err(EngineError::Invalid(
-                        "cannot release ownership while the native project remains open",
-                    ));
-                }
-                self.projects
-                    .close_project(string_arg(&args, "project_id", true)?)
-                    .await
-            }
-            LocalTool::SetWorkerEnabled => {
-                local_args(&args, &["worker_index", "enabled", "close_project"])?;
-                if bool_arg(&args, "enabled", None)?
-                    && let Some(supervisor) = &self.supervisor
-                    && supervisor.stopped(worker_index(&args)?)?
-                {
-                    return Err(EngineError::Invalid(
-                        "worker is physically stopped; call start_worker",
-                    ));
-                }
-                self.projects
-                    .set_worker_enabled(
-                        worker_index(&args)?,
-                        bool_arg(&args, "enabled", None)?,
-                        bool_arg(&args, "close_project", Some(true))?,
-                    )
-                    .await
-            }
-            LocalTool::ClearWorkerQueue => {
-                local_args(&args, &["worker_index"])?;
-                let status = self.projects.workers().await;
-                let mut worker = status["workers"]
-                    .get(worker_index(&args)?)
-                    .cloned()
-                    .ok_or(EngineError::Invalid("worker_index"))?;
-                worker["cancelled_total"] = serde_json::json!(0);
-                worker["cancelled_queued"] = serde_json::json!(0);
-                worker["cancelled_running"] = serde_json::json!(0);
-                Ok(worker)
-            }
-            LocalTool::ListProjects => {
-                local_args(&args, &["query", "search_dir"])?;
-                self.projects
-                    .list_projects(
-                        string_arg(&args, "query", false)?,
-                        string_arg(&args, "search_dir", false)?,
-                    )
-                    .await
-            }
-            LocalTool::OpenProject | LocalTool::CloseProject | LocalTool::SessionInfo => {
-                local_args(&args, &["project_id"])?;
-                let id = string_arg(&args, "project_id", true)?;
-                match kind {
-                    LocalTool::OpenProject => self.projects.open_project(id).await,
-                    LocalTool::CloseProject => self.projects.close_project(id).await,
-                    _ => self.projects.session_info(id).await,
-                }
-            }
-            LocalTool::SearchTools => {
-                local_args(&args, &["query", "limit"])?;
-                let limit = match args.get("limit") {
-                    None => 15,
-                    Some(value) => value
-                        .as_u64()
-                        .ok_or(EngineError::Invalid("limit"))?
-                        .clamp(1, 100) as usize,
-                };
-                Ok(self
-                    .catalog
-                    .search(string_arg(&args, "query", false)?, limit))
-            }
-            LocalTool::CheckTools => {
-                local_args(&args, &["tools"])?;
-                Ok(self.catalog.check(string_arg(&args, "tools", true)?))
-            }
+    async fn invoke(&self, request: CallToolRequestParams) -> Result<CallToolResult, ErrorData> {
+        let connection = self.backend.connection().await?;
+        let catalog = connection.catalog().await;
+        let entry = catalog
+            .get(request.name.as_ref())
+            .ok_or_else(|| ErrorData::invalid_params("Unknown public tool", None))?;
+        let args = request.arguments.unwrap_or_default();
+        let native_args = entry.translate(args.clone())?;
+        if let Some(result) = catalog.local(entry.tool.name.as_ref(), &args) {
+            return Ok(CallToolResult::structured(result?));
         }
-    }
-
-    async fn invoke(&self, name: &str, args: Arguments) -> Result<Value, EngineError> {
-        let entry = self
-            .catalog
-            .get(name)
-            .ok_or(EngineError::Invalid("unknown tool"))?;
-        if let Some(jobs) = &self.jobs
-            && let Some(id) = args.get("project_id").and_then(Value::as_str)
-            && !matches!(
-                &entry.target,
-                Target::Local(
-                    LocalTool::JobStatus
-                        | LocalTool::JobRead
-                        | LocalTool::JobCancel
-                        | LocalTool::StartScriptJob
-                        | LocalTool::StartBehaviorJob
-                        | LocalTool::StartStoredScriptJob
-                        | LocalTool::JobList
-                        | LocalTool::ListScripts
-                        | LocalTool::ReadScript
-                        | LocalTool::SessionInfo
-                )
+        let mut result = self
+            .backend
+            .call(
+                &connection,
+                CallToolRequestParams::new(entry.native_name.clone()).with_arguments(native_args),
             )
-        {
-            jobs.ensure_project_available(id)?;
+            .await?;
+        if result.is_error == Some(true) || entry.group.is_none() {
+            return Ok(result);
         }
-        match &entry.target {
-            Target::Local(kind) => self.local(*kind, args).await,
-            Target::Native(native) | Target::NativeRaw(native) => {
-                let id = string_arg(&args, "project_id", true)?.to_owned();
-                let raw = matches!(&entry.target, Target::NativeRaw(_));
-                let mut request = if raw {
-                    if crate::vocabulary::collapsed_selector(native.path.trim_start_matches('/'))
-                        && !["name", "address"].iter().any(|key| {
-                            args.get(*key)
-                                .and_then(Value::as_str)
-                                .is_some_and(|v| !v.trim().is_empty())
-                        })
-                    {
-                        return Err(EngineError::Invalid("name or address is required"));
-                    }
-                    crate::dispatch::NativeRequest::from_descriptor(native, args, true)?
-                } else {
-                    prepare_native(native, args)?
-                };
-                let mut lease = self.projects.lease(&id).await?;
-                // Context switching must not use Java's partial path matching.
-                // Documentation merges must select two exact open programs.
-                // Deletion and folder relocation must not implicitly close
-                // unsaved programs or strand an open program handle.
-                if matches!(
-                    request.path.as_str(),
-                    "/switch_program"
-                        | "/merge_program_documentation"
-                        | "/delete_file"
-                        | "/move_folder"
-                ) {
-                    let programs = lease
-                        .request(
-                            reqwest::Method::GET,
-                            "/list_open_programs",
-                            &std::collections::BTreeMap::new(),
-                            None,
-                            std::time::Duration::from_secs(30),
-                        )
-                        .await?;
-                    let entries = programs["programs"]
-                        .as_array()
-                        .ok_or(EngineError::InvalidResponse)?;
-                    let body = request.body.as_ref();
-                    let exact = |selector: &str| {
-                        entries
-                            .iter()
-                            .filter(|p| {
-                                p["name"].as_str() == Some(selector)
-                                    || p["path"].as_str() == Some(selector)
-                            })
-                            .count()
-                            == 1
-                    };
-                    match request.path.as_str() {
-                        "/switch_program" => {
-                            let selector = request
-                                .query
-                                .get("program")
-                                .ok_or(EngineError::Invalid("program is required"))?;
-                            if !exact(selector) {
-                                return Err(EngineError::Invalid(
-                                    "select exactly one open program",
-                                ));
-                            }
-                            let selected = entries
-                                .iter()
-                                .find(|p| {
-                                    p["name"].as_str() == Some(selector)
-                                        || p["path"].as_str() == Some(selector)
-                                })
-                                .ok_or(EngineError::InvalidResponse)?;
-                            let name = selected["name"]
-                                .as_str()
-                                .ok_or(EngineError::InvalidResponse)?;
-                            if entries
-                                .iter()
-                                .filter(|p| {
-                                    p["name"]
-                                        .as_str()
-                                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                                })
-                                .count()
-                                != 1
-                            {
-                                return Err(EngineError::Invalid(
-                                    "program name is ambiguous in native worker",
-                                ));
-                            }
-                            request.query.insert("program".into(), name.into());
-                        }
-                        "/merge_program_documentation"
-                            if !["source", "target"].iter().all(|key| {
-                                body.and_then(|b| b.get(*key))
-                                    .and_then(Value::as_str)
-                                    .is_some_and(exact)
-                            }) =>
-                        {
-                            return Err(EngineError::Invalid("select two exact open programs"));
-                        }
-                        "/delete_file" | "/move_folder" => {
-                            let key = if request.path == "/delete_file" {
-                                "filePath"
-                            } else {
-                                "sourcePath"
-                            };
-                            let path = body
-                                .and_then(|b| b.get(key))
-                                .and_then(Value::as_str)
-                                .ok_or(EngineError::Invalid("project path required"))?;
-                            if !path.starts_with('/')
-                                || path == "/"
-                                || path.ends_with('/')
-                                || path.split('/').skip(1).any(|p| {
-                                    p.is_empty() || p == "." || p == ".." || p.contains('\\')
-                                })
-                            {
-                                return Err(EngineError::Invalid(
-                                    "canonical project path required",
-                                ));
-                            }
-                            if entries.iter().any(|entry| {
-                                entry["path"].as_str().is_some_and(|p| {
-                                    p.eq_ignore_ascii_case(path)
-                                        || (request.path == "/move_folder"
-                                            && p.to_ascii_lowercase().starts_with(&format!(
-                                                "{}/",
-                                                path.to_ascii_lowercase()
-                                            )))
-                                })
-                            }) {
-                                return Err(EngineError::Rejected("Close affected open programs before deleting or moving their folder".into()));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                let value = lease
-                    .request(
-                        request.method,
-                        &request.path,
-                        &request.query,
-                        request.body.as_ref(),
-                        request.timeout,
-                    )
-                    .await?;
-                if raw { Ok(value) } else { adapt_result(value) }
+        // Structured payload is the native contract. Textual JSON is used by
+        // Ghidra for arrays; do not rewrite opaque C/script output.
+        if let Some(value) = result.structured_content.take() {
+            let mapped = adapt_result(value)?;
+            return Ok(CallToolResult::structured(mapped));
+        }
+        for content in &mut result.content {
+            if let Some(text) = content.as_text()
+                && let Ok(value @ (Value::Object(_) | Value::Array(_))) =
+                    serde_json::from_str::<Value>(&text.text)
+            {
+                *content = ContentBlock::text(adapt_result(value)?.to_string());
             }
         }
-    }
-}
-
-fn outcome(error: &EngineError) -> HandError {
-    match error {
-        EngineError::Invalid(_) => HandError::Invalid("invalid request".into()),
-        EngineError::Rejected(_) => HandError::Invalid("operation rejected".into()),
-        EngineError::Configuration => HandError::Configuration,
-        EngineError::InvalidResponse => HandError::InvalidResponse,
-        EngineError::OutcomeUnknown | EngineError::TransferIncomplete(_) => HandError::Transport,
+        Ok(result)
     }
 }
 
@@ -612,47 +66,232 @@ impl ServerHandler for Analyzer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("analysis-g", env!("CARGO_PKG_VERSION")))
     }
-
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.catalog.tools()))
+        Ok(ListToolsResult::with_all_items(
+            self.backend.refresh_catalog().await?.tools(),
+        ))
     }
-
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let started = Instant::now();
-        let name = request.name.as_ref();
-        let metric = if self.catalog.get(name).is_some() {
-            name
-        } else {
-            "unknown_tool"
+        let name = request.name.to_string();
+        let known = self
+            .backend
+            .catalog()
+            .await
+            .is_ok_and(|c| c.get(&name).is_some());
+        let metric = if known { name.as_str() } else { "unknown_tool" };
+        let (result, outcome) = match self.invoke(request).await {
+            Ok(result) if result.is_error == Some(true) => (
+                result,
+                Err(HandError::Invalid("Ghidra rejected request".into())),
+            ),
+            Ok(result) => (result, Ok(())),
+            Err(error) => {
+                let outcome = if error.code.0 == -32602 {
+                    HandError::Invalid("invalid request".into())
+                } else {
+                    HandError::Transport
+                };
+                (
+                    CallToolResult::error(vec![ContentBlock::text(error.message)]),
+                    Err(outcome),
+                )
+            }
         };
-        let result = self
-            .invoke(name, request.arguments.unwrap_or_default())
-            .await;
-        let classification = result.as_ref().map(|_| ()).map_err(outcome);
         self.audit
-            .record_outcome("analysis-g", metric, "", started, &classification);
-        self.telemetry.record_outcome(
+            .record_outcome("analysis-g", metric, "", started, &outcome);
+        self.telemetry.record_outcome_with_rejection_warning(
             "analysis-g",
             metric,
             started,
-            classification.as_ref().map(|_| ()),
+            outcome.as_ref().map(|_| ()),
+            false,
         );
-        let response = match result {
-            Ok(value) if value.is_object() => CallToolResult::structured(value),
-            Ok(value) => CallToolResult::success(vec![ContentBlock::text(match value {
-                Value::String(text) => text,
-                other => other.to_string(),
-            })]),
-            Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
+        Ok(CallToolResponse::Complete(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::tests::native_tool;
+    use briareus_hand_core::{AuditReporterConfig, TelemetryConfig};
+    use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
+    use rmcp::{
+        ServiceExt,
+        model::Tool,
+        transport::{
+            StreamableHttpClientTransport,
+            streamable_http_client::StreamableHttpClientTransportConfig,
+        },
+    };
+    use serde_json::json;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    #[derive(Clone)]
+    struct Native {
+        calls: Arc<AtomicUsize>,
+        in_flight: Arc<AtomicUsize>,
+        max_in_flight: Arc<AtomicUsize>,
+    }
+    impl ServerHandler for Native {
+        async fn list_tools(
+            &self,
+            _: Option<PaginatedRequestParams>,
+            _: RequestContext<RoleServer>,
+        ) -> Result<ListToolsResult, ErrorData> {
+            let list = native_tool(
+                "list_functions",
+                "function",
+                json!({"project_id":{"type":"string"},"program":{"type":"string"}}),
+                json!(["project_id", "program"]),
+            );
+            let job=Tool::new("job_status","Durable job state",json!({"type":"object","properties":{"job_id":{"type":"string"}},"required":["job_id"]}).as_object().unwrap().clone());
+            Ok(ListToolsResult::with_all_items(vec![list, job]))
+        }
+        async fn call_tool(
+            &self,
+            request: CallToolRequestParams,
+            _: RequestContext<RoleServer>,
+        ) -> Result<CallToolResponse, ErrorData> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let args = request.arguments.unwrap_or_default();
+            if request.name == "job_status" {
+                return Ok(CallToolResponse::Complete(CallToolResult::structured(
+                    json!({"job_id":args["job_id"],"output":"{\"functions\": []}","state":"succeeded"}),
+                )));
+            }
+            if request.name != "list_functions"
+                || !args.contains_key("program")
+                || !args.contains_key("project_id")
+            {
+                return Ok(CallToolResponse::Complete(CallToolResult::error(vec![
+                    ContentBlock::text("native selector error"),
+                ])));
+            }
+            let active = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(active, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(CallToolResponse::Complete(CallToolResult::structured(
+                json!({"project":args["project_id"],"functions":[{"function_name":"native_f","decompiled_code":"int native_f(void) { return 1; }"}]}),
+            )))
+        }
+    }
+
+    #[tokio::test]
+    async fn two_independent_mcp_services_forward_once_and_keep_concurrency() {
+        let native = Native {
+            calls: Arc::new(AtomicUsize::new(0)),
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            max_in_flight: Arc::new(AtomicUsize::new(0)),
         };
-        Ok(CallToolResponse::Complete(response))
+        let identity = |id: &str| {
+            briareus_service_catalog::builtin_services()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.id == id)
+                .unwrap()
+        };
+        let settings = || PrivateMcpSettings::from_csv(None, None);
+        let upstream = private_mcp_router(
+            native.clone(),
+            identity("ghidra"),
+            "test".into(),
+            settings(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let upstream_task =
+            tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let backend = Backend::new(upstream_url).unwrap();
+        let audit =
+            AuditReporter::start("http://127.0.0.1:1", "", AuditReporterConfig::default()).unwrap();
+        let telemetry = Telemetry::start(TelemetryConfig {
+            endpoint: String::new(),
+            bearer_token: String::new(),
+            environment: "test".into(),
+            service_name: "analyzer-g-test".into(),
+            scope: "analysis-g".into(),
+            namespace: "briareus".into(),
+            metric_interval: Duration::from_secs(30),
+        })
+        .unwrap();
+        let handler = Analyzer {
+            backend: backend.clone(),
+            audit,
+            telemetry,
+        };
+        let public = private_mcp_router(handler, identity("analysis-g"), "test".into(), settings());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let public_task = tokio::spawn(async move { axum::serve(listener, public).await.unwrap() });
+        let transport = StreamableHttpClientTransport::with_client(
+            reqwest::Client::new(),
+            StreamableHttpClientTransportConfig::with_uri(url).reinit_on_expired_session(false),
+        );
+        let mut client = ().serve(transport).await.unwrap();
+        let tools = client.peer().list_all_tools().await.unwrap();
+        assert!(tools.iter().any(|t| t.name == "list_actions"));
+        assert!(!tools.iter().any(|t| t.name == "list_functions"));
+        let call = |name: &'static str, args: Value| {
+            CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone())
+        };
+        let (a, b) = tokio::join!(
+            client.peer().call_tool(call(
+                "list_actions",
+                json!({"project_id":"alpha","program":"a.elf"})
+            )),
+            client.peer().call_tool(call(
+                "list_actions",
+                json!({"project_id":"beta","program":"b.elf"})
+            ))
+        );
+        let a = a.unwrap().structured_content.unwrap();
+        let b = b.unwrap().structured_content.unwrap();
+        assert_eq!(a["project"], "alpha");
+        assert_eq!(b["project"], "beta");
+        assert_eq!(a["actions"][0]["action_name"], "native_f");
+        assert_eq!(
+            a["actions"][0]["behavior"],
+            "int native_f(void) { return 1; }"
+        );
+        assert_eq!(native.max_in_flight.load(Ordering::SeqCst), 2);
+        let status = client
+            .peer()
+            .call_tool(call("job_status", json!({"job_id":"test-job"})))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(status["output"], "{\"functions\": []}");
+        let denied = client
+            .peer()
+            .call_tool(call(
+                "list_functions",
+                json!({"project_id":"alpha","program":"a.elf"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(denied.is_error, Some(true));
+        assert_eq!(native.calls.load(Ordering::SeqCst), 3);
+        let _ = client.close_with_timeout(Duration::from_secs(2)).await;
+        backend.close().await;
+        public_task.abort();
+        upstream_task.abort();
     }
 }

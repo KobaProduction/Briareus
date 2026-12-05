@@ -63,6 +63,7 @@ CONTRACTS: dict[str, tuple[str, ...]] = {
     "playwright": ("test_briareus_browser_admin_contracts", "test_briareus_websocket_authority"),
     "analysis": ("test_briareus_operational_integrity",),
     "analysis-g": ("test_briareus_operational_integrity",),
+    "ghidra": ("test_briareus_operational_integrity",),
     # GitHub/GitLab domain and wire tests are owned by their Rust workflow.
     "github": (),
     "gitlab": (),

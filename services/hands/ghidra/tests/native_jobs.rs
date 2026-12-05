@@ -3,7 +3,7 @@ use axum::{
     extract::State,
     routing::{get, post},
 };
-use briareus_analyzer_g::{
+use briareus_ghidra::{
     engine::{Engine, EngineError},
     jobs::{BehaviorJob, Jobs, ScriptJob},
     projects::ProjectPool,
@@ -273,7 +273,7 @@ async fn behavior_job_works_without_script_permission() {
 #[cfg(unix)]
 #[tokio::test]
 async fn restart_marks_running_record_unknown_until_worker_generation_changes() {
-    use briareus_analyzer_g::supervisor::Supervisor;
+    use briareus_ghidra::supervisor::Supervisor;
     let (dir, state, pool, project, server) = setup(false, false).await;
     std::fs::create_dir(dir.path().join("workers")).unwrap();
     let fifo = dir.path().join("worker-control.fifo");
@@ -366,7 +366,7 @@ async fn discard_output_preserves_uuid_and_digest_across_restart() {
 
 #[tokio::test]
 async fn stored_source_requires_exact_digest_and_project_scope() {
-    use briareus_analyzer_g::{jobs::StoredScriptJob, transfer::Transfers};
+    use briareus_ghidra::{jobs::StoredScriptJob, transfer::Transfers};
     let (dir, state, pool, project, server) = setup(false, false).await;
     let workspace = dir.path().join("workspace");
     let source_dir = workspace.join("analysis-scripts").join(&project);

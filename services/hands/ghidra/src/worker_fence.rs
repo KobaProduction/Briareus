@@ -100,7 +100,11 @@ impl WorkerFence {
         let lock = lock.into_std();
         #[cfg(unix)]
         rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
-            |_| EngineError::Rejected("Another Analyzer-G owns this native worker journal".into()),
+            |_| {
+                EngineError::Rejected(
+                    "Another Ghidra router owns this native worker journal".into(),
+                )
+            },
         )?;
         #[cfg(not(unix))]
         return Err(EngineError::Configuration);

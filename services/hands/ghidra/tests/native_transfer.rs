@@ -5,7 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use briareus_analyzer_g::{
+use briareus_ghidra::{
     engine::{Engine, EngineError},
     projects::{Project, ProjectPool},
     transfer::{ExportProgram, ImportFile, Transfers},

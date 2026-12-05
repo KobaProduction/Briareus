@@ -79,7 +79,7 @@ fn volume_names_workspace_paths_and_external_ownership() {
         );
         for (name, volume) in deployed {
             let physical = volume["name"].as_str().unwrap();
-            if path.parent().unwrap().ends_with("analysis-g")
+            if path.parent().unwrap().ends_with("ghidra")
                 && ["ghidra-projects", "ghidra-control"].contains(&name.as_str())
             {
                 assert_eq!(volume["external"], true);
@@ -169,7 +169,7 @@ fn volume_names_workspace_paths_and_external_ownership() {
                 "server-mcp-hand",
                 "playwright-mcp-hand",
                 "radare2-mcp-hand",
-                "analysis-g-mcp-hand",
+                "ghidra-mcp-hand",
                 "serena-mcp-hand"
             ]
             .map(str::to_owned)

@@ -1,1068 +1,259 @@
-//! The public contract is projected from native descriptors, not a second engine.
-//! Worker-global operations require a separate orchestration contract.
+//! Semantic projection of the Ghidra MCP catalog. No Java descriptors here.
 use std::{collections::BTreeMap, sync::Arc};
 
-use rmcp::model::Tool;
-use serde_json::{Value, json};
+use rmcp::{ErrorData, model::Tool};
+use serde_json::{Map, Value, json};
 
-use crate::{
-    dispatch::{NativeRequest, supports_synthetic_dry_run},
-    engine::{Arguments, EngineError, NativeParam, NativeSchema, NativeTool},
-};
+use crate::vocabulary;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalTool {
-    ListProjects,
-    OpenProject,
-    CloseProject,
-    SessionInfo,
-    ReleaseSession,
-    CreateProject,
-    DeleteProject,
-    SetWorkerEnabled,
-    ClearWorkerQueue,
-    SessionSettings,
-    SetIdleTimeout,
-    StartScriptJob,
-    StartBehaviorJob,
-    JobStatus,
-    JobRead,
-    JobCancel,
-    JobList,
-    JobDiscardOutput,
-    ListScripts,
-    ReadScript,
-    StartStoredScriptJob,
-    Vocabulary,
-    ListToolGroups,
-    LoadToolGroup,
-    RecoverWorker,
-    StopWorker,
-    StartWorker,
-    HeapSettings,
-    SetHeap,
-    SearchTools,
-    CheckTools,
-    ImportWorkspaceFile,
-    ImportWorkspaceProgram,
-    RestoreWorkspaceProject,
-    ExportProgramToWorkspace,
-    ArchiveProjectToWorkspace,
-}
-
-#[derive(Clone, PartialEq)]
-pub enum Target {
-    Local(LocalTool),
-    Native(NativeTool),
-    NativeRaw(NativeTool),
-}
+type Arguments = Map<String, Value>;
 
 #[derive(Clone)]
 pub struct Entry {
     pub tool: Tool,
-    pub target: Target,
-    pub group: String,
+    pub native_name: String,
+    pub group: Option<String>,
+    arguments: BTreeMap<String, String>,
+}
+
+impl Entry {
+    pub fn translate(&self, args: Arguments) -> Result<Arguments, ErrorData> {
+        let mut native = Arguments::new();
+        for (key, value) in args {
+            let key = self
+                .arguments
+                .get(&key)
+                .ok_or_else(|| ErrorData::invalid_params("Unknown public argument", None))?;
+            native.insert(key.clone(), value);
+        }
+        if self.group.is_some()
+            && vocabulary::collapsed_selector(&self.native_name)
+            && native
+                .get("name")
+                .and_then(Value::as_str)
+                .is_none_or(|name| name.trim().is_empty())
+        {
+            return Err(ErrorData::invalid_params("action is required", None));
+        }
+        Ok(native)
+    }
 }
 
 #[derive(Clone)]
-pub struct Catalog(
-    Arc<BTreeMap<String, Entry>>,
-    Arc<BTreeMap<String, NativeTool>>,
-);
+pub struct Catalog(Arc<BTreeMap<String, Entry>>);
 
-// Program-scoped native operations use the existing descriptor contract.
-// Operations that affect the worker/project identity or another service need
-// explicit orchestration and must never fall through this route.
-fn project_scoped(native: &NativeTool) -> bool {
-    let path = native.path.as_str();
-    if matches!(
-        path,
-        "/run_ghidra_script"
-            | "/run_script_inline"
-            | "/archive_ingest_function"
-            | "/archive_ingest_program"
-    ) {
-        return false;
-    }
-    if matches!(
-        path,
-        "/list_open_programs"
-            | "/list_project_files"
-            | "/open_program"
-            | "/load_program_from_project"
-            | "/close_program"
-            | "/get_project_info"
-            | "/get_storage_info"
-            | "/save_all_programs"
-            | "/create_folder"
-            | "/delete_file"
-            | "/move_file"
-            | "/move_folder"
-            | "/merge_program_documentation"
-            | "/check_connection"
-            | "/health"
-            | "/get_version"
-            | "/convert_number"
-            | "/mcp/schema"
-    ) {
-        return true;
-    }
-    matches!(
-        native.category.as_str(),
-        "analysis"
-            | "comment"
-            | "datatype"
-            | "documentation"
-            | "function"
-            | "listing"
-            | "program"
-            | "symbol"
-            | "xref"
-            | "emulation"
-            | "malware"
-    ) && native
-        .params
-        .iter()
-        .any(|param| program_selector(&param.name))
-}
-
-fn native_name(native: &NativeTool) -> &str {
-    if native.path == "/mcp/schema" {
-        "mcp_schema"
-    } else {
-        native.path.trim_start_matches('/')
-    }
-}
-
-fn public_argument(native: &NativeTool, name: &str) -> String {
-    crate::vocabulary::argument_name(native_name(native), name)
-}
-
-fn hidden_selector(native: &NativeTool, name: &str) -> bool {
-    name == "address" && crate::vocabulary::collapsed_selector(native_name(native))
-}
-
-fn program_selector(name: &str) -> bool {
-    name == "program" || name.ends_with("_program") || name.starts_with("program_")
-}
-
-fn parameter_schema(param: &NativeParam) -> Result<Value, EngineError> {
-    Ok(match param.kind.as_str() {
-        "string" | "address" => json!({"type":"string"}),
-        "json" => json!({"anyOf":[{"type":"string"},{"type":"object"},{"type":"array"}]}),
-        "any" => json!({}),
-        "integer" | "number" | "boolean" | "array" | "object" => json!({"type":param.kind}),
-        _ => return Err(EngineError::InvalidResponse),
-    })
-}
-
-fn typed_default(param: &NativeParam) -> Option<Value> {
-    let value = param.default.clone()?;
-    if let Some(text) = value.as_str() {
-        return match param.kind.as_str() {
-            "integer" => text.parse::<i64>().ok().map(Value::from),
-            "number" => text.parse::<f64>().ok().map(Value::from),
-            "boolean" => match text.to_ascii_lowercase().as_str() {
-                "true" => Some(Value::Bool(true)),
-                "false" => Some(Value::Bool(false)),
-                _ => None,
-            },
-            "array" => serde_json::from_str::<Value>(text)
-                .ok()
-                .filter(Value::is_array),
-            "object" => serde_json::from_str::<Value>(text)
-                .ok()
-                .filter(Value::is_object),
-            _ => Some(value),
-        };
-    }
-    Some(value)
-}
-
-fn make_schema(properties: Arguments, required: Vec<String>) -> Arguments {
-    Arguments::from_iter([
-        ("type".into(), json!("object")),
-        ("properties".into(), Value::Object(properties)),
-        ("required".into(), json!(required)),
-        ("additionalProperties".into(), Value::Bool(false)),
-    ])
-}
-
-fn native_entry(native: NativeTool, public: &str, description: &str) -> Result<Entry, EngineError> {
-    native_entry_for_surface(native, public, description, false)
-}
-
-fn native_entry_for_surface(
-    native: NativeTool,
-    public: &str,
-    description: &str,
-    raw: bool,
-) -> Result<Entry, EngineError> {
-    let mut properties = Arguments::from_iter([(
-        "project_id".into(),
-        json!({"type":"string","description":"Stable project identifier from list_projects"}),
-    )]);
-    let mut required = vec!["project_id".into()];
-    for param in &native.params {
-        if param.name.is_empty()
-            || param.name.len() > 128
-            || !param
-                .name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-            || !(param.source == "query" || (native.method == "POST" && param.source == "body"))
-        {
-            return Err(EngineError::InvalidResponse);
-        }
-        if !raw && hidden_selector(&native, &param.name) {
-            continue;
-        }
-        let name = if raw {
-            param.name.clone()
-        } else {
-            public_argument(&native, &param.name)
-        };
-        if properties.contains_key(&name) {
-            return Err(EngineError::InvalidResponse);
-        }
-        let mut property = parameter_schema(param)?;
-        if !param.description.trim().is_empty() {
-            property["description"] = json!(param.description);
-        }
-        if !program_selector(&param.name)
-            && let Some(default) = typed_default(param)
-        {
-            property["default"] = default;
-        }
-        // Keep real native selector semantics; no implicit selection of a program.
-        if param.required
-            || program_selector(&param.name)
-            || (!raw
-                && param.name == "name"
-                && crate::vocabulary::collapsed_selector(native_name(&native)))
-        {
-            required.push(name.clone());
-        }
-        properties.insert(name, property);
-    }
-    if supports_synthetic_dry_run(&native) && !properties.contains_key("dry_run") {
-        properties.insert(
-            "dry_run".into(),
-            json!({"type":"boolean","default":false,
-            "description":"Request a native dry run without persisting program changes."}),
-        );
-    }
-    let schema = make_schema(properties, required);
-    Ok(Entry {
-        tool: Tool::new(public.to_owned(), description.to_owned(), schema),
-        group: if raw {
-            native.category.clone()
-        } else {
-            crate::vocabulary::group_name(&native.category)
-        },
-        target: if raw {
-            Target::NativeRaw(native)
-        } else {
-            Target::Native(native)
-        },
-    })
-}
-
-fn local_entry(
-    kind: LocalTool,
-    name: &str,
-    description: &str,
-    fields: &[(&str, &str, bool)],
-) -> Entry {
-    let properties = fields
-        .iter()
-        .map(|(name, kind, _)| ((*name).into(), json!({"type":kind})))
-        .collect();
-    let required = fields
-        .iter()
-        .filter(|(_, _, required)| *required)
-        .map(|(name, _, _)| (*name).into())
-        .collect();
-    Entry {
-        tool: Tool::new(
-            name.to_owned(),
-            description.to_owned(),
-            make_schema(properties, required),
-        ),
-        group: "project".into(),
-        target: Target::Local(kind),
-    }
-}
-
-// A local transfer is published only when its required native contract exists.
-// These endpoints are not exposed as direct public tools.
-fn transfer_contract(schema: &NativeSchema) -> BTreeMap<String, NativeTool> {
-    let endpoints: &[(&str, &[(&str, &str)])] = &[
-        (
-            "/artifact_stage_begin",
-            &[
-                ("name", "string"),
-                ("size_bytes", "integer"),
-                ("sha256", "string"),
-            ],
-        ),
-        (
-            "/artifact_stage_write",
-            &[
-                ("stage_id", "string"),
-                ("offset", "integer"),
-                ("data_base64", "string"),
-            ],
-        ),
-        ("/artifact_stage_finish", &[("stage_id", "string")]),
-        ("/artifact_stage_cancel", &[("stage_id", "string")]),
-        (
-            "/import_file",
-            &[
-                ("file_path", "string"),
-                ("project_folder", "string"),
-                ("language", "string"),
-                ("compiler_spec", "string"),
-                ("auto_analyze", "boolean"),
-            ],
-        ),
-        (
-            "/import_program",
-            &[
-                ("gzf_path", "string"),
-                ("target_folder", "string"),
-                ("target_name", "string"),
-                ("overwrite", "boolean"),
-            ],
-        ),
-        (
-            "/restore_project",
-            &[
-                ("gar_path", "string"),
-                ("parent_dir", "string"),
-                ("project_name", "string"),
-            ],
-        ),
-        (
-            "/export_program",
-            &[
-                ("program_name", "string"),
-                ("output_dir", "string"),
-                ("output_name", "string"),
-            ],
-        ),
-        (
-            "/archive_project",
-            &[("output_dir", "string"), ("output_name", "string")],
-        ),
-        (
-            "/artifact_file_read",
-            &[
-                ("path", "string"),
-                ("offset", "integer"),
-                ("length", "integer"),
-            ],
-        ),
-        ("/artifact_file_delete", &[("path", "string")]),
-    ];
-    let mut result = BTreeMap::new();
-    for &(path, params) in endpoints {
-        let matching: Vec<_> = schema
-            .tools
-            .iter()
-            .filter(|tool| tool.path == path)
-            .collect();
-        if let [tool] = matching.as_slice()
-            && tool.method == "POST"
-            && tool.params.len() == params.len()
-            && params.iter().all(|(name, kind)| {
-                tool.params.iter().any(|param| {
-                    param.name == *name && param.kind == *kind && param.source == "body"
-                })
-            })
-        {
-            result.insert(path.to_owned(), (*tool).clone());
-        }
-    }
-    let storage: Vec<_> = schema
-        .tools
-        .iter()
-        .filter(|t| t.path == "/get_storage_info")
-        .collect();
-    if let [tool] = storage.as_slice()
-        && tool.method == "GET"
-        && tool.params.is_empty()
-    {
-        result.insert(tool.path.clone(), (*tool).clone());
-    }
-    result
-}
-
-fn transfer_entries(contract: &BTreeMap<String, NativeTool>) -> Vec<Entry> {
-    let has = |paths: &[&str]| paths.iter().all(|path| contract.contains_key(*path));
-    let stage = has(&[
-        "/artifact_stage_begin",
-        "/artifact_stage_write",
-        "/artifact_stage_finish",
-        "/artifact_stage_cancel",
-    ]);
-    let download = has(&[
-        "/get_storage_info",
-        "/artifact_file_read",
-        "/artifact_file_delete",
-    ]);
-    let mut entries = Vec::new();
-    if stage && has(&["/import_file"]) {
-        entries.push(local_entry(
-            LocalTool::ImportWorkspaceFile,
-            "import_workspace_file",
-            "Import a workspace file via native artifact staging.",
-            &[
-                ("project_id", "string", true),
-                ("workspace_path", "string", true),
-                ("project_folder", "string", false),
-                ("language", "string", false),
-                ("compiler_spec", "string", false),
-                ("auto_analyze", "boolean", false),
-            ],
-        ));
-    }
-    if stage && has(&["/import_program"]) {
-        entries.push(local_entry(
-            LocalTool::ImportWorkspaceProgram,
-            "import_workspace_program",
-            "Import a packed program from the workspace.",
-            &[
-                ("project_id", "string", true),
-                ("workspace_path", "string", true),
-                ("target_folder", "string", false),
-                ("target_name", "string", false),
-                ("overwrite", "boolean", false),
-            ],
-        ));
-    }
-    if stage && has(&["/restore_project"]) {
-        entries.push(local_entry(LocalTool::RestoreWorkspaceProject,"restore_workspace_project",
-            "Restore a project archive into a new saved project; closes the current project session.",
-            &[("project_id","string",true),("workspace_path","string",true),("project_name","string",true),("parent_dir","string",false)]));
-    }
-    if download && has(&["/export_program"]) {
-        entries.push(local_entry(
-            LocalTool::ExportProgramToWorkspace,
-            "export_program_to_workspace",
-            "Export a packed program to the workspace.",
-            &[
-                ("project_id", "string", true),
-                ("program_name", "string", true),
-                ("workspace_path", "string", true),
-                ("overwrite", "boolean", false),
-            ],
-        ));
-    }
-    if download && has(&["/archive_project"]) {
-        entries.push(local_entry(
-            LocalTool::ArchiveProjectToWorkspace,
-            "archive_project_to_workspace",
-            "Archive the selected project to the workspace.",
-            &[
-                ("project_id", "string", true),
-                ("workspace_path", "string", true),
-                ("overwrite", "boolean", false),
-            ],
-        ));
-    }
-    entries
+fn invalid() -> ErrorData {
+    ErrorData::internal_error(
+        "Invalid Ghidra MCP catalog or ambiguous semantic mapping",
+        None,
+    )
 }
 
 impl Catalog {
-    pub fn from_schema(schema: NativeSchema) -> Result<Self, EngineError> {
-        Self::with_transfers(schema, false)
-    }
-
-    pub fn with_transfers(schema: NativeSchema, enabled: bool) -> Result<Self, EngineError> {
-        Self::with_runtime(schema, enabled, false, false)
-    }
-
-    pub fn with_runtime(
-        schema: NativeSchema,
-        enabled: bool,
-        storage: bool,
-        management: bool,
-    ) -> Result<Self, EngineError> {
-        Self::with_supervisor(schema, enabled, storage, management, false)
-    }
-
-    pub fn with_supervisor(
-        schema: NativeSchema,
-        enabled: bool,
-        storage: bool,
-        management: bool,
-        supervisor: bool,
-    ) -> Result<Self, EngineError> {
-        if schema.tools.len() > 1024 {
-            return Err(EngineError::InvalidResponse);
-        }
-        let mut contract = if enabled {
-            transfer_contract(&schema)
-        } else {
-            BTreeMap::new()
-        };
-        if storage {
-            for (path, params) in [
-                (
-                    "/create_project",
-                    &[("name", "string"), ("parentDir", "string")][..],
-                ),
-                ("/delete_project", &[("projectPath", "string")][..]),
-            ] {
-                let found: Vec<_> = schema
-                    .tools
-                    .iter()
-                    .filter(|tool| tool.path == path)
-                    .collect();
-                let [tool] = found.as_slice() else {
-                    return Err(EngineError::InvalidResponse);
-                };
-                if tool.method != "POST"
-                    || tool.params.len() != params.len()
-                    || !params.iter().all(|(name, kind)| {
-                        tool.params
-                            .iter()
-                            .any(|p| p.name == *name && p.kind == *kind && p.source == "body")
-                    })
-                {
-                    return Err(EngineError::InvalidResponse);
-                }
-                contract.insert(path.to_owned(), (*tool).clone());
-            }
+    pub fn new(tools: Vec<Tool>) -> Result<Self, ErrorData> {
+        if tools.is_empty() || tools.len() > 1024 {
+            return Err(invalid());
         }
         let mut entries = BTreeMap::new();
-        for entry in transfer_entries(&contract) {
-            entries.insert(entry.tool.name.to_string(), entry);
-        }
-        let local = [
-            local_entry(
-                LocalTool::ListProjects,
-                "list_projects",
-                "List saved analysis projects.",
-                &[("query", "string", false), ("search_dir", "string", false)],
-            ),
-            local_entry(
-                LocalTool::OpenProject,
-                "open_project",
-                "Attach a project to an available worker.",
-                &[("project_id", "string", true)],
-            ),
-            local_entry(
-                LocalTool::CloseProject,
-                "close_project",
-                "Close the selected project session.",
-                &[("project_id", "string", true)],
-            ),
-            local_entry(
-                LocalTool::SessionInfo,
-                "project_session_info",
-                "Inspect the selected project session.",
-                &[("project_id", "string", true)],
-            ),
-            local_entry(
-                LocalTool::SearchTools,
-                "search_tools",
-                "Search implemented public tool names and descriptions.",
-                &[("query", "string", true), ("limit", "integer", false)],
-            ),
-            local_entry(
-                LocalTool::CheckTools,
-                "check_tools",
-                "Check public tool availability.",
-                &[("tools", "string", true)],
-            ),
-        ];
-        for entry in local {
-            entries.insert(entry.tool.name.to_string(), entry);
-        }
-        if management {
-            for entry in [
-                local_entry(
-                    LocalTool::Vocabulary,
-                    "get_analysis_vocabulary",
-                    "Return the public Analyzer-G vocabulary.",
-                    &[],
-                ),
-                local_entry(
-                    LocalTool::ListToolGroups,
-                    "list_tool_groups",
-                    "List the native tool groups currently available.",
-                    &[],
-                ),
-                local_entry(
-                    LocalTool::LoadToolGroup,
-                    "load_tool_group",
-                    "Inspect an already loaded native tool group; this catalog is eager.",
-                    &[("group", "string", true)],
-                ),
-                local_entry(
-                    LocalTool::ReleaseSession,
-                    "release_project_session",
-                    "Release a saved project session by closing its native handle.",
-                    &[
-                        ("project_id", "string", true),
-                        ("close_project", "boolean", false),
-                    ],
-                ),
-                local_entry(
-                    LocalTool::SetWorkerEnabled,
-                    "set_worker_enabled",
-                    "Enable or disable routing to an idle worker; optionally close its saved session.",
-                    &[
-                        ("worker_index", "integer", true),
-                        ("enabled", "boolean", true),
-                        ("close_project", "boolean", false),
-                    ],
-                ),
-                local_entry(
-                    LocalTool::ClearWorkerQueue,
-                    "clear_worker_queue",
-                    "Report queued cancellation. This runtime rejects concurrent requests rather than maintaining an unbounded queue.",
-                    &[("worker_index", "integer", true)],
-                ),
-            ] {
-                entries.insert(entry.tool.name.to_string(), entry);
-            }
-        }
-        if storage {
-            for entry in [
-                local_entry(
-                    LocalTool::CreateProject,
-                    "create_project",
-                    "Create a new native project; refuses existing markers or project storage.",
-                    &[("name", "string", true), ("parent_dir", "string", false)],
-                ),
-                local_entry(
-                    LocalTool::DeleteProject,
-                    "delete_project",
-                    "Permanently delete the selected saved native project; requires an idle worker and verified project storage.",
-                    &[("project_id", "string", true)],
-                ),
-            ] {
-                entries.insert(entry.tool.name.to_string(), entry);
-            }
-        }
-        if supervisor {
-            for entry in [
-                local_entry(
-                    LocalTool::RecoverWorker,
-                    "recover_worker",
-                    "Explicitly restart one inactive or quarantined native worker and verify its new process generation.",
-                    &[
-                        ("worker_index", "integer", true),
-                        ("timeout_seconds", "number", false),
-                    ],
-                ),
-                local_entry(
-                    LocalTool::StopWorker,
-                    "hard_stop_worker",
-                    "Explicitly stop one non-busy worker through its native supervisor.",
-                    &[
-                        ("worker_index", "integer", true),
-                        ("timeout_seconds", "number", false),
-                    ],
-                ),
-                local_entry(
-                    LocalTool::StartWorker,
-                    "start_worker",
-                    "Start a stopped native worker and verify its idle session.",
-                    &[
-                        ("worker_index", "integer", true),
-                        ("timeout_seconds", "number", false),
-                    ],
-                ),
-                local_entry(
-                    LocalTool::HeapSettings,
-                    "worker_heap_settings",
-                    "Read a worker's persisted JVM heap override.",
-                    &[("worker_index", "integer", true)],
-                ),
-                local_entry(
-                    LocalTool::SetHeap,
-                    "set_worker_max_heap_mb",
-                    "Persist the JVM heap ceiling and verify the restarted worker.",
-                    &[
-                        ("worker_index", "integer", true),
-                        ("max_heap_mb", "integer", true),
-                    ],
-                ),
-            ] {
-                entries.insert(entry.tool.name.to_string(), entry);
-            }
-        }
-        for native in schema.tools {
-            if !project_scoped(&native) {
-                continue;
-            }
-            if !matches!(native.method.as_str(), "GET" | "POST")
-                || native.path.len() > 128
-                || !native_name(&native)
+        for mut tool in tools {
+            let native_name = tool.name.to_string();
+            if native_name.is_empty()
+                || native_name.len() > 128
+                || !native_name
                     .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
             {
-                return Err(EngineError::InvalidResponse);
+                return Err(invalid());
             }
-            let public = crate::vocabulary::tool_name(native_name(&native));
-            if entries.contains_key(&public) {
-                return Err(EngineError::InvalidResponse);
-            }
-            let description = if native.description.trim().is_empty() {
-                format!(
-                    "Run the {} operation on the selected project.",
-                    public.replace('_', " ")
-                )
+            // Only Java-derived operations receive semantic transformation.
+            // Managed projects/jobs and transfers keep their existing contracts.
+            let group = tool
+                .meta
+                .as_ref()
+                .and_then(|m| m.0.get("briareus"))
+                .and_then(|v| v.get("native_group"))
+                .and_then(Value::as_str)
+                .map(vocabulary::group_name);
+            let semantic = group.is_some();
+            let public = if semantic {
+                vocabulary::tool_name(&native_name)
             } else {
-                native.description.clone()
+                native_name.clone()
             };
-            entries.insert(public.clone(), native_entry(native, &public, &description)?);
-        }
-        if !entries
-            .values()
-            .any(|entry| matches!(entry.target, Target::Native(_) | Target::NativeRaw(_)))
-        {
-            return Err(EngineError::InvalidResponse);
-        }
-        Ok(Self(Arc::new(entries), Arc::new(contract)))
-    }
-
-    /// Compatibility surface for the separate Ghidra Hand. Only the same
-    /// already approved native routes are projected; no new authority or pool.
-    pub fn raw_view(&self) -> Result<Self, EngineError> {
-        let mut entries = BTreeMap::new();
-        for entry in self.0.values() {
-            let mapped = match &entry.target {
-                Target::Native(native) | Target::NativeRaw(native) => native_entry_for_surface(
-                    native.clone(),
-                    native_name(native),
-                    &native.description,
-                    true,
-                )?,
-                Target::Local(_) => entry.clone(),
-            };
+            let mut schema = (*tool.input_schema).clone();
+            let mut properties = Arguments::new();
+            let mut arguments = BTreeMap::new();
+            let original = schema
+                .remove("properties")
+                .and_then(|v| v.as_object().cloned())
+                .ok_or_else(invalid)?;
+            for (name, value) in original {
+                if semantic && name == "address" && vocabulary::collapsed_selector(&native_name) {
+                    continue;
+                }
+                let public_arg = if semantic {
+                    vocabulary::argument_name(&native_name, &name)
+                } else {
+                    name.clone()
+                };
+                if arguments.insert(public_arg.clone(), name).is_some() {
+                    return Err(invalid());
+                }
+                properties.insert(public_arg, value);
+            }
+            let mut required = Vec::new();
+            if let Some(values) = schema.get("required").and_then(Value::as_array) {
+                for value in values {
+                    let name = value.as_str().ok_or_else(invalid)?;
+                    if let Some((public_arg, _)) =
+                        arguments.iter().find(|(_, native)| native.as_str() == name)
+                    {
+                        required.push(public_arg.clone());
+                    } else if !(semantic
+                        && name == "address"
+                        && vocabulary::collapsed_selector(&native_name))
+                    {
+                        return Err(invalid());
+                    }
+                }
+            }
+            if semantic
+                && vocabulary::collapsed_selector(&native_name)
+                && !required.iter().any(|a| a == "action")
+            {
+                if !arguments.contains_key("action") {
+                    return Err(invalid());
+                }
+                required.push("action".into());
+            }
+            schema.insert("properties".into(), Value::Object(properties));
+            schema.insert("required".into(), json!(required));
+            tool.name = public.clone().into();
+            tool.input_schema = Arc::new(schema);
+            tool.meta = None;
             if entries
-                .insert(mapped.tool.name.to_string(), mapped)
+                .insert(
+                    public,
+                    Entry {
+                        tool,
+                        native_name,
+                        group,
+                        arguments,
+                    },
+                )
                 .is_some()
             {
-                return Err(EngineError::InvalidResponse);
+                return Err(invalid());
             }
         }
-        Ok(Self(Arc::new(entries), self.1.clone()))
+        // This is vocabulary documentation, not a second operational service.
+        let vocabulary = Tool::new(
+            "get_analysis_vocabulary",
+            "Return the public Analyzer-G vocabulary.",
+            Map::from_iter([
+                ("type".into(), json!("object")),
+                ("properties".into(), json!({})),
+                ("required".into(), json!([])),
+                ("additionalProperties".into(), json!(false)),
+            ]),
+        );
+        if entries.contains_key("get_analysis_vocabulary") {
+            return Err(invalid());
+        }
+        entries.insert(
+            "get_analysis_vocabulary".into(),
+            Entry {
+                tool: vocabulary,
+                native_name: String::new(),
+                group: None,
+                arguments: BTreeMap::new(),
+            },
+        );
+        Ok(Self(Arc::new(entries)))
     }
-
-    pub fn with_jobs(
-        mut self,
-        schema: &NativeSchema,
-        enabled: bool,
-        scripts: bool,
-    ) -> Result<Self, EngineError> {
-        if !enabled {
-            return Ok(self);
-        }
-        let mut routes = vec![
-            (
-                "/decompile_function",
-                "GET",
-                &[
-                    ("address", "string", "query"),
-                    ("functions", "string", "query"),
-                    ("program", "string", "query"),
-                    ("timeout", "integer", "query"),
-                ][..],
-            ),
-            ("/list_open_programs", "GET", &[][..]),
-        ];
-        if scripts {
-            routes.push((
-                "/run_script_inline",
-                "POST",
-                &[
-                    ("code", "string", "body"),
-                    ("args", "string", "body"),
-                    ("program", "string", "query"),
-                ][..],
-            ));
-        }
-        let contract = Arc::make_mut(&mut self.1);
-        for (path, method, params) in routes {
-            let found: Vec<_> = schema
-                .tools
-                .iter()
-                .filter(|tool| tool.path == path)
-                .collect();
-            let [tool] = found.as_slice() else {
-                return Err(EngineError::InvalidResponse);
-            };
-            if tool.method != method
-                || tool.params.len() != params.len()
-                || !params.iter().all(|(name, kind, source)| {
-                    tool.params
-                        .iter()
-                        .any(|p| p.name == *name && p.kind == *kind && p.source == *source)
-                })
-            {
-                return Err(EngineError::InvalidResponse);
-            }
-            contract.insert(path.to_owned(), (*tool).clone());
-        }
-        let entries = Arc::make_mut(&mut self.0);
-        let mut additions = vec![
-            local_entry(
-                LocalTool::StartBehaviorJob,
-                "start_behavior_job",
-                "Submit one tracked high-level behavior batch. Use a caller-generated UUID job_id; identical retries return the existing job.",
-                &[
-                    ("job_id", "string", true),
-                    ("project_id", "string", true),
-                    ("program", "string", true),
-                    ("actions", "string", true),
-                    ("timeout_seconds", "integer", false),
-                ],
-            ),
-            local_entry(
-                LocalTool::JobStatus,
-                "job_status",
-                "Read persisted managed job status without replay.",
-                &[("job_id", "string", true)],
-            ),
-            local_entry(
-                LocalTool::JobRead,
-                "job_read",
-                "Read retained JSON result/output from a byte cursor; the native engine returns output after execution.",
-                &[
-                    ("job_id", "string", true),
-                    ("cursor", "integer", false),
-                    ("max_bytes", "integer", false),
-                ],
-            ),
-            local_entry(
-                LocalTool::JobCancel,
-                "job_cancel",
-                "Cancel a job before dispatch or stop waiting after dispatch. An uncertain native outcome requires explicit worker recovery.",
-                &[("job_id", "string", true)],
-            ),
-        ];
-        additions.push(local_entry(
-            LocalTool::JobList,
-            "job_list",
-            "List durable job records for the selected project.",
-            &[
-                ("project_id", "string", true),
-                ("offset", "integer", false),
-                ("limit", "integer", false),
-            ],
-        ));
-        additions.push(local_entry(LocalTool::JobDiscardOutput,"job_discard_output","Explicitly discard retained output from a confirmed terminal job, preserving its UUID and digest. Supply the original output_sha256 from job_status.",
-            &[("job_id","string",true),("output_sha256","string",true)]));
-        if scripts {
-            additions.push(local_entry(LocalTool::StartScriptJob,"start_script_job",
-                "Run explicitly authorized inline Java analysis code as a durable managed job. timeout_seconds is an outer request deadline, not a native interrupt. No dry-run guarantee.",
-                &[("job_id","string",true),("project_id","string",true),("program","string",true),("code","string",true),("args","string",false),("timeout_seconds","integer",false)]));
-        }
-        for entry in additions {
-            if entries.insert(entry.tool.name.to_string(), entry).is_some() {
-                return Err(EngineError::InvalidResponse);
-            }
-        }
-        Ok(self)
-    }
-
-    pub fn with_stored_scripts(mut self, enabled: bool) -> Result<Self, EngineError> {
-        if enabled {
-            let entries = Arc::make_mut(&mut self.0);
-            for entry in [
-                local_entry(
-                    LocalTool::ListScripts,
-                    "list_scripts",
-                    "List reviewed Java source candidates in the project's Server workspace script directory.",
-                    &[("project_id", "string", true), ("filter", "string", false)],
-                ),
-                local_entry(
-                    LocalTool::ReadScript,
-                    "read_analysis_script",
-                    "Read a project-scoped Java source snapshot and its SHA-256 for review.",
-                    &[
-                        ("project_id", "string", true),
-                        ("script_name", "string", true),
-                    ],
-                ),
-                local_entry(
-                    LocalTool::StartStoredScriptJob,
-                    "start_stored_script_job",
-                    "Execute the reviewed source snapshot via a managed job. Requires an exact source_sha256; no native path lookup or dry-run guarantee.",
-                    &[
-                        ("job_id", "string", true),
-                        ("project_id", "string", true),
-                        ("program", "string", true),
-                        ("script_name", "string", true),
-                        ("source_sha256", "string", true),
-                        ("args", "string", false),
-                        ("timeout_seconds", "integer", false),
-                    ],
-                ),
-            ] {
-                if entries.insert(entry.tool.name.to_string(), entry).is_some() {
-                    return Err(EngineError::InvalidResponse);
-                }
-            }
-        }
-        Ok(self)
-    }
-
-    pub fn with_session_settings(mut self, enabled: bool) -> Self {
-        if enabled {
-            let entries = Arc::make_mut(&mut self.0);
-            for entry in [
-                local_entry(
-                    LocalTool::SessionSettings,
-                    "project_session_settings",
-                    "Read persistent project idle-release settings.",
-                    &[],
-                ),
-                local_entry(
-                    LocalTool::SetIdleTimeout,
-                    "set_project_idle_timeout",
-                    "Persist the idle release timeout in seconds (0 disables).",
-                    &[("idle_timeout_seconds", "number", true)],
-                ),
-            ] {
-                entries.insert(entry.tool.name.to_string(), entry);
-            }
-        }
-        self
-    }
-
     pub fn get(&self, name: &str) -> Option<&Entry> {
         self.0.get(name)
     }
-
-    /// Matching public schemas alone do not prove identical query/body routing.
-    pub fn same_contract(&self, other: &Self) -> bool {
-        self.1 == other.1
-            && self.0.len() == other.0.len()
-            && self.0.iter().all(|(name, entry)| {
-                other.0.get(name).is_some_and(|candidate| {
-                    entry.target == candidate.target && entry.group == candidate.group
-                })
-            })
+    pub fn tools(&self) -> Vec<Tool> {
+        self.0.values().map(|e| e.tool.clone()).collect()
     }
-
+    // Projected discovery describes the public catalog, never worker state.
     pub fn groups(&self) -> Value {
         let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for entry in self.0.values() {
-            if matches!(entry.target, Target::Native(_) | Target::NativeRaw(_)) {
-                groups
-                    .entry(&entry.group)
-                    .or_default()
-                    .push(entry.tool.name.as_ref());
+        for e in self.0.values() {
+            if let Some(group) = &e.group {
+                groups.entry(group).or_default().push(e.tool.name.as_ref());
             }
         }
         let total: usize = groups.values().map(Vec::len).sum();
-        json!({"total_tools":total,"groups":groups.into_iter().map(|(group,tools)|
-            json!({"group":group,"loaded":true,"default":true,"tool_count":tools.len(),"tools":tools})).collect::<Vec<_>>()})
+        json!({"total_tools":total,"groups":groups.into_iter().map(|(group,tools)|json!({"group":group,"loaded":true,"default":true,"tool_count":tools.len(),"tools":tools})).collect::<Vec<_>>()})
     }
-
-    pub fn load_group(&self, name: &str) -> Result<Value, EngineError> {
-        let groups = self.groups();
-        let all = groups["groups"].as_array().expect("internal groups");
-        if name == "all" {
-            return Ok(
-                json!({"loaded":"all","new_tools":0,"new_tool_names":[],"total_loaded":groups["total_tools"]}),
-            );
-        }
-        let group = all
-            .iter()
-            .find(|group| group["group"].as_str() == Some(name))
-            .ok_or(EngineError::Invalid("unknown native tool group"))?;
-        Ok(
-            json!({"message":"Group is already loaded","tools":group["tools"],
-            "loaded_groups":all.iter().filter_map(|g|g["group"].as_str()).collect::<Vec<_>>() }),
-        )
-    }
-
-    pub fn tools(&self) -> Vec<Tool> {
-        self.0.values().map(|entry| entry.tool.clone()).collect()
-    }
-
-    pub fn search(&self, query: &str, limit: usize) -> Value {
-        let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
-        let matches: Vec<_> = self.0.values().filter(|entry| {
-            let text = format!("{} {}",entry.tool.name,entry.tool.description.as_deref().unwrap_or_default()).to_lowercase();
-            words.iter().all(|word| text.contains(word))
-        }).map(|entry| json!({"name":entry.tool.name,"status":"callable","description":entry.tool.description})).collect();
-        let count = matches.len();
-        let returned: Vec<_> = matches.into_iter().take(limit.clamp(1, 100)).collect();
-        json!({"query":query,"match_count":count,"returned":returned.len(),"matches":returned})
-    }
-
-    pub fn check(&self, tools: &str) -> Value {
-        let names: Vec<_> = tools
-            .split(',')
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .collect();
-        let count = names
-            .iter()
-            .filter(|name| self.0.contains_key(**name))
-            .count();
-        let results: Arguments = names
-            .iter()
-            .map(|name| {
-                (
-                    (*name).into(),
-                    json!({"status":if self.0.contains_key(*name) {"callable"} else {"not_found"}}),
+    pub fn local(&self, name: &str, args: &Arguments) -> Option<Result<Value, ErrorData>> {
+        let bad = || ErrorData::invalid_params("Invalid catalog query", None);
+        Some(match name {
+            "get_analysis_vocabulary" if args.is_empty() => Ok(vocabulary::vocabulary()),
+            "get_analysis_vocabulary" => Err(bad()),
+            "list_tool_groups" if args.is_empty() => Ok(self.groups()),
+            "list_tool_groups" => Err(bad()),
+            "load_tool_group" => (|| {
+                let name = args.get("group").and_then(Value::as_str).ok_or_else(bad)?;
+                let groups = self.groups();
+                let all = groups["groups"].as_array().ok_or_else(invalid)?;
+                if name == "all" {
+                    return Ok(
+                        json!({"loaded":"all","new_tools":0,"new_tool_names":[],"total_loaded":groups["total_tools"]}),
+                    );
+                }
+                let group = all
+                    .iter()
+                    .find(|g| g["group"].as_str() == Some(name))
+                    .ok_or_else(bad)?;
+                Ok(
+                    json!({"message":"Group is already loaded","tools":group["tools"],"loaded_groups":all.iter().filter_map(|g|g["group"].as_str()).collect::<Vec<_>>() }),
                 )
-            })
-            .collect();
-        json!({"results":results,"summary":format!("{count}/{} callable",names.len())})
+            })(),
+            "check_tools" => (|| {
+                let names: Vec<_> = args
+                    .get("tools")
+                    .and_then(Value::as_str)
+                    .ok_or_else(bad)?
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let count = names.iter().filter(|name| self.get(name).is_some()).count();
+                let results:Arguments=names.iter().map(|name|((*name).into(),json!({"status":if self.get(name).is_some(){"callable"}else{"not_found"}}))).collect();
+                Ok(json!({"results":results,"summary":format!("{count}/{} callable",names.len())}))
+            })(),
+            "search_tools" => (|| {
+                let query = args.get("query").and_then(Value::as_str).ok_or_else(bad)?;
+                let limit = match args.get("limit") {
+                    None => 15,
+                    Some(v) => v.as_u64().ok_or_else(bad)?.clamp(1, 100) as usize,
+                };
+                let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+                let matches:Vec<_>=self.0.values().filter(|e|{
+                    let text=format!("{} {}",e.tool.name,e.tool.description.as_deref().unwrap_or_default()).to_lowercase();
+                    words.iter().all(|w|text.contains(w))
+                }).map(|e|json!({"name":e.tool.name,"status":"callable","description":e.tool.description})).collect();
+                let count = matches.len();
+                let returned: Vec<_> = matches.into_iter().take(limit).collect();
+                Ok(
+                    json!({"query":query,"match_count":count,"returned":returned.len(),"matches":returned}),
+                )
+            })(),
+            _ => return None,
+        })
     }
 }
 
-pub fn prepare_native(
-    native: &NativeTool,
-    mut args: Arguments,
-) -> Result<NativeRequest, EngineError> {
-    for param in &native.params {
-        if hidden_selector(native, &param.name) {
-            if args.contains_key(&param.name) {
-                return Err(EngineError::Invalid("use action selector"));
-            }
-            continue;
-        }
-        let public = public_argument(native, &param.name);
-        if public != param.name {
-            if args.contains_key(&param.name) {
-                return Err(EngineError::Invalid("use the public argument name"));
-            }
-            if let Some(value) = args.remove(&public) {
-                args.insert(param.name.clone(), value);
-            }
-        }
-    }
-    if crate::vocabulary::collapsed_selector(native_name(native))
-        && args
-            .get("name")
-            .and_then(Value::as_str)
-            .is_none_or(|name| name.trim().is_empty())
-    {
-        return Err(EngineError::Invalid("action is required"));
-    }
-    NativeRequest::from_descriptor(native, args, true)
-}
-
-/// Translate structured keys; never rewrite source code, addresses, symbols or paths.
-/// Do not silently overwrite fields when the native payload contains aliases.
-pub fn adapt_result(value: Value) -> Result<Value, EngineError> {
+/// Preserve payloads (source, bytes, comments, job output) verbatim.
+pub fn adapt_result(value: Value) -> Result<Value, ErrorData> {
     match value {
         Value::Object(object) => {
             let mut mapped = Arguments::new();
             for (key, value) in object {
-                let key = crate::vocabulary::result_key(&key);
+                let key = vocabulary::result_key(&key);
                 let value = if matches!(
                     key.as_str(),
                     "behavior"
@@ -1082,7 +273,7 @@ pub fn adapt_result(value: Value) -> Result<Value, EngineError> {
                     adapt_result(value)?
                 };
                 if mapped.insert(key, value).is_some() {
-                    return Err(EngineError::InvalidResponse);
+                    return Err(invalid());
                 }
             }
             Ok(Value::Object(mapped))
@@ -1093,5 +284,79 @@ pub fn adapt_result(value: Value) -> Result<Value, EngineError> {
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array),
         other => Ok(other),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use rmcp::model::MetaObject;
+
+    pub(crate) fn native_tool(name: &str, group: &str, properties: Value, required: Value) -> Tool {
+        let mut tool = Tool::new(name.to_owned(), "Native Ghidra operation",
+            json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}).as_object().unwrap().clone());
+        let mut meta = MetaObject::new();
+        meta.0
+            .insert("briareus".into(), json!({"native_group":group}));
+        tool.meta = Some(meta);
+        tool
+    }
+
+    #[test]
+    fn projection_keeps_exact_arguments_and_opaque_results() {
+        let t = native_tool(
+            "decompile_function",
+            "function",
+            json!({"address":{"type":"string","default":""},"functions":{"type":"string","default":""},"program":{"type":"string"},"project_id":{"type":"string"},"timeout":{"type":"integer","default":60}}),
+            json!(["project_id", "program"]),
+        );
+        let c = Catalog::new(vec![t]).unwrap();
+        let e = c.get("get_high_level_behavior_view").unwrap();
+        assert_eq!(e.tool.input_schema["properties"]["timeout"]["default"], 60);
+        assert!(e.tool.input_schema["properties"].get("address").is_none());
+        assert_eq!(
+            e.tool.input_schema["required"],
+            json!(["project_id", "program"])
+        );
+        assert_eq!(e.translate(json!({"project_id":"ghp_example","program":"sample","actions":"one,two","timeout":30}).as_object().unwrap().clone()).unwrap(),
+            json!({"project_id":"ghp_example","program":"sample","functions":"one,two","timeout":30}).as_object().unwrap().clone());
+        assert!(
+            e.translate(json!({"functions":"f"}).as_object().unwrap().clone())
+                .is_err()
+        );
+        assert_eq!(adapt_result(json!({"functions":[{"function_name":"f","decompiled_code":"int function(void) { return 1; }","data":{"function":"literal"}}]})).unwrap(),
+            json!({"actions":[{"action_name":"f","behavior":"int function(void) { return 1; }","data":{"function":"literal"}}]}));
+        assert!(adapt_result(json!({"function":"a","action":"b"})).is_err());
+        assert!(c.get("decompile_function").is_none());
+    }
+
+    #[test]
+    fn projection_rejects_collisions_and_requires_one_selector() {
+        let t = native_tool(
+            "get_function_callers",
+            "function",
+            json!({"name":{"type":"string"},"address":{"type":"string"},"project_id":{"type":"string"},"program":{"type":"string"}}),
+            json!(["project_id", "program"]),
+        );
+        let c = Catalog::new(vec![t.clone()]).unwrap();
+        let e = c.get("get_inbound_action_links").unwrap();
+        assert!(
+            e.tool.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("action"))
+        );
+        assert!(
+            e.translate(json!({"address":"0010"}).as_object().unwrap().clone())
+                .is_err()
+        );
+        assert!(e.translate(json!({}).as_object().unwrap().clone()).is_err());
+        assert_eq!(
+            e.translate(json!({"action":"0010"}).as_object().unwrap().clone())
+                .unwrap()["name"],
+            "0010"
+        );
+        assert!(Catalog::new(vec![t.clone(), t]).is_err());
+        assert_eq!(c.groups()["groups"][0]["group"], "actions");
     }
 }

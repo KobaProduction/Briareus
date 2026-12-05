@@ -6,6 +6,7 @@ on:
     paths:
       - 'services/hands/analysis-r/**'
       - 'services/hands/analysis-g/**'
+      - 'services/hands/ghidra/**'
       - 'shared/hand-core/**'
       - 'shared/mcp-runtime/**'
       - 'shared/service-discovery/**'
@@ -13,10 +14,11 @@ on:
       - 'shared/telemetry/**'
       - '.github/workflows/rust-analyzer.yaml'
   push:
-    branches: [v1, feat/v1-analysis-g-rust]
+    branches: [v1]
     paths:
       - 'services/hands/analysis-r/**'
       - 'services/hands/analysis-g/**'
+      - 'services/hands/ghidra/**'
       - 'shared/hand-core/**'
       - 'shared/mcp-runtime/**'
       - 'shared/service-discovery/**'
@@ -38,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        owner: [analysis-r, analysis-g]
+        owner: [analysis-r, analysis-g, ghidra]
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Rust toolchain

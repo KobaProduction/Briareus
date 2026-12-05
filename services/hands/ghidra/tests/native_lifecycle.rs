@@ -3,7 +3,7 @@ use axum::{
     extract::State,
     routing::{get, post},
 };
-use briareus_analyzer_g::{
+use briareus_ghidra::{
     engine::{Engine, EngineError},
     project_storage::ProjectStorage,
     projects::ProjectPool,
@@ -175,7 +175,7 @@ async fn native_delete_success_without_storage_postcondition_is_uncertain() {
 #[cfg(unix)]
 #[tokio::test]
 async fn supervisor_requires_new_pid_before_releasing_project() {
-    use briareus_analyzer_g::supervisor::Supervisor;
+    use briareus_ghidra::supervisor::Supervisor;
     use std::{
         io::{BufRead, BufReader},
         process::Command,
@@ -245,7 +245,7 @@ async fn supervisor_requires_new_pid_before_releasing_project() {
 
 #[test]
 fn existing_idle_settings_are_preserved_and_update_is_atomic() {
-    use briareus_analyzer_g::session_settings::SessionSettings;
+    use briareus_ghidra::session_settings::SessionSettings;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("project_session_settings.json");
     std::fs::write(&file, br#"{"idle_timeout_seconds":17.5}"#).unwrap();
