@@ -139,7 +139,11 @@ class ProviderConnectionVerifier:
         request = urllib.request.Request(
             account.base_url.rstrip("/") + "/api/search?limit=1",
             method="GET",
-            headers={"Accept": "application/json", "Authorization": f"Bearer {token.strip()}"},
+            headers={
+                "Accept": "application/json",
+                "Authorization": f"Bearer {token.strip()}",
+                "User-Agent": "briareus-control-panel-api",
+            },
         )
         opener = urllib.request.build_opener(
             _NoRedirect(), urllib.request.HTTPSHandler(context=cls._context(account))

@@ -14,7 +14,11 @@ from control_panel_api.domain.snapshots import (
     validate_snapshot_contract,
 )
 from control_panel_api.domain.telemetry import Invocation, InvocationBatch
-from control_panel_api.domain.verification import GitHubVerification, SigNozVerification
+from control_panel_api.domain.verification import (
+    GitHubVerification,
+    GrafanaVerification,
+    SigNozVerification,
+)
 from control_panel_api.infrastructure.database import CachedSnapshotRecord
 from control_panel_api.infrastructure.provider_checks import ProviderConnectionVerifier
 from control_panel_api.infrastructure.repositories import SqlAlchemySnapshotRepository
@@ -124,6 +128,26 @@ class TypedCoreContracts(unittest.TestCase):
             self.assertRaises(ValidationError),
         ):
             ProviderConnectionVerifier().verify(account, "token")
+
+    def test_grafana_verification_identifies_panel_http_client(self) -> None:
+        account = Account(
+            alias="grafana",
+            provider=Provider.GRAFANA,
+            auth_type=AuthType.GRAFANA_SERVICE_TOKEN,
+            base_url="https://grafana.example.test",
+        )
+        opener = MagicMock()
+        opener.open.return_value.__enter__.return_value.read.return_value = b"[]"
+        with patch("urllib.request.build_opener", return_value=opener):
+            result = ProviderConnectionVerifier().verify(account, " synthetic-token ")
+        self.assertIsInstance(result, GrafanaVerification)
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, "https://grafana.example.test/api/search?limit=1")
+        self.assertEqual(request.get_method(), "GET")
+        self.assertEqual(request.get_header("User-agent"), "briareus-control-panel-api")
+        self.assertEqual(request.get_header("Authorization"), "Bearer synthetic-token")
+        self.assertEqual(request.get_header("Accept"), "application/json")
+        self.assertEqual(opener.open.call_args.kwargs["timeout"], 15)
 
     def test_external_verification_document_preserves_provider_owned_extensions(self) -> None:
         account = Account(
