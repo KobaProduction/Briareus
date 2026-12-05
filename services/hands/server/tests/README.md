@@ -51,5 +51,12 @@ production workspace or network.
 Process regressions additionally verify timer-free empty-group completion,
 TERM-resistant descendants, event-driven deadline precision, concurrent
 log/completion observers and observer cancellation without job cancellation.
+The suite also verifies stable truncated EOF when a descendant retains an
+output descriptor beyond the drain deadline. Run the isolated latency sample
+with:
+```sh
+cargo test --locked --manifest-path services/hands/server/Cargo.toml --test native_process short_exec_latency_sample -- --ignored --nocapture
+```
+The sample measures local process-runtime latency, not Gateway/network latency.
 The canonical route is `/infrastructure/server/mcp`; keep the stable service
 ID, private endpoint and existing volume mounts across the cutover.

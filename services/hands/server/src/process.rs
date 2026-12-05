@@ -158,6 +158,20 @@ impl ProcessRuntime {
         Ok(cmd)
     }
     pub async fn exec(&self, request: ExecRequest, policy: Policy) -> Result<Value> {
+        let runtime = self.clone();
+        let (send, receive) = oneshot::channel();
+        tokio::task::spawn_blocking(move || runtime.spawn_exec(request, policy, send)).await??;
+        receive.await?
+    }
+    fn spawn_exec(
+        &self,
+        request: ExecRequest,
+        policy: Policy,
+        mut send: oneshot::Sender<Result<Value>>,
+    ) -> Result<()> {
+        if send.is_closed() {
+            return Ok(());
+        }
         let id = project_identifier(&request.workspace_id)?.to_owned();
         let cwd = self.cwd(&id, &request.cwd)?;
         let limit = request
@@ -171,6 +185,9 @@ impl ProcessRuntime {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let slot = self.admission.acquire(policy.max_concurrent_processes)?;
+        if send.is_closed() {
+            return Ok(());
+        }
         let mut child = cmd.spawn()?;
         let group = ProcessGroup::new(&child)?;
         let stdout = child
@@ -181,7 +198,6 @@ impl ProcessRuntime {
             .stderr
             .take()
             .ok_or_else(|| anyhow::anyhow!("missing stderr"))?;
-        let (mut send, receive) = oneshot::channel();
         // Keep cleanup and admission ownership in the supervisor even if
         // the HTTP request is cancelled while waiting on its response.
         tokio::spawn(async move {
@@ -204,8 +220,13 @@ impl ProcessRuntime {
                     }
                 };
                 group.finish().await;
-                let (stdout, stdout_truncated) = timeout(Duration::from_secs(2), &mut out).await???;
-                let (stderr, stderr_truncated) = timeout(Duration::from_secs(2), &mut err).await???;
+                let ((stdout, stdout_truncated), (stderr, stderr_truncated)) =
+                    timeout(Duration::from_secs(2), async {
+                        tokio::try_join!(
+                            async { Ok::<_, anyhow::Error>((&mut out).await??) },
+                            async { Ok::<_, anyhow::Error>((&mut err).await??) }
+                        )
+                    }).await??;
                 Ok(json!({
                     "workspace_id":id, "command":request.command, "cwd":cwd,
                     "exit_code":return_code(status), "timed_out":timed_out,
@@ -220,15 +241,17 @@ impl ProcessRuntime {
             // Do not leak readers on cancellation or exceptional exit.
             if !out.is_finished() {
                 out.abort();
+                let _ = out.await;
             }
             if !err.is_finished() {
                 err.abort();
+                let _ = err.await;
             }
             drop(group);
             drop(_slot);
             let _ = send.send(result);
         });
-        receive.await?
+        Ok(())
     }
 }
 

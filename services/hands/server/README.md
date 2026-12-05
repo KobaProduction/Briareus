@@ -53,6 +53,15 @@ uses versioned per-job notifications and absolute request deadlines, not
 periodic status or log-file polling. Cancelling an observer never cancels
 the persistent job; retained metadata and output cursors remain authoritative.
 
+Process creation, registry snapshots and durable metadata updates use the
+blocking worker pool; log writes and flushes use asynchronous file I/O.
+Log readers open a consistent snapshot under the registry lock and read
+the bytes outside it. A stopped or failed drain marks the log truncated
+and joins the writer before publishing the terminal record and EOF. The
+ordinary exec stdout/stderr drain shares one deadline. Storage failures
+may delay or prevent durable completion; they do not justify polling or
+publishing unwritten bytes.
+
 Automatic retention cleanup runs during the Server app lifespan. By default
 it scans on startup and every hour and removes only finished job records and
 logs older than seven days, up to 1000 per pass. It **never** deletes workspace

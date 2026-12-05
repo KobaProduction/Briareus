@@ -19,8 +19,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    io::unix::AsyncFd,
-    sync::{mpsc, watch},
+    io::{AsyncWriteExt, unix::AsyncFd},
+    sync::{mpsc, oneshot, watch},
     time::{Instant, timeout, timeout_at},
 };
 use uuid::Uuid;
@@ -118,6 +118,11 @@ impl JobEvents {
 struct Entry {
     record: Record,
     running: Option<Running>,
+}
+
+enum Observation {
+    Ready(Value),
+    Pending(watch::Receiver<()>),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -264,6 +269,12 @@ impl Jobs {
         )
     }
     pub async fn start(&self, request: StartRequest, policy: Policy) -> Result<Value> {
+        // Setup includes durable metadata and process/PTY creation. A job
+        // belongs to the Server once started, not to the requesting observer.
+        let jobs = self.clone();
+        tokio::task::spawn_blocking(move || jobs.start_inner(request, policy)).await?
+    }
+    fn start_inner(&self, request: StartRequest, policy: Policy) -> Result<Value> {
         let workspace_id = project_identifier(&request.workspace_id)?.to_owned();
         let cwd = self.runtime.cwd(&workspace_id, &request.cwd)?;
         let budget = bounded_seconds(
@@ -355,6 +366,7 @@ impl Jobs {
         let jobs = self.clone();
         let max_log = self.runtime.settings.max_job_log_bytes;
         tokio::spawn(async move {
+            let (stop_reader, stop) = oneshot::channel();
             let mut reader = tokio::spawn(read_log(
                 reader,
                 log,
@@ -362,6 +374,7 @@ impl Jobs {
                 jobs.clone(),
                 id.clone(),
                 events.clone(),
+                stop,
             ));
             let outcome = tokio::select! {
                 status = timeout(budget, child.wait()) => {
@@ -375,11 +388,19 @@ impl Jobs {
                 }
             };
             group.finish().await;
-            if timeout(Duration::from_secs(2), &mut reader).await.is_err() {
-                reader.abort();
-            }
-            if let Ok(mut entries) = jobs.lock() {
-                if let Some(entry) = entries.get_mut(&id) {
+            let drained = match timeout(Duration::from_secs(2), &mut reader).await {
+                Ok(result) => result,
+                Err(_) => {
+                    // Stop at the next descriptor wait, never abort an
+                    // in-flight file write. Join before publishing EOF.
+                    let _ = stop_reader.send(());
+                    reader.await
+                }
+            };
+            let incomplete = !matches!(drained, Ok(Ok(true)));
+            let finalized = tokio::task::spawn_blocking(move || -> Result<()> {
+                let mut entries = jobs.lock()?;
+                let persisted = if let Some(entry) = entries.get_mut(&id) {
                     let record = &mut entry.record;
                     record.ended_at = Some(now());
                     record.exit_code = outcome.0.ok().map(return_code);
@@ -395,16 +416,22 @@ impl Jobs {
                         "failed"
                     }
                     .into();
+                    record.log_truncated |= incomplete;
                     record.pid = None;
                     entry.running = None;
-                    if persist(&jobs.root, record).is_err() {
-                        eprintln!("Server job final metadata could not be persisted");
-                    }
-                }
+                    persist(&jobs.root, record)
+                } else {
+                    Ok(())
+                };
+                // Release admission before unlocking even on persistence error.
                 drop(slot);
+                persisted
+            })
+            .await;
+            if !matches!(finalized, Ok(Ok(()))) {
+                eprintln!("Server job final metadata could not be persisted");
             }
-            // Publish only after final metadata and admission release. The
-            // retained file and job record remain the source of truth.
+            // Publish only after log finalization, metadata and admission release.
             events.finish();
         });
         Ok(result)
@@ -412,46 +439,73 @@ impl Jobs {
     pub async fn wait(&self, id: &str, seconds: f64) -> Result<Value> {
         ensure!(seconds.is_finite(), "wait timeout must be finite");
         let deadline = Instant::now() + Duration::from_secs_f64(seconds.clamp(0.0, 300.0));
-        let mut completion = {
-            let entries = self.lock()?;
-            let entry = Self::lookup(&entries, id)?;
-            if !active(&entry.record.state) || Instant::now() >= deadline {
-                return Ok(entry.record.public());
+        let jobs = self.clone();
+        let job_id = id.to_owned();
+        let observation =
+            tokio::task::spawn_blocking(move || jobs.observe_completion(&job_id, deadline))
+                .await??;
+        match observation {
+            Observation::Ready(value) => Ok(value),
+            Observation::Pending(mut completion) => {
+                let _ = timeout_at(deadline, completion.changed()).await;
+                let jobs = self.clone();
+                let id = id.to_owned();
+                tokio::task::spawn_blocking(move || jobs.status(&id)).await?
             }
+        }
+    }
+    fn observe_completion(&self, id: &str, deadline: Instant) -> Result<Observation> {
+        let entries = self.lock()?;
+        let entry = Self::lookup(&entries, id)?;
+        if !active(&entry.record.state) || Instant::now() >= deadline {
+            return Ok(Observation::Ready(entry.record.public()));
+        }
+        // Subscribe under the registry lock: a final state transition cannot
+        // race past this observer. Log writes never wake this waiter.
+        Ok(Observation::Pending(
             entry
                 .running
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("job process unavailable"))?
                 .events
                 .completion
-                .subscribe()
-        };
-        // Subscribe under the registry lock: a final state transition cannot
-        // race past this observer. Other log writes never wake this waiter.
-        let _ = timeout_at(deadline, completion.changed()).await;
-        self.status(id)
+                .subscribe(),
+        ))
     }
     pub async fn cancel(&self, id: &str, grace: f64) -> Result<Value> {
         ensure!(grace.is_finite(), "cancel grace must be finite");
         let grace = Duration::from_secs_f64(grace.clamp(0.1, 30.0));
-        let send = {
-            let mut entries = self.lock()?;
-            let entry = entries
-                .get_mut(id.trim())
-                .ok_or_else(|| anyhow::anyhow!("job not found: {id}"))?;
-            if !active(&entry.record.state) {
-                return Ok(entry.record.public());
-            }
-            let running = entry
-                .running
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("job process unavailable"))?;
-            entry.record.state = "cancelling".into();
-            persist(&self.root, &entry.record)?;
-            running.cancel.clone()
-        };
-        let _ = send.try_send(grace);
+        let jobs = self.clone();
+        let job_id = id.to_owned();
+        let completed =
+            tokio::task::spawn_blocking(move || jobs.request_cancel(&job_id, grace)).await??;
+        if let Some(value) = completed {
+            return Ok(value);
+        }
         self.wait(id, grace.as_secs_f64() + 5.0).await
+    }
+    fn request_cancel(&self, id: &str, grace: Duration) -> Result<Option<Value>> {
+        let mut entries = self.lock()?;
+        let entry = entries
+            .get_mut(id.trim())
+            .ok_or_else(|| anyhow::anyhow!("job not found: {id}"))?;
+        if !active(&entry.record.state) {
+            return Ok(Some(entry.record.public()));
+        }
+        let running = entry
+            .running
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("job process unavailable"))?;
+        if entry.record.state != "cancelling" {
+            let mut record = entry.record.clone();
+            record.state = "cancelling".into();
+            persist(&self.root, &record)?;
+            entry.record = record;
+            // Do not separate the persisted transition from the signal by an
+            // await: a disconnected cancellation caller must not strand it.
+            let _ = running.cancel.try_send(grace);
+        }
+        Ok(None)
     }
     pub async fn read(
         &self,
@@ -467,42 +521,65 @@ impl Jobs {
             .min(self.runtime.settings.max_job_read_bytes);
         let deadline = Instant::now() + Duration::from_secs_f64(wait.clamp(0.0, 30.0));
         loop {
-            let mut output = {
-                let entries = self.lock()?;
-                let entry = Self::lookup(&entries, id)?;
-                // Register before reading the file size. A write racing with
-                // this check is either visible in the file or in the version
-                // of the watch channel (including before the first await).
-                let output = entry
-                    .running
-                    .as_ref()
-                    .map(|running| running.events.output.subscribe());
-                let record = &entry.record;
-                let size = fs::metadata(&record.log_path).map(|m| m.len()).unwrap_or(0);
-                if size > cursor || !active(&record.state) || Instant::now() >= deadline {
-                    ensure!(
-                        cursor <= size,
-                        "cursor {cursor} is beyond retained output size {size}"
-                    );
-                    let mut file = File::open(&record.log_path)?;
-                    file.seek(SeekFrom::Start(cursor))?;
-                    let mut data = Vec::new();
-                    file.take((limit as u64).min(size - cursor))
-                        .read_to_end(&mut data)?;
-                    let next = cursor + data.len() as u64;
-                    return Ok(
-                        json!({"job_id":record.job_id, "cursor":cursor, "next_cursor":next,
-                        "output":String::from_utf8_lossy(&data), "total_output_bytes":size,
-                        "state":record.state, "eof":!active(&record.state) && next>=size,
-                        "output_truncated":record.log_truncated}),
-                    );
+            let jobs = self.clone();
+            let id = id.to_owned();
+            let observation = tokio::task::spawn_blocking(move || {
+                jobs.observe_output(&id, cursor, limit, deadline)
+            })
+            .await??;
+            match observation {
+                Observation::Ready(value) => return Ok(value),
+                Observation::Pending(mut output) => {
+                    // Only new retained bytes, completion, or the requested
+                    // deadline can trigger another read.
+                    let _ = timeout_at(deadline, output.changed()).await;
                 }
-                output.ok_or_else(|| anyhow::anyhow!("job process unavailable"))?
-            };
-            // Only new retained bytes, completion, or the requested deadline
-            // can trigger another read. There is no periodic filesystem scan.
-            let _ = timeout_at(deadline, output.changed()).await;
+            }
         }
+    }
+    fn observe_output(
+        &self,
+        id: &str,
+        cursor: u64,
+        limit: usize,
+        deadline: Instant,
+    ) -> Result<Observation> {
+        let (record, size, mut file) = {
+            let entries = self.lock()?;
+            let entry = Self::lookup(&entries, id)?;
+            // Subscribe before checking file size. The version covers a write
+            // racing the size check, including before the first await.
+            let output = entry
+                .running
+                .as_ref()
+                .map(|running| running.events.output.subscribe());
+            let record = &entry.record;
+            let size = fs::metadata(&record.log_path).map(|m| m.len()).unwrap_or(0);
+            if size > cursor || !active(&record.state) || Instant::now() >= deadline {
+                ensure!(
+                    cursor <= size,
+                    "cursor {cursor} is beyond retained output size {size}"
+                );
+                (record.clone(), size, File::open(&record.log_path)?)
+            } else {
+                return Ok(Observation::Pending(
+                    output.ok_or_else(|| anyhow::anyhow!("job process unavailable"))?,
+                ));
+            }
+        };
+        // The opened file stays valid across retention deletion. Reading
+        // potentially megabytes must not hold the global job-registry lock.
+        file.seek(SeekFrom::Start(cursor))?;
+        let mut data = Vec::new();
+        file.take((limit as u64).min(size - cursor))
+            .read_to_end(&mut data)?;
+        let next = cursor + data.len() as u64;
+        Ok(Observation::Ready(json!({
+            "job_id":record.job_id, "cursor":cursor, "next_cursor":next,
+            "output":String::from_utf8_lossy(&data), "total_output_bytes":size,
+            "state":record.state, "eof":!active(&record.state) && next>=size,
+            "output_truncated":record.log_truncated
+        })))
     }
     fn master(&self, id: &str) -> Result<Arc<AsyncFd<OwnedFd>>> {
         let entries = self.lock()?;
@@ -680,17 +757,23 @@ fn resize(fd: i32, cols: u16, rows: u16) -> Result<()> {
 }
 async fn read_log(
     fd: Arc<AsyncFd<OwnedFd>>,
-    mut log: File,
+    log: File,
     limit: u64,
     jobs: Jobs,
     id: String,
     events: Arc<JobEvents>,
-) -> Result<()> {
+    mut stop: oneshot::Receiver<()>,
+) -> Result<bool> {
+    let mut log = tokio::fs::File::from_std(log);
     let mut total = 0u64;
     let mut truncated = false;
     let mut buffer = [0u8; 65536];
-    loop {
-        let mut ready = fd.readable().await?;
+    let drained = loop {
+        let mut ready = tokio::select! {
+            biased;
+            _ = &mut stop => break false,
+            ready = fd.readable() => ready?,
+        };
         let read = ready.try_io(|inner| {
             // SAFETY: the owned descriptor and writable buffer remain valid.
             let n =
@@ -701,28 +784,40 @@ async fn read_log(
                 Ok(n as usize)
             }
         });
+        drop(ready);
         let n = match read {
             Err(_) => continue,
-            Ok(Err(e)) if e.raw_os_error() == Some(libc::EIO) => break, // closed PTY slave
+            Ok(Err(e)) if e.raw_os_error() == Some(libc::EIO) => break true, // closed PTY slave
             Ok(result) => result?,
         };
         if n == 0 {
-            break;
+            break true;
         }
         let copy = n.min(limit.saturating_sub(total) as usize);
-        log.write_all(&buffer[..copy])?;
-        total += copy as u64;
+        if copy != 0 {
+            log.write_all(&buffer[..copy]).await?;
+            // Tokio File may buffer a pending write. Publish only after the
+            // bytes are actually visible to an independent file reader.
+            log.flush().await?;
+            total += copy as u64;
+        }
         if copy != n && !truncated {
             truncated = true;
-            if let Some(entry) = jobs.lock()?.get_mut(&id) {
-                entry.record.log_truncated = true;
-                persist(&jobs.root, &entry.record)?;
-            }
+            let jobs = jobs.clone();
+            let id = id.clone();
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                if let Some(entry) = jobs.lock()?.get_mut(&id) {
+                    entry.record.log_truncated = true;
+                    persist(&jobs.root, &entry.record)?;
+                }
+                Ok(())
+            })
+            .await??;
         }
         if copy != 0 {
             events.output.send_replace(());
         }
-    }
-    log.sync_all()?;
-    Ok(())
+    };
+    log.sync_all().await?;
+    Ok(drained)
 }

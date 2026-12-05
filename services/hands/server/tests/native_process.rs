@@ -159,6 +159,56 @@ async fn concurrent_job_observers_receive_output_and_completion() {
     assert_eq!(end["eof"], true);
 }
 
+// A descendant outside the owned process group can retain the output pipe.
+// The reader deadline must not publish a misleading complete log or leave
+// a writer running after the terminal record becomes visible.
+#[tokio::test]
+async fn incomplete_drain_publishes_stable_truncated_eof() {
+    let (_dir, runtime) = fixture();
+    let jobs = Jobs::open(runtime).unwrap();
+    let id = id(&jobs
+        .start(
+            start(
+                "mkfifo ready; setsid sh -c 'printf READY; echo ready > ready; sleep 3; printf LATE' & read -r ready < ready; printf LEADER",
+                false,
+            ),
+            Policy::default(),
+        )
+        .await
+        .unwrap());
+    let completed = jobs.wait(&id, 5.0).await.unwrap();
+    assert_eq!(completed["state"], "completed");
+    assert_eq!(completed["output_truncated"], true);
+    let output = jobs.read(&id, 0, None, 0.0).await.unwrap();
+    assert_eq!(output["output"], "READYLEADER");
+    assert_eq!(output["eof"], true);
+    assert_eq!(output["output_truncated"], true);
+    assert_eq!(
+        jobs.read(&id, output["next_cursor"].as_u64().unwrap(), None, 0.0)
+            .await
+            .unwrap()["output"],
+        ""
+    );
+}
+
+#[tokio::test]
+#[ignore = "manual isolated latency sample"]
+async fn short_exec_latency_sample() {
+    let (_dir, runtime) = fixture();
+    let mut samples = Vec::new();
+    for _ in 0..21 {
+        let start = std::time::Instant::now();
+        let value = runtime.exec(exec("true"), Policy::default()).await.unwrap();
+        assert_eq!(value["exit_code"], 0);
+        samples.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    samples.sort_by(f64::total_cmp);
+    eprintln!(
+        "short exec latency (21 samples, ms): min={:.3} median={:.3} max={:.3}",
+        samples[0], samples[10], samples[20]
+    );
+}
+
 #[tokio::test]
 async fn bounded_exec_and_inherited_stdout() {
     let (_dir, runtime) = fixture();
