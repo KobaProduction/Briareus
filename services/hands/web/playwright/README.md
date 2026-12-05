@@ -104,6 +104,15 @@ provisional navigation from about:blank.
 
 A close is not complete until the target is absent from Chromium's inventory.
 Closing the selected tab stops its own stream before target destruction.
+When closing the final physical page, create and confirm an inert internal
+`about:blank#briareus-v1-idle` page first, so Linux Chromium does not exit.
+This reserved page is excluded from the managed inventory, operator selection,
+idle cleanup, tab limits and MCP page operations. An empty inventory is a
+connected state, not a reconnect error; connecting an operator does not
+implicitly open a tab. On explicit creation/restoration of a real page,
+retire the internal page only after its replacement exists. The marker is
+recognized after a Hand redeploy. Actual CDP failures and explicit process
+stop retain their existing semantics.
 The native New Tab aliases reported by Chromium are normalized on restore;
 a locked restored tab is registered only after its access policy is persisted.
 

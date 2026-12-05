@@ -12,6 +12,11 @@ use thiserror::Error;
 
 const CLOSED_LIMIT: usize = 20;
 
+// Reserved, non-navigable through the public browser API. Chromium on
+// Linux exits when its last window closes. This inert page exists only
+// to keep the persistent browser alive while there are no managed tabs.
+pub(crate) const IDLE_TARGET_URL: &str = "about:blank#briareus-v1-idle";
+
 #[derive(Debug, Error)]
 pub enum TabError {
     #[error("browser page not found; call browser_pages to inspect current tabs")]
@@ -43,6 +48,18 @@ pub struct TargetInfo {
     pub browser_context_id: Option<String>,
 }
 impl TargetInfo {
+    pub(crate) fn default_page(&self, other_contexts: &BTreeSet<String>) -> bool {
+        self.kind == "page"
+            && !self
+                .browser_context_id
+                .as_ref()
+                .is_some_and(|id| other_contexts.contains(id))
+    }
+
+    pub(crate) fn idle(&self) -> bool {
+        self.url == IDLE_TARGET_URL
+    }
+
     fn valid(&self) -> bool {
         !self.target_id.is_empty()
             && self.target_id.len() <= 128
@@ -88,12 +105,7 @@ impl Tabs {
     ) -> Result<()> {
         let mut next = BTreeMap::new();
         for target in targets {
-            if target.kind != "page"
-                || target
-                    .browser_context_id
-                    .as_ref()
-                    .is_some_and(|id| other_contexts.contains(id))
-            {
+            if !target.default_page(other_contexts) || target.idle() {
                 continue;
             }
             if !target.valid() || next.insert(target.target_id.clone(), target).is_some() {

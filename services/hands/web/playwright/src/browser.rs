@@ -10,7 +10,7 @@ use crate::{
     page::{PageConnection, PageError, PageSession},
     policy::{ColorScheme, Extensions, PolicyError, PolicyStore, TabPolicy},
     settings::Settings,
-    tabs::{Activity, ClosedTab, TabError, Tabs, TargetInfo},
+    tabs::{Activity, ClosedTab, IDLE_TARGET_URL, TabError, Tabs, TargetInfo},
 };
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
@@ -208,8 +208,7 @@ impl Browser {
         &self.0.extensions
     }
 
-    async fn refresh(&self, client: &Cdp) -> Result<()> {
-        let _lock = self.0.inventory.lock().await;
+    async fn read_targets(&self, client: &Cdp) -> Result<(Vec<TargetInfo>, BTreeSet<String>)> {
         let contexts = client
             .call(
                 "Target.getBrowserContexts",
@@ -224,7 +223,22 @@ impl Browser {
             .await?;
         let targets: Vec<TargetInfo> = serde_json::from_value(result["targetInfos"].clone())
             .map_err(|_| BrowserError::Protocol)?;
-        self.0.tabs.refresh(targets, &other)?;
+        Ok((targets, other))
+    }
+
+    async fn refresh(&self, client: &Cdp) -> Result<()> {
+        let _lock = self.0.inventory.lock().await;
+        let (targets, other) = self.read_targets(client).await?;
+        self.apply_inventory(client, targets, &other).await
+    }
+
+    async fn apply_inventory(
+        &self,
+        client: &Cdp,
+        targets: Vec<TargetInfo>,
+        other: &BTreeSet<String>,
+    ) -> Result<()> {
+        self.0.tabs.refresh(targets, other)?;
         self.0.sessions.lock().await.retain(|id, connection| {
             if !self.0.tabs.contains(id) {
                 connection.target_closed();
@@ -518,35 +532,29 @@ impl Browser {
                 p.blocked_target_ids.insert(id.clone());
             })
         {
-            let _ = client
-                .call(
-                    "Target.closeTarget",
-                    json!({"targetId":id}),
-                    self.0.settings.timeout,
-                )
+            let _ = self
+                .close_target_locked(&client, &id, self.0.settings.timeout, None)
                 .await;
             return Err(error.into());
         }
         drop(inventory);
         if let Err(error) = self.refresh(&client).await {
-            let _ = client
-                .call(
-                    "Target.closeTarget",
-                    json!({"targetId":id}),
-                    self.0.settings.timeout,
-                )
+            let _ = self
+                .close_target(&client, &id, self.0.settings.timeout)
                 .await;
             return Err(error);
         }
         if let Err(error) = self.0.tabs.summary(&id, &policy, operator) {
-            let _ = client
-                .call(
-                    "Target.closeTarget",
-                    json!({"targetId":id}),
-                    self.0.settings.timeout,
-                )
+            let _ = self
+                .close_target(&client, &id, self.0.settings.timeout)
                 .await;
             return Err(error.into());
+        }
+        // A real replacement has been confirmed. Failure to retire the
+        // inert page must not turn a successfully created tab into a
+        // failed creation (and invite duplicate user retries).
+        if let Err(error) = self.retire_idle_target(&client, &id).await {
+            eprintln!("Chromium idle page retirement failed: {error}");
         }
         // The target may be published before internal navigation commits.
         // Its frame stream displays it; do not dispatch a second goto.
@@ -831,14 +839,81 @@ impl Browser {
         self.0.policy.update(|p| p.tab_policy = policy)?;
         self.status().await
     }
-    /// Chromium acknowledges Target.closeTarget before the target necessarily
-    /// disappears. Do not publish a completed close (or allow a later refresh
-    /// to resurrect the target) until the authoritative inventory confirms it.
-    async fn confirm_target_closed(&self, client: &Cdp, id: &str) -> Result<()> {
-        tokio::time::timeout(self.0.settings.timeout.min(Duration::from_secs(5)), async {
+    /// Keep a headful Chromium window alive while the managed inventory is
+    /// empty. Serialize create/close with refresh, including temporary
+    /// developer pages, so two final-page closures cannot race.
+    async fn close_target_locked(
+        &self,
+        client: &Cdp,
+        id: &str,
+        deadline: Duration,
+        retire_for: Option<&str>,
+    ) -> Result<()> {
+        let (targets, other) = self.read_targets(client).await?;
+        if let Some(replacement) = retire_for {
+            // The marker is an internal reserved URL, not permission to
+            // close a page whose navigation changed since our last read.
+            if !targets
+                .iter()
+                .any(|t| t.target_id == id && t.default_page(&other) && t.idle())
+                || !targets
+                    .iter()
+                    .any(|t| t.target_id == replacement && t.default_page(&other) && !t.idle())
+            {
+                return Ok(());
+            }
+        }
+        if !targets
+            .iter()
+            .any(|t| t.target_id == id && t.default_page(&other))
+        {
+            return Err(TabError::Missing.into());
+        }
+        if !targets
+            .iter()
+            .any(|t| t.target_id != id && t.default_page(&other))
+        {
+            let result = client
+                .call(
+                    "Target.createTarget",
+                    json!({"url":IDLE_TARGET_URL,"background":true}),
+                    deadline,
+                )
+                .await?;
+            let idle_id = result["targetId"].as_str().ok_or(BrowserError::Protocol)?;
+            if idle_id == id {
+                return Err(BrowserError::Protocol);
+            }
+            // The target may initially report about:blank. Do not publish
+            // it, or close the last real tab, before the marker commits.
+            tokio::time::timeout(deadline.min(Duration::from_secs(5)), async {
+                loop {
+                    let (targets, other) = self.read_targets(client).await?;
+                    if targets
+                        .iter()
+                        .any(|t| t.target_id == idle_id && t.default_page(&other) && t.idle())
+                    {
+                        return Ok::<_, BrowserError>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .map_err(|_| PageError::LoadTimeout)??;
+        }
+        let result = client
+            .call("Target.closeTarget", json!({"targetId":id}), deadline)
+            .await?;
+        if result["success"] != true {
+            return Err(BrowserError::Protocol);
+        }
+        // The acknowledgment can precede actual destruction. Confirm against
+        // physical targets, not the filtered logical tab list.
+        tokio::time::timeout(deadline.min(Duration::from_secs(5)), async {
             loop {
-                self.refresh(client).await?;
-                if !self.0.tabs.contains(id) {
+                let (targets, other) = self.read_targets(client).await?;
+                if !targets.iter().any(|t| t.target_id == id) {
+                    self.apply_inventory(client, targets, &other).await?;
                     return Ok(());
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -846,6 +921,38 @@ impl Browser {
         })
         .await
         .map_err(|_| PageError::LoadTimeout)?
+    }
+
+    async fn close_target(&self, client: &Cdp, id: &str, deadline: Duration) -> Result<()> {
+        let _inventory = self.0.inventory.lock().await;
+        self.close_target_locked(client, id, deadline, None).await
+    }
+
+    /// Retire the idle window only after a real replacement exists. Recheck
+    /// its marker on the authoritative inventory, never close an arbitrary
+    /// user page by ID remembered from an earlier connection.
+    async fn retire_idle_target(&self, client: &Cdp, replacement: &str) -> Result<()> {
+        let _inventory = self.0.inventory.lock().await;
+        let (targets, other) = self.read_targets(client).await?;
+        if !targets
+            .iter()
+            .any(|t| t.target_id == replacement && t.default_page(&other) && !t.idle())
+        {
+            return Ok(());
+        }
+        for target in targets
+            .iter()
+            .filter(|t| t.default_page(&other) && t.idle())
+        {
+            self.close_target_locked(
+                client,
+                &target.target_id,
+                self.0.settings.timeout,
+                Some(replacement),
+            )
+            .await?;
+        }
+        Ok(())
     }
     pub async fn close_page(&self, id: String, operator: bool) -> Result<Value> {
         let owner = self.clone();
@@ -859,17 +966,9 @@ impl Browser {
             if !operator {
                 owner.0.policy.snapshot()?.require_agent(&id)?;
             }
-            let result = client
-                .call(
-                    "Target.closeTarget",
-                    json!({"targetId":id}),
-                    owner.0.settings.timeout,
-                )
+            owner
+                .close_target(&client, &id, owner.0.settings.timeout)
                 .await?;
-            if result["success"] != true {
-                return Err(BrowserError::Protocol);
-            }
-            owner.confirm_target_closed(&client, &id).await?;
             lease.commit()?;
             if let Some(connection) = owner.0.sessions.lock().await.remove(&id) {
                 connection.target_closed();
@@ -939,22 +1038,14 @@ impl Browser {
             {
                 continue;
             }
-            let result = client
-                .call(
-                    "Target.closeTarget",
-                    json!({"targetId":lease.id()}),
-                    self.0.settings.timeout,
-                )
+            let id = lease.id().to_owned();
+            self.close_target(&client, &id, self.0.settings.timeout)
                 .await?;
-            if result["success"] == true {
-                let id = lease.id().to_owned();
-                self.confirm_target_closed(&client, &id).await?;
-                lease.commit()?;
-                if let Some(connection) = self.0.sessions.lock().await.remove(&id) {
-                    connection.target_closed();
-                }
-                removed += 1;
+            lease.commit()?;
+            if let Some(connection) = self.0.sessions.lock().await.remove(&id) {
+                connection.target_closed();
             }
+            removed += 1;
         }
         Ok(removed)
     }
@@ -1081,12 +1172,7 @@ impl Browser {
             Err(_) => Err(BrowserError::DeveloperSync),
         };
         if created {
-            let close = client
-                .call("Target.closeTarget", json!({"targetId":id}), deadline)
-                .await?;
-            if close["success"] != true {
-                return Err(BrowserError::DeveloperSync);
-            }
+            self.close_target(client, &id, deadline).await?;
             if let Ok(connection) = &connection {
                 connection.target_closed();
             }
@@ -1101,13 +1187,8 @@ impl Browser {
         let remote = self.0.lifecycle.process_state().await?;
         if !remote.manually_stopped {
             self.ensure().await?;
-            let policy = self.0.policy.snapshot()?;
-            let tabs = self.0.tabs.summaries(&policy, true)?;
-            if tabs.is_empty() {
-                self.new_target("chrome://newtab/", true).await?;
-            }
-            // An existing blank tab is a valid operator target. Do not
-            // force it through a Chromium-internal navigation on connect.
+            // Connecting an operator must not create a new tab in an
+            // intentionally empty browser. The New Tab command does that.
         }
         let token = uuid::Uuid::new_v4().simple().to_string();
         self.0.tabs.operator_acquire(&token)?;

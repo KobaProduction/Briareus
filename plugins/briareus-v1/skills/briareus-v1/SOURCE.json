@@ -67,7 +67,7 @@
     "services/hands/server/README.md": "aed180976cb2cc971d11c8d32a4a607376220bace34c0f652122abdac9768af0",
     "services/hands/svc/github/README.md": "79865b5a5f4b7d0329d5419414086bfc0be7f7bbf31775384a7c4e0ff37842ab",
     "services/hands/svc/gitlab/README.md": "eaef2f78423a131152d677d8b81afb17b46f2831f4be568ffaa0e190682a7a5e",
-    "services/hands/web/playwright/README.md": "dda70dc670778f4e14cf574bae4b155721e3f248f1812938f0fdfea0e9d529dd"
+    "services/hands/web/playwright/README.md": "15396926dde7fefe979052ff89b1702d94b5cd976c7185dc8d793f98cf2646f6"
   },
   "original_files": {
     "AGENTS.md": "13e9a32ed3fd32b63aaa11126571f4af6b3afaf28859e7c3c708adf1749aa8c9",
@@ -135,6 +135,6 @@
     "services/hands/server/README.md": "00e25dd7996bf9ccc57ace7cdc673f47b81a779d2518972235fc4e2db78af469",
     "services/hands/svc/github/README.md": "0cf369cbe0e77b57014ce22afe7f00ec0caeffdca43d96689ef55d3abe4cd1f1",
     "services/hands/svc/gitlab/README.md": "b4e1acef738eec429ffdfaf27a6a3c682fc1974971a0a7976738ab6f4c3a9489",
-    "services/hands/web/playwright/README.md": "be3b49e2d766e80c1fa36fa6fe11314c597d70619b4014f1b045c4f81a1fd751"
+    "services/hands/web/playwright/README.md": "f6b1e3ebd8a8c452367c5053d1b48e90a2ae82e2369c369b68616a36ccf47e41"
   }
 }

@@ -409,7 +409,38 @@ async fn real_chromium_native_interactions_and_transfers() {
     .await
     .unwrap();
     server.abort();
+
+    // Real Linux Chromium exits if its final window is closed. Verify the
+    // managed empty state while retaining the same browser-wide connection.
+    let client = browser.lifecycle().attached().unwrap();
     browser.close_page(id, false).await.unwrap();
+    let remaining = browser.pages().await.unwrap()["count"].as_u64().unwrap();
+    assert_eq!(
+        browser.close_all(true).await.unwrap()["closed_count"],
+        remaining
+    );
+    let status = browser.status().await.unwrap();
+    assert_eq!(status["page_count"], 0);
+    assert_eq!(status["context_usable"], true);
+    assert_eq!(status["process_running"], true);
+    assert!(client.same_connection(&browser.lifecycle().attached().unwrap()));
+    let token = browser.operator_acquire().await.unwrap();
+    let empty = browser.operator_state(&token).await.unwrap();
+    assert_eq!(empty["pages"], serde_json::json!([]));
+    assert_eq!(empty["selected_page_id"], "");
+    let page = browser.operator_open(&token, "", None).await.unwrap();
+    assert_eq!(
+        browser.operator_state(&token).await.unwrap()["page_count"],
+        1
+    );
+    browser
+        .operator_close(&token, page["page_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(browser.pages().await.unwrap()["count"], 0);
+    assert!(client.same_connection(&browser.lifecycle().attached().unwrap()));
+    browser.operator_release(&token);
+    eprintln!("last tab closure, empty state and new tab reuse the same Chromium connection");
     browser.shutdown().await;
     assert!(browser.lifecycle().process_state().await.unwrap().running);
     fixture.abort();

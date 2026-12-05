@@ -44,6 +44,8 @@ struct FixtureState {
     screenshot_delay: AtomicUsize,
     navigation_delay: AtomicUsize,
     close_delay: AtomicUsize,
+    last_physical_closes: AtomicUsize,
+    reject_idle_target: AtomicBool,
     next_target: AtomicUsize,
     frame_on_navigation: Notify,
     transfer: Mutex<Option<std::path::PathBuf>>,
@@ -145,6 +147,12 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
             "Target.getTargets" => {
                 reply["result"] = json!({"targetInfos":*state.targets.lock().unwrap()})
             }
+            "Target.createTarget"
+                if req["params"]["url"] == "about:blank#briareus-v1-idle"
+                    && state.reject_idle_target.load(Ordering::Relaxed) =>
+            {
+                reply = json!({"id": req["id"], "error": {"code": -32000, "message": "fixture: idle page creation failed"}});
+            }
             "Target.createTarget" => {
                 let mut targets = state.targets.lock().unwrap();
                 let id = format!(
@@ -158,6 +166,12 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
             }
             "Target.closeTarget" => {
                 let id = req["params"]["targetId"].clone();
+                {
+                    let targets = state.targets.lock().unwrap();
+                    if targets.len() == 1 && targets[0]["targetId"] == id {
+                        state.last_physical_closes.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
                 let delay = state.close_delay.load(Ordering::Relaxed);
                 if delay == 0 {
                     state
@@ -1308,4 +1322,113 @@ async fn closing_selected_target_waits_for_disappearance_and_reopens_locked_new_
     .unwrap();
     browser.shutdown().await;
     server.abort();
+}
+
+#[tokio::test]
+async fn closing_all_tabs_keeps_cdp_and_allows_an_empty_operator_to_open_again() {
+    let fixture = Fixture::new().await;
+    let (_root, browser) = browser_fixture(&fixture);
+    let first = browser
+        .open("https://fixture.example/first".into(), String::new())
+        .await
+        .unwrap();
+    let second = browser
+        .open("https://fixture.example/second".into(), String::new())
+        .await
+        .unwrap();
+    let client = browser.lifecycle().attached().unwrap();
+    let token = browser.operator_acquire().await.unwrap();
+
+    let result = browser.close_all(true).await.unwrap();
+    assert_eq!(result["closed_count"], 2);
+    let state = browser.operator_state(&token).await.unwrap();
+    assert_eq!(state["page_count"], 0);
+    assert_eq!(state["selected_page_id"], "");
+    assert_eq!(state["running"], true);
+    assert_eq!(state["manually_stopped"], false);
+    assert_eq!(browser.pages().await.unwrap()["count"], 0);
+    let keeper = {
+        let targets = fixture.state.targets.lock().unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0]["url"], "about:blank#briareus-v1-idle");
+        targets[0]["targetId"].as_str().unwrap().to_owned()
+    };
+    assert!(browser.close_page(keeper.clone(), true).await.is_err());
+    assert!(browser.debug_target(&keeper).await.is_err());
+    assert!(browser.snapshot(keeper.clone(), None, None).await.is_err());
+    assert_eq!(browser.close_all(true).await.unwrap()["closed_count"], 0);
+    browser.operator_release(&token);
+    let token = browser.operator_acquire().await.unwrap();
+    assert_eq!(
+        browser.operator_state(&token).await.unwrap()["page_count"],
+        0
+    );
+    assert_eq!(browser.status().await.unwrap()["context_usable"], true);
+    assert!(client.same_connection(&browser.lifecycle().attached().unwrap()));
+
+    let new_page = browser
+        .open("chrome://newtab/".into(), String::new())
+        .await
+        .unwrap();
+    assert_ne!(new_page["page_id"], first["page_id"]);
+    assert_ne!(new_page["page_id"], second["page_id"]);
+    assert_eq!(browser.pages().await.unwrap()["count"], 1);
+    {
+        let targets = fixture.state.targets.lock().unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_ne!(targets[0]["targetId"], keeper);
+    }
+    assert!(client.same_connection(&browser.lifecycle().attached().unwrap()));
+    assert_eq!(
+        fixture.state.last_physical_closes.load(Ordering::Relaxed),
+        0
+    );
+    assert!(
+        fixture
+            .state
+            .rpc
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|method| method == "supervisor.getProcessInfo")
+    );
+
+    browser.close_all(true).await.unwrap();
+    browser.operator_release(&token);
+    browser.shutdown().await;
+
+    // A replacement Hand discovers the reserved page by its exact marker.
+    // The marker does not become an ordinary page on reconnect.
+    let (_root, replacement) = browser_fixture(&fixture);
+    let token = replacement.operator_acquire().await.unwrap();
+    assert_eq!(
+        replacement.operator_state(&token).await.unwrap()["page_count"],
+        0
+    );
+    assert_eq!(fixture.state.targets.lock().unwrap().len(), 1);
+    replacement.operator_release(&token);
+    replacement.shutdown().await;
+}
+
+#[tokio::test]
+async fn failing_to_create_the_idle_page_does_not_destroy_the_last_real_tab() {
+    let fixture = Fixture::new().await;
+    let (_root, browser) = browser_fixture(&fixture);
+    let page = browser
+        .open("https://fixture.example/last".into(), String::new())
+        .await
+        .unwrap();
+    let id = page["page_id"].as_str().unwrap();
+    fixture
+        .state
+        .reject_idle_target
+        .store(true, Ordering::Relaxed);
+    assert!(browser.close_page(id.to_owned(), true).await.is_err());
+    assert_eq!(browser.pages().await.unwrap()["count"], 1);
+    assert_eq!(fixture.state.targets.lock().unwrap()[0]["targetId"], id);
+    assert_eq!(
+        fixture.state.last_physical_closes.load(Ordering::Relaxed),
+        0
+    );
+    browser.shutdown().await;
 }
