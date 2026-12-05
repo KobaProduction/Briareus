@@ -53,6 +53,9 @@ impl Project {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Slot {
     Idle,
+    // Only an unassigned, read-only idle inventory probe was inconclusive.
+    // Retry inspection on demand, never adopt an unknown active session.
+    IdleUnavailable,
     Active(Project),
     // A request may have been dispatched, even if its caller was cancelled.
     Uncertain,
@@ -356,13 +359,56 @@ impl ProjectPool {
     }
 
     async fn inventory(
-        worker: &Worker,
+        &self,
+        index: usize,
         state: &mut Slot,
         search_dir: &str,
     ) -> Result<Vec<Project>, EngineError> {
+        let worker = &self.workers[index];
         let mut query = BTreeMap::new();
         if !search_dir.is_empty() {
             query.insert("searchDir".into(), search_dir.into());
+        }
+        if matches!(state, Slot::Idle | Slot::IdleUnavailable) && worker.engine.has_worker_fence() {
+            if self
+                .routes
+                .lock()
+                .await
+                .assignments
+                .values()
+                .any(|slot| *slot == index)
+                || worker
+                    .pending_control
+                    .lock()
+                    .map_err(|_| EngineError::OutcomeUnknown)?
+                    .is_some()
+            {
+                *state = Slot::Uncertain;
+                return Err(EngineError::OutcomeUnknown);
+            }
+            // Set the retryable state before awaiting: cancellation of a
+            // read-only probe is not an unknown mutation.
+            *state = Slot::IdleUnavailable;
+            let probe = tokio::time::timeout(
+                Duration::from_secs(5),
+                worker
+                    .engine
+                    .idle_inventory(&query, self.storage.as_ref(), Duration::from_secs(5)),
+            )
+            .await
+            .map_err(|_| EngineError::OutcomeUnknown)??;
+            match probe {
+                Some(records) => {
+                    *state = Slot::Idle;
+                    return Ok(records);
+                }
+                None => {
+                    *state = Slot::Uncertain;
+                    return Err(EngineError::Rejected(
+                        "An engine worker has an unknown session".into(),
+                    ));
+                }
+            }
         }
         let value = Self::checked_read(worker, state, "/list_projects", &query).await?;
         let records = value.get("projects").cloned().unwrap_or(value);
@@ -373,7 +419,7 @@ impl ProjectPool {
         let mut records = BTreeMap::new();
         let mut complete = true;
         let mut reached = false;
-        for worker in self.workers.iter() {
+        for (index, worker) in self.workers.iter().enumerate() {
             let Ok(mut slot) = worker.state.try_lock() else {
                 complete = false;
                 continue;
@@ -382,7 +428,7 @@ impl ProjectPool {
                 complete = false;
                 continue;
             }
-            match Self::inventory(worker, &mut slot, search_dir).await {
+            match self.inventory(index, &mut slot, search_dir).await {
                 Ok(items) => {
                     reached = true;
                     for project in items {
@@ -470,10 +516,12 @@ impl ProjectPool {
             let Ok(mut state) = worker.state.try_lock() else {
                 continue;
             };
-            if *state != Slot::Idle || !worker.enabled.load(Ordering::Acquire) {
+            if !matches!(*state, Slot::Idle | Slot::IdleUnavailable)
+                || !worker.enabled.load(Ordering::Acquire)
+            {
                 continue;
             }
-            let Ok(records) = Self::inventory(worker, &mut state, "").await else {
+            let Ok(records) = self.inventory(index, &mut state, "").await else {
                 continue;
             };
             let Some(project) = records
@@ -663,7 +711,7 @@ impl ProjectPool {
         self.workers.iter().enumerate().map(|(index,worker)|{
             let project_id=routes.assignments.iter().find_map(|(id,slot)|(*slot==index).then_some(id));
             let (session,running)=match worker.state.try_lock(){
-                Ok(state)=>match &*state{Slot::Idle=>("idle",false),Slot::Active(_)=>("active",false),Slot::Uncertain=>("uncertain",false)},
+                Ok(state)=>match &*state{Slot::Idle=>("idle",false),Slot::Active(_)=>("active",false),Slot::Uncertain|Slot::IdleUnavailable=>("uncertain",false)},
                 Err(_)=>("busy",true),
             };
             json!({"worker_index":index,"project_id":project_id,"project_name":project_id.and_then(|id|routes.records.get(id)).map(|p|&p.name),
@@ -759,7 +807,7 @@ impl ProjectPool {
             };
             match &*state {
                 Slot::Idle => {}
-                Slot::Uncertain => {
+                Slot::Uncertain | Slot::IdleUnavailable => {
                     incomplete.push(json!({"worker_index":index,"reason":"uncertain"}))
                 }
                 Slot::Active(project) => {
@@ -783,6 +831,21 @@ impl ProjectPool {
         json!({"workers":self.worker_status(&routes),"worker_count":self.workers.len()})
     }
 
+    async fn reconcile_idle_slots(&self) -> Result<(), EngineError> {
+        for (index, worker) in self.workers.iter().enumerate() {
+            let Ok(mut state) = worker.state.try_lock() else {
+                return Err(EngineError::Rejected("Worker pool is busy".into()));
+            };
+            if worker.engine.has_worker_fence()
+                && matches!(*state, Slot::Idle | Slot::IdleUnavailable)
+                && worker.enabled.load(Ordering::Acquire)
+            {
+                self.inventory(index, &mut state, "").await?;
+            }
+        }
+        Ok(())
+    }
+
     fn require_quiescent(&self) -> Result<(), EngineError> {
         // A cancelled create/restore may still change storage. Never execute
         // another destructive lifecycle operation while any slot is uncertain.
@@ -791,7 +854,7 @@ impl ProjectPool {
                 .state
                 .try_lock()
                 .map_err(|_| EngineError::Rejected("Worker pool is busy".into()))?;
-            if *slot == Slot::Uncertain {
+            if matches!(*slot, Slot::Uncertain | Slot::IdleUnavailable) {
                 return Err(EngineError::Rejected(
                     "Recover uncertain worker before changing project storage".into(),
                 ));
@@ -860,7 +923,7 @@ impl ProjectPool {
             .state
             .try_lock()
             .map_err(|_| EngineError::Rejected("Worker is busy".into()))?;
-        if *state == Slot::Uncertain {
+        if matches!(*state, Slot::Uncertain | Slot::IdleUnavailable) {
             return Err(EngineError::Rejected(
                 "Worker requires explicit recovery".into(),
             ));
@@ -885,6 +948,7 @@ impl ProjectPool {
             "read-only project storage not configured",
         ))?;
         let _allocation = self.lifecycle()?;
+        self.reconcile_idle_slots().await?;
         self.require_quiescent()?;
         let record = storage.destination(name, parent)?;
         storage.require_absent(&record)?;
@@ -974,6 +1038,7 @@ impl ProjectPool {
             "read-only project storage not configured",
         ))?;
         let _allocation = self.lifecycle()?;
+        self.reconcile_idle_slots().await?;
         self.require_quiescent()?;
         let (record, assigned) = {
             let routes = self.routes.lock().await;

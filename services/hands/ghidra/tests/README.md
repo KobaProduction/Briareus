@@ -23,3 +23,10 @@ per-function failures, artifact SHA-256, invalidation after changed
 identity/output and the optional direct-call stage. Disposable ELF
 acceptance through both Rust Hands is required in addition to mocks;
 firmware corpus and indirect-call discovery are separate acceptance.
+
+The idle-worker reconciliation fixtures check transient read-only failures,
+PID changes during probes, storage mismatches, cancelled probes, unknown
+native sessions and preservation of active assignments and durable
+mutation fences across an unsolicited process replacement. Real rollout
+acceptance must verify the public inventory after a drained engine restart
+without issuing a supervisor recovery command.

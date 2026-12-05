@@ -227,6 +227,32 @@ impl WorkerFence {
         Ok(())
     }
 
+    /// A caller holding an unassigned idle slot may inspect a replacement
+    /// process using only the dedicated read-only inventory probe. Never
+    /// consume or clear an existing durable HTTP/control record here.
+    pub(crate) fn idle_probe_pid(&self) -> Result<u32, EngineError> {
+        let inner = self.inner.lock().map_err(|_| error())?;
+        if inner.failed || inner.pending.is_some() || self.supervisor.stopped(self.index)? {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        self.supervisor
+            .pid(self.index)?
+            .ok_or(EngineError::OutcomeUnknown)
+    }
+
+    pub(crate) fn confirm_idle_probe(&self, pid: u32) -> Result<(), EngineError> {
+        let mut inner = self.inner.lock().map_err(|_| error())?;
+        if inner.failed
+            || inner.pending.is_some()
+            || self.supervisor.pid(self.index)? != Some(pid)
+            || self.supervisor.stopped(self.index)?
+        {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        inner.pid = Some(pid);
+        Ok(())
+    }
+
     pub(crate) fn begin(&self, method: &str, path: &str) -> Result<u32, EngineError> {
         let mut inner = self.inner.lock().map_err(|_| error())?;
         if inner.failed || inner.pending.is_some() {

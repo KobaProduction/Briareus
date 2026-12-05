@@ -157,6 +157,61 @@ impl Engine {
         Ok(())
     }
 
+    pub(crate) fn has_worker_fence(&self) -> bool {
+        self.fence.is_some()
+    }
+
+    /// The caller holds an unassigned idle slot exclusively. These three
+    /// fixed GET endpoints only inspect session/storage/inventory. A failed
+    /// probe cannot leave a mutation running and must not create a durable
+    /// dispatch marker. All other requests retain ordinary fencing.
+    pub(crate) async fn idle_inventory(
+        &self,
+        query: &BTreeMap<String, String>,
+        storage: Option<&crate::project_storage::ProjectStorage>,
+        timeout: Duration,
+    ) -> Result<Option<Vec<crate::projects::Project>>, EngineError> {
+        let fence = self.fence.as_ref().ok_or(EngineError::Configuration)?;
+        let pid = fence.idle_probe_pid()?;
+        let info = self
+            .request_unfenced(
+                Method::GET,
+                "/get_project_info",
+                &BTreeMap::new(),
+                None,
+                timeout,
+            )
+            .await?;
+        match info.get("has_project").and_then(Value::as_bool) {
+            Some(false) => {}
+            Some(true) => return Ok(None),
+            None => return Err(EngineError::InvalidResponse),
+        }
+        if let Some(storage) = storage {
+            let info = self
+                .request_unfenced(
+                    Method::GET,
+                    "/get_storage_info",
+                    &BTreeMap::new(),
+                    None,
+                    timeout,
+                )
+                .await?;
+            storage.matches_engine(&info)?;
+        }
+        let value = self
+            .request_unfenced(Method::GET, "/list_projects", query, None, timeout)
+            .await?;
+        let records = value.get("projects").cloned().unwrap_or(value);
+        let records: Vec<crate::projects::Project> =
+            serde_json::from_value(records).map_err(|_| EngineError::InvalidResponse)?;
+        for project in &records {
+            project.id()?;
+        }
+        fence.confirm_idle_probe(pid)?;
+        Ok(Some(records))
+    }
+
     pub(crate) async fn recovery_idle(&self, timeout: Duration) -> bool {
         self.request_unfenced(
             Method::GET,

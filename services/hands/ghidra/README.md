@@ -216,6 +216,16 @@ complete response from the expected generation. A timeout, dropped future,
 unexpected generation or interrupted supervisor command does not release
 the marker. The recorded origin must match the configured worker order.
 
+An unassigned idle worker can reconcile a changed native PID on demand
+during inventory or before project allocation. The fixed read-only probes
+verify no open native project, the configured storage root, and a valid
+inventory while the supervisor PID stays unchanged (five-second total
+probe budget). A failed or cancelled idle probe is retried on a later
+request; no supervisor restart, pending marker clearance or operation
+replay is performed. Active assignments, unknown sessions, unresolved
+durable operations and pending supervisor commands still require explicit
+recovery. No background health polling is introduced.
+
 Normal shutdown stops accepting HTTP requests, stops idle release, saves
 and closes confirmed unleased sessions. A failed save, busy lease or
 uncertain request remains attached or fenced; shutdown does not forcibly
