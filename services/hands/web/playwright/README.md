@@ -91,7 +91,9 @@ static tab does not produce a screencast event promptly, capture one viewport
 JPEG and then continue the normal stream. The fallback runs concurrently
 with incoming screencast events; a live frame cancels a pending capture so
 slow background renderers cannot delay a ready frame. Frame metadata follows
-the selected target's effective viewport. Selection cancels only the previous
+the selected target's effective viewport. A confirmed viewport change increments
+the target revision; refreshing operator state replaces only that screencast,
+and frames from the previous revision cannot overwrite the confirmed dimensions. Selection cancels only the previous
 stream; it does not disconnect Chromium. The `correlated_selection` capability
 advertises optional `select_page.request_id` correlation: the state/error
 response echoes that ID, and the selected state precedes its live frames.

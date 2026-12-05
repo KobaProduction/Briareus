@@ -41,6 +41,7 @@ struct FixtureState {
     targets: Mutex<Vec<Value>>,
     download_next: AtomicBool,
     suppress_frames: AtomicBool,
+    viewport: Mutex<Option<(u64, u64)>>,
     screenshot_delay: AtomicUsize,
     navigation_delay: AtomicUsize,
     close_delay: AtomicUsize,
@@ -246,8 +247,15 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
                     json!({"data":"iVBORw0KGgo="})
                 }
             }
+            "Emulation.setDeviceMetricsOverride" => {
+                *state.viewport.lock().unwrap() = Some((
+                    req["params"]["width"].as_u64().unwrap(),
+                    req["params"]["height"].as_u64().unwrap(),
+                ));
+            }
             "Page.getLayoutMetrics" => {
-                reply["result"] = json!({"cssContentSize":{"x":0,"y":0,"width":100,"height":200},"cssVisualViewport":{"clientWidth":1024,"clientHeight":768}})
+                let (w, h) = state.viewport.lock().unwrap().unwrap_or((1024, 768));
+                reply["result"] = json!({"cssContentSize":{"x":0,"y":0,"width":100,"height":200},"cssVisualViewport":{"clientWidth":w,"clientHeight":h}})
             }
             "Input.dispatchMouseEvent"
                 if req["params"]["type"] == "mouseReleased"
@@ -308,7 +316,8 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
                         _ => json!({"state":"ready","x":40,"y":50}),
                     }
                 } else if script.contains("window.innerWidth") {
-                    json!({"width":1280,"height":720})
+                    let (w, h) = state.viewport.lock().unwrap().unwrap_or((1280, 720));
+                    json!({"width":w,"height":h})
                 } else {
                     json!({"text":"fixture body","text_truncated":false,"elements":[],"element_count":0})
                 };
@@ -1101,6 +1110,78 @@ async fn static_tab_gets_first_frame_and_navigation_does_not_block_stream() {
     .unwrap();
     assert_eq!(completed["request_id"], "navigation-test");
     assert_eq!(completed["page_id"], id);
+    // Resize a static tab without selecting another tab or reconnecting Chromium.
+    let streams_before = fixture
+        .state
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "Page.startScreencast")
+        .count();
+    let resized = browser
+        .interact(
+            id.clone(),
+            Interaction::Viewport {
+                width: 913,
+                height: 517,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(resized["viewport"], json!({"width":913,"height":517}));
+    assert_eq!(resized["viewport_revision"], 1);
+    assert!(!browser.tabs().observe_frame(&id, 0, Some((1024., 768.))));
+    socket
+        .send(WsMessage::Text(
+            json!({"type":"refresh_state"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    let frame = tokio::time::timeout(WAIT, async {
+        let mut confirmed = false;
+        loop {
+            if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                if v["type"] == "state" && v["viewport_revision"] == 1 {
+                    assert_eq!(v["selected_page_id"], id);
+                    assert_eq!(v["viewport"], json!({"width":913,"height":517}));
+                    confirmed = true;
+                }
+                if confirmed && v["type"] == "frame" {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(frame["page_id"], id);
+    assert_eq!(frame["viewport_revision"], 1);
+    assert_eq!(frame["metadata"]["deviceWidth"].as_f64(), Some(913.));
+    assert_eq!(frame["metadata"]["deviceHeight"].as_f64(), Some(517.));
+    assert_eq!(
+        fixture
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "Page.startScreencast")
+            .count(),
+        streams_before + 1
+    );
+    assert_eq!(
+        fixture
+            .state
+            .rpc
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|method| method.contains("startProcess") || method.contains("stopProcess"))
+            .count(),
+        0
+    );
     socket
         .send(WsMessage::Text(
             json!({"type":"release"}).to_string().into(),

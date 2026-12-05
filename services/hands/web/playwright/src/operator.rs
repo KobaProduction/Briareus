@@ -278,6 +278,7 @@ impl Drop for Owner {
 }
 struct Stream {
     page: String,
+    viewport_revision: u64,
     stop: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
@@ -313,6 +314,7 @@ async fn write_socket(
     cancel: CancellationToken,
 ) {
     let mut selected = String::new();
+    let mut viewport_revision = None;
     loop {
         let value = tokio::select! {
             biased;
@@ -321,6 +323,7 @@ async fn write_socket(
                 let Some(value) = control else { break; };
                 if value["type"]=="state" {
                     selected = value["selected_page_id"].as_str().unwrap_or("").to_owned();
+                    viewport_revision = value["viewport_revision"].as_u64();
                 }
                 if value["type"]=="error" && value["page_id"].as_str().is_some_and(|p|p!=selected) {continue;}
                 value
@@ -328,7 +331,7 @@ async fn write_socket(
             change = frames.changed() => {
                 if change.is_err() { break; }
                 let Some(value) = frames.borrow_and_update().clone() else { continue; };
-                if value["page_id"] != selected { continue; }
+                if value["page_id"] != selected || value["viewport_revision"].as_u64() != viewport_revision { continue; }
                 value
             }
         };
@@ -349,6 +352,7 @@ async fn write_socket(
 fn publish_frame(
     browser: &Browser,
     page_id: &str,
+    viewport_revision: u64,
     data: &str,
     metadata: Value,
     frames: &watch::Sender<Option<Value>>,
@@ -356,11 +360,14 @@ fn publish_frame(
     if data.is_empty() || data.len() > MAX_MESSAGE {
         return Err(PageError::Protocol.into());
     }
-    if let (Some(w), Some(h)) = (
-        metadata["deviceWidth"].as_f64(),
-        metadata["deviceHeight"].as_f64(),
-    ) {
-        browser.tabs().set_viewport(page_id, w, h);
+    let size = metadata["deviceWidth"]
+        .as_f64()
+        .zip(metadata["deviceHeight"].as_f64());
+    if !browser
+        .tabs()
+        .observe_frame(page_id, viewport_revision, size)
+    {
+        return Ok(());
     }
     let url = browser
         .tabs()
@@ -369,7 +376,7 @@ fn publish_frame(
         .and_then(|v| v["url"].as_str().map(str::to_owned))
         .unwrap_or_default();
     frames.send_replace(Some(
-        json!({"type":"frame","page_id":page_id,"data":data,"metadata":metadata,"url":url}),
+        json!({"type":"frame","page_id":page_id,"viewport_revision":viewport_revision,"data":data,"metadata":metadata,"url":url}),
     ));
     Ok(())
 }
@@ -403,6 +410,7 @@ async fn initial_frame(client: &Cdp) -> std::result::Result<(String, Value), Bro
 async fn screencast(
     browser: Browser,
     page_id: String,
+    viewport_revision: u64,
     cancel: CancellationToken,
     frames: watch::Sender<Option<Value>>,
     controls: Outbox,
@@ -434,12 +442,12 @@ async fn screencast(
                         let p=&*event.params;
                         let id=p["sessionId"].as_u64().ok_or(PageError::Protocol)?;
                         client.call("Page.screencastFrameAck",json!({"sessionId":id}),FRAME_DEADLINE).await?;
-                        publish_frame(&browser,&page_id,p["data"].as_str().ok_or(PageError::Protocol)?,p["metadata"].clone(),&frames)?;
+                        publish_frame(&browser,&page_id,viewport_revision,p["data"].as_str().ok_or(PageError::Protocol)?,p["metadata"].clone(),&frames)?;
                         first=None;
                     }
                     result=async { first.as_mut().expect("guarded fallback").await }, if first.is_some()=>{
                         let (data,metadata)=result?;
-                        publish_frame(&browser,&page_id,&data,metadata,&frames)?;
+                        publish_frame(&browser,&page_id,viewport_revision,&data,metadata,&frames)?;
                         first=None;
                     }
                 }
@@ -477,10 +485,12 @@ async fn update_state(
         .as_str()
         .ok_or(BrowserError::Protocol)?
         .to_owned();
-    if stream
-        .as_ref()
-        .is_some_and(|s| s.page != selected || s.task.is_finished())
-    {
+    let viewport_revision = state["viewport_revision"]
+        .as_u64()
+        .ok_or(BrowserError::Protocol)?;
+    if stream.as_ref().is_some_and(|s| {
+        s.page != selected || s.viewport_revision != viewport_revision || s.task.is_finished()
+    }) {
         if let Some(old) = stream.take() {
             old.stop().await;
         }
@@ -499,12 +509,14 @@ async fn update_state(
         let task = tokio::spawn(screencast(
             owner.browser.clone(),
             selected.clone(),
+            viewport_revision,
             stop.clone(),
             frames.clone(),
             controls.clone(),
         ));
         *stream = Some(Stream {
             page: selected,
+            viewport_revision,
             stop,
             task,
         });

@@ -660,7 +660,8 @@ impl Browser {
                         fields["viewport"]["width"].as_f64(),
                         fields["viewport"]["height"].as_f64(),
                     ) {
-                        owner.0.tabs.set_viewport(&page_id, w, h);
+                        fields["viewport_revision"] =
+                            json!(owner.0.tabs.confirm_viewport(&page_id, w, h)?);
                     }
                     fields["requested_viewport"] = json!({"width":width,"height":height});
                 }
@@ -1215,11 +1216,8 @@ impl Browser {
             self.0.tabs.operator_reselect(token)?
         };
         let policy = self.0.policy.snapshot()?;
-        let (width, height) = self
-            .0
-            .tabs
-            .viewport(&selected)
-            .unwrap_or((launch::VIEWPORT_WIDTH, launch::VIEWPORT_HEIGHT));
+        let (viewport, viewport_revision) = self.0.tabs.viewport_state(&selected);
+        let (width, height) = viewport.unwrap_or((launch::VIEWPORT_WIDTH, launch::VIEWPORT_HEIGHT));
         Ok(json!({
             "control":"shared","running":!remote.manually_stopped&&self.0.lifecycle.attached().is_some(),"manually_stopped":remote.manually_stopped,
             "selected_page_id":selected,"pages":items,"page_count":items.len(),"operator_count":self.0.tabs.operator_count()?,
@@ -1227,7 +1225,7 @@ impl Browser {
             "developer_access_effective":policy.agent_access_enabled&&policy.developer_access_enabled,"developer_backend":"cdp",
             "can_reopen_closed_tab":self.0.tabs.last_closed()?.is_some(),
             "capabilities":{"set_viewport":true,"set_theme":true,"remote_devtools":true,"correlated_restore":true,"correlated_selection":true},
-            "color_scheme":policy.color_scheme,"viewport":{"width":width,"height":height},
+            "color_scheme":policy.color_scheme,"viewport":{"width":width,"height":height},"viewport_revision":viewport_revision,
             "screen":{"width":launch::SCREEN_WIDTH,"height":launch::SCREEN_HEIGHT}
         }))
     }

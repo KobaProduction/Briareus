@@ -109,8 +109,9 @@ the relevant previews. No screenshot is persisted to browser storage.
 The Browser Operator keeps remote viewport and display scale separate. Presets
 and an explicit custom width/height (320–7680 × 240–4320 CSS pixels) use the
 existing page-scoped viewport API; only the confirmed response/current target
-state updates the applied size. Errors retain the last confirmed value. The
-local UI preference `browserScale` is Fit or 25–200%; it changes only the
+state updates the applied size. A confirmed resize restarts only the affected
+screencast; its revision rejects old frames. Errors retain the last confirmed value. The
+local UI preference (`briareus:ui:browser-view:v1`) is Fit or 25–200%; it changes only the
 rendered image, with scrollbars for an enlarged image, not Chromium metrics.
 Input coordinates use the actual decoded frame and rendered bounds. The tab
 strip keeps the selected tab visible and exposes separate keyboard-accessible

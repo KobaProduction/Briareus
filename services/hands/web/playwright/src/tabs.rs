@@ -82,6 +82,7 @@ struct Tab {
     busy: usize,
     closing: bool,
     viewport: Option<(u32, u32)>,
+    viewport_revision: u64,
 }
 #[derive(Default)]
 struct State {
@@ -132,6 +133,7 @@ impl Tabs {
                         busy: 0,
                         closing: false,
                         viewport: None,
+                        viewport_revision: 0,
                     },
                 };
                 (id, tab)
@@ -161,18 +163,47 @@ impl Tabs {
         }
         result
     }
-    pub fn set_viewport(&self, id: &str, width: f64, height: f64) {
+    /// Confirmed metrics changes invalidate existing page screencasts, not CDP.
+    pub fn confirm_viewport(&self, id: &str, width: f64, height: f64) -> Result<u64> {
         if !(1. ..=32768.).contains(&width) || !(1. ..=32768.).contains(&height) {
-            return;
+            return Err(TabError::Inventory);
         }
-        if let Ok(mut state) = self.0.lock()
-            && let Some(tab) = state.tabs.get_mut(id)
+        let mut state = self.0.lock().map_err(|_| TabError::Registry)?;
+        let tab = state.tabs.get_mut(id).ok_or(TabError::Missing)?;
+        tab.viewport = Some((width.round() as u32, height.round() as u32));
+        tab.viewport_revision = tab.viewport_revision.saturating_add(1);
+        Ok(tab.viewport_revision)
+    }
+    /// Reject frames from a stream started before a confirmed metrics change.
+    pub fn observe_frame(&self, id: &str, revision: u64, size: Option<(f64, f64)>) -> bool {
+        let Ok(mut state) = self.0.lock() else {
+            return false;
+        };
+        let Some(tab) = state.tabs.get_mut(id) else {
+            return false;
+        };
+        if tab.closing || tab.viewport_revision != revision {
+            return false;
+        }
+        if let Some((width, height)) = size
+            && (1. ..=32768.).contains(&width)
+            && (1. ..=32768.).contains(&height)
         {
             tab.viewport = Some((width.round() as u32, height.round() as u32));
         }
+        true
     }
-    pub fn viewport(&self, id: &str) -> Option<(u32, u32)> {
-        self.0.lock().ok()?.tabs.get(id)?.viewport
+    pub fn viewport_state(&self, id: &str) -> (Option<(u32, u32)>, u64) {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|state| {
+                state
+                    .tabs
+                    .get(id)
+                    .map(|tab| (tab.viewport, tab.viewport_revision))
+            })
+            .unwrap_or_default()
     }
     pub fn is_closing_or_missing(&self, id: &str) -> bool {
         self.0

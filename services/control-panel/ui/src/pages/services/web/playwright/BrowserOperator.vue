@@ -47,7 +47,7 @@ import {
   X,
 } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
-import { uiPreferences } from "@/shared/lib/preferences"
+import { browserViewPreferences } from "./browser-view-preferences"
 import { browserDisplayScale, scaledFrameSize } from "@/shared/lib/browser-display"
 
 import {
@@ -92,6 +92,8 @@ let addressSubmitPointerDown = false
 const addressComposing = ref(false)
 const actualViewport = ref<{width: number; height: number} | null>(null)
 const viewportPageId = ref("")
+let viewportRevision: number | null = null
+let viewportRevisionPage = ""
 const customViewport = ref(false)
 const viewportWidth = ref<number | string>("")
 const viewportHeight = ref<number | string>("")
@@ -99,7 +101,7 @@ const viewportDraftDirty = ref(false)
 const viewportPending = ref("")
 const viewportError = ref("")
 const scaleDraft = ref<number | string>(100)
-const displayScale = uiPreferences.browserScale
+const displayScale = browserViewPreferences.scale
 const themePreset = ref<"system" | "light" | "dark">("dark")
 const screen = ref<HTMLImageElement | null>(null)
 const dims = ref({ w: 1280, h: 720 })
@@ -184,8 +186,21 @@ const viewportPreset = computed(() => {
 })
 const viewportChoices = computed(() => [...viewportOptions.value, { label: t("browser.customViewport"), value: "custom" }])
 const viewportReady = computed(() => live.value && canSetViewport.value && !pendingSelection.value && !pendingNavigation.value && !runtimeAction.value && Boolean(selectedId.value) && !viewportPending.value)
-function updateViewport(pageId: string, value: unknown): void {
-  if (pageId !== selectedId.value || pendingSelection.value) return
+function acceptViewportRevision(pageId: string, revision: unknown): boolean {
+  if (pageId !== selectedId.value || pendingSelection.value) return false
+  if (viewportRevisionPage !== pageId) { viewportRevisionPage = pageId; viewportRevision = null }
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) return viewportRevision === null
+  if (viewportRevision !== null && revision < viewportRevision) return false
+  if (viewportRevision !== null && revision !== viewportRevision) {
+    invalidatePreview(pageId)
+    clearFrame()
+  }
+  viewportRevision = revision
+  return true
+}
+function resetViewportRevision(): void { viewportRevision = null; viewportRevisionPage = "" }
+function updateViewport(pageId: string, value: unknown, revision: unknown): void {
+  if (!acceptViewportRevision(pageId, revision)) return
   if (viewportPageId.value !== pageId) {
     viewportPageId.value = pageId
     actualViewport.value = null
@@ -328,6 +343,7 @@ async function connect(): Promise<void> {
       if (!isCurrent()) return
       clearSelection()
       actualViewport.value = null
+      resetViewportRevision()
       if (pendingNavigation.value) browserError.value = t("browser.navigationUnconfirmed")
       pendingNavigation.value = null
       reopening.value = null
@@ -386,7 +402,7 @@ async function connect(): Promise<void> {
           pendingNavigation.value = null
           if (!addressFocused.value) addressUnconfirmed.value = false
         }
-        updateViewport(payload.selected_page_id ?? "", payload.viewport)
+        updateViewport(payload.selected_page_id ?? "", payload.viewport, payload.viewport_revision)
         if (
           payload.color_scheme === "system" ||
           payload.color_scheme === "light" ||
@@ -404,7 +420,7 @@ async function connect(): Promise<void> {
         void receiveClipboard(payload)
       } else if (payload.type === "frame") {
         // While selecting, even a same-target frame can be from an older visit.
-        if (!pendingSelection.value && payload.page_id === selectedId.value && screen.value) {
+        if (!pendingSelection.value && payload.page_id === selectedId.value && screen.value && (viewportRevision === null || payload.viewport_revision === viewportRevision)) {
           const frame = frameQueue.offer({
             pageId: payload.page_id,
             url: payload.url,
@@ -516,6 +532,7 @@ function selectPage(pageId: string): void {
   if (!send({ type: "select_page", page_id: pageId, ...(requestId ? { request_id: requestId } : {}) })) return
   pendingSelection.value = pageId
   pendingSelectionRequest = requestId
+  resetViewportRevision()
   actualViewport.value = null
   viewportDraftDirty.value = false
   customViewport.value = false
@@ -576,11 +593,14 @@ async function applyViewport(width: unknown, height: unknown): Promise<void> {
     const confirmed = viewportDimensions(result.viewport)
     if (result.page_id !== pageId || !confirmed) throw new Error(t("browser.viewportUnconfirmed"))
     if (connection === ws && live.value && selectedId.value === pageId && !pendingSelection.value) {
+      if (!acceptViewportRevision(pageId, result.viewport_revision)) return
       actualViewport.value = confirmed
       viewportWidth.value = confirmed.width
       viewportHeight.value = confirmed.height
       viewportDraftDirty.value = false
       customViewport.value = false
+      // Refresh selected-target stream generation immediately after confirmed resize.
+      refreshPending = send({ type: "refresh_state" })
     }
     frontendTelemetry.event("browser.viewport_change", { page_id: pageId, ...size })
   } catch (caught) {
@@ -635,6 +655,7 @@ function suspendBrowserConnection(): void {
   clearFrame()
   clearSelection()
   actualViewport.value = null
+  resetViewportRevision()
   pendingNavigation.value = null
   reopening.value = null
   status.value = "connecting"

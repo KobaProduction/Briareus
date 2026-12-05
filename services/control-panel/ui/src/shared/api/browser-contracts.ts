@@ -17,6 +17,7 @@ export interface BrowserOperatorState {
   can_reopen_closed_tab?: boolean
   capabilities?: Record<string, boolean> | string[]
   viewport?: { width?: number; height?: number }
+  viewport_revision?: number
   color_scheme?: "system" | "light" | "dark"
 }
 export interface BrowserClipboardMessage {
@@ -28,7 +29,7 @@ export interface BrowserClipboardMessage {
 export type BrowserOperatorMessage =
   | ({ type: "state"; request_id?: string } & BrowserOperatorState)
   | BrowserClipboardMessage
-  | { type: "frame"; page_id: string; data: string; url?: string; metadata?: { deviceWidth?: number; deviceHeight?: number } }
+  | { type: "frame"; page_id: string; viewport_revision?: number; data: string; url?: string; metadata?: { deviceWidth?: number; deviceHeight?: number } }
   | { type: "navigation_complete"; request_id: string; page_id: string; url: string }
   | { type: "error"; request_id?: string; code?: string; message?: string; max_tabs?: number }
 
