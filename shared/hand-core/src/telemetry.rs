@@ -169,10 +169,12 @@ impl Telemetry {
         let elapsed = started.elapsed();
         let rejected = matches!(outcome, Err(HandError::Invalid(_)));
         let status = if outcome.is_ok() { "success" } else { "error" };
+        let outcome_name = if rejected { "caller_rejected" } else { status };
         let attrs = [
             KeyValue::new("mcp.scope", scope),
             KeyValue::new("mcp.tool", tool.to_owned()),
             KeyValue::new("mcp.status", status),
+            KeyValue::new("mcp.outcome", outcome_name),
         ];
         inner.calls.add(1, &attrs);
         inner.runtime_up.record(1, &attrs[..1]);
@@ -185,43 +187,69 @@ impl Telemetry {
             }
         }
 
+        // Only fixed classifications and a bounded numeric HTTP status are
+        // exported, never the provider response or caller-controlled text.
+        let error_type = outcome.err().map(|error| match error {
+            HandError::Invalid(_) => "caller_rejected".to_owned(),
+            HandError::AccountUnavailable => "AccountUnavailable".to_owned(),
+            HandError::Unauthorized => "Unauthorized".to_owned(),
+            HandError::Forbidden => "Forbidden".to_owned(),
+            HandError::UpstreamStatus(code) => code.to_string(),
+            HandError::Transport => "Transport".to_owned(),
+            HandError::InvalidResponse => "InvalidResponse".to_owned(),
+            HandError::Configuration => "Configuration".to_owned(),
+            HandError::MissingToken => "MissingToken".to_owned(),
+        });
+        let mut span_attrs = attrs.to_vec();
+        if let Some(kind) = &error_type {
+            span_attrs.push(KeyValue::new("error.type", kind.clone()));
+        }
         let now = SystemTime::now();
         let started_at = now.checked_sub(elapsed).unwrap_or(now);
-        let completed_in_scope = ACTIVE_TOOL
+        let trace_context = ACTIVE_TOOL
             .try_with(|active| {
                 if active.scope != scope {
-                    return false;
+                    return None;
                 }
                 let span = active.context.span();
-                for attr in &attrs {
+                for attr in &span_attrs {
                     span.set_attribute(attr.clone());
                 }
-                if outcome.is_err() && (!rejected || report_rejection) {
+                if outcome.is_err() && !rejected {
                     span.set_status(Status::error("Hand tool failed"));
                 }
+                let context = span.span_context().clone();
                 span.end_with_timestamp(now);
-                true
+                Some(context)
             })
-            .unwrap_or(false);
-        if !completed_in_scope {
-            let mut span = inner
-                .tracer
-                .span_builder(format!("mcp.tool.{tool}"))
-                .with_start_time(started_at)
-                .start(&inner.tracer);
-            span.set_attributes(attrs.to_vec());
-            if outcome.is_err() && (!rejected || report_rejection) {
-                span.set_status(Status::error("Hand tool failed"));
-            }
-            span.end_with_timestamp(now);
-        }
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                let mut span = inner
+                    .tracer
+                    .span_builder(format!("mcp.tool.{tool}"))
+                    .with_start_time(started_at)
+                    .start(&inner.tracer);
+                span.set_attributes(span_attrs);
+                if outcome.is_err() && !rejected {
+                    span.set_status(Status::error("Hand tool failed"));
+                }
+                let context = span.span_context().clone();
+                span.end_with_timestamp(now);
+                context
+            });
 
-        if outcome.is_err() && (!rejected || report_rejection) {
+        if let Some(error_type) = error_type.filter(|_| !rejected || report_rejection) {
             let (severity, message) = if rejected {
                 (DiagnosticSeverity::Warning, "Rust Hand tool call rejected")
             } else {
                 (DiagnosticSeverity::Error, "Rust Hand tool call failed")
             };
+            // The SDK copies the active span context into its log record.
+            // Attach only during synchronous emission; never across an await.
+            let _guard = Context::new()
+                .with_remote_span_context(trace_context)
+                .attach();
             emit_diagnostic(
                 &inner.logger,
                 severity,
@@ -229,6 +257,8 @@ impl Telemetry {
                 [
                     ("mcp.scope", scope.to_owned()),
                     ("mcp.tool", tool.to_owned()),
+                    ("mcp.outcome", outcome_name.to_owned()),
+                    ("error.type", error_type),
                 ],
             );
         }

@@ -1007,12 +1007,38 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
 @contextmanager
 def fixture(
-    native: bool = False, external_oncall: bool = False, policy: dict | None = None
+    native: bool = False,
+    external_oncall: bool = False,
+    policy: dict | None = None,
+    telemetry_records: list[tuple[str, bytes]] | None = None,
 ) -> Iterator[tuple[str, list[tuple[str, str, object]]]]:
     requests: list[tuple[str, str, object]] = []
 
     class Handler(FixtureHandler):
-        pass
+        def do_GET(self) -> None:
+            if (
+                telemetry_records is not None
+                and urlsplit(self.path).path == "/api/datasources/uid/telemetry-error"
+                and self.headers.get("Authorization") == f"Bearer {TOKEN}"
+            ):
+                self.respond({"message": "synthetic-private-upstream-error"}, 500)
+                return
+            super().do_GET()
+
+        def do_POST(self) -> None:
+            path = urlsplit(self.path).path
+            if telemetry_records is not None and path in {"/v1/traces", "/v1/logs", "/v1/metrics"}:
+                if self.headers.get("Authorization") != "Bearer fixture-otel-token":
+                    self.respond({}, 401)
+                    return
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                telemetry_records.append((path, body))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-protobuf")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            super().do_POST()
 
     Handler.native = native
     Handler.routing_policy = {"receiver": "ops"}
@@ -1046,7 +1072,11 @@ def fixture(
         "PRIVATE_MCP_ALLOWED_HOSTS": "127.0.0.1:*",
         "RUST_MCP_DISCOVERY_ENABLED": "false",
         "RUST_MCP_AUDIT_ENABLED": "false",
-        "OTEL_ENDPOINT": "",
+        "OTEL_ENDPOINT": base if telemetry_records is not None else "",
+        "OTEL_BEARER_TOKEN": "fixture-otel-token" if telemetry_records is not None else "",
+        "OTEL_METRIC_EXPORT_INTERVAL_MS": "1000",
+        "OTEL_SERVICE_NAME": "briareus-grafana-fixture",
+        "OTEL_NAMESPACE": "briareus",
         "DEPLOYMENT_ENVIRONMENT": "test",
     }
     process = subprocess.Popen([str(BINARY)], env=env)
@@ -1239,6 +1269,131 @@ class GrafanaContracts(unittest.TestCase):
                 )
                 self.assertTrue(denied.is_error)
                 self.assertFalse(any(m in {"PUT", "DELETE", "PATCH"} for m, _, _ in requests))
+
+    def test_correlated_telemetry(self) -> None:
+        records: list[tuple[str, bytes]] = []
+        policy = {
+            "enabled_categories": CORE_CATEGORIES.copy(),
+            "writes_enabled": False,
+            "revision": 1,
+        }
+
+        async def calls(url: str) -> None:
+            async with Client(url, timeout=8) as c:
+                a = {"account_id": "test-id"}
+                ok = await c.call_tool("grafana_get_datasource", {**a, "uid": "prom"})
+                self.assertFalse(ok.is_error)
+                failure = await c.call_tool(
+                    "grafana_get_datasource",
+                    {**a, "uid": "telemetry-error"},
+                    raise_on_error=False,
+                )
+                self.assertTrue(failure.is_error)
+                self.assertIn("HTTP 500", str(failure.content))
+                denied = await c.call_tool(
+                    "grafana_create_folder",
+                    {**a, "title": "not-created", "confirm": True},
+                    raise_on_error=False,
+                )
+                self.assertTrue(denied.is_error)
+                self.assertIn("disabled in Briareus Control Panel", str(denied.content))
+
+        with fixture(policy=policy, telemetry_records=records) as (url, requests):
+            asyncio.run(calls(url))
+            self.assertFalse(any(method != "GET" for method, _, _ in requests))
+            # The periodic exporter has a one-second interval; shutdown flushes
+            # trace/log queues while the fixture collector is still running.
+            time.sleep(1.2)
+
+        self.assert_correlated_telemetry(records)
+
+    def assert_correlated_telemetry(self, records: list[tuple[str, bytes]]) -> None:
+        spans, logs, metrics = self.decode_telemetry(records)
+        parent = next(
+            span
+            for span in spans
+            if span.name == "mcp.tool.grafana_get_datasource" and span.status.code == 2
+        )
+        children = [
+            span
+            for span in spans
+            if span.trace_id == parent.trace_id and span.parent_span_id == parent.span_id
+        ]
+        self.assertEqual(len(children), 1)
+        child = children[0]
+        self.assertEqual(child.name, "provider.grafana.http")
+        self.assertEqual(child.status.code, 2)
+        self.assertEqual(
+            {a.key: a.value.int_value for a in child.attributes}["http.response.status_code"],
+            500,
+        )
+        error = next(log for log in logs if log.severity_text == "ERROR")
+        self.assertEqual(error.trace_id, parent.trace_id)
+        self.assertEqual(error.span_id, parent.span_id)
+        self.assertEqual(
+            {a.key: a.value.string_value for a in error.attributes}["error.type"], "500"
+        )
+        warning = next(log for log in logs if log.severity_text == "WARNING")
+        rejected = next(span for span in spans if span.name == "mcp.tool.grafana_create_folder")
+        self.assertEqual(warning.trace_id, rejected.trace_id)
+        self.assertEqual(warning.span_id, rejected.span_id)
+        self.assertNotEqual(rejected.status.code, 2)
+        self.assertEqual(
+            {a.key: a.value.string_value for a in warning.attributes}["mcp.outcome"],
+            "caller_rejected",
+        )
+        self.assertEqual(sum(log.severity_text == "ERROR" for log in logs), 1)
+        self.assertEqual(sum(log.severity_text == "WARNING" for log in logs), 1)
+        names = {metric.name for metric in metrics}
+        self.assertTrue(
+            {
+                "mcp.tool.calls",
+                "mcp.tool.errors",
+                "mcp.tool.rejections",
+                "mcp.tool.duration",
+            }.issubset(names)
+        )
+        for _, body in records:
+            self.assertNotIn(TOKEN.encode(), body)
+            self.assertNotIn(b"synthetic-private-upstream-error", body)
+
+    @staticmethod
+    def decode_telemetry(records: list[tuple[str, bytes]]) -> tuple[list, list, list]:
+        from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
+            ExportLogsServiceRequest,
+        )
+        from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
+            ExportMetricsServiceRequest,
+        )
+        from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+            ExportTraceServiceRequest,
+        )
+
+        spans = [
+            span
+            for path, body in records
+            if path == "/v1/traces"
+            for resource in ExportTraceServiceRequest.FromString(body).resource_spans
+            for scope in resource.scope_spans
+            for span in scope.spans
+        ]
+        logs = [
+            log
+            for path, body in records
+            if path == "/v1/logs"
+            for resource in ExportLogsServiceRequest.FromString(body).resource_logs
+            for scope in resource.scope_logs
+            for log in scope.log_records
+        ]
+        metrics = [
+            metric
+            for path, body in records
+            if path == "/v1/metrics"
+            for resource in ExportMetricsServiceRequest.FromString(body).resource_metrics
+            for scope in resource.scope_metrics
+            for metric in scope.metrics
+        ]
+        return spans, logs, metrics
 
     def test_dynamic_policy(self) -> None:
         asyncio.run(self.dynamic_policy())

@@ -196,6 +196,7 @@ impl<D: AccountDirectory> GrafanaApi<D> {
                 account.ca_cert_pem.as_deref(),
                 headers,
             )
+            .map(|client| client.with_provider_scope("grafana"))
         })
     }
 
@@ -214,6 +215,7 @@ impl<D: AccountDirectory> GrafanaApi<D> {
                 a.verify_tls,
                 a.ca_cert_pem.as_deref(),
             )
+            .map(|client| client.with_provider_scope("grafana"))
         })?;
         let settings = grafana
             .json(
@@ -243,6 +245,7 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             a.ca_cert_pem.as_deref(),
             headers,
         )
+        .map(|client| client.with_provider_scope("grafana"))
     }
 
     pub async fn get(&self, account_id: &str, path: &[&str]) -> Result<Value, HandError> {

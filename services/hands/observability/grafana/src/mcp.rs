@@ -131,17 +131,28 @@ impl GrafanaHand {
         })
     }
 
-    fn audit_outcome(
+    async fn execute<T>(
         &self,
         tool: &str,
         account: &str,
         started: Instant,
-        result: &Result<Value, HandError>,
-    ) {
+        future: impl std::future::Future<Output = Result<T, HandError>>,
+    ) -> Result<T, HandError> {
+        let result = self
+            .telemetry
+            .instrument_tool("grafana", tool, started, future)
+            .await;
+        self.audit
+            .record_outcome("grafana", tool, account, started, &result);
+        result
+    }
+
+    fn audit_rejection(&self, tool: &str, account: &str, started: Instant, error: HandError) {
+        let result: Result<(), HandError> = Err(error);
         self.telemetry
             .record_outcome("grafana", tool, started, result.as_ref().map(|_| ()));
         self.audit
-            .record_outcome("grafana", tool, account, started, result);
+            .record_outcome("grafana", tool, account, started, &result);
     }
 
     #[tool(
@@ -151,8 +162,9 @@ impl GrafanaHand {
     )]
     async fn sources(&self) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.sources().await;
-        self.audit_outcome("grafana_sources", "", started, &result);
+        let result = self
+            .execute("grafana_sources", "", started, self.api.sources())
+            .await;
         output(result)
     }
 
@@ -166,8 +178,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AccountSelector>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.connection(&p.account_id).await;
-        self.audit_outcome("grafana_connection", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_connection",
+                &p.account_id,
+                started,
+                self.api.connection(&p.account_id),
+            )
+            .await;
         output(result)
     }
 
@@ -181,8 +199,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Search>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.search(&p).await;
-        self.audit_outcome("grafana_search_dashboards", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_search_dashboards",
+                &p.account_id,
+                started,
+                self.api.search(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -196,8 +220,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DatasourceList>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.datasources(&p).await;
-        self.audit_outcome("grafana_list_datasources", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_list_datasources",
+                &p.account_id,
+                started,
+                self.api.datasources(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -211,8 +241,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DatasourceGet>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.datasource(&p).await;
-        self.audit_outcome("grafana_get_datasource", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_get_datasource",
+                &p.account_id,
+                started,
+                self.api.datasource(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -226,8 +262,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<PrometheusQuery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.prometheus_query(&p).await;
-        self.audit_outcome("grafana_query_prometheus", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_query_prometheus",
+                &p.account_id,
+                started,
+                self.api.prometheus_query(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -241,8 +283,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<LokiQuery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.loki_query(&p).await;
-        self.audit_outcome("grafana_query_loki_logs", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_query_loki_logs",
+                &p.account_id,
+                started,
+                self.api.loki_query(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -257,10 +305,14 @@ impl GrafanaHand {
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
         let result = self
-            .api
-            .get(&p.account_id, &["api", "v1", "provisioning", "alert-rules"])
+            .execute(
+                "grafana_list_alert_rules",
+                &p.account_id,
+                started,
+                self.api
+                    .get(&p.account_id, &["api", "v1", "provisioning", "alert-rules"]),
+            )
             .await;
-        self.audit_outcome("grafana_list_alert_rules", &p.account_id, started, &result);
         output(result)
     }
 
@@ -274,8 +326,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DashboardEdit>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.edit_dashboard(&p).await;
-        self.audit_outcome("grafana_update_dashboard", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_update_dashboard",
+                &p.account_id,
+                started,
+                self.api.edit_dashboard(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -289,8 +347,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<FolderWrite>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.create_folder(&p).await;
-        self.audit_outcome("grafana_create_folder", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_create_folder",
+                &p.account_id,
+                started,
+                self.api.create_folder(&p),
+            )
+            .await;
         output(result)
     }
     #[tool(
@@ -303,8 +367,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<FolderSearch>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.search_folders(&p).await;
-        self.audit_outcome("grafana_search_folders", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_search_folders",
+                &p.account_id,
+                started,
+                self.api.search_folders(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -318,13 +388,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Versions>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.versions(&p).await;
-        self.audit_outcome(
-            "grafana_list_dashboard_versions",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_dashboard_versions",
+                &p.account_id,
+                started,
+                self.api.versions(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -338,13 +409,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Uid>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.dashboard_summary(&p.account_id, &p.uid).await;
-        self.audit_outcome(
-            "grafana_get_dashboard_summary",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_dashboard_summary",
+                &p.account_id,
+                started,
+                self.api.dashboard_summary(&p.account_id, &p.uid),
+            )
+            .await;
         output(result)
     }
 
@@ -358,13 +430,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<PanelQueries>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.panel_queries(&p).await;
-        self.audit_outcome(
-            "grafana_get_dashboard_panel_queries",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_dashboard_panel_queries",
+                &p.account_id,
+                started,
+                self.api.panel_queries(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -378,8 +451,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AnnotationSearch>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.annotations(&p).await;
-        self.audit_outcome("grafana_get_annotations", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_get_annotations",
+                &p.account_id,
+                started,
+                self.api.annotations(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -393,13 +472,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AnnotationTags>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.annotation_tags(&p).await;
-        self.audit_outcome(
-            "grafana_get_annotation_tags",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_annotation_tags",
+                &p.account_id,
+                started,
+                self.api.annotation_tags(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -413,8 +493,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Snapshots>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.snapshots(&p).await;
-        self.audit_outcome("grafana_list_snapshots", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_list_snapshots",
+                &p.account_id,
+                started,
+                self.api.snapshots(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -428,8 +514,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<SnapshotKey>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.snapshot(&p).await;
-        self.audit_outcome("grafana_get_snapshot", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_get_snapshot",
+                &p.account_id,
+                started,
+                self.api.snapshot(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -443,13 +535,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DatasourceSelector>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.prometheus_labels(&p).await;
-        self.audit_outcome(
-            "grafana_list_prometheus_label_names",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_prometheus_label_names",
+                &p.account_id,
+                started,
+                self.api.prometheus_labels(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -463,13 +556,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<LabelValues>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.prometheus_label_values(&p).await;
-        self.audit_outcome(
-            "grafana_list_prometheus_label_values",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_prometheus_label_values",
+                &p.account_id,
+                started,
+                self.api.prometheus_label_values(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -483,13 +577,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DatasourceSelector>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.prometheus_metric_names(&p).await;
-        self.audit_outcome(
-            "grafana_list_prometheus_metric_names",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_prometheus_metric_names",
+                &p.account_id,
+                started,
+                self.api.prometheus_metric_names(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -503,13 +598,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<MetricMetadata>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.prometheus_metadata(&p).await;
-        self.audit_outcome(
-            "grafana_list_prometheus_metric_metadata",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_prometheus_metric_metadata",
+                &p.account_id,
+                started,
+                self.api.prometheus_metadata(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -523,13 +619,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DatasourceSelector>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.loki_labels(&p).await;
-        self.audit_outcome(
-            "grafana_list_loki_label_names",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_loki_label_names",
+                &p.account_id,
+                started,
+                self.api.loki_labels(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -543,13 +640,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<LabelValues>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.loki_label_values(&p).await;
-        self.audit_outcome(
-            "grafana_list_loki_label_values",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_loki_label_values",
+                &p.account_id,
+                started,
+                self.api.loki_label_values(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -563,13 +661,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<TempoSearch>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.tempo_search(&p).await;
-        self.audit_outcome(
-            "grafana_search_tempo_traces",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_search_tempo_traces",
+                &p.account_id,
+                started,
+                self.api.tempo_search(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -583,13 +682,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<TempoAttributes>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.tempo_attributes(&p).await;
-        self.audit_outcome(
-            "grafana_list_tempo_attribute_names",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_tempo_attribute_names",
+                &p.account_id,
+                started,
+                self.api.tempo_attributes(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -603,13 +703,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<TempoValues>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.tempo_values(&p).await;
-        self.audit_outcome(
-            "grafana_list_tempo_attribute_values",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_tempo_attribute_values",
+                &p.account_id,
+                started,
+                self.api.tempo_values(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -623,8 +724,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<TempoTrace>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.tempo_trace(&p).await;
-        self.audit_outcome("grafana_get_tempo_trace", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_get_tempo_trace",
+                &p.account_id,
+                started,
+                self.api.tempo_trace(&p),
+            )
+            .await;
         output(result)
     }
     #[tool(
@@ -641,13 +748,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DashboardVersion>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.dashboard_version(&p).await;
-        self.audit_outcome(
-            "grafana_get_dashboard_by_uid",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_dashboard_by_uid",
+                &p.account_id,
+                started,
+                self.api.dashboard_version(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -665,8 +773,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AnnotationCreate>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.create_annotation(&p).await;
-        self.audit_outcome("grafana_create_annotation", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_create_annotation",
+                &p.account_id,
+                started,
+                self.api.create_annotation(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -684,8 +798,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AnnotationUpdate>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.update_annotation(&p).await;
-        self.audit_outcome("grafana_update_annotation", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_update_annotation",
+                &p.account_id,
+                started,
+                self.api.update_annotation(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -703,8 +823,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AnnotationDelete>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.delete_annotation(&p).await;
-        self.audit_outcome("grafana_delete_annotation", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_delete_annotation",
+                &p.account_id,
+                started,
+                self.api.delete_annotation(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -722,8 +848,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<SnapshotCreate>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.create_snapshot(&p).await;
-        self.audit_outcome("grafana_create_snapshot", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_create_snapshot",
+                &p.account_id,
+                started,
+                self.api.create_snapshot(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -741,8 +873,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<SnapshotDelete>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.delete_snapshot(&p).await;
-        self.audit_outcome("grafana_delete_snapshot", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_delete_snapshot",
+                &p.account_id,
+                started,
+                self.api.delete_snapshot(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -760,13 +898,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<TempoMetrics>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.tempo_metrics(&p).await;
-        self.audit_outcome(
-            "grafana_query_tempo_metrics",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_query_tempo_metrics",
+                &p.account_id,
+                started,
+                self.api.tempo_metrics(&p),
+            )
+            .await;
         output(result)
     }
     #[tool(
@@ -779,13 +918,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DashboardProperty>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.dashboard_property(&p).await;
-        self.audit_outcome(
-            "grafana_get_dashboard_property",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_dashboard_property",
+                &p.account_id,
+                started,
+                self.api.dashboard_property(&p),
+            )
+            .await;
         output(result)
     }
     #[tool(
@@ -798,13 +938,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DatasourceHealth>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.datasources_health(&p).await;
-        self.audit_outcome(
-            "grafana_check_datasources_health",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_check_datasources_health",
+                &p.account_id,
+                started,
+                self.api.datasources_health(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -818,8 +959,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<LokiStats>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.loki_stats(&p, false).await;
-        self.audit_outcome("grafana_query_loki_stats", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_query_loki_stats",
+                &p.account_id,
+                started,
+                self.api.loki_stats(&p, false),
+            )
+            .await;
         output(result)
     }
 
@@ -833,13 +980,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<LokiStats>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.loki_stats(&p, true).await;
-        self.audit_outcome(
-            "grafana_query_loki_patterns",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_query_loki_patterns",
+                &p.account_id,
+                started,
+                self.api.loki_stats(&p, true),
+            )
+            .await;
         output(result)
     }
 
@@ -857,13 +1005,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<RulesRead>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.alert_rules_read(&p).await;
-        self.audit_outcome(
-            "grafana_alerting_rules_read",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_alerting_rules_read",
+                &p.account_id,
+                started,
+                self.api.alert_rules_read(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -881,13 +1030,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<RulesWrite>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.alert_rules_write(&p).await;
-        self.audit_outcome(
-            "grafana_alerting_rules_write",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_alerting_rules_write",
+                &p.account_id,
+                started,
+                self.api.alert_rules_write(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -905,13 +1055,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<RoutingRead>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.alert_routing_read(&p).await;
-        self.audit_outcome(
-            "grafana_alerting_manage_routing",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_alerting_manage_routing",
+                &p.account_id,
+                started,
+                self.api.alert_routing_read(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -929,13 +1080,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<RoutingWrite>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.alert_routing_write(&p).await;
-        self.audit_outcome(
-            "grafana_alerting_routing_write",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_alerting_routing_write",
+                &p.account_id,
+                started,
+                self.api.alert_routing_write(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -953,13 +1105,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<SilencesRead>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.alert_silences_read(&p).await;
-        self.audit_outcome(
-            "grafana_alerting_silences_read",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_alerting_silences_read",
+                &p.account_id,
+                started,
+                self.api.alert_silences_read(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -977,13 +1130,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<SilencesWrite>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.alert_silences_write(&p).await;
-        self.audit_outcome(
-            "grafana_alerting_silences_write",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_alerting_silences_write",
+                &p.account_id,
+                started,
+                self.api.alert_silences_write(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1001,8 +1155,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Teams>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.teams(&p).await;
-        self.audit_outcome("grafana_list_teams", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_list_teams",
+                &p.account_id,
+                started,
+                self.api.teams(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1020,8 +1180,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<OrgUsers>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.org_users(&p).await;
-        self.audit_outcome("grafana_list_users_by_org", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_list_users_by_org",
+                &p.account_id,
+                started,
+                self.api.org_users(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1039,8 +1205,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Roles>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.roles(&p).await;
-        self.audit_outcome("grafana_list_all_roles", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_list_all_roles",
+                &p.account_id,
+                started,
+                self.api.roles(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1058,8 +1230,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Role>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.role(&p, false).await;
-        self.audit_outcome("grafana_get_role_details", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_get_role_details",
+                &p.account_id,
+                started,
+                self.api.role(&p, false),
+            )
+            .await;
         output(result)
     }
 
@@ -1077,13 +1255,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Role>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.role(&p, true).await;
-        self.audit_outcome(
-            "grafana_get_role_assignments",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_role_assignments",
+                &p.account_id,
+                started,
+                self.api.role(&p, true),
+            )
+            .await;
         output(result)
     }
 
@@ -1101,8 +1280,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<UserRoles>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.assigned_roles(&p.account_id, &p.ids, false).await;
-        self.audit_outcome("grafana_list_user_roles", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_list_user_roles",
+                &p.account_id,
+                started,
+                self.api.assigned_roles(&p.account_id, &p.ids, false),
+            )
+            .await;
         output(result)
     }
 
@@ -1120,8 +1305,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<TeamRoles>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.assigned_roles(&p.account_id, &p.ids, true).await;
-        self.audit_outcome("grafana_list_team_roles", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_list_team_roles",
+                &p.account_id,
+                started,
+                self.api.assigned_roles(&p.account_id, &p.ids, true),
+            )
+            .await;
         output(result)
     }
 
@@ -1139,13 +1330,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<ResourcePermissions>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.resource_permissions(&p).await;
-        self.audit_outcome(
-            "grafana_get_resource_permissions",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_resource_permissions",
+                &p.account_id,
+                started,
+                self.api.resource_permissions(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1163,13 +1355,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<ResourceDescription>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.resource_description(&p).await;
-        self.audit_outcome(
-            "grafana_get_resource_description",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_resource_description",
+                &p.account_id,
+                started,
+                self.api.resource_description(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1187,8 +1380,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AccountSelector>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.user_info(&p.account_id).await;
-        self.audit_outcome("grafana_user_info", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_user_info",
+                &p.account_id,
+                started,
+                self.api.user_info(&p.account_id),
+            )
+            .await;
         output(result)
     }
 
@@ -1206,8 +1405,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Plugin>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.plugin(&p).await;
-        self.audit_outcome("grafana_get_plugin", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_get_plugin",
+                &p.account_id,
+                started,
+                self.api.plugin(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1225,8 +1430,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Deeplink>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.deeplink(&p).await;
-        self.audit_outcome("grafana_generate_deeplink", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_generate_deeplink",
+                &p.account_id,
+                started,
+                self.api.deeplink(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1244,8 +1455,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<CreateDatasource>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.create_datasource(&p).await;
-        self.audit_outcome("grafana_create_datasource", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_create_datasource",
+                &p.account_id,
+                started,
+                self.api.create_datasource(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1263,8 +1480,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<UpdateDatasource>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.update_datasource(&p).await;
-        self.audit_outcome("grafana_update_datasource", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_update_datasource",
+                &p.account_id,
+                started,
+                self.api.update_datasource(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1282,8 +1505,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<GraphiteQuery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.graphite_query(&p, false).await;
-        self.audit_outcome("grafana_query_graphite", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_query_graphite",
+                &p.account_id,
+                started,
+                self.api.graphite_query(&p, false),
+            )
+            .await;
         output(result)
     }
 
@@ -1301,13 +1530,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<GraphiteQuery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.graphite_query(&p, true).await;
-        self.audit_outcome(
-            "grafana_query_graphite_density",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_query_graphite_density",
+                &p.account_id,
+                started,
+                self.api.graphite_query(&p, true),
+            )
+            .await;
         output(result)
     }
 
@@ -1325,13 +1555,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<GraphiteMetrics>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.graphite_metrics(&p).await;
-        self.audit_outcome(
-            "grafana_list_graphite_metrics",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_graphite_metrics",
+                &p.account_id,
+                started,
+                self.api.graphite_metrics(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1349,13 +1580,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<GraphiteTags>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.graphite_tags(&p).await;
-        self.audit_outcome(
-            "grafana_list_graphite_tags",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_graphite_tags",
+                &p.account_id,
+                started,
+                self.api.graphite_tags(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1373,13 +1605,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<CloudWatchDiscovery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.cloudwatch_discovery(&p, "namespaces").await;
-        self.audit_outcome(
-            "grafana_list_cloudwatch_namespaces",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_cloudwatch_namespaces",
+                &p.account_id,
+                started,
+                self.api.cloudwatch_discovery(&p, "namespaces"),
+            )
+            .await;
         output(result)
     }
 
@@ -1397,13 +1630,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<CloudWatchDiscovery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.cloudwatch_discovery(&p, "metrics").await;
-        self.audit_outcome(
-            "grafana_list_cloudwatch_metrics",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_cloudwatch_metrics",
+                &p.account_id,
+                started,
+                self.api.cloudwatch_discovery(&p, "metrics"),
+            )
+            .await;
         output(result)
     }
 
@@ -1421,13 +1655,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<CloudWatchDiscovery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.cloudwatch_discovery(&p, "dimension-keys").await;
-        self.audit_outcome(
-            "grafana_list_cloudwatch_dimensions",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_cloudwatch_dimensions",
+                &p.account_id,
+                started,
+                self.api.cloudwatch_discovery(&p, "dimension-keys"),
+            )
+            .await;
         output(result)
     }
 
@@ -1445,13 +1680,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<CloudWatchDiscovery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.cloudwatch_discovery(&p, "dimension-values").await;
-        self.audit_outcome(
-            "grafana_list_cloudwatch_dimension_values",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_cloudwatch_dimension_values",
+                &p.account_id,
+                started,
+                self.api.cloudwatch_discovery(&p, "dimension-values"),
+            )
+            .await;
         output(result)
     }
 
@@ -1469,13 +1705,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<CloudWatchDiscovery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.cloudwatch_discovery(&p, "log-groups").await;
-        self.audit_outcome(
-            "grafana_list_cloudwatch_log_groups",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_cloudwatch_log_groups",
+                &p.account_id,
+                started,
+                self.api.cloudwatch_discovery(&p, "log-groups"),
+            )
+            .await;
         output(result)
     }
 
@@ -1493,13 +1730,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<CloudWatchDiscovery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.cloudwatch_discovery(&p, "log-group-fields").await;
-        self.audit_outcome(
-            "grafana_list_cloudwatch_log_group_fields",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_cloudwatch_log_group_fields",
+                &p.account_id,
+                started,
+                self.api.cloudwatch_discovery(&p, "log-group-fields"),
+            )
+            .await;
         output(result)
     }
 
@@ -1517,13 +1755,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<CloudLoggingDiscovery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.cloud_logging_discovery(&p, "projects").await;
-        self.audit_outcome(
-            "grafana_list_cloud_logging_projects",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_cloud_logging_projects",
+                &p.account_id,
+                started,
+                self.api.cloud_logging_discovery(&p, "projects"),
+            )
+            .await;
         output(result)
     }
 
@@ -1541,13 +1780,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<CloudLoggingDiscovery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.cloud_logging_discovery(&p, "logbuckets").await;
-        self.audit_outcome(
-            "grafana_list_cloud_logging_buckets",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_cloud_logging_buckets",
+                &p.account_id,
+                started,
+                self.api.cloud_logging_discovery(&p, "logbuckets"),
+            )
+            .await;
         output(result)
     }
 
@@ -1565,13 +1805,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<CloudLoggingDiscovery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.cloud_logging_discovery(&p, "logviews").await;
-        self.audit_outcome(
-            "grafana_list_cloud_logging_views",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_cloud_logging_views",
+                &p.account_id,
+                started,
+                self.api.cloud_logging_discovery(&p, "logviews"),
+            )
+            .await;
         output(result)
     }
 
@@ -1589,13 +1830,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<PyroDiscovery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.pyroscope_discovery(&p, "LabelNames").await;
-        self.audit_outcome(
-            "grafana_list_pyroscope_label_names",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_pyroscope_label_names",
+                &p.account_id,
+                started,
+                self.api.pyroscope_discovery(&p, "LabelNames"),
+            )
+            .await;
         output(result)
     }
 
@@ -1613,13 +1855,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<PyroDiscovery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.pyroscope_discovery(&p, "LabelValues").await;
-        self.audit_outcome(
-            "grafana_list_pyroscope_label_values",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_pyroscope_label_values",
+                &p.account_id,
+                started,
+                self.api.pyroscope_discovery(&p, "LabelValues"),
+            )
+            .await;
         output(result)
     }
 
@@ -1637,13 +1880,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<PyroDiscovery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.pyroscope_discovery(&p, "ProfileTypes").await;
-        self.audit_outcome(
-            "grafana_list_pyroscope_profile_types",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_pyroscope_profile_types",
+                &p.account_id,
+                started,
+                self.api.pyroscope_discovery(&p, "ProfileTypes"),
+            )
+            .await;
         output(result)
     }
 
@@ -1661,8 +1905,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<CloudWatchQuery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.cloudwatch_query(&p).await;
-        self.audit_outcome("grafana_query_cloudwatch", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_query_cloudwatch",
+                &p.account_id,
+                started,
+                self.api.cloudwatch_query(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1680,13 +1930,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<CloudLoggingQuery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.cloud_logging_query(&p).await;
-        self.audit_outcome(
-            "grafana_query_cloud_logging",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_query_cloud_logging",
+                &p.account_id,
+                started,
+                self.api.cloud_logging_query(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1704,8 +1955,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<PyroQuery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.pyroscope_query(&p).await;
-        self.audit_outcome("grafana_query_pyroscope", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_query_pyroscope",
+                &p.account_id,
+                started,
+                self.api.pyroscope_query(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1723,13 +1980,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DboParams>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.dbo11y(&p, "list").await;
-        self.audit_outcome(
-            "grafana_list_dbo11y_instances",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_dbo11y_instances",
+                &p.account_id,
+                started,
+                self.api.dbo11y(&p, "list"),
+            )
+            .await;
         output(result)
     }
 
@@ -1747,13 +2005,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DboParams>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.dbo11y(&p, "get").await;
-        self.audit_outcome(
-            "grafana_get_dbo11y_instance",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_dbo11y_instance",
+                &p.account_id,
+                started,
+                self.api.dbo11y(&p, "get"),
+            )
+            .await;
         output(result)
     }
 
@@ -1771,13 +2030,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DboParams>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.dbo11y(&p, "detail").await;
-        self.audit_outcome(
-            "grafana_get_dbo11y_instance_detail",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_dbo11y_instance_detail",
+                &p.account_id,
+                started,
+                self.api.dbo11y(&p, "detail"),
+            )
+            .await;
         output(result)
     }
 
@@ -1795,13 +2055,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DboParams>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.dbo11y(&p, "queries").await;
-        self.audit_outcome(
-            "grafana_list_dbo11y_top_queries",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_dbo11y_top_queries",
+                &p.account_id,
+                started,
+                self.api.dbo11y(&p, "queries"),
+            )
+            .await;
         output(result)
     }
 
@@ -1819,13 +2080,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DboParams>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.dbo11y(&p, "query_detail").await;
-        self.audit_outcome(
-            "grafana_get_dbo11y_query_detail",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_dbo11y_query_detail",
+                &p.account_id,
+                started,
+                self.api.dbo11y(&p, "query_detail"),
+            )
+            .await;
         output(result)
     }
 
@@ -1843,13 +2105,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<DboParams>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.dbo11y(&p, "recommendations").await;
-        self.audit_outcome(
-            "grafana_list_dbo11y_recommendations",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_dbo11y_recommendations",
+                &p.account_id,
+                started,
+                self.api.dbo11y(&p, "recommendations"),
+            )
+            .await;
         output(result)
     }
 
@@ -1867,13 +2130,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Histogram>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.histogram(&p).await;
-        self.audit_outcome(
-            "grafana_query_prometheus_histogram",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_query_prometheus_histogram",
+                &p.account_id,
+                started,
+                self.api.histogram(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1891,13 +2155,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<TraceDocs>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.traceql_docs(&p).await;
-        self.audit_outcome(
-            "grafana_get_tempo_traceql_docs",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_tempo_traceql_docs",
+                &p.account_id,
+                started,
+                self.api.traceql_docs(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1915,8 +2180,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<NotebookList>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.notebooks(&p).await;
-        self.audit_outcome("grafana_list_notebooks", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_list_notebooks",
+                &p.account_id,
+                started,
+                self.api.notebooks(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1934,8 +2205,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<NotebookSearch>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.search_notebooks(&p).await;
-        self.audit_outcome("grafana_search_notebooks", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_search_notebooks",
+                &p.account_id,
+                started,
+                self.api.search_notebooks(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1953,13 +2230,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<NotebookGet>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.notebook(&p).await;
-        self.audit_outcome(
-            "grafana_get_notebook_by_uid",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_notebook_by_uid",
+                &p.account_id,
+                started,
+                self.api.notebook(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1977,8 +2255,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<NotebookCreate>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.create_notebook(&p).await;
-        self.audit_outcome("grafana_create_notebook", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_create_notebook",
+                &p.account_id,
+                started,
+                self.api.create_notebook(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -1996,8 +2280,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<NotebookUpdate>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.update_notebook(&p).await;
-        self.audit_outcome("grafana_update_notebook", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_update_notebook",
+                &p.account_id,
+                started,
+                self.api.update_notebook(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2015,8 +2305,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<NotebookDelete>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.delete_notebook(&p).await;
-        self.audit_outcome("grafana_delete_notebook", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_delete_notebook",
+                &p.account_id,
+                started,
+                self.api.delete_notebook(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2034,13 +2330,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AccountSelector>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.provisioning_repositories(&p.account_id).await;
-        self.audit_outcome(
-            "grafana_list_provisioning_repositories",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_provisioning_repositories",
+                &p.account_id,
+                started,
+                self.api.provisioning_repositories(&p.account_id),
+            )
+            .await;
         output(result)
     }
 
@@ -2058,13 +2355,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<ProvisioningFile>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.provisioning_validate(&p).await;
-        self.audit_outcome(
-            "grafana_validate_provisioning_file",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_validate_provisioning_file",
+                &p.account_id,
+                started,
+                self.api.provisioning_validate(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2082,13 +2380,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AzureLogs>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.azure_logs(&p).await;
-        self.audit_outcome(
-            "grafana_query_azure_log_analytics",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_query_azure_log_analytics",
+                &p.account_id,
+                started,
+                self.api.azure_logs(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2106,13 +2405,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AzureGraph>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.azure_graph(&p).await;
-        self.audit_outcome(
-            "grafana_query_azure_resource_graph",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_query_azure_resource_graph",
+                &p.account_id,
+                started,
+                self.api.azure_graph(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2130,13 +2430,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AzureMetrics>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.azure_metrics(&p).await;
-        self.audit_outcome(
-            "grafana_query_azure_monitor_metrics",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_query_azure_monitor_metrics",
+                &p.account_id,
+                started,
+                self.api.azure_metrics(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2154,13 +2455,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<XRaySearch>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.xray_search(&p).await;
-        self.audit_outcome(
-            "grafana_search_xray_traces",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_search_xray_traces",
+                &p.account_id,
+                started,
+                self.api.xray_search(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2178,8 +2480,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<XRayGet>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.xray_get(&p).await;
-        self.audit_outcome("grafana_get_xray_trace", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_get_xray_trace",
+                &p.account_id,
+                started,
+                self.api.xray_get(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2197,8 +2505,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<QuickwitQuery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.quickwit(&p).await;
-        self.audit_outcome("grafana_query_quickwit", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_query_quickwit",
+                &p.account_id,
+                started,
+                self.api.quickwit(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2216,13 +2530,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AgentRead>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.agent_read(&p, "conversations").await;
-        self.audit_outcome(
-            "grafana_agento11y_manage_conversations",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_agento11y_manage_conversations",
+                &p.account_id,
+                started,
+                self.api.agent_read(&p, "conversations"),
+            )
+            .await;
         output(result)
     }
 
@@ -2240,13 +2555,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AgentRead>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.agent_read(&p, "generations").await;
-        self.audit_outcome(
-            "grafana_agento11y_manage_generations",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_agento11y_manage_generations",
+                &p.account_id,
+                started,
+                self.api.agent_read(&p, "generations"),
+            )
+            .await;
         output(result)
     }
 
@@ -2264,13 +2580,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AgentRead>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.agent_read(&p, "agents").await;
-        self.audit_outcome(
-            "grafana_agento11y_manage_agents",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_agento11y_manage_agents",
+                &p.account_id,
+                started,
+                self.api.agent_read(&p, "agents"),
+            )
+            .await;
         output(result)
     }
 
@@ -2288,13 +2605,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AgentRead>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.agent_read(&p, "evaluators").await;
-        self.audit_outcome(
-            "grafana_agento11y_manage_evaluators",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_agento11y_manage_evaluators",
+                &p.account_id,
+                started,
+                self.api.agent_read(&p, "evaluators"),
+            )
+            .await;
         output(result)
     }
 
@@ -2312,13 +2630,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AgentRead>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.agent_read(&p, "rules").await;
-        self.audit_outcome(
-            "grafana_agento11y_manage_eval_rules",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_agento11y_manage_eval_rules",
+                &p.account_id,
+                started,
+                self.api.agent_read(&p, "rules"),
+            )
+            .await;
         output(result)
     }
 
@@ -2336,13 +2655,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AgentRead>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.agent_read(&p, "collections").await;
-        self.audit_outcome(
-            "grafana_agento11y_manage_eval_collections",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_agento11y_manage_eval_collections",
+                &p.account_id,
+                started,
+                self.api.agent_read(&p, "collections"),
+            )
+            .await;
         output(result)
     }
 
@@ -2360,13 +2680,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AgentRead>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.agent_read(&p, "experiments").await;
-        self.audit_outcome(
-            "grafana_agento11y_manage_experiments",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_agento11y_manage_experiments",
+                &p.account_id,
+                started,
+                self.api.agent_read(&p, "experiments"),
+            )
+            .await;
         output(result)
     }
 
@@ -2384,13 +2705,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<AgentRead>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.agent_read(&p, "suites").await;
-        self.audit_outcome(
-            "grafana_agento11y_manage_test_suites",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_agento11y_manage_test_suites",
+                &p.account_id,
+                started,
+                self.api.agent_read(&p, "suites"),
+            )
+            .await;
         output(result)
     }
 
@@ -2408,13 +2730,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Examples>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.examples(&p).await;
-        self.audit_outcome(
-            "grafana_get_query_examples",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_query_examples",
+                &p.account_id,
+                started,
+                self.api.examples(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2432,13 +2755,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Alloy>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.alloy_config(&p).await;
-        self.audit_outcome(
-            "grafana_suggest_loki_alloy_label_config",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_suggest_loki_alloy_label_config",
+                &p.account_id,
+                started,
+                self.api.alloy_config(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2456,8 +2780,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<Assertions>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.assertions(&p).await;
-        self.audit_outcome("grafana_get_assertions", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_get_assertions",
+                &p.account_id,
+                started,
+                self.api.assertions(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2475,14 +2805,13 @@ impl GrafanaHand {
         Parameters(p): Parameters<RunPanel>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = match self.policy.read().await {
+        let result = self.execute("grafana_run_panel_query", &p.account_id, started, async { match self.policy.read().await {
             Ok(policy) if policy.enabled("RunPanelQuery") && policy.enabled("Dashboard") => {
                 self.api.run_panel(&p, &policy).await
             }
-            Ok(_) => Err(HandError::Forbidden),
+            Ok(_) => Err(HandError::Invalid("Grafana tool is disabled in Briareus Control Panel (Grafana → Parameters).".into())),
             Err(error) => Err(error),
-        };
-        self.audit_outcome("grafana_run_panel_query", &p.account_id, started, &result);
+        } }).await;
         output(result)
     }
     #[tool(
@@ -2499,13 +2828,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::loki_analysis::LokiAnalysis>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.loki_analysis(&p).await;
-        self.audit_outcome(
-            "grafana_analyze_loki_labels",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_analyze_loki_labels",
+                &p.account_id,
+                started,
+                self.api.loki_analysis(&p),
+            )
+            .await;
         output(result)
     }
     #[tool(
@@ -2522,13 +2852,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::plugin_catalog::PluginSearch>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.search_plugin_information(&p).await;
-        self.audit_outcome(
-            "grafana_search_plugin_information",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_search_plugin_information",
+                &p.account_id,
+                started,
+                self.api.search_plugin_information(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2546,8 +2877,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::plugin_catalog::PluginInstall>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.install_plugin(&p).await;
-        self.audit_outcome("grafana_install_plugin", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_install_plugin",
+                &p.account_id,
+                started,
+                self.api.install_plugin(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2565,8 +2902,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::search_backends::InfluxQuery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.influxdb(&p).await;
-        self.audit_outcome("grafana_query_influxdb", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_query_influxdb",
+                &p.account_id,
+                started,
+                self.api.influxdb(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2584,13 +2927,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::search_backends::ElasticsearchQuery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.elasticsearch(&p).await;
-        self.audit_outcome(
-            "grafana_query_elasticsearch",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_query_elasticsearch",
+                &p.account_id,
+                started,
+                self.api.elasticsearch(&p),
+            )
+            .await;
         output(result)
     }
     #[tool(
@@ -2607,13 +2951,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::cloudwatch_logs::CloudWatchLogs>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.cloudwatch_logs(&p).await;
-        self.audit_outcome(
-            "grafana_query_cloudwatch_logs",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_query_cloudwatch_logs",
+                &p.account_id,
+                started,
+                self.api.cloudwatch_logs(&p),
+            )
+            .await;
         output(result)
     }
     #[tool(
@@ -2630,8 +2975,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::incident::IncidentList>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.list_incidents(&p).await;
-        self.audit_outcome("grafana_list_incidents", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_list_incidents",
+                &p.account_id,
+                started,
+                self.api.list_incidents(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2649,8 +3000,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::incident::IncidentGet>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.get_incident(&p).await;
-        self.audit_outcome("grafana_get_incident", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_get_incident",
+                &p.account_id,
+                started,
+                self.api.get_incident(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2668,13 +3025,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::incident::IncidentFields>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.list_incident_custom_fields(&p).await;
-        self.audit_outcome(
-            "grafana_list_incident_custom_fields",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_incident_custom_fields",
+                &p.account_id,
+                started,
+                self.api.list_incident_custom_fields(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2692,8 +3050,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::incident::IncidentCreate>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.create_incident(&p).await;
-        self.audit_outcome("grafana_create_incident", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_create_incident",
+                &p.account_id,
+                started,
+                self.api.create_incident(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2711,8 +3075,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::incident::IncidentUpdate>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.update_incident(&p).await;
-        self.audit_outcome("grafana_update_incident", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_update_incident",
+                &p.account_id,
+                started,
+                self.api.update_incident(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2730,13 +3100,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::incident::IncidentActivity>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.add_activity_to_incident(&p).await;
-        self.audit_outcome(
-            "grafana_add_activity_to_incident",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_add_activity_to_incident",
+                &p.account_id,
+                started,
+                self.api.add_activity_to_incident(&p),
+            )
+            .await;
         output(result)
     }
     #[tool(
@@ -2753,8 +3124,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::docs::DocsSearch>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.search_docs(&p).await;
-        self.audit_outcome("grafana_search_docs", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_search_docs",
+                &p.account_id,
+                started,
+                self.api.search_docs(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2772,8 +3149,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::docs::DocsGet>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.get_doc(&p).await;
-        self.audit_outcome("grafana_get_doc", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_get_doc",
+                &p.account_id,
+                started,
+                self.api.get_doc(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2791,8 +3174,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::tempo_extra::TraceDiff>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.diff_tempo_traces(&p).await;
-        self.audit_outcome("grafana_diff_tempo_traces", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_diff_tempo_traces",
+                &p.account_id,
+                started,
+                self.api.diff_tempo_traces(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -2810,13 +3199,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::tempo_extra::Exceptions>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.query_tempo_exceptions(&p).await;
-        self.audit_outcome(
-            "grafana_query_tempo_exceptions",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_query_tempo_exceptions",
+                &p.account_id,
+                started,
+                self.api.query_tempo_exceptions(&p),
+            )
+            .await;
         output(result)
     }
     #[tool(
@@ -2834,12 +3224,14 @@ impl GrafanaHand {
     ) -> Result<rmcp::model::CallToolResult, String> {
         use base64::Engine;
         let started = Instant::now();
-        let data = self.api.panel_image(&p).await;
-        let audit = data
-            .as_ref()
-            .map(|b| json!({"bytes":b.len()}))
-            .map_err(|_| HandError::InvalidResponse);
-        self.audit_outcome("grafana_get_panel_image", &p.account_id, started, &audit);
+        let data = self
+            .execute(
+                "grafana_get_panel_image",
+                &p.account_id,
+                started,
+                self.api.panel_image(&p),
+            )
+            .await;
         let bytes = data.map_err(|e| e.to_string())?;
         Ok(rmcp::model::CallToolResult::success(vec![
             rmcp::model::ContentBlock::image(
@@ -2863,17 +3255,14 @@ impl GrafanaHand {
     ) -> Result<rmcp::model::CallToolResult, String> {
         use base64::Engine;
         let started = Instant::now();
-        let data = self.api.notebook_pdf(&p).await;
-        let audit = data
-            .as_ref()
-            .map(|b| json!({"bytes":b.len()}))
-            .map_err(|_| HandError::InvalidResponse);
-        self.audit_outcome(
-            "grafana_render_notebook_pdf",
-            &p.account_id,
-            started,
-            &audit,
-        );
+        let data = self
+            .execute(
+                "grafana_render_notebook_pdf",
+                &p.account_id,
+                started,
+                self.api.notebook_pdf(&p),
+            )
+            .await;
         let bytes = data.map_err(|e| e.to_string())?;
         let resource = rmcp::model::ResourceContents::blob(
             base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -2898,13 +3287,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::sql::SqlMetadata>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.sql_metadata(&p, "databases").await;
-        self.audit_outcome(
-            "grafana_list_sql_databases",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_sql_databases",
+                &p.account_id,
+                started,
+                self.api.sql_metadata(&p, "databases"),
+            )
+            .await;
         output(result)
     }
 
@@ -2922,8 +3312,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::sql::SqlMetadata>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.sql_metadata(&p, "tables").await;
-        self.audit_outcome("grafana_list_sql_tables", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_list_sql_tables",
+                &p.account_id,
+                started,
+                self.api.sql_metadata(&p, "tables"),
+            )
+            .await;
         output(result)
     }
 
@@ -2941,13 +3337,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::sql::SqlMetadata>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.sql_metadata(&p, "describe").await;
-        self.audit_outcome(
-            "grafana_describe_sql_table",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_describe_sql_table",
+                &p.account_id,
+                started,
+                self.api.sql_metadata(&p, "describe"),
+            )
+            .await;
         output(result)
     }
 
@@ -2965,8 +3362,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::sql::SqlQuery>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.sql_query(&p).await;
-        self.audit_outcome("grafana_query_sql", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_query_sql",
+                &p.account_id,
+                started,
+                self.api.sql_query(&p),
+            )
+            .await;
         output(result)
     }
     #[tool(
@@ -2983,8 +3386,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::assistant::AskAssistant>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.ask_assistant(&p).await;
-        self.audit_outcome("grafana_ask_assistant", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_ask_assistant",
+                &p.account_id,
+                started,
+                self.api.ask_assistant(&p),
+            )
+            .await;
         output(result)
     }
     #[tool(
@@ -3001,8 +3410,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::api_request::ApiRequest>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.api_request(&p).await;
-        self.audit_outcome("grafana_api_request", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_api_request",
+                &p.account_id,
+                started,
+                self.api.api_request(&p),
+            )
+            .await;
         output(result)
     }
     #[tool(
@@ -3019,13 +3434,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::oncall::OnCallSchedules>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.oncall_schedules(&p).await;
-        self.audit_outcome(
-            "grafana_list_oncall_schedules",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_list_oncall_schedules",
+                &p.account_id,
+                started,
+                self.api.oncall_schedules(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -3043,8 +3459,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::oncall::OnCallShift>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.oncall_shift(&p).await;
-        self.audit_outcome("grafana_get_oncall_shift", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_get_oncall_shift",
+                &p.account_id,
+                started,
+                self.api.oncall_shift(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -3062,13 +3484,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::oncall::CurrentUsers>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.current_oncall_users(&p).await;
-        self.audit_outcome(
-            "grafana_get_current_oncall_users",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_get_current_oncall_users",
+                &p.account_id,
+                started,
+                self.api.current_oncall_users(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -3086,8 +3509,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::oncall::OnCallTeams>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.oncall_teams(&p).await;
-        self.audit_outcome("grafana_list_oncall_teams", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_list_oncall_teams",
+                &p.account_id,
+                started,
+                self.api.oncall_teams(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -3105,8 +3534,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::oncall::OnCallUsers>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.oncall_users(&p).await;
-        self.audit_outcome("grafana_list_oncall_users", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_list_oncall_users",
+                &p.account_id,
+                started,
+                self.api.oncall_users(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -3124,8 +3559,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::oncall::AlertGroups>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.alert_groups(&p).await;
-        self.audit_outcome("grafana_list_alert_groups", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_list_alert_groups",
+                &p.account_id,
+                started,
+                self.api.alert_groups(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -3143,8 +3584,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::oncall::AlertGroup>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.alert_group(&p).await;
-        self.audit_outcome("grafana_get_alert_group", &p.account_id, started, &result);
+        let result = self
+            .execute(
+                "grafana_get_alert_group",
+                &p.account_id,
+                started,
+                self.api.alert_group(&p),
+            )
+            .await;
         output(result)
     }
 
@@ -3162,13 +3609,14 @@ impl GrafanaHand {
         Parameters(p): Parameters<crate::oncall::UpdateAlertGroup>,
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
-        let result = self.api.update_alert_group(&p).await;
-        self.audit_outcome(
-            "grafana_update_alert_group",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_update_alert_group",
+                &p.account_id,
+                started,
+                self.api.update_alert_group(&p),
+            )
+            .await;
         output(result)
     }
     #[tool(name="grafana_render_grafana_app",description="Run an allowlisted Prometheus or Loki query and display native frames in a supported MCP App host. account_id belongs at the outer level.",meta=crate::app::tool_meta(),annotations(read_only_hint=true,destructive_hint=false,open_world_hint=true))]
@@ -3178,23 +3626,26 @@ impl GrafanaHand {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResult, String> {
         let started = Instant::now();
-        let result = if context
-            .client_capabilities()
-            .and_then(|c| c.extensions)
-            .is_some_and(|e| e.contains_key("io.modelcontextprotocol/ui"))
-        {
-            self.api.render_app(&p).await
-        } else {
-            Err(crate::grafana::invalid(
-                "MCP Apps capability required; use direct query tools for analysis",
-            ))
-        };
-        self.audit_outcome(
-            "grafana_render_grafana_app",
-            &p.account_id,
-            started,
-            &result,
-        );
+        let result = self
+            .execute(
+                "grafana_render_grafana_app",
+                &p.account_id,
+                started,
+                async {
+                    if context
+                        .client_capabilities()
+                        .and_then(|c| c.extensions)
+                        .is_some_and(|e| e.contains_key("io.modelcontextprotocol/ui"))
+                    {
+                        self.api.render_app(&p).await
+                    } else {
+                        Err(crate::grafana::invalid(
+                            "MCP Apps capability required; use direct query tools for analysis",
+                        ))
+                    }
+                },
+            )
+            .await;
         let value = result.map_err(|e| e.to_string())?;
         let mut response = rmcp::model::CallToolResult::structured(value);
         response.content = vec![rmcp::model::ContentBlock::text(
@@ -3225,7 +3676,7 @@ impl ServerHandler for GrafanaHand {
                 if policy.allows_call(tool, request.arguments.as_ref()) {
                     Ok(())
                 } else {
-                    Err(HandError::Forbidden)
+                    Err(HandError::Invalid("Grafana tool is disabled in Briareus Control Panel (Grafana → Parameters).".into()))
                 }
             });
         if let Err(error) = decision {
@@ -3235,13 +3686,12 @@ impl ServerHandler for GrafanaHand {
                 .and_then(|a| a.get("account_id"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let message = if matches!(error, HandError::Forbidden) {
+            let message = if matches!(error, HandError::Invalid(_)) {
                 "Grafana tool is disabled in Briareus Control Panel (Grafana → Parameters)."
             } else {
                 "Briareus Control Panel policy is unavailable; Grafana tool execution denied."
             };
-            let result: Result<Value, HandError> = Err(error);
-            self.audit_outcome(tool.name.as_ref(), account, started, &result);
+            self.audit_rejection(tool.name.as_ref(), account, started, error);
             return Ok(
                 rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(message)])
                     .into(),
