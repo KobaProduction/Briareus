@@ -467,6 +467,14 @@ impl Browser {
     /// Create a tab in the default persistent context. No incognito or extra
     /// browser instance is created. The reservation spans the CDP request.
     pub async fn new_target(&self, url: &str, operator: bool) -> Result<(String, bool)> {
+        self.create_target(url, operator, None).await
+    }
+    async fn create_target(
+        &self,
+        url: &str,
+        operator: bool,
+        restore_access: Option<bool>,
+    ) -> Result<(String, bool)> {
         let _lock = self.0.tab_changes.lock().await;
         if !operator {
             self.0.policy.snapshot()?.require_agent("")?;
@@ -476,7 +484,9 @@ impl Browser {
         if !operator {
             policy.require_agent("")?;
         }
-        if let Some(id) = self.0.tabs.reusable(url)? {
+        if restore_access.is_none()
+            && let Some(id) = self.0.tabs.reusable(url)?
+        {
             if !operator {
                 policy.require_agent(&id)?;
             }
@@ -491,6 +501,7 @@ impl Browser {
         } else {
             "about:blank"
         };
+        let inventory = self.0.inventory.lock().await;
         let result = client
             .call(
                 "Target.createTarget",
@@ -502,6 +513,21 @@ impl Browser {
             .as_str()
             .ok_or(BrowserError::Protocol)?
             .to_owned();
+        if restore_access == Some(false)
+            && let Err(error) = self.0.policy.update(|p| {
+                p.blocked_target_ids.insert(id.clone());
+            })
+        {
+            let _ = client
+                .call(
+                    "Target.closeTarget",
+                    json!({"targetId":id}),
+                    self.0.settings.timeout,
+                )
+                .await;
+            return Err(error.into());
+        }
+        drop(inventory);
         if let Err(error) = self.refresh(&client).await {
             let _ = client
                 .call(
@@ -805,6 +831,22 @@ impl Browser {
         self.0.policy.update(|p| p.tab_policy = policy)?;
         self.status().await
     }
+    /// Chromium acknowledges Target.closeTarget before the target necessarily
+    /// disappears. Do not publish a completed close (or allow a later refresh
+    /// to resurrect the target) until the authoritative inventory confirms it.
+    async fn confirm_target_closed(&self, client: &Cdp, id: &str) -> Result<()> {
+        tokio::time::timeout(self.0.settings.timeout.min(Duration::from_secs(5)), async {
+            loop {
+                self.refresh(client).await?;
+                if !self.0.tabs.contains(id) {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .map_err(|_| PageError::LoadTimeout)?
+    }
     pub async fn close_page(&self, id: String, operator: bool) -> Result<Value> {
         let owner = self.clone();
         tokio::spawn(async move {
@@ -827,6 +869,7 @@ impl Browser {
             if result["success"] != true {
                 return Err(BrowserError::Protocol);
             }
+            owner.confirm_target_closed(&client, &id).await?;
             lease.commit()?;
             if let Some(connection) = owner.0.sessions.lock().await.remove(&id) {
                 connection.target_closed();
@@ -905,6 +948,7 @@ impl Browser {
                 .await?;
             if result["success"] == true {
                 let id = lease.id().to_owned();
+                self.confirm_target_closed(&client, &id).await?;
                 lease.commit()?;
                 if let Some(connection) = self.0.sessions.lock().await.remove(&id) {
                     connection.target_closed();
@@ -1175,22 +1219,33 @@ impl Browser {
             .ok_or(BrowserError::NoClosedTab)?;
         let url = if item.url == "about:blank" {
             item.url.clone()
+        } else if matches!(
+            item.url.as_str(),
+            "chrome://new-tab-page/" | "chrome://new-tab-page-third-party/"
+        ) {
+            "chrome://newtab/".into()
         } else {
             navigation_url(&item.url)?
         };
-        let (id, reused) = self.new_target("", true).await?;
-        if reused {
+        let native_new_tab = matches!(
+            url.as_str(),
+            "chrome://newtab" | "chrome://newtab/" | "chrome://new-tab-page/"
+        );
+        let target_url = if native_new_tab {
+            "chrome://newtab/"
+        } else {
+            ""
+        };
+        let (id, ready) = self
+            .create_target(target_url, true, Some(item.agent_access))
+            .await?;
+        if ready != native_new_tab {
             return Err(BrowserError::Protocol);
         }
         let result = async {
             self.0.tabs.label(&id, &item.label)?;
-            // Restore access before exposing the new document.
-            if !item.agent_access {
-                self.0.policy.update(|p| {
-                    p.blocked_target_ids.insert(id.clone());
-                })?;
-            }
-            if url != "about:blank" {
+            // Access was persisted before the new target was registered.
+            if !native_new_tab && url != "about:blank" {
                 let (_activity, mut page) = self.page_session(&id, true).await?;
                 page.navigate(&url).await?;
             }

@@ -42,6 +42,8 @@ struct FixtureState {
     download_next: AtomicBool,
     suppress_frames: AtomicBool,
     navigation_delay: AtomicUsize,
+    close_delay: AtomicUsize,
+    next_target: AtomicUsize,
     frame_on_navigation: Notify,
     transfer: Mutex<Option<std::path::PathBuf>>,
 }
@@ -144,15 +146,35 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
             }
             "Target.createTarget" => {
                 let mut targets = state.targets.lock().unwrap();
-                let id = format!("page-{}", targets.len() + 1);
+                let id = format!(
+                    "page-{}",
+                    state.next_target.fetch_add(1, Ordering::Relaxed) + 1
+                );
                 targets.push(
                     json!({"targetId":id,"type":"page","title":"","url":req["params"]["url"]}),
                 );
                 reply["result"] = json!({"targetId":id});
             }
             "Target.closeTarget" => {
-                let mut targets = state.targets.lock().unwrap();
-                targets.retain(|t| t["targetId"] != req["params"]["targetId"]);
+                let id = req["params"]["targetId"].clone();
+                let delay = state.close_delay.load(Ordering::Relaxed);
+                if delay == 0 {
+                    state
+                        .targets
+                        .lock()
+                        .unwrap()
+                        .retain(|t| t["targetId"] != id);
+                } else {
+                    let state = state.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+                        state
+                            .targets
+                            .lock()
+                            .unwrap()
+                            .retain(|t| t["targetId"] != id);
+                    });
+                }
                 reply["result"] = json!({"success":true});
             }
             "Page.navigate" => {
@@ -511,15 +533,15 @@ async fn native_browser_inventory_navigation_and_session_reuse() {
         .open("https://fixture.example/page".into(), String::new())
         .await
         .unwrap();
-    assert_eq!(opened["page_id"], "page-1");
+    let id = opened["page_id"].as_str().unwrap().to_owned();
     assert_eq!(opened["http_status"], 201);
     assert_eq!(opened["url"], "https://fixture.example/page");
     let snap = browser
-        .snapshot("page-1".into(), Some(100), Some(10))
+        .snapshot(id.clone(), Some(100), Some(10))
         .await
         .unwrap();
     assert_eq!(snap["text"], "fixture body");
-    browser.set_label("page-1", "Fixture", false).await.unwrap();
+    browser.set_label(&id, "Fixture", false).await.unwrap();
     assert_eq!(
         browser.pages().await.unwrap()["pages"][0]["label"],
         "Fixture"
@@ -538,15 +560,15 @@ async fn native_browser_inventory_navigation_and_session_reuse() {
     browser
         .policy()
         .update(|p| {
-            p.blocked_target_ids.insert("page-1".into());
+            p.blocked_target_ids.insert(id.clone());
         })
         .unwrap();
-    assert!(browser.snapshot("page-1".into(), None, None).await.is_err());
+    assert!(browser.snapshot(id.clone(), None, None).await.is_err());
     let locked = browser.pages().await.unwrap();
     assert_eq!(locked["pages"][0]["locked"], true);
     assert_eq!(locked["pages"][0]["url"], "");
-    assert!(browser.close_page("page-1".into(), false).await.is_err());
-    browser.close_page("page-1".into(), true).await.unwrap();
+    assert!(browser.close_page(id.clone(), false).await.is_err());
+    browser.close_page(id.clone(), true).await.unwrap();
     assert_eq!(browser.pages().await.unwrap()["count"], 0);
     browser.shutdown().await;
     assert!(
@@ -1068,4 +1090,120 @@ async fn selected_operator_input_uses_cached_target_without_global_inventory_que
         );
     }
     browser.shutdown().await;
+}
+
+#[tokio::test]
+async fn closing_selected_target_waits_for_disappearance_and_reopens_locked_new_tab() {
+    use briareus_playwright::operator;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message as WsMessage, client::IntoClientRequest},
+    };
+    let fixture = Fixture::new().await;
+    let (_root, browser) = browser_fixture(&fixture);
+    let opened = browser
+        .open("chrome://newtab/".into(), String::new())
+        .await
+        .unwrap();
+    let id = opened["page_id"].as_str().unwrap().to_owned();
+    browser
+        .set_label(&id, "Restored fixture", true)
+        .await
+        .unwrap();
+    browser
+        .policy()
+        .update(|p| {
+            p.blocked_target_ids.insert(id.clone());
+        })
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}/operator/ws", listener.local_addr().unwrap());
+    let app = operator::router(browser.clone(), "fixture-token".into());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut request = endpoint.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer fixture-token".parse().unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                if v["type"] == "frame" && v["page_id"] == id {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    fixture.state.close_delay.store(350, Ordering::Relaxed);
+    let start = tokio::time::Instant::now();
+    socket
+        .send(WsMessage::Text(
+            json!({"type":"close_page","page_id":id}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    let closed = tokio::time::timeout(WAIT, async {
+        loop {
+            if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                assert_ne!(v["type"], "error", "unexpected close error: {v}");
+                if v["type"] == "state" {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(350));
+    assert_eq!(closed["page_count"], 0);
+    assert_eq!(closed["can_reopen_closed_tab"], true);
+    fixture.state.close_delay.store(0, Ordering::Relaxed);
+    socket
+        .send(WsMessage::Text(
+            json!({"type":"reopen_closed_page","request_id":"restore-test"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let restored = tokio::time::timeout(WAIT, async {
+        loop {
+            if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                assert_ne!(v["type"], "error", "unexpected restore error: {v}");
+                if v["type"] == "state" && v["request_id"] == "restore-test" {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(restored["page_count"], 1);
+    assert_eq!(restored["can_reopen_closed_tab"], false);
+    assert_eq!(restored["pages"][0]["label"], "Restored fixture");
+    assert_eq!(restored["pages"][0]["page_agent_access"], false);
+    let new_id = restored["selected_page_id"].as_str().unwrap();
+    assert_ne!(new_id, id);
+    assert!(browser.snapshot(new_id.into(), None, None).await.is_err());
+    socket
+        .send(WsMessage::Text(
+            json!({"type":"release"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    drop(socket);
+    tokio::time::timeout(WAIT, async {
+        while browser.tabs().operator_count().unwrap() != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    browser.shutdown().await;
+    server.abort();
 }

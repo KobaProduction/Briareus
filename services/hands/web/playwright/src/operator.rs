@@ -317,6 +317,7 @@ async fn write_socket(
                 if value["type"]=="state" {
                     selected = value["selected_page_id"].as_str().unwrap_or("").to_owned();
                 }
+                if value["type"]=="error" && value["page_id"].as_str().is_some_and(|p|p!=selected) {continue;}
                 value
             }
             change = frames.changed() => {
@@ -453,10 +454,11 @@ async fn screencast(
         client.close().await;
         result
     }.await;
-    if result.is_err() && !cancel.is_cancelled() {
+    if result.is_err() && !cancel.is_cancelled() && !browser.tabs().is_closing_or_missing(&page_id)
+    {
         let _ = send(
             &controls,
-            json!({"type":"error","message":"browser screencast unavailable"}),
+            json!({"type":"error","page_id":page_id,"message":"browser screencast unavailable"}),
         )
         .await;
     }
@@ -740,7 +742,10 @@ async fn operator_session(mut socket: WebSocket, browser: Browser) {
                 break;
             }
             let request_id = cmd.request_id().to_owned();
-            if matches!(cmd, Command::CleanBrowser | Command::CloseAllPages) {
+            let stop_selected = matches!(&cmd,Command::ClosePage{page_id} if stream.as_ref().is_some_and(|s|page_id.is_empty()||page_id==&s.page));
+            let stopped_stream =
+                stop_selected || matches!(cmd, Command::CleanBrowser | Command::CloseAllPages);
+            if stopped_stream {
                 if let Some(old) = stream.take() {
                     old.stop().await;
                 }
@@ -775,6 +780,20 @@ async fn operator_session(mut socket: WebSocket, browser: Browser) {
                         reply["max_tabs"] = json!(limit);
                     }
                     if !send(&controls, reply).await {
+                        break;
+                    }
+                    if stopped_stream
+                        && !update_state(
+                            &controls,
+                            &owner,
+                            &mut stream,
+                            &frames,
+                            &connection_cancel,
+                            "",
+                        )
+                        .await
+                        .unwrap_or(false)
+                    {
                         break;
                     }
                 }
