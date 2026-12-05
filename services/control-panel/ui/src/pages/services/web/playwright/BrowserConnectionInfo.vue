@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue"
-import { Info, LockKeyhole, LockKeyholeOpen, ShieldQuestion, LoaderCircle } from "lucide-vue-next"
+import { Info, LockKeyhole, LockKeyholeOpen, LoaderCircle } from "lucide-vue-next"
 import { PopoverRoot, PopoverAnchor, PopoverTrigger, PopoverPortal, PopoverContent } from "reka-ui"
 import { useI18n } from "vue-i18n"
 import Tooltip from "@/shared/ui/Tooltip.vue"
@@ -17,6 +17,7 @@ const { t, locale } = useI18n()
 const state = computed(() => props.details?.state)
 const insecure = computed(() => props.scheme === "http" || state.value === "insecure" || state.value === "insecure-broken" || Boolean(props.details?.certificate?.network_error))
 const verified = computed(() => props.scheme === "https" && state.value === "secure" && Boolean(props.details?.certificate) && !props.details?.certificate?.network_error)
+const schemeLabel = computed(() => t(`browser.connection_${props.scheme}`))
 const label = computed(() => t(verified.value ? "browser.connectionVerified" : props.scheme === "https" && insecure.value ? "browser.connectionWarning" : `browser.connection_${props.scheme}`))
 const rows = computed(() => {
   const cert = props.details?.certificate
@@ -41,14 +42,13 @@ const rows = computed(() => {
          Anchor the Popover outside Tooltip's context, keeping one button. -->
     <PopoverAnchor as-child>
       <span class="mr-1 inline-flex shrink-0">
-        <Tooltip :label="label" side="bottom" :disabled="open">
+        <Tooltip :label="schemeLabel" side="bottom" :disabled="open">
           <PopoverTrigger as-child>
             <button type="button" class="grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              :class="insecure && 'text-amber-600 dark:text-amber-400'"
-              :aria-label="label" data-browser-connection-scheme :data-scheme="scheme">
-              <LockKeyholeOpen v-if="insecure" class="size-3.5" />
-              <LockKeyhole v-else-if="verified" class="size-3.5" />
-              <ShieldQuestion v-else-if="scheme === 'https'" class="size-3.5" />
+              :class="scheme === 'http' && 'text-amber-600 dark:text-amber-400'"
+              :aria-label="schemeLabel" data-browser-connection-scheme :data-scheme="scheme">
+              <LockKeyhole v-if="scheme === 'https'" class="size-3.5" />
+              <LockKeyholeOpen v-else-if="scheme === 'http'" class="size-3.5" />
               <Info v-else class="size-3.5" />
             </button>
           </PopoverTrigger>
@@ -60,7 +60,7 @@ const rows = computed(() => {
         class="z-50 max-h-[70dvh] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border border-border bg-popover p-3 text-xs text-popover-foreground shadow-xl outline-none"
         data-browser-connection-details>
         <div class="flex items-center gap-2 font-semibold"><component :is="insecure ? LockKeyholeOpen : verified ? LockKeyhole : Info" class="size-4 shrink-0" />{{ t('browser.connectionDetails') }}</div>
-        <p class="mt-2 leading-relaxed" data-browser-connection-description>{{ label }}</p>
+        <p class="mt-2 leading-relaxed" :class="insecure && 'text-amber-600 dark:text-amber-400'" data-browser-connection-description>{{ label }}</p>
         <template v-if="scheme === 'https'">
           <p v-if="loading" role="status" class="mt-3 flex items-center gap-2 text-muted-foreground"><LoaderCircle class="size-3.5 animate-spin" />{{ t('browser.connectionReading') }}</p>
           <template v-else-if="rows.length">

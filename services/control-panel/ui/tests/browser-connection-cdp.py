@@ -165,6 +165,18 @@ class Driver:
         )
 
 
+def trigger_icon(driver: Driver) -> object:
+    return driver.evaluate(
+        f"document.querySelector({json.dumps(TRIGGER)})?.querySelector('svg')?.outerHTML"
+    )
+
+
+def require_https_lock(driver: Driver) -> object:
+    icon = trigger_icon(driver)
+    assert isinstance(icon, str) and "lucide-lock-keyhole-icon" in icon
+    return icon
+
+
 def check_https(driver: Driver, width: int, height: int) -> None:
     driver.call(
         "Emulation.setDeviceMetricsOverride",
@@ -178,6 +190,7 @@ def check_https(driver: Driver, width: int, height: int) -> None:
     until(lambda: driver.scheme_is("https"), "HTTPS state not received")
     time.sleep(0.2)
     before = driver.layout()
+    icon = require_https_lock(driver)
     driver.mouse("mouseMoved", width - 5, height - 5)
     driver.hover(TRIGGER)
     until(driver.tooltip_visible, "HTTPS hover tooltip not visible")
@@ -186,12 +199,14 @@ def check_https(driver: Driver, width: int, height: int) -> None:
     driver.click(TRIGGER)
     until(lambda: driver.on_screen(POPUP, width, height), "popover not visible after click")
     assert "Reading Chromium" in driver.popup_text()
+    assert trigger_icon(driver) == icon, "HTTPS lock changed during loading"
     until(lambda: "Fixture CA" in driver.popup_text(), "certificate not visible")
     assert all(
         value in driver.popup_text()
         for value in ("fixture.example", "TLS 1.3", "Valid until", "secure connection")
     )
     assert driver.on_screen(POPUP, width, height), "certificate panel is off-screen"
+    assert trigger_icon(driver) == icon, "HTTPS lock changed after certificate arrival"
     assert driver.evaluate("connectionFixture.securityRequests") == count + 1
     refreshes = cast(int, driver.evaluate("connectionFixture.refreshes"))
     until(
@@ -214,10 +229,12 @@ def check_https(driver: Driver, width: int, height: int) -> None:
     driver.click(TRIGGER)
     until(lambda: driver.geometry(POPUP) is None, "trigger did not close its own popover")
     assert driver.evaluate("connectionFixture.navigationRequests") == 0
+    assert trigger_icon(driver) == icon, "HTTPS lock changed after dismissal"
     print(f"PASS {width}x{height}: hover, click, certificate, refresh, geometry, Escape/toggle")
 
 
 def check_unavailable_and_http(driver: Driver) -> None:
+    icon = require_https_lock(driver)
     driver.evaluate("connectionFixture.fail=true")
     driver.click(TRIGGER)
     until(
@@ -227,10 +244,19 @@ def check_unavailable_and_http(driver: Driver) -> None:
     assert driver.on_screen(POPUP, 390, 640), "unavailable certificate popup off-screen"
     driver.escape()
     until(lambda: driver.geometry(POPUP) is None, "missing close after unavailable state")
+    assert trigger_icon(driver) == icon
+    driver.evaluate("connectionFixture.fail=false;connectionFixture.insecure=true")
+    driver.click(TRIGGER)
+    until(lambda: "ERR_CERT_DATE_INVALID" in driver.popup_text(), "missing certificate warning")
+    assert "security warning" in driver.popup_text()
+    assert trigger_icon(driver) == icon, "HTTPS scheme icon changed for certificate error"
+    driver.escape()
+    until(lambda: driver.geometry(POPUP) is None, "missing close after security warning")
     driver.evaluate(
-        'connectionFixture.fail=false;connectionFixture.url="http://fixture.example/page"'
+        'connectionFixture.insecure=false;connectionFixture.url="http://fixture.example/page"'
     )
     until(lambda: driver.scheme_is("http"), "HTTP state not received")
+    assert "lucide-lock-keyhole-open-icon" in str(trigger_icon(driver))
     count = driver.evaluate("connectionFixture.securityRequests")
     driver.click(TRIGGER)
     until(lambda: driver.on_screen(POPUP, 390, 640), "HTTP popup not visible")
@@ -238,7 +264,39 @@ def check_unavailable_and_http(driver: Driver) -> None:
     assert driver.evaluate("connectionFixture.securityRequests") == count
     driver.click_at(380, 620)
     until(lambda: driver.geometry(POPUP) is None, "outside click did not close")
-    print("PASS unavailable certificate, HTTP state and outside dismissal")
+    print("PASS stable HTTPS lock, certificate warning/unavailable, HTTP and outside dismissal")
+
+
+def check_settings(driver: Driver, width: int, height: int) -> None:
+    before = driver.layout()
+    assert driver.evaluate('document.querySelectorAll("[data-browser-settings]").length') == 1
+    assert (
+        driver.evaluate('document.querySelectorAll("[data-browser-display-controls]").length') == 0
+    )
+    driver.click("[data-browser-settings]")
+    dialog = '[role="dialog"]:has([data-browser-display-scale])'
+    until(lambda: driver.on_screen(dialog, width, height), "unified settings not visible")
+    for selector in ("[data-browser-viewport-actual]", "[data-browser-display-scale]"):
+        assert driver.evaluate(f"document.querySelectorAll({json.dumps(selector)}).length") == 1
+    g = driver.require_geometry(dialog)
+    assert "Stop Chromium" in g["text"], "runtime controls missing in unified settings"
+    assert (
+        driver.evaluate('document.querySelector("[data-browser-display-scale]").disabled') is False
+    )
+    assert (
+        driver.evaluate(
+            'document.querySelector("[data-browser-viewport-actual]").textContent'
+        ).find("1280")
+        >= 0
+    )
+    driver.click(dialog + ' button[aria-label="Close"]')
+    until(lambda: driver.geometry(dialog) is None, "settings did not close")
+    assert all(
+        abs(a - b) <= 0.5
+        for left, right in zip(before, driver.layout(), strict=True)
+        for a, b in zip(left, right, strict=True)
+    ), "settings shifted browser layout"
+    print(f"PASS {width}x{height}: one settings entry, viewport, scale and runtime controls")
 
 
 def main() -> None:
@@ -246,6 +304,7 @@ def main() -> None:
     try:
         for width, height in ((1024, 768), (390, 640)):
             check_https(driver, width, height)
+            check_settings(driver, width, height)
         check_unavailable_and_http(driver)
         print("ALL CONNECTION CHECKS PASSED")
     except AssertionError:

@@ -125,8 +125,9 @@ strip keeps the selected tab visible and exposes separate keyboard-accessible
 select/close controls; the all-tabs popup filters title, label and URL.
 Navigation submits one command with the selected target and request ID, shows
 pending feedback, and accepts only a matching completion. A lost connection
-reports an unconfirmed outcome rather than replaying navigation. A direct Resolution and scale button opens only the display controls; the
-full browser settings dialog also retains them. Navigation feedback is a
+reports an unconfirmed outcome rather than replaying navigation. Resolution
+and display scale are available only in the unified Browser settings dialog,
+alongside theme, tab policy and runtime controls. Navigation feedback is a
 fixed-size spinner inside the submit button with a screen-reader status, never
 a new layout row. The compact connection icon offers a hover tooltip and a
 click popover. It uses the actual selected URL, not the typed draft. When the
@@ -134,7 +135,11 @@ Hand advertises `connection_info`, opening HTTPS details requests a bounded
 snapshot of Chromium’s visible security state and certificate summary for the
 selected committed document. Unknown evidence stays unknown; the reply is
 correlated and discarded on navigation, target change, disconnect or popup
-close. The icon does not infer a valid certificate from an HTTPS URL.
+close. The toolbar icon reflects only the URL scheme: HTTPS keeps the same
+closed lock before, during and after the security request, HTTP shows an open
+lock, and internal/unknown pages show information. The HTTPS lock denotes the
+scheme, not a certificate verdict; security warnings and verified/unavailable
+certificate details appear inside the popover.
 
 ### Navigation layout
 
@@ -256,7 +261,8 @@ open `http://127.0.0.1:4187/tests/browser-connection.fixture.html`. Run
 and certificate response; it does not contact production or validate real TLS.
 It is built into an ignored `.local` directory, never the deployed UI bundle.
 Expect `ALL CONNECTION CHECKS PASSED` after the wide/narrow hover, click,
-certificate arrival, refresh, geometry, focus and dismissal checks. Shut down
+certificate arrival, stable icon, refresh, geometry, focus, dismissal and
+unified browser settings checks. Shut down
 only the disposable browser and fixture server afterwards.
 
 ## Identity and preference migration

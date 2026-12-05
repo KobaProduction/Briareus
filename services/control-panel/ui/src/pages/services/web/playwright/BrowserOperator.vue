@@ -78,7 +78,6 @@ const tabStrip = ref<HTMLElement | null>(null)
 const settingsOpen = ref(false)
 const reopening = ref<{ requestId: string; selectedId: string; correlated: boolean } | null>(null)
 const preferencesOpen = ref(false)
-const displayOnly = ref(false)
 const connectionInfoOpen = ref(false)
 const connectionInfo = ref<BrowserConnectionDetails | null>(null)
 const connectionInfoPending = ref<{ id: string; page: string; url: string } | null>(null)
@@ -157,9 +156,8 @@ function setConnectionInfoOpen(open: boolean): void {
   connectionInfoTimer = window.setTimeout(() => { connectionInfoPending.value = null }, 3500)
 }
 watch([selectedId, () => selectedPage.value?.url, live, () => Boolean(pendingNavigation.value)], closeConnectionInfo, { flush: "sync" })
-function openPreferences(onlyDisplay: boolean): void {
+function openPreferences(): void {
   closeConnectionInfo()
-  displayOnly.value = onlyDisplay
   preferencesOpen.value = true
 }
 const displayFrameStyle = computed(() => scaledFrameSize(dims.value, displayScale.value))
@@ -997,12 +995,11 @@ onBeforeUnmount(() => {
     </div>
     <div class="flex flex-wrap items-center gap-1.5">
       <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2.5 text-xs" :disabled="Boolean(runtimeAction)" @click="runRuntimeAction('restart')"><RefreshCw class="size-3.5" :class="runtimeAction === 'restart' && 'animate-spin'" />{{ t("services.restartBrowser") }}</Button>
-      <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2.5 text-xs" data-browser-display-controls @click="openPreferences(true)"><Monitor class="size-3.5" />{{ t("browser.displayControls") }}<span v-if="actualViewport" class="tabular-nums text-muted-foreground">{{ actualViewport.width }}×{{ actualViewport.height }}</span></Button>
-      <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2.5 text-xs" @click="openPreferences(false)"><Settings class="size-3.5" />{{ t("browser.playwrightSettings") }}</Button>
+      <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2.5 text-xs" data-browser-settings @click="openPreferences()"><Settings class="size-3.5" />{{ t("browser.playwrightSettings") }}</Button>
     </div>
   </div>
-  <AppDialog :open="preferencesOpen" :title="t(displayOnly ? 'browser.displayControls' : 'browser.playwrightSettings')" :close-label="t('common.close')" width="680px" @close="preferencesOpen = false">
-    <p class="mb-3 text-xs text-muted-foreground">{{ t(displayOnly ? "browser.displaySettingsHint" : "browser.settingsHint") }}</p>
+  <AppDialog :open="preferencesOpen" :title="t('browser.playwrightSettings')" :close-label="t('common.close')" width="680px" @close="preferencesOpen = false">
+    <p class="mb-3 text-xs text-muted-foreground">{{ t("browser.settingsHint") }}</p>
     <div class="space-y-3">
       <div class="space-y-2 px-2 py-1 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1029,7 +1026,6 @@ onBeforeUnmount(() => {
         </div>
         <p class="text-muted-foreground">{{ t("browser.displayScaleHint") }}</p>
       </div>
-      <template v-if="!displayOnly">
             <div class="flex items-center justify-between gap-2 px-2 py-1 text-xs">
               <span class="inline-flex items-center gap-2"
                 ><Circle class="size-4" />{{ t("browser.browserTheme") }}</span
@@ -1049,7 +1045,6 @@ onBeforeUnmount(() => {
             </div>
 
       <InternalBrowserSettings :policy="state.tab_policy" :runtime-busy="Boolean(runtimeAction)" @runtime-action="runRuntimeAction" @policy-applied="acceptTabPolicy" />
-      </template>
     </div>
     <template #footer><Button variant="outline" @click="preferencesOpen = false">{{ t("common.close") }}</Button></template>
   </AppDialog>

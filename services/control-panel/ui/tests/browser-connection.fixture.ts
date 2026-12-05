@@ -6,7 +6,7 @@ import "@/app/styles.css"
 
 if (location.hostname !== "127.0.0.1") throw new Error("Isolated loopback fixture only")
 window.__BRIAREUS_CONTROL_PANEL_UI_CONFIG__ = { preview: true, telemetry: { enabled: false }, events: { mode: "mock" } }
-const fixture = { url: "https://fixture.example/page", securityRequests: 0, refreshes: 0, navigationRequests: 0, fail: false }
+const fixture = { url: "https://fixture.example/page", securityRequests: 0, refreshes: 0, navigationRequests: 0, fail: false, insecure: false }
 Object.assign(window, { connectionFixture: fixture })
 const originalFetch = window.fetch
 window.fetch = async (input, init) => {
@@ -28,7 +28,7 @@ class FixtureSocket {
   }
   message(value: unknown) { if (this.readyState === 1) this.onmessage?.({data:JSON.stringify(value)}) }
   state(requestId?: string) {
-    this.message({type:"state", request_id:requestId, selected_page_id:"fixture-page", pages:[{page_id:"fixture-page", title:"Fixture page", url:fixture.url}], capabilities:{connection_info:true,correlated_refresh:true,correlated_selection:true,set_viewport:true}, viewport:{width:1280,height:720}, viewport_revision:0, stream_id:"fixture-stream", running:true})
+    this.message({type:"state", request_id:requestId, selected_page_id:"fixture-page", pages:[{page_id:"fixture-page", title:"Fixture page", url:fixture.url}], capabilities:{connection_info:true,correlated_refresh:true,correlated_selection:true,set_viewport:true}, tab_policy:{max_tabs:20,idle_close_enabled:true,idle_timeout_seconds:300}, viewport:{width:1280,height:720}, viewport_revision:0, stream_id:"fixture-stream", running:true})
   }
   send(raw:string) {
     const cmd=JSON.parse(raw)
@@ -36,7 +36,7 @@ class FixtureSocket {
     else if (cmd.type === "connection_info") {
       fixture.securityRequests++
       if (cmd.page_id !== "fixture-page" || cmd.url !== fixture.url) throw new Error("Wrong document")
-      setTimeout(()=>this.message({type:"connection_info", page_id:cmd.page_id, request_id:cmd.request_id, info:fixture.fail ? null : {state:"secure",certificate:{subject:"fixture.example",issuer:"Fixture CA",protocol:"TLS 1.3",cipher:"AES_128_GCM",valid_from:1700000000,valid_to:1800000000}}}), 650)
+      setTimeout(()=>this.message({type:"connection_info", page_id:cmd.page_id, request_id:cmd.request_id, info:fixture.fail ? null : {state:fixture.insecure ? "insecure-broken" : "secure",certificate:{subject:"fixture.example",issuer:"Fixture CA",protocol:"TLS 1.3",cipher:"AES_128_GCM",valid_from:1700000000,valid_to:1800000000,...(fixture.insecure ? {network_error:"net::ERR_CERT_DATE_INVALID"} : {})}}}), 650)
     } else if (cmd.type === "navigate") { fixture.navigationRequests++ }
   }
   close() {this.readyState=3;this.onclose?.({code:1000})}
