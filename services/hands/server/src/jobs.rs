@@ -20,8 +20,8 @@ use std::{
 };
 use tokio::{
     io::unix::AsyncFd,
-    sync::mpsc,
-    time::{Instant, sleep, timeout},
+    sync::{mpsc, watch},
+    time::{Instant, timeout, timeout_at},
 };
 use uuid::Uuid;
 
@@ -93,7 +93,28 @@ impl Record {
 struct Running {
     cancel: mpsc::Sender<Duration>,
     master: Option<Arc<AsyncFd<OwnedFd>>>,
+    events: Arc<JobEvents>,
 }
+
+/// Separate channels keep completion waiters asleep during log writes.
+/// A watch receiver records the version even before its first await.
+struct JobEvents {
+    completion: watch::Sender<()>,
+    output: watch::Sender<()>,
+}
+impl JobEvents {
+    fn new() -> Self {
+        Self {
+            completion: watch::channel(()).0,
+            output: watch::channel(()).0,
+        }
+    }
+    fn finish(&self) {
+        self.completion.send_replace(());
+        self.output.send_replace(());
+    }
+}
+
 struct Entry {
     record: Record,
     running: Option<Running>,
@@ -319,17 +340,29 @@ impl Jobs {
         };
         let result = record.public();
         let (cancel, mut cancellation) = mpsc::channel(1);
+        let events = Arc::new(JobEvents::new());
         self.lock()?.insert(
             id.clone(),
             Entry {
                 record,
-                running: Some(Running { cancel, master }),
+                running: Some(Running {
+                    cancel,
+                    master,
+                    events: events.clone(),
+                }),
             },
         );
         let jobs = self.clone();
         let max_log = self.runtime.settings.max_job_log_bytes;
         tokio::spawn(async move {
-            let mut reader = tokio::spawn(read_log(reader, log, max_log, jobs.clone(), id.clone()));
+            let mut reader = tokio::spawn(read_log(
+                reader,
+                log,
+                max_log,
+                jobs.clone(),
+                id.clone(),
+                events.clone(),
+            ));
             let outcome = tokio::select! {
                 status = timeout(budget, child.wait()) => {
                     match status {
@@ -370,19 +403,33 @@ impl Jobs {
                 }
                 drop(slot);
             }
+            // Publish only after final metadata and admission release. The
+            // retained file and job record remain the source of truth.
+            events.finish();
         });
         Ok(result)
     }
     pub async fn wait(&self, id: &str, seconds: f64) -> Result<Value> {
         ensure!(seconds.is_finite(), "wait timeout must be finite");
         let deadline = Instant::now() + Duration::from_secs_f64(seconds.clamp(0.0, 300.0));
-        loop {
-            let value = self.status(id)?;
-            if !active(value["state"].as_str().unwrap_or("")) || Instant::now() >= deadline {
-                return Ok(value);
+        let mut completion = {
+            let entries = self.lock()?;
+            let entry = Self::lookup(&entries, id)?;
+            if !active(&entry.record.state) || Instant::now() >= deadline {
+                return Ok(entry.record.public());
             }
-            sleep(Duration::from_millis(25)).await;
-        }
+            entry
+                .running
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("job process unavailable"))?
+                .events
+                .completion
+                .subscribe()
+        };
+        // Subscribe under the registry lock: a final state transition cannot
+        // race past this observer. Other log writes never wake this waiter.
+        let _ = timeout_at(deadline, completion.changed()).await;
+        self.status(id)
     }
     pub async fn cancel(&self, id: &str, grace: f64) -> Result<Value> {
         ensure!(grace.is_finite(), "cancel grace must be finite");
@@ -420,9 +467,17 @@ impl Jobs {
             .min(self.runtime.settings.max_job_read_bytes);
         let deadline = Instant::now() + Duration::from_secs_f64(wait.clamp(0.0, 30.0));
         loop {
-            {
+            let mut output = {
                 let entries = self.lock()?;
-                let record = &Self::lookup(&entries, id)?.record;
+                let entry = Self::lookup(&entries, id)?;
+                // Register before reading the file size. A write racing with
+                // this check is either visible in the file or in the version
+                // of the watch channel (including before the first await).
+                let output = entry
+                    .running
+                    .as_ref()
+                    .map(|running| running.events.output.subscribe());
+                let record = &entry.record;
                 let size = fs::metadata(&record.log_path).map(|m| m.len()).unwrap_or(0);
                 if size > cursor || !active(&record.state) || Instant::now() >= deadline {
                     ensure!(
@@ -442,8 +497,11 @@ impl Jobs {
                         "output_truncated":record.log_truncated}),
                     );
                 }
-            }
-            sleep(Duration::from_millis(50)).await;
+                output.ok_or_else(|| anyhow::anyhow!("job process unavailable"))?
+            };
+            // Only new retained bytes, completion, or the requested deadline
+            // can trigger another read. There is no periodic filesystem scan.
+            let _ = timeout_at(deadline, output.changed()).await;
         }
     }
     fn master(&self, id: &str) -> Result<Arc<AsyncFd<OwnedFd>>> {
@@ -626,6 +684,7 @@ async fn read_log(
     limit: u64,
     jobs: Jobs,
     id: String,
+    events: Arc<JobEvents>,
 ) -> Result<()> {
     let mut total = 0u64;
     let mut truncated = false;
@@ -659,6 +718,9 @@ async fn read_log(
                 entry.record.log_truncated = true;
                 persist(&jobs.root, &entry.record)?;
             }
+        }
+        if copy != 0 {
+            events.output.send_replace(());
         }
     }
     log.sync_all()?;

@@ -279,18 +279,29 @@ impl ProcessGroup {
     pub fn pid(&self) -> i32 {
         self.pid
     }
-    pub fn signal(&self, signal: i32) {
-        if self.armed.load(std::sync::atomic::Ordering::Acquire) {
-            // SAFETY: negative pid targets the session started by this child.
-            unsafe {
-                libc::kill(-self.pid, signal);
-            }
+    pub fn signal(&self, signal: i32) -> bool {
+        if !self.armed.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
         }
+        // SAFETY: negative pid targets the session started by this child.
+        let result = unsafe { libc::kill(-self.pid, signal) };
+        if result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            // The group no longer exists. Never send another signal to that
+            // numeric ID after observing its disappearance.
+            self.armed
+                .store(false, std::sync::atomic::Ordering::Release);
+            return false;
+        }
+        // Other failures do not establish that the group is empty.
+        true
     }
     pub async fn finish(&self) {
-        self.signal(libc::SIGTERM);
-        sleep(Duration::from_millis(100)).await;
-        self.signal(libc::SIGKILL);
+        if self.signal(libc::SIGTERM) {
+            // A surviving group retains its bounded TERM grace. There is no
+            // unconditional sleep on the ordinary, already-reaped exit path.
+            sleep(Duration::from_millis(100)).await;
+            self.signal(libc::SIGKILL);
+        }
         self.armed
             .store(false, std::sync::atomic::Ordering::Release);
     }

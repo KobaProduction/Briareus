@@ -1,10 +1,16 @@
 use briareus_server::{
     jobs::{Jobs, Record, StartRequest},
-    process::ExecRequest,
+    process::{ExecRequest, ProcessGroup},
     settings::Policy,
 };
 use serde_json::{Value, json};
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    future::{Future, poll_fn},
+    path::Path,
+    task::Poll,
+    time::Duration,
+};
 use tokio::time::{sleep, timeout};
 
 mod support;
@@ -53,6 +59,106 @@ async fn assert_gone(pid: i32) {
     .await
     .expect("child survived process-group cleanup");
 }
+#[tokio::test]
+async fn empty_process_group_finishes_without_a_timer() {
+    let (_dir, runtime) = fixture();
+    let cwd = runtime.cwd("fixture", "").unwrap();
+    let mut child = runtime
+        .command("true", &cwd, None)
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let group = ProcessGroup::new(&child).unwrap();
+    assert!(child.wait().await.unwrap().success());
+    let mut finish = std::pin::pin!(group.finish());
+    assert!(
+        poll_fn(|cx| Poll::Ready(finish.as_mut().poll(cx).is_ready())).await,
+        "an empty group must finish on its first poll"
+    );
+}
+
+#[tokio::test]
+async fn exited_leader_still_cleans_term_resistant_descendants() {
+    let (_dir, runtime) = fixture();
+    let result = timeout(Duration::from_secs(4), runtime.exec(
+        exec("mkfifo ready; sh -c 'trap \"\" TERM; echo $$ > stubborn.pid; echo ready > ready; while :; do sleep 1; done' & read -r ready < ready; printf leader-exited"),
+        Policy::default(),
+    )).await.unwrap().unwrap();
+    assert_eq!(result["exit_code"], 0);
+    assert_eq!(result["stdout"], "leader-exited");
+    let child = marker(&runtime.cwd("fixture", "").unwrap().join("stubborn.pid")).await;
+    assert_gone(child).await;
+}
+
+#[tokio::test]
+async fn job_wait_and_read_honor_deadlines_without_poll_quantization() {
+    let (_dir, runtime) = fixture();
+    let jobs = Jobs::open(runtime).unwrap();
+    let id = id(&jobs
+        .start(start("sleep 30", false), Policy::default())
+        .await
+        .unwrap());
+    tokio::time::pause();
+    let began = tokio::time::Instant::now();
+    let waiting = jobs.wait(&id, 0.001).await.unwrap();
+    let wait_elapsed = began.elapsed();
+    let began = tokio::time::Instant::now();
+    let reading = jobs.read(&id, 0, None, 0.001).await.unwrap();
+    let read_elapsed = began.elapsed();
+    tokio::time::resume();
+    jobs.cancel(&id, 0.1).await.unwrap();
+    assert_eq!(waiting["state"], "running");
+    assert_eq!(reading["state"], "running");
+    assert_eq!(reading["output"], "");
+    eprintln!("job wait deadline: {wait_elapsed:?}; job read deadline: {read_elapsed:?}");
+    assert!(
+        wait_elapsed < Duration::from_millis(10),
+        "wait overshot deadline: {wait_elapsed:?}"
+    );
+    assert!(
+        read_elapsed < Duration::from_millis(10),
+        "read overshot deadline: {read_elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_job_observers_receive_output_and_completion() {
+    let (_dir, runtime) = fixture();
+    let jobs = Jobs::open(runtime).unwrap();
+    let id = id(&jobs.start(start("stty -echo; printf READY; read -r line; printf 'DATA:%s' \"$line\"; read -r end; printf END", true), Policy::default()).await.unwrap());
+    let ready = jobs.read(&id, 0, None, 3.0).await.unwrap();
+    assert!(ready["output"].as_str().unwrap().contains("READY"));
+    let cursor = ready["next_cursor"].as_u64().unwrap();
+    let reader =
+        |jobs: Jobs, id: String| async move { jobs.read(&id, cursor, None, 3.0).await.unwrap() };
+    let a = tokio::spawn(reader(jobs.clone(), id.clone()));
+    let b = tokio::spawn(reader(jobs.clone(), id.clone()));
+    let waiter = |jobs: Jobs, id: String| async move { jobs.wait(&id, 3.0).await.unwrap() };
+    let cancelled = tokio::spawn(waiter(jobs.clone(), id.clone()));
+    let c = tokio::spawn(waiter(jobs.clone(), id.clone()));
+    let d = tokio::spawn(waiter(jobs.clone(), id.clone()));
+    tokio::task::yield_now().await;
+    cancelled.abort();
+    jobs.write(&id, "hello\n").unwrap();
+    let (a, b) = tokio::join!(a, b);
+    let a = a.unwrap();
+    let b = b.unwrap();
+    assert_eq!(a["output"], "DATA:hello");
+    assert_eq!(b["output"], "DATA:hello");
+    assert_eq!(a["next_cursor"], b["next_cursor"]);
+    assert_eq!(jobs.status(&id).unwrap()["state"], "running");
+    jobs.write(&id, "done\n").unwrap();
+    let (c, d) = tokio::join!(c, d);
+    assert_eq!(c.unwrap()["state"], "completed");
+    assert_eq!(d.unwrap()["state"], "completed");
+    let end = jobs
+        .read(&id, a["next_cursor"].as_u64().unwrap(), None, 0.0)
+        .await
+        .unwrap();
+    assert_eq!(end["output"], "END");
+    assert_eq!(end["eof"], true);
+}
+
 #[tokio::test]
 async fn bounded_exec_and_inherited_stdout() {
     let (_dir, runtime) = fixture();

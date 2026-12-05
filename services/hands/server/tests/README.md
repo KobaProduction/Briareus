@@ -48,5 +48,8 @@ opt-in Docker acceptance. It creates a disposable volume, verifies the
 actual image entrypoint, repeated startup, same-mount hardlinks, native
 decorator output and rejection of an unsafe cache parent. It never uses the
 production workspace or network.
+Process regressions additionally verify timer-free empty-group completion,
+TERM-resistant descendants, event-driven deadline precision, concurrent
+log/completion observers and observer cancellation without job cancellation.
 The canonical route is `/infrastructure/server/mcp`; keep the stable service
 ID, private endpoint and existing volume mounts across the cutover.

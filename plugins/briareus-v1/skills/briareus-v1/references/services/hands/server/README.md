@@ -45,6 +45,14 @@ already exited and cannot be killed. Processes belonging to a live non-reaping
 parent need that parent to call wait(). Do not kill unrelated sessions or active
 jobs after an arbitrary 300 seconds.
 
+When the reaped command's process group has already disappeared, completion
+does not wait for a cleanup timer. A surviving group retains its bounded
+TERM grace followed by KILL. Job waiters subscribe to completion, and log
+readers subscribe to newly retained bytes or completion. The native runtime
+uses versioned per-job notifications and absolute request deadlines, not
+periodic status or log-file polling. Cancelling an observer never cancels
+the persistent job; retained metadata and output cursors remain authoritative.
+
 Automatic retention cleanup runs during the Server app lifespan. By default
 it scans on startup and every hour and removes only finished job records and
 logs older than seven days, up to 1000 per pass. It **never** deletes workspace
