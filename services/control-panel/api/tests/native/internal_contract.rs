@@ -115,7 +115,6 @@ pub async fn exercise(db: Database) {
     );
     for (name, field) in [
         ("terminal", "max_concurrent_processes"),
-        ("mcp", "call_timeout_seconds"),
         ("github", "local_git_transport_enabled"),
         ("gitlab", "remote_source_mutations_enabled"),
         ("grafana", "revision"),
@@ -130,6 +129,14 @@ pub async fn exercise(db: Database) {
         let value: Value = response.json().await.unwrap();
         assert!(value.get(field).is_some(), "{name}");
     }
+    assert_eq!(
+        get("/internal/runtime-settings/mcp")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     let event = json!({"module":"fixture","tool":"test","status":"success","duration_ms":0.5,"arguments_json":"{\"token\":\"not-for-storage\"}"});
     let response = http
         .post(format!("{base}/internal/events"))

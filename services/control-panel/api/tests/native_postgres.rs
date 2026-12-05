@@ -85,6 +85,7 @@ impl Postgres {
         let create = match name {
             "briareus_native_test_fresh" => "CREATE DATABASE briareus_native_test_fresh",
             "briareus_native_test_adopt" => "CREATE DATABASE briareus_native_test_adopt",
+            "briareus_native_test_upgrade" => "CREATE DATABASE briareus_native_test_upgrade",
             _ => panic!("unexpected fixture database"),
         };
         sqlx::query(create).execute(&admin).await.unwrap();
@@ -136,7 +137,7 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(count, 15);
+    assert_eq!(count, 14);
     // Extra CHECK constraints remain incompatible on both the legacy
     // and PostgreSQL 18 NOT NULL catalog representations.
     sqlx::query(
@@ -208,9 +209,24 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("INSERT INTO mcp_runtime_settings(id,call_timeout_seconds) VALUES (1,200)")
+        .execute(&pool)
+        .await
+        .unwrap();
     let (a, b) = tokio::join!(db.migrate(), db.migrate());
     a.unwrap();
     b.unwrap();
+    let retired: bool =
+        sqlx::query_scalar("SELECT to_regclass('mcp_runtime_settings') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!retired);
+    let version: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, HEAD);
     let new_oid: i64 = sqlx::query_scalar("SELECT 'github_accounts'::regclass::oid::bigint")
         .fetch_one(&pool)
         .await
@@ -238,5 +254,49 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
         .await
         .unwrap();
     assert!(!old);
+    db.close().await;
+
+    let pool = postgres.database("briareus_native_test_upgrade").await;
+    sqlx::raw_sql(include_str!("../migrations/postgresql/0001_initial.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE control_panel_schema(version VARCHAR(32) NOT NULL PRIMARY KEY); INSERT INTO control_panel_schema VALUES ('0001_initial'); INSERT INTO mcp_runtime_settings(id,call_timeout_seconds) VALUES(1,200); UPDATE grafana_runtime_settings SET writes_enabled=TRUE, revision=17;").execute(&pool).await.unwrap();
+    let db = Database::Postgres(pool.clone());
+    sqlx::query("DROP INDEX ix_github_accounts_alias")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(db.migrate().await.is_err());
+    let timeout: i32 =
+        sqlx::query_scalar("SELECT call_timeout_seconds FROM mcp_runtime_settings WHERE id=1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(timeout, 200);
+    sqlx::query("CREATE UNIQUE INDEX ix_github_accounts_alias ON github_accounts(alias)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(db.migrate(), db.migrate());
+    a.unwrap();
+    b.unwrap();
+    let retired: bool =
+        sqlx::query_scalar("SELECT to_regclass('mcp_runtime_settings') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!retired);
+    let version: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, HEAD);
+    let retained: (bool, i32) =
+        sqlx::query_as("SELECT writes_enabled,revision FROM grafana_runtime_settings WHERE id=1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(retained, (true, 17));
     db.close().await;
 }

@@ -12,7 +12,6 @@ from briareus_cache.settings import ValkeySettings
 from briareus_control_panel_client.control_panel_client import ControlPanelClient
 from briareus_control_panel_client.settings import ControlPanelClientSettings
 from briareus_json_values import JsonObject, JsonValue, json_value
-from briareus_mcp_policy_client import mcp_runtime_policy
 from pydantic import ValidationError
 
 
@@ -65,18 +64,15 @@ class WireClient(ControlPanelClient):
 
 
 class NarrowPolicyClientContracts(unittest.TestCase):
-    def test_typed_policy_caches_are_isolated_and_reused(self) -> None:
+    def test_typed_browser_policy_cache_is_reused(self) -> None:
         client = WireClient()
         client.replies = {
             "/internal/runtime-settings/browser": {"call_timeout_seconds": 310},
-            "/internal/runtime-settings/mcp": {"call_timeout_seconds": 12},
         }
         self.assertEqual(browser_runtime_policy(client).call_timeout_seconds, 310)
-        self.assertEqual(mcp_runtime_policy(client).call_timeout_seconds, 12)
         self.assertEqual(browser_runtime_policy(client).call_timeout_seconds, 310)
-        self.assertEqual(mcp_runtime_policy(client).call_timeout_seconds, 12)
-        self.assertEqual(len(client.calls), 2)
-        self.assertEqual(len(client.memory_cache.values), 2)
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(len(client.memory_cache.values), 1)
 
     def test_invalid_policy_never_poisoned_the_cache_and_invalid_cached_data_fails_closed(
         self,
@@ -111,7 +107,7 @@ class NarrowPolicyClientContracts(unittest.TestCase):
         script = """
 import sys
 from briareus_control_panel_client.control_panel_client import ControlPanelClient
-optional = ('briareus_browser_policy', 'briareus_mcp_policy', 'briareus_terminal_policy',
+optional = ('briareus_browser_policy', 'briareus_terminal_policy',
             'briareus_github_policy', 'briareus_gitlab_policy')
 assert not any(name in sys.modules for name in optional), sorted(sys.modules)
 assert not hasattr(ControlPanelClient, 'browser_runtime_policy')

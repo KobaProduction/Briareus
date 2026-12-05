@@ -86,7 +86,7 @@ async fn sqlite_rejects_schema_drift_at_existing_head() {
 }
 
 #[tokio::test]
-async fn sqlite_baseline_adoption_is_metadata_only() {
+async fn sqlite_baseline_adoption_preserves_retained_tables() {
     let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
         .await
         .unwrap();
@@ -184,4 +184,54 @@ fn decrypts_old_python_fernet_vector() {
         &**cipher.decrypt(vector["token"].as_str().unwrap()).unwrap(),
         vector["plaintext"].as_str().unwrap()
     );
+}
+
+#[tokio::test]
+async fn sqlite_native_upgrade_retires_only_global_timeout() {
+    let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+        .await
+        .unwrap();
+    let Database::Sqlite(pool) = &db else {
+        unreachable!()
+    };
+    sqlx::raw_sql(include_str!("../migrations/sqlite/0001_initial.sql"))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE control_panel_schema(version VARCHAR(32) NOT NULL PRIMARY KEY); INSERT INTO control_panel_schema VALUES ('0001_initial'); INSERT INTO mcp_runtime_settings(id,call_timeout_seconds) VALUES(1,200); UPDATE grafana_runtime_settings SET writes_enabled=TRUE, revision=17;").execute(pool).await.unwrap();
+    // Reject unexpected schema changes before any destructive DDL.
+    sqlx::query("DROP INDEX ix_github_accounts_alias")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(db.migrate().await.is_err());
+    let timeout: i32 =
+        sqlx::query_scalar("SELECT call_timeout_seconds FROM mcp_runtime_settings WHERE id=1")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(timeout, 200);
+    sqlx::query("CREATE UNIQUE INDEX ix_github_accounts_alias ON github_accounts(alias)")
+        .execute(pool)
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+    let retired: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sqlite_schema WHERE name='mcp_runtime_settings'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(retired, 0);
+    let policy: (bool, i32) =
+        sqlx::query_as("SELECT writes_enabled,revision FROM grafana_runtime_settings WHERE id=1")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(policy, (true, 17));
+    let version: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(version, HEAD);
 }

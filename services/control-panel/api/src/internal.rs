@@ -101,7 +101,6 @@ pub fn router(state: InternalState) -> Router {
             put(sync_reader),
         )
         .route("/internal/runtime-settings/terminal", get(terminal))
-        .route("/internal/runtime-settings/mcp", get(mcp))
         .route("/internal/runtime-settings/github", get(github))
         .route("/internal/runtime-settings/gitlab", get(gitlab))
         .route("/internal/runtime-settings/grafana", get(grafana))
@@ -169,9 +168,6 @@ async fn sync_reader(
 }
 async fn terminal(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(s.events.terminal_policy(&s.policies, None).await?))
-}
-async fn mcp(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(s.policies.mcp().await?))
 }
 async fn github(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(s.policies.git(GitProvider::Github).await?))

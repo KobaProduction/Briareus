@@ -10,7 +10,6 @@ export interface SettingsUpdatePayload {
   terminal_max_concurrent_processes: number
   terminal_max_exec_timeout_seconds: number
   terminal_max_job_runtime_seconds: number
-  mcp_call_timeout_seconds: number
   browser_external_enabled: boolean
   browser_external_mcp_url: string
   browser_call_timeout_seconds: number
@@ -54,7 +53,6 @@ export function settingsUpdatePayload(state: SettingsState, overrides: Partial<S
     terminal_max_concurrent_processes: state.terminal.max_concurrent_processes ?? 16,
     terminal_max_exec_timeout_seconds: state.terminal.max_exec_timeout_seconds,
     terminal_max_job_runtime_seconds: state.terminal.max_job_runtime_seconds,
-    mcp_call_timeout_seconds: state.mcp.call_timeout_seconds,
     browser_external_enabled: state.browser.external_enabled,
     browser_external_mcp_url: state.browser.external_mcp_url,
     browser_call_timeout_seconds: state.browser.call_timeout_seconds,

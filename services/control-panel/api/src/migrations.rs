@@ -1,5 +1,5 @@
-//! One immutable native baseline. Adopt the fully migrated predecessor only
-//! after exact schema verification; no historical migration executor or ORM.
+//! Immutable native baseline and explicit forward schema transition.
+//! Adopt the fully migrated predecessor only after exact schema verification.
 //! All DDL and marker replacement share the original transaction lock.
 use anyhow::{Result, anyhow, ensure};
 use serde::Deserialize;
@@ -7,7 +7,9 @@ use sqlx::{PgConnection, Row, SqliteConnection};
 
 use crate::database::Database;
 
-pub const HEAD: &str = "0001_initial";
+const BASELINE: &str = "0001_initial";
+pub const HEAD: &str = "0002_remove_mcp_timeout";
+const REMOVE_MCP_TIMEOUT: &str = include_str!("../migrations/0002_remove_mcp_timeout.sql");
 const LOCK: i64 = 7_109_453_619_238;
 const MARKER: &str = "control_panel_schema";
 const PREVIOUS_MARKER: &str = "alembic_version";
@@ -277,7 +279,9 @@ fn expected_with(marker_table: Table) -> Result<Vec<Table>> {
 }
 
 pub async fn run(db: &Database) -> Result<()> {
-    let native = expected_with(marker(MARKER, "version"))?;
+    let baseline = expected_with(marker(MARKER, "version"))?;
+    let mut native = expected_with(marker(MARKER, "version"))?;
+    native.retain(|table| table.name != "mcp_runtime_settings");
     let predecessor = expected_with(marker(PREVIOUS_MARKER, "version_num"))?;
     match db {
         Database::Postgres(pool) => {
@@ -289,19 +293,22 @@ pub async fn run(db: &Database) -> Result<()> {
             let tables: Vec<String> = sqlx::query_scalar(PG_TABLES).fetch_all(&mut *tx).await?;
             match classify(&tables)? {
                 Start::Existing => {
-                    pg_validate(&mut tx, &native).await?;
-                    require_version(
+                    let versions: Vec<String> =
                         sqlx::query_scalar("SELECT version FROM control_panel_schema")
                             .fetch_all(&mut *tx)
-                            .await?,
-                        HEAD,
-                    )?;
+                            .await?;
+                    if versions.as_slice() == [HEAD] {
+                        pg_validate(&mut tx, &native).await?;
+                        tx.commit().await?;
+                        return Ok(());
+                    }
+                    require_version(versions, BASELINE)?;
                 }
                 Start::Fresh => {
                     sqlx::raw_sql(PG_SQL).execute(&mut *tx).await?;
                     sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
                     sqlx::query("INSERT INTO control_panel_schema (version) VALUES ($1)")
-                        .bind(HEAD)
+                        .bind(BASELINE)
                         .execute(&mut *tx)
                         .await?;
                 }
@@ -317,7 +324,7 @@ pub async fn run(db: &Database) -> Result<()> {
                     )?;
                     sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
                     sqlx::query("INSERT INTO control_panel_schema (version) VALUES ($1)")
-                        .bind(HEAD)
+                        .bind(BASELINE)
                         .execute(&mut *tx)
                         .await?;
                     sqlx::query("DROP TABLE alembic_version")
@@ -325,6 +332,13 @@ pub async fn run(db: &Database) -> Result<()> {
                         .await?;
                 }
             }
+            // Validate the entire source schema before deleting the retired table.
+            pg_validate(&mut tx, &baseline).await?;
+            sqlx::raw_sql(REMOVE_MCP_TIMEOUT).execute(&mut *tx).await?;
+            sqlx::query("UPDATE control_panel_schema SET version=$1")
+                .bind(HEAD)
+                .execute(&mut *tx)
+                .await?;
             pg_validate(&mut tx, &native).await?;
             tx.commit().await?;
         }
@@ -335,19 +349,22 @@ pub async fn run(db: &Database) -> Result<()> {
                 .await?;
             match classify(&tables)? {
                 Start::Existing => {
-                    sqlite_validate(&mut tx, &native).await?;
-                    require_version(
+                    let versions: Vec<String> =
                         sqlx::query_scalar("SELECT version FROM control_panel_schema")
                             .fetch_all(&mut *tx)
-                            .await?,
-                        HEAD,
-                    )?;
+                            .await?;
+                    if versions.as_slice() == [HEAD] {
+                        sqlite_validate(&mut tx, &native).await?;
+                        tx.commit().await?;
+                        return Ok(());
+                    }
+                    require_version(versions, BASELINE)?;
                 }
                 Start::Fresh => {
                     sqlx::raw_sql(SQLITE_SQL).execute(&mut *tx).await?;
                     sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
                     sqlx::query("INSERT INTO control_panel_schema (version) VALUES (?)")
-                        .bind(HEAD)
+                        .bind(BASELINE)
                         .execute(&mut *tx)
                         .await?;
                 }
@@ -361,7 +378,7 @@ pub async fn run(db: &Database) -> Result<()> {
                     )?;
                     sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
                     sqlx::query("INSERT INTO control_panel_schema (version) VALUES (?)")
-                        .bind(HEAD)
+                        .bind(BASELINE)
                         .execute(&mut *tx)
                         .await?;
                     sqlx::query("DROP TABLE alembic_version")
@@ -369,6 +386,13 @@ pub async fn run(db: &Database) -> Result<()> {
                         .await?;
                 }
             }
+            // Validate the entire source schema before deleting the retired table.
+            sqlite_validate(&mut tx, &baseline).await?;
+            sqlx::raw_sql(REMOVE_MCP_TIMEOUT).execute(&mut *tx).await?;
+            sqlx::query("UPDATE control_panel_schema SET version=?")
+                .bind(HEAD)
+                .execute(&mut *tx)
+                .await?;
             sqlite_validate(&mut tx, &native).await?;
             tx.commit().await?;
         }

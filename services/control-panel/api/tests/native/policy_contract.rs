@@ -22,22 +22,6 @@ pub async fn exercise(db: Database) {
             .await
             .is_err()
     );
-    assert_eq!(store.mcp().await.unwrap(), McpPolicy::default());
-    store
-        .set_mcp(McpPolicy {
-            call_timeout_seconds: 200,
-        })
-        .await
-        .unwrap();
-    assert_eq!(store.mcp().await.unwrap().call_timeout_seconds, 200);
-    assert!(
-        store
-            .set_mcp(McpPolicy {
-                call_timeout_seconds: 301
-            })
-            .await
-            .is_err()
-    );
     assert_eq!(
         store.git(GitProvider::Github).await.unwrap(),
         GitPolicy::default()

@@ -167,9 +167,6 @@ class CacheKeys:
     def terminal_policy(self) -> str:
         return self.cache.key("system", "runtime", "terminal")
 
-    def mcp_policy(self) -> str:
-        return self.cache.key("system", "runtime", "mcp")
-
     def github_policy(self) -> str:
         return self.cache.key("system", "runtime", "github")
 

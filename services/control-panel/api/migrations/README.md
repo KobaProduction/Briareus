@@ -1,23 +1,26 @@
 # Native Control Panel schema
 
-One logical migration: `0001_initial`. PostgreSQL and explicitly selected
-SQLite have dialect-specific SQL for the same schema; there is no historical
-revision executor. The native version table is `control_panel_schema`.
+The immutable native baseline is `0001_initial`. PostgreSQL and explicitly
+selected SQLite use dialect-specific baseline SQL and the same logical
+schema in `schema.json`. The current head is `0002_remove_mcp_timeout`,
+which drops only the retired `mcp_runtime_settings` table. Fresh databases
+apply both revisions within one transaction.
 
-Fresh databases receive the complete schema and the default Grafana policy
-in one transaction. Adoption of the deployed predecessor is metadata-only:
-require the sole former head `0004_grafana_policy`, compare tables, columns,
-defaults, keys and indexes to `schema.json`, then replace the obsolete
-version table atomically. Preserve all application rows, IDs, sequences,
-settings and encrypted credentials. Reject incomplete, unknown or ambiguous
-schemas rather than stamp them as migrated. Keep the existing transaction
-advisory lock and SQLite immediate transaction. Do not start the old API
-against a database whose version metadata has been converted.
+Existing native databases must match the exact baseline before that forward
+transition. Adoption of the deployed Python predecessor requires its sole
+former head `0004_grafana_policy` and exact baseline tables, columns,
+defaults, keys and indexes. Adoption replaces the old version marker and
+applies the same forward transition atomically. All other application rows,
+IDs, sequences, settings and encrypted credentials are preserved. Unknown,
+ambiguous or incompatible schemas fail closed. Keep the transaction advisory
+lock and SQLite immediate transaction.
 
-Before cutover, stop previous API writers and validate the actual node's
-database against the baseline. Rollback to the old image requires a reviewed
-restoration of its original version metadata (or a database restore); an
-image rollback alone is insufficient. See
+Before cutover, preserve the database and configured encryption key. Stop
+previous API writers before changing the schema. Gateway must already be on
+the independent MCP relay implementation. Rollback to the previous native
+image requires reviewed restoration of the retired table and its version
+metadata (or a database restore); an image rollback alone is insufficient.
+Do not start a retired Python API against converted metadata. See
 [database and recovery](../../../../docs/operations/database-and-recovery.md).
 
 Tests: `cargo test --locked --manifest-path services/control-panel/api/Cargo.toml`.

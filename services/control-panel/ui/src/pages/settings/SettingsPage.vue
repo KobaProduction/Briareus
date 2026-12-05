@@ -32,7 +32,6 @@ const form = reactive<McpCallsSettingsForm>({
   logging_retention_days: 30,
   logging_max_records: 10000,
   maintenance_interval_minutes: 60,
-  mcp_call_timeout_seconds: 0,
 })
 const sections = computed(() => [
   {
@@ -59,7 +58,6 @@ function snapshot(value: SettingsState): McpCallsSettingsForm {
     logging_retention_days: value.management.logging_retention_days,
     logging_max_records: value.management.logging_max_records,
     maintenance_interval_minutes: value.management.maintenance_interval_minutes,
-    mcp_call_timeout_seconds: value.mcp.call_timeout_seconds,
   }
 }
 const dirty = computed(() =>

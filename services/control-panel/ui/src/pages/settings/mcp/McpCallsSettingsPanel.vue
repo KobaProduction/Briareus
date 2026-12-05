@@ -9,29 +9,12 @@ const props = defineProps<{ form: McpCallsSettingsForm; disabled: boolean; clean
 const emit = defineEmits<{ cleanup: [] }>()
 const { t } = useI18n()
 
-function setTimeout(value: unknown): void {
-  props.form.mcp_call_timeout_seconds =
-    typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : 0
-}
 </script>
 
 <template>
   <section class="settings-card max-w-3xl">
     <h2>{{ t("settings.mcp") }}</h2>
     <p class="text-sm text-muted-foreground">{{ t("settings.mcpHint") }}</p>
-    <label class="setting-row">
-      <span
-        ><b>{{ t("settings.callTimeout") }}</b
-        ><small>{{ t("settings.callTimeoutHint") }}</small></span
-      >
-      <InputNumber
-        :value="form.mcp_call_timeout_seconds"
-        :min="0"
-        :max="300"
-        :disabled="disabled"
-        @update:value="setTimeout"
-      />
-    </label>
     <label class="setting-row">
       <span
         ><b>{{ t("settings.loggingEnabled") }}</b

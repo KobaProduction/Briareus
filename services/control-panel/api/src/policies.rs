@@ -57,20 +57,6 @@ impl TerminalPolicy {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct McpPolicy {
-    pub call_timeout_seconds: i32,
-}
-impl McpPolicy {
-    pub(crate) fn validate(&self) -> Result<(), PolicyError> {
-        require(
-            (0..=300).contains(&self.call_timeout_seconds),
-            "call_timeout_seconds",
-        )
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GitPolicy {
@@ -328,30 +314,6 @@ impl Policies {
             p.max_concurrent_processes,
             p.max_exec_timeout_seconds,
             p.max_job_runtime_seconds
-        )?;
-        Ok(p)
-    }
-    pub async fn mcp(&self) -> Result<McpPolicy, PolicyError> {
-        exec!(
-            &self.db,
-            "INSERT INTO mcp_runtime_settings(id,call_timeout_seconds) VALUES (1,0) ON CONFLICT (id) DO NOTHING"
-        )?;
-        let (call_timeout_seconds,) = fetch!(
-            &self.db,
-            "SELECT call_timeout_seconds FROM mcp_runtime_settings WHERE id=1"
-        )?;
-        let p = McpPolicy {
-            call_timeout_seconds,
-        };
-        p.validate()?;
-        Ok(p)
-    }
-    pub async fn set_mcp(&self, p: McpPolicy) -> Result<McpPolicy, PolicyError> {
-        p.validate()?;
-        exec!(
-            &self.db,
-            "INSERT INTO mcp_runtime_settings(id,call_timeout_seconds) VALUES (1,$1) ON CONFLICT (id) DO UPDATE SET call_timeout_seconds=excluded.call_timeout_seconds",
-            p.call_timeout_seconds
         )?;
         Ok(p)
     }

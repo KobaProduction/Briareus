@@ -167,7 +167,6 @@ export interface SettingsState {
   revision: string
   management: { logging_enabled: boolean; logging_capture_payloads: boolean; logging_retention_days: number; logging_max_records: number; maintenance_interval_minutes: number }
   terminal: { max_exec_timeout_seconds: number; max_job_runtime_seconds: number; max_concurrent_processes?: number }
-  mcp: { call_timeout_seconds: number }
   browser: BrowserRuntimeSettings
   github: VcsPolicyState
   gitlab: VcsPolicyState

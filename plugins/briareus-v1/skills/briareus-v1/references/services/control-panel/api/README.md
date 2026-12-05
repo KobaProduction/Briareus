@@ -2,8 +2,8 @@
 
 Native Rust API for account administration, encrypted provider credentials,
 runtime policies, invocation audit, cached snapshots and panel HTTP/realtime
-contracts. It owns PostgreSQL/SQLite persistence through SQLx and the single
-[`0001_initial` schema](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/migrations/README.md). No Python runtime is needed.
+contracts. It owns PostgreSQL/SQLite persistence through SQLx and the versioned
+[native schema](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/migrations/README.md). No Python runtime is needed.
 
 Gateway is the sole OIDC authority. API has no OIDC configuration, verifier,
 provider token exchange or provisioning credential. It uses the authenticated

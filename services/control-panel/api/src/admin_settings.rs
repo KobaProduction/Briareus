@@ -2,7 +2,7 @@ use crate::{
     admin::{AdminState, ApiError},
     policies::{
         AuditPolicy, BrowserPolicy, GRAFANA_CATEGORIES, GitPolicy, GitProvider, GrafanaPolicy,
-        McpPolicy, TerminalPolicy,
+        TerminalPolicy,
     },
 };
 use axum::{
@@ -29,7 +29,6 @@ const CORE: &[&str] = &[
 struct Settings {
     management: AuditPolicy,
     terminal: TerminalPolicy,
-    mcp: McpPolicy,
     browser: BrowserPolicy,
     github: GitPolicy,
     gitlab: GitPolicy,
@@ -39,7 +38,7 @@ struct Settings {
 }
 impl Settings {
     fn revision(&self) -> String {
-        let v = json!({"management":self.management,"terminal":self.terminal,"mcp":self.mcp,"browser":self.browser,
+        let v = json!({"management":self.management,"terminal":self.terminal,"browser":self.browser,
             "github":self.github,"gitlab":self.gitlab,"analysis_idle_timeout_seconds":self.analysis["idle_timeout_seconds"].as_f64().unwrap_or(900.0)});
         format!("{:x}", Sha256::digest(v.to_string()))
     }
@@ -73,10 +72,9 @@ async fn reverse(s: &AdminState, idle: Option<f64>) -> Result<Value, ApiError> {
 }
 async fn snapshot(s: &AdminState) -> Result<Settings, ApiError> {
     let p = &s.core.policies;
-    let (management, terminal, mcp, browser, github, gitlab) = tokio::try_join!(
+    let (management, terminal, browser, github, gitlab) = tokio::try_join!(
         p.audit(),
         p.terminal(),
-        p.mcp(),
         p.browser(),
         p.git(GitProvider::Github),
         p.git(GitProvider::Gitlab)
@@ -91,7 +89,6 @@ async fn snapshot(s: &AdminState) -> Result<Settings, ApiError> {
     let mut r = Settings {
         management,
         terminal,
-        mcp,
         browser,
         github,
         gitlab,
@@ -115,7 +112,6 @@ struct Payload {
     terminal_max_concurrent_processes: Option<i32>,
     terminal_max_exec_timeout_seconds: i32,
     terminal_max_job_runtime_seconds: i32,
-    mcp_call_timeout_seconds: i32,
     browser_external_enabled: Option<bool>,
     browser_external_mcp_url: Option<String>,
     browser_call_timeout_seconds: Option<i32>,
@@ -144,7 +140,6 @@ impl Default for Payload {
             terminal_max_concurrent_processes: None,
             terminal_max_exec_timeout_seconds: 21600,
             terminal_max_job_runtime_seconds: 43200,
-            mcp_call_timeout_seconds: 0,
             browser_external_enabled: None,
             browser_external_mcp_url: None,
             browser_call_timeout_seconds: None,
@@ -207,9 +202,6 @@ async fn update(
         max_exec_timeout_seconds: input.terminal_max_exec_timeout_seconds,
         max_job_runtime_seconds: input.terminal_max_job_runtime_seconds,
     };
-    let mcp = McpPolicy {
-        call_timeout_seconds: input.mcp_call_timeout_seconds,
-    };
     let browser = BrowserPolicy {
         external_enabled: input
             .browser_external_enabled
@@ -234,7 +226,6 @@ async fn update(
     .normalized()?;
     management.validate()?;
     terminal.validate()?;
-    mcp.validate()?;
     let token = input.browser_extension_token.trim();
     if !token.is_empty() && input.browser_clear_extension_token {
         return Err(ApiError::bad(
@@ -266,10 +257,9 @@ async fn update(
     // Validate all local fields before issuing the independent provider mutation.
     let analysis = reverse(&s, Some(input.reverse_idle_timeout_seconds)).await?;
     let p = &s.core.policies;
-    let (management, terminal, mcp, browser, github, gitlab) = tokio::try_join!(
+    let (management, terminal, browser, github, gitlab) = tokio::try_join!(
         p.set_audit(management),
         s.core.events.terminal_policy(p, Some(terminal)),
-        p.set_mcp(mcp),
         p.set_browser(
             browser,
             (!token.is_empty()).then_some(token),
@@ -299,7 +289,6 @@ async fn update(
     let mut result = Settings {
         management,
         terminal,
-        mcp,
         browser,
         github,
         gitlab,
