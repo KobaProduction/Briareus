@@ -26,7 +26,9 @@ closes the old recursive-copy escape path. Terminal commands are still
 ordinary authorized shell commands, not a filesystem sandbox.
 
 Terminal policy reads use the existing shared Valkey key and Control Panel
-fallback; the Panel remains responsible for policy writes and TTL. Audit
+fallback; the authenticated Valkey connection is reused, not the policy value.
+A failed or cancelled exchange discards the connection; existing deadlines and
+backoff still apply. The Panel remains responsible for policy writes and TTL. Audit
 uses bounded allowlisted metadata; command, stdin, file contents and signed
 attachment URLs are not copied into audit records.
 

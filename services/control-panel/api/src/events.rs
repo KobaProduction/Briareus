@@ -1,5 +1,7 @@
 //! Versioned realtime envelopes, bounded local fanout and optional Valkey fanout.
+mod valkey;
 use briareus_service_discovery_rs::DiscoveryConfig;
+use briareus_telemetry::TelemetryProviders;
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,7 @@ use std::{
 };
 use tokio::sync::{Mutex, broadcast};
 use uuid::Uuid;
+use valkey::{Operation, Outage, Valkey};
 
 pub const TOPICS: &[&str] = &[
     "browser.runtime",
@@ -68,7 +71,7 @@ struct Fanout {
 pub struct Events {
     sender: broadcast::Sender<Envelope>,
     snapshots: Arc<Mutex<BTreeMap<String, (Instant, Envelope)>>>,
-    redis: Option<redis::Client>,
+    redis: Option<Arc<Valkey>>,
     namespace: Arc<str>,
     source: Arc<str>,
     terminal_policy_lock: Arc<Mutex<()>>,
@@ -93,6 +96,12 @@ impl Events {
         }
     }
     pub fn new(config: &DiscoveryConfig) -> anyhow::Result<Self> {
+        Self::with_telemetry(config, None)
+    }
+    pub(crate) fn with_telemetry(
+        config: &DiscoveryConfig,
+        telemetry: Option<Arc<TelemetryProviders>>,
+    ) -> anyhow::Result<Self> {
         let mut bus = Self::local();
         let mut info: redis::ConnectionInfo = config
             .valkey_url
@@ -108,9 +117,9 @@ impl Events {
         );
         info.redis.username = Some(config.username.clone());
         info.redis.password = Some(config.password.clone());
-        bus.redis = Some(
-            redis::Client::open(info).map_err(|_| anyhow::anyhow!("invalid Valkey connection"))?,
-        );
+        let client =
+            redis::Client::open(info).map_err(|_| anyhow::anyhow!("invalid Valkey connection"))?;
+        bus.redis = Some(Arc::new(Valkey::new(client, telemetry)));
         bus.namespace = config.namespace.trim_end_matches(':').into();
         bus.policy_ttl_seconds = std::env::var("VALKEY_POLICY_TTL_SECONDS")
             .unwrap_or_else(|_| "30".into())
@@ -137,17 +146,17 @@ impl Events {
             None => policies.terminal().await?,
         };
         if let Some(client) = &self.redis {
-            let _ = tokio::time::timeout(Duration::from_secs(1), async {
-                let mut conn = client.get_multiplexed_async_connection().await?;
-                redis::cmd("SET")
-                    .arg(format!("{}:system:runtime:terminal", self.namespace))
-                    .arg(serde_json::to_string(&policy).expect("serializable terminal policy"))
-                    .arg("EX")
-                    .arg(self.policy_ttl_seconds)
-                    .query_async::<()>(&mut conn)
-                    .await
-            })
-            .await;
+            let _ = client
+                .query(Operation::Policy, async |conn| {
+                    redis::cmd("SET")
+                        .arg(format!("{}:system:runtime:terminal", self.namespace))
+                        .arg(serde_json::to_string(&policy).expect("serializable terminal policy"))
+                        .arg("EX")
+                        .arg(self.policy_ttl_seconds)
+                        .query_async::<()>(conn)
+                        .await
+                })
+                .await;
         }
         Ok(policy)
     }
@@ -188,30 +197,30 @@ impl Events {
         }
         self.local_publish(e.clone()).await;
         if let Some(client) = &self.redis {
-            let _ = tokio::time::timeout(Duration::from_secs(1), async {
-                let mut conn = client.get_multiplexed_async_connection().await?;
-                let envelope = serde_json::to_string(&e).unwrap_or_default();
-                let fanout = serde_json::to_string(&Fanout {
-                    source: self.source.to_string(),
-                    event: e,
+            let _ = client
+                .query(Operation::Publish, async |conn| {
+                    let envelope = serde_json::to_string(&e).unwrap_or_default();
+                    let fanout = serde_json::to_string(&Fanout {
+                        source: self.source.to_string(),
+                        event: e,
+                    })
+                    .unwrap_or_default();
+                    let _: () = redis::pipe()
+                        .cmd("SET")
+                        .arg(self.key(topic))
+                        .arg(envelope)
+                        .arg("EX")
+                        .arg(60)
+                        .ignore()
+                        .cmd("PUBLISH")
+                        .arg(self.channel())
+                        .arg(fanout)
+                        .ignore()
+                        .query_async(conn)
+                        .await?;
+                    Ok::<_, redis::RedisError>(())
                 })
-                .unwrap_or_default();
-                let _: () = redis::pipe()
-                    .cmd("SET")
-                    .arg(self.key(topic))
-                    .arg(envelope)
-                    .arg("EX")
-                    .arg(60)
-                    .ignore()
-                    .cmd("PUBLISH")
-                    .arg(self.channel())
-                    .arg(fanout)
-                    .ignore()
-                    .query_async(&mut conn)
-                    .await?;
-                Ok::<_, redis::RedisError>(())
-            })
-            .await;
+                .await;
         }
     }
     pub async fn snapshot(&self, topic: &str) -> Option<Envelope> {
@@ -221,16 +230,14 @@ impl Events {
             return Some(e.clone());
         }
         let client = self.redis.as_ref()?;
-        let data = tokio::time::timeout(Duration::from_secs(1), async {
-            let mut conn = client.get_multiplexed_async_connection().await?;
-            redis::cmd("GET")
-                .arg(self.key(topic))
-                .query_async::<Option<String>>(&mut conn)
-                .await
-        })
-        .await
-        .ok()?
-        .ok()??;
+        let data = client
+            .query(Operation::Snapshot, async |conn| {
+                redis::cmd("GET")
+                    .arg(self.key(topic))
+                    .query_async::<Option<String>>(conn)
+                    .await
+            })
+            .await??;
         if data.len() > 8 * 1024 * 1024 {
             return None;
         }
@@ -242,31 +249,68 @@ impl Events {
             return;
         };
         let mut delay = Duration::from_millis(500);
+        let mut episode = Outage::default();
         loop {
-            if let Ok(Ok(mut sub)) =
-                tokio::time::timeout(Duration::from_secs(3), client.get_async_pubsub()).await
-                && matches!(
-                    tokio::time::timeout(Duration::from_secs(2), sub.subscribe(self.channel()))
-                        .await,
-                    Ok(Ok(()))
-                )
+            let reason = self
+                .listen_once(&client, &mut episode, &mut delay, Duration::from_secs(10))
+                .await;
+            client.failed(&mut episode, "subscriber", reason);
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(Duration::from_secs(5));
+        }
+    }
+
+    async fn listen_once(
+        &self,
+        client: &Valkey,
+        episode: &mut Outage,
+        delay: &mut Duration,
+        heartbeat: Duration,
+    ) -> &'static str {
+        let mut sub =
+            match tokio::time::timeout(Duration::from_secs(3), client.client.get_async_pubsub())
+                .await
             {
-                delay = Duration::from_millis(500);
-                let mut messages = sub.on_message();
-                while let Some(m) = messages.next().await {
-                    let bytes = m.get_payload_bytes();
-                    if bytes.len() > 8 * 1024 * 1024 {
-                        continue;
+                Ok(Ok(sub)) => sub,
+                Ok(Err(_)) => return "connect",
+                Err(_) => return "connect_timeout",
+            };
+        match tokio::time::timeout(Duration::from_secs(2), sub.subscribe(self.channel())).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return "subscribe",
+            Err(_) => return "subscribe_timeout",
+        }
+        let (mut sink, mut messages) = sub.split();
+        let mut ticks =
+            tokio::time::interval_at(tokio::time::Instant::now() + heartbeat, heartbeat);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                // A quiet pubsub connection must prove it is still alive.
+                // No replay of an ambiguously delivered publication.
+                _ = ticks.tick() => {
+                    match tokio::time::timeout(Duration::from_secs(2), sink.ping::<redis::Value>()).await {
+                        Ok(Ok(_)) => {
+                            client.recovered(episode, "subscriber");
+                            *delay = Duration::from_millis(500);
+                        },
+                        Ok(Err(_)) => return "heartbeat",
+                        Err(_) => return "heartbeat_timeout",
                     }
-                    if let Ok(f) = serde_json::from_slice::<Fanout>(bytes)
+                }
+                message = messages.next() => {
+                    let Some(message) = message else { return "stream_closed"; };
+                    client.recovered(episode, "subscriber");
+                    *delay = Duration::from_millis(500);
+                    let bytes = message.get_payload_bytes();
+                    if bytes.len() <= 8 * 1024 * 1024
+                        && let Ok(f) = serde_json::from_slice::<Fanout>(bytes)
                         && f.source != *self.source
                     {
                         self.local_publish(f.event).await;
                     }
                 }
             }
-            tokio::time::sleep(delay).await;
-            delay = (delay * 2).min(Duration::from_secs(5));
         }
     }
 }
@@ -296,6 +340,216 @@ mod tests {
         let invalid = serde_json::json!({"version":2,"topic":"mcp.calls","type":"batch","event_id":"test","occurred_at":"2026-01-01T00:00:00Z","data":{}});
         assert!(!serde_json::from_value::<Envelope>(invalid).unwrap().valid());
     }
+    async fn read_redis_command(
+        socket: &mut tokio::io::BufReader<tokio::net::TcpStream>,
+    ) -> Option<Vec<String>> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+        let mut line = String::new();
+        socket.read_line(&mut line).await.ok()?;
+        let count = line.strip_prefix('*')?.trim().parse::<usize>().ok()?;
+        let mut args = Vec::new();
+        for _ in 0..count {
+            line.clear();
+            socket.read_line(&mut line).await.ok()?;
+            let len = line.strip_prefix('$')?.trim().parse::<usize>().ok()?;
+            let mut value = vec![0; len + 2];
+            socket.read_exact(&mut value).await.ok()?;
+            if !value.ends_with(b"\r\n") {
+                return None;
+            }
+            value.truncate(len);
+            args.push(String::from_utf8(value).ok()?);
+        }
+        Some(args)
+    }
+
+    #[tokio::test]
+    async fn realtime_publish_reuses_valkey_connection() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let publishes = Arc::new(AtomicUsize::new(0));
+        let server = tokio::spawn({
+            let accepts = accepts.clone();
+            let publishes = publishes.clone();
+            async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    accepts.fetch_add(1, Ordering::SeqCst);
+                    let publishes = publishes.clone();
+                    tokio::spawn(async move {
+                        let mut socket = BufReader::new(socket);
+                        while let Some(args) = read_redis_command(&mut socket).await {
+                            let answer = match args[0].to_ascii_uppercase().as_str() {
+                                "AUTH" | "CLIENT" | "SET" => b"+OK\r\n".as_slice(),
+                                "PUBLISH" => {
+                                    publishes.fetch_add(1, Ordering::SeqCst);
+                                    b":1\r\n"
+                                }
+                                _ => b"-ERR unexpected command\r\n",
+                            };
+                            if socket.get_mut().write_all(answer).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        let bus = Events::new(&DiscoveryConfig {
+            enabled: true,
+            valkey_url: format!("redis://127.0.0.1:{port}/0"),
+            username: "default".into(),
+            password: "fixture".into(),
+            namespace: "fixture".into(),
+            environment: "fixture".into(),
+        })
+        .unwrap();
+        let mut receiver = bus.subscribe();
+        for _ in 0..3 {
+            bus.publish("mcp.calls", "batch", serde_json::json!({"events":[]}))
+                .await;
+            assert_eq!(receiver.recv().await.unwrap().topic, "mcp.calls");
+        }
+        assert_eq!(publishes.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "repeated publication must not reconnect"
+        );
+        server.abort();
+    }
+
+    fn valkey_fixture(port: u16) -> Events {
+        Events::new(&DiscoveryConfig {
+            enabled: true,
+            valkey_url: format!("redis://127.0.0.1:{port}/0"),
+            username: "default".into(),
+            password: "fixture".into(),
+            namespace: "fixture".into(),
+            environment: "fixture".into(),
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn publish_disconnect_preserves_local_delivery_and_does_not_replay() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let publishes = Arc::new(AtomicUsize::new(0));
+        let server = tokio::spawn({
+            let accepts = accepts.clone();
+            let publishes = publishes.clone();
+            async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    accepts.fetch_add(1, Ordering::SeqCst);
+                    let publishes = publishes.clone();
+                    tokio::spawn(async move {
+                        let mut socket = BufReader::new(socket);
+                        while let Some(args) = read_redis_command(&mut socket).await {
+                            let answer = match args[0].to_ascii_uppercase().as_str() {
+                                "AUTH" | "CLIENT" | "SET" => b"+OK\r\n".as_slice(),
+                                "PUBLISH" => {
+                                    let seen = publishes.fetch_add(1, Ordering::SeqCst);
+                                    if seen == 0 {
+                                        break;
+                                    } // accepted, response lost
+                                    b":1\r\n"
+                                }
+                                _ => b"-ERR unexpected command\r\n",
+                            };
+                            if socket.get_mut().write_all(answer).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        let bus = valkey_fixture(port);
+        let mut rx = bus.subscribe();
+        bus.publish("mcp.calls", "batch", serde_json::json!({"n":1}))
+            .await;
+        assert_eq!(rx.recv().await.unwrap().data["n"], 1);
+        assert_eq!(publishes.load(Ordering::SeqCst), 1);
+        bus.publish("mcp.calls", "batch", serde_json::json!({"n":2}))
+            .await;
+        assert_eq!(rx.recv().await.unwrap().data["n"], 2);
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "bounded reconnect cooldown"
+        );
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        bus.publish("mcp.calls", "batch", serde_json::json!({"n":3}))
+            .await;
+        assert_eq!(rx.recv().await.unwrap().data["n"], 3);
+        assert_eq!(
+            publishes.load(Ordering::SeqCst),
+            2,
+            "lost response must not trigger replay"
+        );
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn silent_subscriber_is_detected_by_heartbeat() {
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            while let Some(args) = read_redis_command(&mut socket).await {
+                let response = match args[0].to_ascii_uppercase().as_str() {
+                    "AUTH" | "CLIENT" => "+OK\r\n".to_owned(),
+                    "SUBSCRIBE" => format!(
+                        "*3\r\n$9\r\nsubscribe\r\n${}\r\n{}\r\n:1\r\n",
+                        args[1].len(),
+                        args[1]
+                    ),
+                    "PING" => {
+                        // The socket stays open but never responds to a heartbeat.
+                        std::future::pending::<()>().await;
+                        unreachable!()
+                    }
+                    _ => panic!("unexpected fixture command"),
+                };
+                socket
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        let bus = valkey_fixture(port);
+        let mut episode = Outage::default();
+        let mut delay = Duration::from_secs(5);
+        let reason = tokio::time::timeout(
+            Duration::from_secs(4),
+            bus.listen_once(
+                bus.redis.as_ref().unwrap(),
+                &mut episode,
+                &mut delay,
+                Duration::from_millis(20),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reason, "heartbeat_timeout");
+        assert_eq!(
+            delay,
+            Duration::from_secs(5),
+            "unhealthy subscription must not reset backoff"
+        );
+        server.abort();
+    }
+
     #[test]
     fn valkey_keeps_separate_credentials() {
         let mut config = DiscoveryConfig {
@@ -307,7 +561,7 @@ mod tests {
             environment: "fixture".into(),
         };
         let bus = Events::new(&config).unwrap();
-        let info = bus.redis.as_ref().unwrap().get_connection_info();
+        let info = bus.redis.as_ref().unwrap().client.get_connection_info();
         assert_eq!(info.redis.username.as_deref(), Some("fixture"));
         assert_eq!(info.redis.password.as_deref(), Some(" exact secret= @ "));
         config.valkey_url = "redis://user:invalid@valkey:6379/0".into();

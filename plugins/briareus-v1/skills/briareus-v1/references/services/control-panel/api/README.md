@@ -25,3 +25,13 @@ switching the existing service. See [validation](https://github.com/KobaProducti
 Realtime fanout is bounded. If a WebSocket receiver falls behind its event
 queue, close it with 1013 rather than silently dropping events. A fresh
 authorized subscription obtains an authoritative persisted MCP Calls snapshot.
+
+Valkey realtime commands and policy-cache operations reuse a bounded
+multiplexed connection with a one-second total command deadline and at most
+64 admitted exchanges. The dedicated Pub/Sub connection detects silent loss
+with a ten-second heartbeat and two-second response deadline. Reconnects do
+not replay publications with ambiguous outcomes. Local event delivery and
+PostgreSQL/SQLite persistence remain independent of Valkey availability.
+Transport outage/recovery diagnostics use bounded OTLP attributes and stderr;
+sustained failures warn after 15 seconds, with reminders no more often than
+every 300 seconds.

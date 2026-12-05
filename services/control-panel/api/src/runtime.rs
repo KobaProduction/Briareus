@@ -95,7 +95,6 @@ impl Runtime {
             environment: environment.clone(),
         };
         let directory = Directory::new(config.clone())?;
-        let events = Events::new(&config)?;
         let hands = Hands::new(directory.clone())?;
         let max_upload = env("FILE_UPLOAD_MAX_BYTES", "8589934592").parse::<u64>()?;
         anyhow::ensure!(
@@ -124,6 +123,7 @@ impl Runtime {
         })
         .await??
         .map(Arc::new);
+        let events = Events::with_telemetry(&config, telemetry_providers.clone())?;
         let db = Database::connect(DatabaseSettings::from_env()?).await?;
         db.migrate().await?;
         let policies = Policies::new(db.clone(), cipher.clone());

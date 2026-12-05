@@ -49,7 +49,9 @@ bytes at the Gateway boundary; they do not justify weakening core contracts.
   origin; no Basic-auth fallback or redirects.
 - Dynamic node-scoped Valkey discovery, private readiness probe with strict
   service/environment match, 5-second membership snapshot, no stale availability on
-  discovery failure. Each requested Hand has one readiness probe per snapshot;
+  discovery failure. Each membership or inventory read has a two-second total
+  deadline; inventory GETs are pipelined on the SCAN connection. Each requested
+  Hand has one readiness probe per snapshot;
   unrelated Hands are not probed on its request path. Public OAuth resource
   metadata does not require a readiness probe. The readiness response is capped at 4096 bytes while
   streaming, including responses without Content-Length. No database or

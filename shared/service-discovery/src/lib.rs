@@ -4,10 +4,10 @@ use std::{sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
-    sync::watch,
-    time::{sleep, timeout},
+    sync::{Mutex, watch},
+    time::{Instant, MissedTickBehavior, interval_at, timeout},
 };
 use url::Url;
 
@@ -66,7 +66,90 @@ impl ServiceIdentity {
 }
 
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(2);
 const RENEW_INTERVAL: Duration = Duration::from_secs(5);
+const INVENTORY_BATCH: usize = 32;
+
+#[derive(Clone, Copy)]
+struct RegistryTiming {
+    connect: Duration,
+    socket: Duration,
+    failure_grace: Duration,
+    warning_interval: Duration,
+}
+impl RegistryTiming {
+    fn from_env() -> Result<Self, DiscoveryError> {
+        fn setting(
+            key: &str,
+            default: f64,
+            min: f64,
+            max: f64,
+        ) -> Result<Duration, DiscoveryError> {
+            let number = match std::env::var(key) {
+                Ok(value) => value
+                    .parse::<f64>()
+                    .map_err(|_| DiscoveryError::Configuration)?,
+                Err(std::env::VarError::NotPresent) => default,
+                Err(_) => return Err(DiscoveryError::Configuration),
+            };
+            if !(min..=max).contains(&number) {
+                return Err(DiscoveryError::Configuration);
+            }
+            Ok(Duration::from_secs_f64(number))
+        }
+        Ok(Self {
+            connect: setting("VALKEY_REGISTRY_CONNECT_TIMEOUT_SECONDS", 1.0, 0.1, 5.0)?,
+            socket: setting("VALKEY_REGISTRY_SOCKET_TIMEOUT_SECONDS", 1.0, 0.1, 5.0)?,
+            failure_grace: setting("VALKEY_REGISTRY_FAILURE_GRACE_SECONDS", 15.0, 0.0, 300.0)?,
+            warning_interval: setting(
+                "VALKEY_REGISTRY_WARNING_INTERVAL_SECONDS",
+                300.0,
+                15.0,
+                3600.0,
+            )?,
+        })
+    }
+}
+
+/// State is bounded to one failure episode per instance, not one log per retry.
+#[derive(Default)]
+struct FailureEpisode {
+    started: Option<Instant>,
+    last_warning: Option<Instant>,
+    attempts: u64,
+}
+impl FailureEpisode {
+    fn failed(&mut self, now: Instant, timing: RegistryTiming) -> bool {
+        let start = *self.started.get_or_insert(now);
+        self.attempts = self.attempts.saturating_add(1);
+        if now.duration_since(start) >= timing.failure_grace
+            && self
+                .last_warning
+                .is_none_or(|last| now.duration_since(last) >= timing.warning_interval)
+        {
+            self.last_warning = Some(now);
+            true
+        } else {
+            false
+        }
+    }
+    fn recovered(&mut self, now: Instant) -> Option<(Duration, u64)> {
+        let started = self.started.take()?;
+        let attempts = self.attempts;
+        self.last_warning = None;
+        self.attempts = 0;
+        Some((now.duration_since(started), attempts))
+    }
+}
+
+fn encode_command(payload: &mut Vec<u8>, arguments: &[&str]) {
+    payload.extend_from_slice(format!("*{}\r\n", arguments.len()).as_bytes());
+    for arg in arguments {
+        payload.extend_from_slice(format!("${}\r\n", arg.len()).as_bytes());
+        payload.extend_from_slice(arg.as_bytes());
+        payload.extend_from_slice(b"\r\n");
+    }
+}
 
 #[derive(Clone)]
 pub struct DiscoveryConfig {
@@ -87,6 +170,9 @@ pub struct DiscoveryRegistry {
     inventory_key: String,
     lease_key: String,
     inventory: String,
+    service_id: String,
+    timing: RegistryTiming,
+    connection: Arc<Mutex<Option<BufReader<TcpStream>>>>,
 }
 
 impl DiscoveryRegistry {
@@ -139,92 +225,146 @@ impl DiscoveryRegistry {
             inventory_key: format!("{prefix}inventory:{}", service.id),
             lease_key: format!("{prefix}lease:{}:{instance_id}", service.id),
             inventory: serde_json::to_string(service).map_err(|_| DiscoveryError::Configuration)?,
+            service_id: service.id.clone(),
+            timing: RegistryTiming::from_env()?,
+            connection: Arc::new(Mutex::new(None)),
         }))
     }
 
-    async fn command(stream: &mut TcpStream, arguments: &[&str]) -> Result<(), DiscoveryError> {
-        let mut payload = format!("*{}\r\n", arguments.len()).into_bytes();
-        for arg in arguments {
-            payload.extend_from_slice(format!("${}\r\n", arg.len()).as_bytes());
-            payload.extend_from_slice(arg.as_bytes());
-            payload.extend_from_slice(b"\r\n");
-        }
-        // Never include a Valkey response or credentials in an error.
-        timeout(IO_TIMEOUT, stream.write_all(&payload))
-            .await
-            .map_err(|_| DiscoveryError::Transport)?
+    async fn connected(&self) -> Result<BufReader<TcpStream>, DiscoveryError> {
+        let stream = timeout(
+            self.timing.connect,
+            TcpStream::connect((self.host.as_str(), self.port)),
+        )
+        .await
+        .map_err(|_| DiscoveryError::Transport)?
+        .map_err(|_| DiscoveryError::Transport)?;
+        stream
+            .set_nodelay(true)
             .map_err(|_| DiscoveryError::Transport)?;
-        let mut marker = [0u8; 1];
-        timeout(IO_TIMEOUT, stream.read_exact(&mut marker))
+        let mut stream = BufReader::new(stream);
+        let mut payload = Vec::new();
+        encode_command(&mut payload, &["AUTH", &self.username, &self.password]);
+        timeout(self.timing.socket, async {
+            stream
+                .get_mut()
+                .write_all(&payload)
+                .await
+                .map_err(|_| DiscoveryError::Transport)?;
+            Self::expect_reply(&mut stream, b"+OK\r\n").await
+        })
+        .await
+        .map_err(|_| DiscoveryError::Transport)??;
+        Ok(stream)
+    }
+
+    async fn expect_reply(
+        stream: &mut BufReader<TcpStream>,
+        expected: &[u8],
+    ) -> Result<(), DiscoveryError> {
+        let mut answer = [0u8; 5];
+        let answer = &mut answer[..expected.len()];
+        stream
+            .read_exact(answer)
             .await
-            .map_err(|_| DiscoveryError::Transport)?
             .map_err(|_| DiscoveryError::Transport)?;
-        let success = match marker[0] {
-            b'+' => {
-                let mut value = [0u8; 4];
-                timeout(IO_TIMEOUT, stream.read_exact(&mut value))
-                    .await
-                    .map_err(|_| DiscoveryError::Transport)?
-                    .map_err(|_| DiscoveryError::Transport)?;
-                &value == b"OK\r\n"
-            }
-            b':' => {
-                let mut value = [0u8; 3];
-                timeout(IO_TIMEOUT, stream.read_exact(&mut value))
-                    .await
-                    .map_err(|_| DiscoveryError::Transport)?
-                    .map_err(|_| DiscoveryError::Transport)?;
-                &value == b"1\r\n" || &value == b"0\r\n"
-            }
-            _ => false,
-        };
-        if success {
+        if answer == expected {
             Ok(())
         } else {
             Err(DiscoveryError::Transport)
         }
     }
 
-    async fn connected(&self) -> Result<TcpStream, DiscoveryError> {
-        let mut stream = timeout(
-            IO_TIMEOUT,
-            TcpStream::connect((self.host.as_str(), self.port)),
-        )
+    async fn renew(&self, stream: &mut BufReader<TcpStream>) -> Result<(), DiscoveryError> {
+        let mut payload = Vec::new();
+        encode_command(&mut payload, &["SET", &self.inventory_key, &self.inventory]);
+        encode_command(&mut payload, &["SET", &self.lease_key, "1", "EX", "20"]);
+        timeout(self.timing.socket, async {
+            stream
+                .get_mut()
+                .write_all(&payload)
+                .await
+                .map_err(|_| DiscoveryError::Transport)?;
+            Self::expect_reply(stream, b"+OK\r\n").await?;
+            Self::expect_reply(stream, b"+OK\r\n").await
+        })
         .await
         .map_err(|_| DiscoveryError::Transport)?
-        .map_err(|_| DiscoveryError::Transport)?;
-        Self::command(&mut stream, &["AUTH", &self.username, &self.password]).await?;
-        Ok(stream)
     }
 
     pub async fn announce(&self) -> Result<(), DiscoveryError> {
-        let mut stream = self.connected().await?;
-        Self::command(&mut stream, &["SET", &self.inventory_key, &self.inventory]).await?;
-        Self::command(&mut stream, &["SET", &self.lease_key, "1", "EX", "20"]).await?;
+        let mut slot = self.connection.lock().await;
+        // Remove the socket before awaiting I/O. Failed or cancelled operations
+        // never return a partially consumed RESP stream to the next renewal.
+        let mut stream = match slot.take() {
+            Some(stream) => stream,
+            None => self.connected().await?,
+        };
+        self.renew(&mut stream).await?;
+        *slot = Some(stream);
         Ok(())
     }
 
     pub async fn withdraw(&self) -> Result<(), DiscoveryError> {
-        let mut stream = self.connected().await?;
-        Self::command(&mut stream, &["DEL", &self.lease_key]).await
+        let mut slot = self.connection.lock().await;
+        let mut stream = match slot.take() {
+            Some(stream) => stream,
+            None => self.connected().await?,
+        };
+        let mut payload = Vec::new();
+        encode_command(&mut payload, &["DEL", &self.lease_key]);
+        timeout(self.timing.socket, async {
+            stream
+                .get_mut()
+                .write_all(&payload)
+                .await
+                .map_err(|_| DiscoveryError::Transport)?;
+            let mut answer = [0; 4];
+            stream
+                .read_exact(&mut answer)
+                .await
+                .map_err(|_| DiscoveryError::Transport)?;
+            if matches!(&answer, b":0\r\n" | b":1\r\n") {
+                Ok(())
+            } else {
+                Err(DiscoveryError::Transport)
+            }
+        })
+        .await
+        .map_err(|_| DiscoveryError::Transport)?
     }
 
     pub fn launch(self: Arc<Self>, mut stop: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
+            let mut failure = FailureEpisode::default();
+            // The caller already announced before exposing its private listener.
+            let mut ticks = interval_at(Instant::now() + RENEW_INTERVAL, RENEW_INTERVAL);
+            ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
             loop {
-                if self.announce().await.is_err() {
-                    // A missing lease makes Gateway refuse the service, not bypass auth.
-                    eprintln!("Rust service discovery lease update failed");
+                if *stop.borrow() {
+                    break;
                 }
                 tokio::select! {
-                    () = sleep(RENEW_INTERVAL) => {},
+                    biased;
                     changed = stop.changed() => {
                         if changed.is_err() || *stop.borrow() { break; }
                     },
+                    _ = ticks.tick() => {
+                        if self.announce().await.is_err() {
+                            if failure.failed(Instant::now(), self.timing) {
+                                eprintln!("Service registration unavailable service={} failed_attempts={}", self.service_id, failure.attempts);
+                            }
+                        } else if let Some((duration, attempts)) = failure.recovered(Instant::now()) {
+                            eprintln!("Service registration recovered service={} failed_attempts={} outage_seconds={:.1}", self.service_id, attempts, duration.as_secs_f64());
+                        }
+                    }
                 }
             }
             if self.withdraw().await.is_err() {
-                eprintln!("Rust service discovery lease withdraw failed");
+                eprintln!(
+                    "Service lease cleanup unavailable service={}",
+                    self.service_id
+                );
             }
         })
     }
@@ -233,6 +373,34 @@ impl DiscoveryRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registration_warning_is_bounded_and_recovery_resets_episode() {
+        let timing = RegistryTiming {
+            connect: Duration::from_secs(1),
+            socket: Duration::from_secs(1),
+            failure_grace: Duration::from_secs(15),
+            warning_interval: Duration::from_secs(300),
+        };
+        let start = Instant::now();
+        let mut failure = FailureEpisode::default();
+        for elapsed in [0, 5, 10] {
+            assert!(!failure.failed(start + Duration::from_secs(elapsed), timing));
+        }
+        assert!(failure.failed(start + Duration::from_secs(15), timing));
+        assert!(!failure.failed(start + Duration::from_secs(20), timing));
+        assert!(failure.failed(start + Duration::from_secs(315), timing));
+        assert_eq!(
+            failure.recovered(start + Duration::from_secs(320)),
+            Some((Duration::from_secs(320), 6))
+        );
+        assert!(
+            failure
+                .recovered(start + Duration::from_secs(321))
+                .is_none()
+        );
+        assert!(!failure.failed(start + Duration::from_secs(322), timing));
+    }
+
     #[test]
     fn identity_is_provider_generic_and_fail_closed() {
         let github = ServiceIdentity::new("github", "GitHub", "svc").unwrap();
@@ -340,6 +508,9 @@ impl DiscoveryReader {
         .await
         .map_err(|_| DiscoveryError::Transport)?
         .map_err(|_| DiscoveryError::Transport)?;
+        stream
+            .set_nodelay(true)
+            .map_err(|_| DiscoveryError::Transport)?;
         let mut stream = tokio::io::BufReader::new(stream);
         self.send(&mut stream, &["AUTH", &self.username, &self.password])
             .await?;
@@ -370,21 +541,35 @@ impl DiscoveryReader {
             .map_err(|_| DiscoveryError::Transport)
     }
 
-    async fn line(stream: &mut tokio::io::BufReader<TcpStream>) -> Result<Vec<u8>, DiscoveryError> {
-        let mut line = Vec::with_capacity(32);
-        for _ in 0..512 {
-            let mut one = [0u8];
-            timeout(IO_TIMEOUT, stream.read_exact(&mut one))
-                .await
-                .map_err(|_| DiscoveryError::Transport)?
-                .map_err(|_| DiscoveryError::Transport)?;
-            line.push(one[0]);
-            if line.ends_with(b"\r\n") {
-                line.truncate(line.len() - 2);
-                return Ok(line);
+    async fn line(stream: &mut BufReader<TcpStream>) -> Result<Vec<u8>, DiscoveryError> {
+        timeout(IO_TIMEOUT, async {
+            let mut line = Vec::with_capacity(32);
+            loop {
+                let buffer = stream
+                    .fill_buf()
+                    .await
+                    .map_err(|_| DiscoveryError::Transport)?;
+                if buffer.is_empty() {
+                    return Err(DiscoveryError::Transport);
+                }
+                let end = buffer.iter().position(|byte| *byte == b'\n');
+                let take = end.map_or(buffer.len(), |index| index + 1);
+                if line.len() + take > 512 {
+                    return Err(DiscoveryError::Transport);
+                }
+                line.extend_from_slice(&buffer[..take]);
+                stream.consume(take);
+                if end.is_some() {
+                    if !line.ends_with(b"\r\n") {
+                        return Err(DiscoveryError::Transport);
+                    }
+                    line.truncate(line.len() - 2);
+                    return Ok(line);
+                }
             }
-        }
-        Err(DiscoveryError::Transport)
+        })
+        .await
+        .map_err(|_| DiscoveryError::Transport)?
     }
 
     async fn bulk(
@@ -415,26 +600,25 @@ impl DiscoveryReader {
 
     /// Redis SCAN in bounded pages; a partial snapshot fails closed rather than
     /// silently claiming a provider is absent or allowing stale access.
-    async fn scan(&self, pattern: &str, limit: usize) -> Result<Vec<String>, DiscoveryError> {
-        let mut stream = self.connect().await?;
+    async fn scan(
+        &self,
+        stream: &mut BufReader<TcpStream>,
+        pattern: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, DiscoveryError> {
         let mut cursor = "0".to_owned();
         let mut keys = std::collections::BTreeSet::new();
         for _ in 0..128 {
-            self.send(
-                &mut stream,
-                &["SCAN", &cursor, "MATCH", pattern, "COUNT", "100"],
-            )
-            .await?;
-            if Self::line(&mut stream).await? != b"*2" {
+            self.send(stream, &["SCAN", &cursor, "MATCH", pattern, "COUNT", "100"])
+                .await?;
+            if Self::line(stream).await? != b"*2" {
                 return Err(DiscoveryError::Transport);
             }
-            let next = Self::bulk(&mut stream)
-                .await?
-                .ok_or(DiscoveryError::Transport)?;
+            let next = Self::bulk(stream).await?.ok_or(DiscoveryError::Transport)?;
             if next.len() > 24 || !next.bytes().all(|c| c.is_ascii_digit()) {
                 return Err(DiscoveryError::Transport);
             }
-            let count = Self::line(&mut stream).await?;
+            let count = Self::line(stream).await?;
             let count =
                 std::str::from_utf8(count.strip_prefix(b"*").ok_or(DiscoveryError::Transport)?)
                     .ok()
@@ -442,9 +626,7 @@ impl DiscoveryReader {
                     .filter(|n| *n <= 1024)
                     .ok_or(DiscoveryError::Transport)?;
             for _ in 0..count {
-                let key = Self::bulk(&mut stream)
-                    .await?
-                    .ok_or(DiscoveryError::Transport)?;
+                let key = Self::bulk(stream).await?.ok_or(DiscoveryError::Transport)?;
                 if !key.starts_with(&self.prefix) {
                     return Err(DiscoveryError::Transport);
                 }
@@ -464,8 +646,19 @@ impl DiscoveryReader {
     pub async fn active_services(
         &self,
     ) -> Result<std::collections::BTreeSet<String>, DiscoveryError> {
+        timeout(SNAPSHOT_TIMEOUT, self.active_services_inner())
+            .await
+            .map_err(|_| DiscoveryError::Transport)?
+    }
+
+    async fn active_services_inner(
+        &self,
+    ) -> Result<std::collections::BTreeSet<String>, DiscoveryError> {
         let prefix = format!("{}lease:", self.prefix);
-        let keys = self.scan(&(prefix.clone() + "*"), 3000).await?;
+        let mut stream = self.connect().await?;
+        let keys = self
+            .scan(&mut stream, &(prefix.clone() + "*"), 3000)
+            .await?;
         let mut ids = std::collections::BTreeSet::new();
         for key in keys {
             let Some((id, instance)) = key
@@ -482,22 +675,42 @@ impl DiscoveryReader {
     }
 
     pub async fn inventory(&self) -> Result<Vec<ServiceIdentity>, DiscoveryError> {
+        timeout(SNAPSHOT_TIMEOUT, self.inventory_inner())
+            .await
+            .map_err(|_| DiscoveryError::Transport)?
+    }
+
+    async fn inventory_inner(&self) -> Result<Vec<ServiceIdentity>, DiscoveryError> {
         let prefix = format!("{}inventory:", self.prefix);
-        let keys = self.scan(&(prefix.clone() + "*"), 1000).await?;
         let mut stream = self.connect().await?;
+        let keys = self
+            .scan(&mut stream, &(prefix.clone() + "*"), 1000)
+            .await?;
         let mut services = Vec::new();
-        for key in keys {
-            self.send(&mut stream, &["GET", &key]).await?;
-            let Some(payload) = Self::bulk(&mut stream).await? else {
-                continue;
-            };
-            let identity: ServiceIdentity =
-                serde_json::from_str(&payload).map_err(|_| DiscoveryError::Transport)?;
-            let checked = ServiceIdentity::new(&identity.id, &identity.name, &identity.group)?;
-            if key != prefix.clone() + &checked.id {
-                return Err(DiscoveryError::Transport);
+        for batch in keys.chunks(INVENTORY_BATCH) {
+            let mut payload = Vec::new();
+            for key in batch {
+                if key.len() > 1024 {
+                    return Err(DiscoveryError::Transport);
+                }
+                encode_command(&mut payload, &["GET", key]);
             }
-            services.push(checked);
+            timeout(IO_TIMEOUT, stream.get_mut().write_all(&payload))
+                .await
+                .map_err(|_| DiscoveryError::Transport)?
+                .map_err(|_| DiscoveryError::Transport)?;
+            for key in batch {
+                let Some(payload) = Self::bulk(&mut stream).await? else {
+                    continue;
+                };
+                let identity: ServiceIdentity =
+                    serde_json::from_str(&payload).map_err(|_| DiscoveryError::Transport)?;
+                let checked = ServiceIdentity::new(&identity.id, &identity.name, &identity.group)?;
+                if *key != prefix.clone() + &checked.id {
+                    return Err(DiscoveryError::Transport);
+                }
+                services.push(checked);
+            }
         }
         Ok(services)
     }
@@ -506,7 +719,10 @@ impl DiscoveryReader {
 #[cfg(test)]
 mod reader_contracts {
     use super::*;
-    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::{
+        io::{AsyncBufReadExt, BufReader},
+        time::sleep,
+    };
 
     async fn read_command(stream: &mut BufReader<TcpStream>) -> Option<Vec<String>> {
         let mut line = String::new();
@@ -529,6 +745,169 @@ mod reader_contracts {
             values.push(String::from_utf8(buf).ok()?);
         }
         Some(values)
+    }
+
+    fn fixture_config(port: u16) -> DiscoveryConfig {
+        DiscoveryConfig {
+            enabled: true,
+            valkey_url: format!("redis://127.0.0.1:{port}/0"),
+            username: "default".into(),
+            password: "fixture".into(),
+            namespace: "briareus:v1".into(),
+            environment: "test".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn registry_pipelines_both_sets_and_reuses_authenticated_socket() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            assert_eq!(
+                read_command(&mut socket).await.unwrap(),
+                ["AUTH", "default", "fixture"]
+            );
+            socket.get_mut().write_all(b"+OK\r\n").await.unwrap();
+            for _ in 0..2 {
+                let inventory = read_command(&mut socket).await.unwrap();
+                assert_eq!(inventory[0], "SET");
+                assert!(inventory[1].ends_with("inventory:github"));
+                let lease = read_command(&mut socket).await.unwrap();
+                assert_eq!(lease[0], "SET");
+                assert!(lease[1].contains("lease:github:"));
+                assert_eq!(&lease[2..], ["1", "EX", "20"]);
+                socket.get_mut().write_all(b"+OK\r\n+OK\r\n").await.unwrap();
+            }
+            let del = read_command(&mut socket).await.unwrap();
+            assert_eq!(del[0], "DEL");
+            assert!(del[1].contains("lease:github:"));
+            socket.get_mut().write_all(b":1\r\n").await.unwrap();
+        });
+        let registry = DiscoveryRegistry::new(
+            fixture_config(port),
+            &ServiceIdentity::new("github", "GitHub", "svc").unwrap(),
+            &"a".repeat(32),
+        )
+        .unwrap()
+        .unwrap();
+        registry.announce().await.unwrap();
+        registry.announce().await.unwrap();
+        registry.withdraw().await.unwrap();
+        timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_registration_discards_socket_and_next_renewal_recovers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                assert_eq!(read_command(&mut socket).await.unwrap()[0], "AUTH");
+                socket.get_mut().write_all(b"+OK\r\n").await.unwrap();
+                assert_eq!(read_command(&mut socket).await.unwrap()[0], "SET");
+                assert_eq!(read_command(&mut socket).await.unwrap()[0], "SET");
+                if attempt == 0 {
+                    // Incomplete reply is ambiguous; never reuse this RESP stream.
+                    socket.get_mut().write_all(b"+OK\r\n").await.unwrap();
+                } else {
+                    socket.get_mut().write_all(b"+OK\r\n+OK\r\n").await.unwrap();
+                    assert_eq!(read_command(&mut socket).await.unwrap()[0], "DEL");
+                    socket.get_mut().write_all(b":1\r\n").await.unwrap();
+                }
+            }
+        });
+        let registry = DiscoveryRegistry::new(
+            fixture_config(port),
+            &ServiceIdentity::new("github", "GitHub", "svc").unwrap(),
+            &"a".repeat(32),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(registry.announce().await.is_err());
+        registry.announce().await.unwrap();
+        registry.withdraw().await.unwrap();
+        timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn inventory_reuses_scan_socket_and_pipelines_reads() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            assert_eq!(
+                read_command(&mut socket).await.unwrap(),
+                ["AUTH", "default", "fixture"]
+            );
+            socket.get_mut().write_all(b"+OK\r\n").await.unwrap();
+            assert_eq!(read_command(&mut socket).await.unwrap()[0], "SCAN");
+            let one = "briareus:v1:services:test:inventory:github";
+            let two = "briareus:v1:services:test:inventory:gitlab";
+            let answer = format!(
+                "*2\r\n$1\r\n0\r\n*2\r\n${}\r\n{one}\r\n${}\r\n{two}\r\n",
+                one.len(),
+                two.len()
+            );
+            socket.get_mut().write_all(answer.as_bytes()).await.unwrap();
+            assert_eq!(read_command(&mut socket).await.unwrap(), ["GET", one]);
+            assert_eq!(read_command(&mut socket).await.unwrap(), ["GET", two]);
+            let first = r#"{"id":"github","name":"GitHub","group":"svc"}"#;
+            let second = r#"{"id":"gitlab","name":"GitLab","group":"svc"}"#;
+            let answer = format!(
+                "${}\r\n{first}\r\n${}\r\n{second}\r\n",
+                first.len(),
+                second.len()
+            );
+            socket.get_mut().write_all(answer.as_bytes()).await.unwrap();
+        });
+        let reader = DiscoveryReader::new(&fixture_config(port)).unwrap();
+        let identities = timeout(Duration::from_secs(4), reader.inventory())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(identities.len(), 2);
+        timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn slow_scan_cannot_extend_the_total_snapshot_deadline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            assert_eq!(read_command(&mut socket).await.unwrap()[0], "AUTH");
+            socket.get_mut().write_all(b"+OK\r\n").await.unwrap();
+            assert_eq!(read_command(&mut socket).await.unwrap()[0], "SCAN");
+            for chunk in [b"*2\r\n".as_slice(), b"$1\r\n0\r\n", b"*0\r\n"] {
+                sleep(Duration::from_millis(750)).await;
+                if socket.get_mut().write_all(chunk).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let reader = DiscoveryReader::new(&fixture_config(port)).unwrap();
+        let began = tokio::time::Instant::now();
+        assert!(
+            reader.active_services().await.is_err(),
+            "a trickling peer exceeded the snapshot budget"
+        );
+        assert!(began.elapsed() < Duration::from_millis(2800));
+        server.abort();
     }
 
     #[tokio::test]

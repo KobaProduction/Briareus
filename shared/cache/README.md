@@ -19,6 +19,9 @@ policy writes and TTLs, so Server does not redundantly rewrite policy values
 after reading them. The existing typed-policy default on validation/API
 failure remains unchanged.
 
-Connections use separate Valkey credentials, bounded RESP replies, existing
-connect/socket timeout and failure-backoff settings. This is a library,
+The native reader reuses an authenticated connection, but reads the current
+value on every admission. Connection acquisition and I/O share the existing
+connect-plus-socket deadline. Failed or cancelled exchanges discard the socket;
+transport errors retain the existing failure backoff. Separate Valkey
+credentials and bounded RESP replies remain mandatory. This is a library,
 not another deployed cache or authorization service.
