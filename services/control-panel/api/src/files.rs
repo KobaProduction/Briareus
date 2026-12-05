@@ -241,27 +241,50 @@ impl Files {
         let free = stat.f_bavail.saturating_mul(stat.f_frsize);
         let used = total.saturating_sub(stat.f_bfree.saturating_mul(stat.f_frsize));
         let (mut files, mut size) = (0u64, 0u64);
-        fn walk(dir: &Dir, files: &mut u64, size: &mut u64) -> Result<(), FileError> {
-            for e in dir.entries().map_err(io_error)? {
-                let e = e.map_err(io_error)?;
-                let t = e.file_type().map_err(io_error)?;
+        // A service-private or concurrently removed descendant is not an
+        // error in filesystem capacity. Count only readable workspace entries.
+        fn skippable(e: &io::Error) -> bool {
+            matches!(
+                e.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+            )
+        }
+        fn walk(dir: &Dir, files: &mut u64, size: &mut u64) -> io::Result<()> {
+            for entry in dir.entries()? {
+                let e = match entry {
+                    Ok(e) => e,
+                    Err(e) if skippable(&e) => continue,
+                    Err(e) => return Err(e),
+                };
+                let t = match e.file_type() {
+                    Ok(t) => t,
+                    Err(e) if skippable(&e) => continue,
+                    Err(e) => return Err(e),
+                };
                 if t.is_symlink() {
                     continue;
                 }
                 if t.is_dir() {
-                    if let Ok(d) = e.open_dir() {
-                        walk(&d, files, size)?;
+                    let result = e.open_dir().and_then(|d| walk(&d, files, size));
+                    if let Err(e) = result
+                        && !skippable(&e)
+                    {
+                        return Err(e);
                     }
-                } else if t.is_file()
-                    && let Ok(m) = e.metadata()
-                {
-                    *files = files.saturating_add(1);
-                    *size = size.saturating_add(m.len());
+                } else if t.is_file() {
+                    match e.metadata() {
+                        Ok(m) => {
+                            *files = files.saturating_add(1);
+                            *size = size.saturating_add(m.len());
+                        }
+                        Err(e) if skippable(&e) => (),
+                        Err(e) => return Err(e),
+                    }
                 }
             }
             Ok(())
         }
-        walk(&self.dir, &mut files, &mut size)?;
+        walk(&self.dir, &mut files, &mut size).map_err(io_error)?;
         Ok(
             json!({"root":self.root,"free_bytes":free,"used_bytes":used,"total_bytes":total,"free_display":size_display(free),"used_display":size_display(used),"total_display":size_display(total),"files":files,"size_bytes":size,"size_display":size_display(size)}),
         )
@@ -298,4 +321,28 @@ fn size_display(n: u64) -> String {
         v /= 1024.0;
     }
     unreachable!()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn stats_keeps_accessible_files_when_subdirectory_is_private() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("visible.txt"), b"visible").unwrap();
+        let private = root.path().join("private");
+        std::fs::create_dir(&private).unwrap();
+        std::fs::write(private.join("hidden.txt"), b"hidden").unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let inaccessible = std::fs::read_dir(&private).is_err();
+        let files = Files::new(root.path().to_path_buf(), 1024).unwrap();
+        let stats = files.stats();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let stats = stats.unwrap();
+        assert_eq!(stats["files"], if inaccessible { 1 } else { 2 });
+        assert_eq!(stats["size_bytes"], if inaccessible { 7 } else { 13 });
+        assert!(stats["total_bytes"].as_u64().unwrap() > 0);
+    }
 }
