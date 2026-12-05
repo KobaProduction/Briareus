@@ -216,6 +216,62 @@ impl Transfers {
         Ok((file, name, size, format!("{:x}", hash.finalize())))
     }
 
+    /// One immutable result per program in a job-scoped workspace directory.
+    /// No user-supplied filenames and no replacement of previous evidence.
+    pub(crate) fn project_output(
+        &self,
+        job: Uuid,
+        program_path: &str,
+        remaining_bytes: u64,
+    ) -> Result<ProjectOutput, EngineError> {
+        let directory = format!("analysis-results/{job}");
+        let mut dir = self.root.try_clone().map_err(filesystem)?;
+        for component in ["analysis-results", &job.to_string()] {
+            match dir.create_dir(component) {
+                Ok(()) => crate::jobs::sync_directory(&dir)?,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(filesystem(e)),
+            }
+            let meta = dir.symlink_metadata(component).map_err(filesystem)?;
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                return Err(EngineError::Invalid("Invalid project export directory"));
+            }
+            dir = dir.open_dir(component).map_err(filesystem)?;
+        }
+        let name = format!("{:x}.ndjson", Sha256::digest(program_path.as_bytes()));
+        let path = format!("{directory}/{name}");
+        Ok(ProjectOutput {
+            temp: TemporaryOutput::new(dir)?,
+            path,
+            name,
+            hash: Sha256::new(),
+            bytes: 0,
+            limit: self.max_bytes.min(256 * 1024 * 1024).min(remaining_bytes),
+        })
+    }
+
+    pub(crate) async fn verify_project_output(
+        &self,
+        path: &str,
+        bytes: u64,
+        sha256: &str,
+    ) -> Result<bool, EngineError> {
+        // Only a path recorded by a previously confirmed job is accepted.
+        if !path.starts_with("analysis-results/") || !path.ends_with(".ndjson") {
+            return Err(EngineError::Invalid(
+                "Invalid project export checkpoint path",
+            ));
+        }
+        let relative = self.relative(path)?;
+        if relative.components().count() != 3 {
+            return Err(EngineError::Invalid(
+                "Invalid project export checkpoint path",
+            ));
+        }
+        let (_, _, actual_bytes, digest) = self.input(path).await?;
+        Ok(bytes == actual_bytes && sha256 == digest)
+    }
+
     pub async fn import_file(
         &self,
         pool: &ProjectPool,
@@ -550,5 +606,39 @@ impl TemporaryOutput {
 impl Drop for TemporaryOutput {
     fn drop(&mut self) {
         let _ = self.dir.remove_file(&self.name);
+    }
+}
+
+pub(crate) struct ProjectOutput {
+    temp: TemporaryOutput,
+    path: String,
+    name: String,
+    hash: Sha256,
+    bytes: u64,
+    limit: u64,
+}
+impl ProjectOutput {
+    pub(crate) async fn append(&mut self, value: &Value) -> Result<(), EngineError> {
+        let mut bytes = serde_json::to_vec(value).map_err(|_| EngineError::InvalidResponse)?;
+        bytes.push(b'\n');
+        let total = self
+            .bytes
+            .checked_add(bytes.len() as u64)
+            .filter(|n| *n <= self.limit)
+            .ok_or_else(|| {
+                EngineError::Rejected("Project C artifact exceeds per-program storage bound".into())
+            })?;
+        self.temp.file.write_all(&bytes).await.map_err(filesystem)?;
+        self.hash.update(&bytes);
+        self.bytes = total;
+        Ok(())
+    }
+    pub(crate) async fn publish(mut self) -> Result<Value, EngineError> {
+        self.temp.file.flush().await.map_err(filesystem)?;
+        self.temp.file.sync_all().await.map_err(filesystem)?;
+        self.temp.publish(std::ffi::OsStr::new(&self.name), false)?;
+        crate::jobs::sync_directory(&self.temp.dir)?;
+        Ok(json!({"workspace_path":self.path,"size_bytes":self.bytes,
+            "sha256":format!("{:x}",self.hash.finalize())}))
     }
 }
