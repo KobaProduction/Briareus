@@ -130,6 +130,7 @@ jobs:
         if: steps.plan.outputs.postgres == 'true'
         run: |
           export BRIAREUS_TEST_PG_BIN_DIR="$(pg_config --bindir)"
+          "$BRIAREUS_TEST_PG_BIN_DIR/postgres" --version
           cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --native-only services/control-panel/api/Cargo.toml
           cargo test --locked --manifest-path services/control-panel/api/Cargo.toml --test native_postgres -- --ignored
 

@@ -135,6 +135,30 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
     .await
     .unwrap();
     assert_eq!(count, 15);
+    // Extra CHECK constraints remain incompatible on both the legacy
+    // and PostgreSQL 18 NOT NULL catalog representations.
+    sqlx::query(
+        "ALTER TABLE github_accounts ADD CONSTRAINT fixture_extra_check CHECK (length(alias)>0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(db.migrate().await.is_err());
+    sqlx::query("ALTER TABLE github_accounts DROP CONSTRAINT fixture_extra_check")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE github_accounts ALTER COLUMN alias DROP NOT NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(db.migrate().await.is_err());
+    sqlx::query("ALTER TABLE github_accounts ALTER COLUMN alias SET NOT NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+
     accounts_contract::exercise(db.clone()).await;
     policy_contract::exercise(db.clone()).await;
     audit_contract::exercise(db.clone()).await;

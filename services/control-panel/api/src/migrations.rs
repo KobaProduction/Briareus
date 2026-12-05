@@ -98,6 +98,9 @@ const SQLITE_TABLES: &str =
     "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name";
 
 async fn pg_validate(conn: &mut PgConnection, expected: &[Table]) -> Result<()> {
+    let version: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::integer")
+        .fetch_one(&mut *conn)
+        .await?;
     let names: Vec<String> = sqlx::query_scalar(PG_TABLES).fetch_all(&mut *conn).await?;
     ensure!(
         names.iter().eq(expected.iter().map(|t| &t.name)),
@@ -122,7 +125,7 @@ async fn pg_validate(conn: &mut PgConnection, expected: &[Table]) -> Result<()> 
                 mismatch(&table.name)
             );
         }
-        let constraints=sqlx::query("SELECT x.contype::text AS kind, ARRAY(SELECT a.attname::text FROM unnest(x.conkey) WITH ORDINALITY AS k(num,ord) JOIN pg_attribute a ON a.attrelid=x.conrelid AND a.attnum=k.num ORDER BY k.ord) AS columns, x.condeferrable AS deferred FROM pg_constraint x JOIN pg_class c ON c.oid=x.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname=$1")
+        let constraints=sqlx::query("SELECT x.contype::text AS kind, ARRAY(SELECT a.attname::text FROM unnest(x.conkey) WITH ORDINALITY AS k(num,ord) JOIN pg_attribute a ON a.attrelid=x.conrelid AND a.attnum=k.num ORDER BY k.ord) AS columns, x.condeferrable AS deferred, x.convalidated AS validated, COALESCE((to_jsonb(x)->>'conenforced')::boolean, TRUE) AS enforced FROM pg_constraint x JOIN pg_class c ON c.oid=x.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname=$1")
             .bind(&table.name).fetch_all(&mut *conn).await?;
         let pk: Vec<String> = table
             .columns
@@ -130,13 +133,45 @@ async fn pg_validate(conn: &mut PgConnection, expected: &[Table]) -> Result<()> 
             .filter(|c| c.pk)
             .map(|c| c.name.clone())
             .collect();
-        ensure!(
-            constraints.len() == 1
-                && constraints[0].try_get::<String, _>("kind")? == "p"
-                && constraints[0].try_get::<Vec<String>, _>("columns")? == pk
-                && !constraints[0].try_get::<bool, _>("deferred")?,
-            mismatch(&table.name)
-        );
+        // PostgreSQL 18 stores NOT NULL constraints in pg_constraint.
+        // Earlier versions represent them only through pg_attribute.attnotnull,
+        // which is already checked above. Compare both representations exactly.
+        let mut primary_seen = false;
+        let mut not_null = std::collections::BTreeSet::new();
+        for row in &constraints {
+            let kind: String = row.try_get("kind")?;
+            let columns: Vec<String> = row.try_get("columns")?;
+            ensure!(
+                !row.try_get::<bool, _>("deferred")?
+                    && row.try_get::<bool, _>("validated")?
+                    && row.try_get::<bool, _>("enforced")?,
+                mismatch(&table.name)
+            );
+            match kind.as_str() {
+                "p" if !primary_seen && columns == pk => primary_seen = true,
+                "n" if version >= 180000 && columns.len() == 1 => {
+                    ensure!(
+                        table
+                            .columns
+                            .iter()
+                            .any(|c| c.name == columns[0] && !c.nullable)
+                            && not_null.insert(columns[0].clone()),
+                        mismatch(&table.name)
+                    );
+                }
+                _ => return Err(mismatch(&table.name)),
+            }
+        }
+        ensure!(primary_seen, mismatch(&table.name));
+        if version >= 180000 {
+            let required = table
+                .columns
+                .iter()
+                .filter(|c| !c.nullable)
+                .map(|c| c.name.clone())
+                .collect::<std::collections::BTreeSet<_>>();
+            ensure!(not_null == required, mismatch(&table.name));
+        }
         let indexes=sqlx::query("SELECT i.relname::text AS name, x.indisunique AS unique_index, x.indisvalid AND x.indisready AND x.indpred IS NULL AND x.indexprs IS NULL AND x.indnkeyatts=x.indnatts AND am.amname='btree' AS plain, ARRAY(SELECT a.attname::text FROM unnest(x.indkey::smallint[]) WITH ORDINALITY AS k(num,ord) JOIN pg_attribute a ON a.attrelid=x.indrelid AND a.attnum=k.num ORDER BY k.ord) AS columns FROM pg_index x JOIN pg_class c ON c.oid=x.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_class i ON i.oid=x.indexrelid JOIN pg_am am ON am.oid=i.relam WHERE n.nspname=current_schema() AND c.relname=$1 AND NOT x.indisprimary ORDER BY i.relname")
             .bind(&table.name).fetch_all(&mut *conn).await?;
         let mut actual = Vec::new();
