@@ -50,3 +50,6 @@ jobs:
           cargo fmt --manifest-path services/hands/radare2/tests/native-engine/Cargo.toml --check
           cargo clippy --locked --all-targets --manifest-path services/hands/radare2/tests/native-engine/Cargo.toml -- -D warnings
           cargo build --locked --manifest-path services/hands/radare2/tests/native-engine/Cargo.toml
+
+      - name: Build production image and execute native engine contracts
+        run: docker build -f services/hands/radare2/Dockerfile -t briareus-radare2-contract .

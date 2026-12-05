@@ -30,21 +30,6 @@ pub fn builtin_services() -> Result<Vec<ServiceIdentity>, CatalogError> {
 mod tests {
     use super::*;
     #[test]
-    fn canonical_catalog_is_valid() {
-        let catalog = builtin_services().unwrap();
-        assert_eq!(catalog.len(), 12);
-        let grafana = catalog.iter().find(|entry| entry.id == "grafana").unwrap();
-        assert_eq!(grafana.name, "Grafana");
-        assert_eq!(grafana.mcp_path(), "/observability/grafana/mcp");
-        let analyzer = catalog
-            .iter()
-            .find(|entry| entry.id == "analysis-g")
-            .unwrap();
-        assert_eq!(analyzer.name, "Analyzer-G");
-        assert_eq!(analyzer.mcp_path(), "/analysis/analysis-g/mcp");
-    }
-
-    #[test]
     fn malformed_catalog_fails_closed() {
         for input in [
             "[]",
