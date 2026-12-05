@@ -243,6 +243,33 @@ async function checkBrowserToolbar() {
   await expanded(false)
   assert(main.scrollTop === scrolled, "Sidebar closing reset the scrolled page")
   report("PASS compact browser toolbar and stable scrolled content")
+  // The actual view controls must be reachable directly, not hidden in the
+  // Chromium settings page. The connection affordance must not resize the bar.
+  for (const [width, height] of [[1440, 900], [390, 640]]) {
+    await resize(width, height)
+    main.scrollTop = 0
+    const display = find("[data-browser-display-controls]")
+    assert(display?.getClientRects().length, "Display settings shortcut missing")
+    const connection = find("[data-browser-connection-scheme]")
+    assert(connection?.tagName === "BUTTON" && connection.type === "button", "Connection information must be an icon button")
+    assert(connection.textContent.trim() === "" && rect(connection)[2] <= 25, "Connection icon occupies variable text width")
+    const screenBefore = rect(find(".browser-screen"))
+    connection.click()
+    await until(() => find("[data-browser-connection-details]"), "Connection popover did not open")
+    assert(same(screenBefore, rect(find(".browser-screen"))), "Connection popover shifted the browser screen")
+    doc().activeElement.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}))
+    await until(() => !find("[data-browser-connection-details]"), "Connection popover did not dismiss")
+    display.click()
+    await until(() => find('[role="dialog"] [data-browser-display-scale]'), "Direct display settings did not open")
+    assert(find('[role="dialog"] [data-browser-viewport-actual]'), "Applied viewport is missing")
+    assert(!find('[role="dialog"]').textContent.includes("Stop Chromium"), "Display shortcut exposes destructive runtime controls")
+    const close = find('[role="dialog"] button[aria-label="Close"]')
+    assert(close, "Display dialog close missing")
+    close.click()
+    await until(() => !find('[role="dialog"]'), "Display dialog did not close")
+    assert(same(screenBefore, rect(find(".browser-screen"))), "Display dialog shifted the browser screen")
+  }
+  report("PASS direct display settings and fixed-size connection popover at wide/narrow widths")
 }
 async function loadPreview(locale, theme) {
   await resize(1440, 900)

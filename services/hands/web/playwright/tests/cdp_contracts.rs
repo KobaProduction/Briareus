@@ -231,7 +231,18 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
                 }
             }
             "Page.getFrameTree" => {
-                reply["result"] = json!({"frameTree":{"frame":{"id":"root","loaderId":"loader-1"}}})
+                let url = state
+                    .targets
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .map(|t| t["url"].clone())
+                    .unwrap_or(json!("about:blank"));
+                reply["result"] =
+                    json!({"frameTree":{"frame":{"id":"root","loaderId":"loader-1","url":url}}});
+            }
+            "Security.enable" => {
+                let _ = tx.send(Message::Text(json!({"method":"Security.visibleSecurityStateChanged","params":{"visibleSecurityState":{"securityState":"secure","certificateSecurityState":{"protocol":"TLS 1.3","subjectName":"fixture.example","issuer":"Fixture CA","validFrom":1700000000,"validTo":1800000000,"certificate":["raw-certificate-chain"]}}}}).to_string().into())).await;
             }
             "DOM.getDocument" => reply["result"] = json!({"root":{"nodeId":1}}),
             "DOM.querySelectorAll" => reply["result"] = json!({"nodeIds":[2]}),
@@ -1039,6 +1050,73 @@ async fn static_tab_gets_first_frame_and_navigation_does_not_block_stream() {
     .await
     .unwrap();
     assert_eq!(state["viewport"], json!({"width":1024,"height":768}));
+    assert_eq!(state["capabilities"]["connection_info"], true);
+    // Read only the selected, committed HTTPS document. No raw certificate
+    // bytes, unrelated target or policy mutation may leave the Hand.
+    for (request_id, page, url) in [
+        ("security-ok", id.as_str(), "https://fixture.example/page"),
+        (
+            "security-stale-url",
+            id.as_str(),
+            "https://fixture.example/other",
+        ),
+        (
+            "security-other-target",
+            "stale-target",
+            "https://fixture.example/page",
+        ),
+    ] {
+        socket
+            .send(WsMessage::Text(
+                json!({"type":"connection_info","page_id":page,"request_id":request_id,"url":url})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let response = tokio::time::timeout(WAIT, async {
+            loop {
+                if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                    let v: Value = serde_json::from_str(&text).unwrap();
+                    if v["request_id"] == request_id {
+                        return v;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        match request_id {
+            "security-ok" => {
+                assert_eq!(response["type"], "connection_info");
+                assert_eq!(response["page_id"], id);
+                assert_eq!(response["info"]["state"], "secure");
+                assert_eq!(response["info"]["certificate"]["issuer"], "Fixture CA");
+                assert!(!response.to_string().contains("raw-certificate-chain"));
+            }
+            "security-stale-url" => {
+                assert_eq!(response["type"], "connection_info");
+                assert!(response["info"].is_null());
+            }
+            _ => assert_eq!(response["type"], "error"),
+        }
+    }
+    assert_eq!(
+        fixture
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "Security.enable")
+            .count(),
+        1
+    );
+    assert!(!fixture.state.requests.lock().unwrap().iter().any(|r| {
+        r["method"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Security.set"))
+    }));
     fixture
         .state
         .navigation_delay

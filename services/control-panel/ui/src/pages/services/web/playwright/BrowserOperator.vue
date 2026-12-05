@@ -11,6 +11,7 @@ import {
 import Switch from "@/shared/ui/Switch.vue"
 import AppDialog from "@/shared/ui/AppDialog.vue"
 import Button from "@/shared/ui/Button.vue"
+import BrowserConnectionInfo from "./BrowserConnectionInfo.vue"
 import InternalBrowserSettings from "./settings/InternalBrowserSettings.vue"
 import {
   browserErrorSummary,
@@ -34,8 +35,6 @@ import {
   Ellipsis,
   ExternalLink,
   List,
-  Info,
-  AlertTriangle,
   LoaderCircle,
   Monitor,
   Plus,
@@ -60,7 +59,7 @@ import { pageActivity } from "@/shared/lib/page-activity"
 import { notifications } from "@/shared/notifications/bus"
 import { frontendTelemetry } from "@/shared/telemetry/client"
 
-import type { BrowserOperatorState, BrowserOperatorMessage, BrowserOperatorCommand, BrowserClipboardMessage } from "@/shared/api/browser-contracts"
+import type { BrowserOperatorState, BrowserOperatorMessage, BrowserOperatorCommand, BrowserClipboardMessage, BrowserConnectionDetails } from "@/shared/api/browser-contracts"
 
 const { t } = useI18n()
 const state = ref<BrowserOperatorState>({})
@@ -75,6 +74,11 @@ const tabStrip = ref<HTMLElement | null>(null)
 const settingsOpen = ref(false)
 const reopening = ref<{ requestId: string; selectedId: string; correlated: boolean } | null>(null)
 const preferencesOpen = ref(false)
+const displayOnly = ref(false)
+const connectionInfoOpen = ref(false)
+const connectionInfo = ref<BrowserConnectionDetails | null>(null)
+const connectionInfoPending = ref<{ id: string; page: string; url: string } | null>(null)
+let connectionInfoTimer = 0
 const runtimeAction = ref<"" | "restart" | "stop" | "reset">("")
 let recoveringUntil = 0
 const keyboardTarget = ref<HTMLTextAreaElement | null>(null)
@@ -127,7 +131,29 @@ const live = computed(() => status.value === "live")
 const filteredPages = computed(() => pages.value.filter(page => tabMatches(page, tabSearch.value)))
 const connectionScheme = computed(() => live.value && !pendingSelection.value && !pendingNavigation.value
   ? browserConnectionScheme(selectedPage.value?.url) : "unknown")
-const connectionText = computed(() => t(`browser.connection_${connectionScheme.value}`))
+function closeConnectionInfo(): void {
+  connectionInfoOpen.value = false
+  connectionInfo.value = null
+  connectionInfoPending.value = null
+  clearTimeout(connectionInfoTimer)
+}
+function setConnectionInfoOpen(open: boolean): void {
+  closeConnectionInfo()
+  if (!open) return
+  connectionInfoOpen.value = true
+  const page = selectedId.value, url = selectedPage.value?.url ?? ""
+  if (connectionScheme.value !== "https" || !capabilityEnabled("connection_info") || !page) return
+  const id = `security:${crypto.randomUUID()}`
+  if (!send({ type: "connection_info", page_id: page, request_id: id, url })) return
+  connectionInfoPending.value = { id, page, url }
+  connectionInfoTimer = window.setTimeout(() => { connectionInfoPending.value = null }, 3500)
+}
+watch([selectedId, () => selectedPage.value?.url, live, () => Boolean(pendingNavigation.value)], closeConnectionInfo, { flush: "sync" })
+function openPreferences(onlyDisplay: boolean): void {
+  closeConnectionInfo()
+  displayOnly.value = onlyDisplay
+  preferencesOpen.value = true
+}
 const displayFrameStyle = computed(() => scaledFrameSize(dims.value, displayScale.value))
 const canNavigate = computed(() => live.value && Boolean(selectedId.value) && !pendingSelection.value && !pendingNavigation.value && !runtimeAction.value)
 watch(allTabsOpen, open => { if (!open) tabSearch.value = "" })
@@ -221,6 +247,7 @@ function updateViewport(pageId: string, value: unknown, revision: unknown): void
 function send(payload: BrowserOperatorCommand): boolean {
   if (ws?.readyState !== WebSocket.OPEN) return false
   ws.send(JSON.stringify(payload))
+  if (["navigate", "back", "reload", "select_page", "close_page", "new_page", "clean_app", "clean_browser", "close_all_pages"].includes(payload.type)) closeConnectionInfo()
   // Commands changing the document or browser invalidate old previews.
   if (payload.type === "clean_browser" || payload.type === "close_all_pages") clearPreviews()
   else if (payload.type === "close_page") invalidatePreview(payload.page_id)
@@ -416,6 +443,13 @@ async function connect(): Promise<void> {
           selected_page_id: payload.selected_page_id ?? null,
         })
         syncAddress()
+      } else if (payload.type === "connection_info") {
+        const pending = connectionInfoPending.value
+        if (connectionInfoOpen.value && pending?.id === payload.request_id && pending.page === payload.page_id && pending.page === selectedId.value && pending.url === selectedPage.value?.url) {
+          clearTimeout(connectionInfoTimer)
+          connectionInfoPending.value = null
+          connectionInfo.value = payload.info
+        }
       } else if (payload.type === "clipboard") {
         void receiveClipboard(payload)
       } else if (payload.type === "frame") {
@@ -440,6 +474,13 @@ async function connect(): Promise<void> {
           state.value = { ...state.value, pages: pages.value.map(page => page.page_id === payload.page_id ? { ...page, url: payload.url } : page) }
         }
       } else if (payload.type === "error") {
+        if (payload.request_id?.startsWith("security:")) {
+          if (connectionInfoPending.value?.id === payload.request_id) {
+            clearTimeout(connectionInfoTimer)
+            connectionInfoPending.value = null
+          }
+          return
+        }
         if (payload.request_id?.startsWith("select:") && payload.request_id !== pendingSelectionRequest)
           return
         if (payload.request_id?.startsWith("navigate:") && payload.request_id !== pendingNavigation.value?.requestId)
@@ -843,6 +884,7 @@ onMounted(() => {
   }, 1500)
 })
 onBeforeUnmount(() => {
+  closeConnectionInfo()
   stripResize?.disconnect()
   clearPreviews()
   clearFrame()
@@ -865,22 +907,23 @@ onBeforeUnmount(() => {
     </div>
     <div class="flex flex-wrap items-center gap-1.5">
       <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2.5 text-xs" :disabled="Boolean(runtimeAction)" @click="runRuntimeAction('restart')"><RefreshCw class="size-3.5" :class="runtimeAction === 'restart' && 'animate-spin'" />{{ t("services.restartBrowser") }}</Button>
-      <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2.5 text-xs" @click="preferencesOpen = true"><Settings class="size-3.5" />{{ t("browser.playwrightSettings") }}</Button>
+      <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2.5 text-xs" data-browser-display-controls @click="openPreferences(true)"><Monitor class="size-3.5" />{{ t("browser.displayControls") }}<span v-if="actualViewport" class="tabular-nums text-muted-foreground">{{ actualViewport.width }}×{{ actualViewport.height }}</span></Button>
+      <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2.5 text-xs" @click="openPreferences(false)"><Settings class="size-3.5" />{{ t("browser.playwrightSettings") }}</Button>
     </div>
   </div>
-  <AppDialog :open="preferencesOpen" :title="t('browser.playwrightSettings')" :close-label="t('common.close')" width="680px" @close="preferencesOpen = false">
-    <p class="mb-3 text-xs text-muted-foreground">{{ t("browser.settingsHint") }}</p>
+  <AppDialog :open="preferencesOpen" :title="t(displayOnly ? 'browser.displayControls' : 'browser.playwrightSettings')" :close-label="t('common.close')" width="680px" @close="preferencesOpen = false">
+    <p class="mb-3 text-xs text-muted-foreground">{{ t(displayOnly ? "browser.displaySettingsHint" : "browser.settingsHint") }}</p>
     <div class="space-y-3">
       <div class="space-y-2 px-2 py-1 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="inline-flex items-center gap-2"><Monitor class="size-4" />{{ t("browser.viewport") }}</span>
-          <Select :value="viewportPreset" :options="viewportChoices" class="w-52 max-w-[55vw]" size="small"
+          <Select :value="viewportPreset" :options="viewportChoices" :aria-label="t('browser.viewport')" class="w-52 max-w-[55vw]" size="small"
             :disabled="!viewportReady" :get-popup-container="selectPopupContainer" @change="setViewportPreset(String($event))" />
         </div>
         <p role="status" class="text-muted-foreground" data-browser-viewport-actual>{{ t("browser.actualViewport") }}: {{ actualViewport ? `${actualViewport.width} × ${actualViewport.height}` : "—" }}<span v-if="viewportPending"> · {{ t("browser.applyingViewport") }}</span></p>
         <form v-if="viewportPreset === 'custom'" class="flex flex-wrap items-end gap-2" @submit.prevent="applyViewport(viewportWidth, viewportHeight)">
-          <label class="grid gap-1">{{ t("browser.viewportWidth") }}<input v-model="viewportWidth" data-browser-viewport-width type="number" min="320" max="7680" step="1" required class="w-24 rounded border border-border bg-background px-2 py-1" :disabled="!viewportReady" @input="viewportDraftDirty = true" /></label>
-          <label class="grid gap-1">{{ t("browser.viewportHeight") }}<input v-model="viewportHeight" data-browser-viewport-height type="number" min="240" max="4320" step="1" required class="w-24 rounded border border-border bg-background px-2 py-1" :disabled="!viewportReady" @input="viewportDraftDirty = true" /></label>
+          <label class="grid gap-1">{{ t("browser.viewportWidth") }}<input v-model="viewportWidth" data-browser-viewport-width :aria-label="t('browser.viewportWidth')" type="number" min="320" max="7680" step="1" required class="w-24 rounded border border-border bg-background px-2 py-1" :disabled="!viewportReady" @input="viewportDraftDirty = true" /></label>
+          <label class="grid gap-1">{{ t("browser.viewportHeight") }}<input v-model="viewportHeight" data-browser-viewport-height :aria-label="t('browser.viewportHeight')" type="number" min="240" max="4320" step="1" required class="w-24 rounded border border-border bg-background px-2 py-1" :disabled="!viewportReady" @input="viewportDraftDirty = true" /></label>
           <Button type="submit" size="sm" :disabled="!viewportReady">{{ t("browser.applyViewport") }}</Button>
         </form>
         <p v-if="viewportError" role="alert" class="text-destructive">{{ viewportError }}</p>
@@ -896,6 +939,7 @@ onBeforeUnmount(() => {
         </div>
         <p class="text-muted-foreground">{{ t("browser.displayScaleHint") }}</p>
       </div>
+      <template v-if="!displayOnly">
             <div class="flex items-center justify-between gap-2 px-2 py-1 text-xs">
               <span class="inline-flex items-center gap-2"
                 ><Circle class="size-4" />{{ t("browser.browserTheme") }}</span
@@ -915,6 +959,7 @@ onBeforeUnmount(() => {
             </div>
 
       <InternalBrowserSettings :policy="state.tab_policy" :runtime-busy="Boolean(runtimeAction)" @runtime-action="runRuntimeAction" @policy-applied="acceptTabPolicy" />
+      </template>
     </div>
     <template #footer><Button variant="outline" @click="preferencesOpen = false">{{ t("common.close") }}</Button></template>
   </AppDialog>
@@ -1047,11 +1092,7 @@ onBeforeUnmount(() => {
         class="order-first mx-1 flex w-full min-w-0 flex-1 items-center rounded-full border border-border/70 bg-muted/55 px-3 focus-within:border-ring sm:order-none sm:w-auto"
         @submit.prevent="navigate"
       >
-        <span class="mr-2 inline-flex shrink-0 items-center gap-1 text-[10px]" :class="connectionScheme === 'http' ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'"
-          :title="connectionText" :aria-label="connectionText" data-browser-connection-scheme :data-scheme="connectionScheme">
-          <AlertTriangle v-if="connectionScheme === 'http'" class="size-3.5" /><Info v-else class="size-3.5" />
-          <span>{{ connectionScheme === "http" || connectionScheme === "https" ? connectionScheme.toUpperCase() : t(`browser.scheme_${connectionScheme}`) }}</span>
-        </span>
+        <BrowserConnectionInfo :scheme="connectionScheme" :open="connectionInfoOpen" :loading="Boolean(connectionInfoPending)" :details="connectionInfo" @update:open="setConnectionInfoOpen" />
         <input
           v-model="addressDraft"
           class="h-8 min-w-0 flex-1 bg-transparent text-xs outline-none"
@@ -1067,6 +1108,8 @@ onBeforeUnmount(() => {
         />
         <button
           type="submit"
+          data-browser-navigation-submit
+          :data-pending="Boolean(pendingNavigation)"
           @pointerdown="addressSubmitPointerDown = true"
           @pointerup="finishAddressPointer"
           @pointercancel="finishAddressPointer"
@@ -1154,7 +1197,7 @@ onBeforeUnmount(() => {
       </PopoverRoot>
     </div>
 
-    <p v-if="pendingNavigation" role="status" class="border-b border-border/70 px-3 py-1 text-xs text-muted-foreground">{{ t("browser.navigating") }}</p>
+    <span class="sr-only" role="status" aria-live="polite">{{ pendingNavigation ? t("browser.navigating") : "" }}</span>
     <AppDialog :open="Boolean(browserError)" :title="t('browser.errorTitle')" :close-label="t('common.close')" width="520px" @close="browserError = ''">
       <p role="alert" class="break-words text-sm">{{ browserError }}</p>
       <template #footer><Button @click="browserError = ''">OK</Button></template>

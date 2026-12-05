@@ -14,5 +14,6 @@ pub mod mcp;
 pub mod operator;
 pub mod page;
 pub mod policy;
+mod security;
 pub mod settings;
 pub mod tabs;

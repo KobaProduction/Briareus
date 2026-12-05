@@ -26,9 +26,14 @@ export interface BrowserClipboardMessage {
   page_id: string
   text: string
 }
+export interface BrowserConnectionDetails {
+  state: "secure" | "insecure" | "insecure-broken" | "neutral" | "info" | "unknown"
+  certificate?: { subject?: string; issuer?: string; protocol?: string; cipher?: string; valid_from?: number; valid_to?: number; network_error?: string }
+}
 export type BrowserOperatorMessage =
   | ({ type: "state"; request_id?: string } & BrowserOperatorState)
   | BrowserClipboardMessage
+  | { type: "connection_info"; request_id: string; page_id: string; info: BrowserConnectionDetails | null }
   | { type: "frame"; page_id: string; viewport_revision?: number; data: string; url?: string; metadata?: { deviceWidth?: number; deviceHeight?: number } }
   | { type: "navigation_complete"; request_id: string; page_id: string; url: string }
   | { type: "error"; request_id?: string; code?: string; message?: string; max_tabs?: number }
@@ -41,6 +46,7 @@ export type BrowserOperatorCommand =
   | { type: "select_page"; page_id: string; request_id?: string }
   | { type: "close_page"; page_id: string }
   | { type: "set_developer_access" | "set_agent_access"; allowed: boolean }
+  | { type: "connection_info"; page_id: string; request_id: string; url: string }
   | { type: "clipboard_read"; page_id: string; request_id: string }
   | { type: "text"; page_id: string; text: string }
   | { type: "key"; page_id: string; key: string }

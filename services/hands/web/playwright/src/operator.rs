@@ -245,6 +245,11 @@ enum Command {
         #[serde(default)]
         text: String,
     },
+    ConnectionInfo {
+        page_id: String,
+        request_id: String,
+        url: String,
+    },
     ClipboardRead {
         #[serde(default)]
         page_id: String,
@@ -262,7 +267,8 @@ impl Command {
             Self::Navigate { request_id, .. }
             | Self::SelectPage { request_id, .. }
             | Self::ReopenClosedPage { request_id }
-            | Self::ClipboardRead { request_id, .. } => request_id,
+            | Self::ClipboardRead { request_id, .. }
+            | Self::ConnectionInfo { request_id, .. } => request_id,
             _ => "",
         }
     }
@@ -664,6 +670,24 @@ async fn command(
                 .operator_input_session(&input_target(owner, &page_id)?)
                 .await?;
             page.call("Input.insertText", json!({"text":text})).await?;
+            return Ok((false, String::new()));
+        }
+        Command::ConnectionInfo {
+            page_id,
+            request_id,
+            url,
+        } => {
+            if page_id.is_empty() || request_id.is_empty() || url.len() > 8192 {
+                return Err(PageError::Input.into());
+            }
+            let id = input_target(owner, &page_id)?;
+            let _activity = browser.tabs().acquire(&id)?;
+            let info = crate::security::inspect(browser.lifecycle().endpoint(), &id, &url).await;
+            send(
+                controls,
+                json!({"type":"connection_info","request_id":request_id,"page_id":id,"info":info}),
+            )
+            .await;
             return Ok((false, String::new()));
         }
         Command::ClipboardRead {

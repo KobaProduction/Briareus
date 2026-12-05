@@ -103,6 +103,14 @@ When provided, it must match the operator's selected target; a stale selection
 is rejected before navigation, rather than navigating another tab. Legacy
 clients can omit `page_id`. Completion echoes both target and request ID.
 
+`connection_info` is an optional operator-only read of Chromium's visible
+security state. It accepts a selected page ID, request ID and actual HTTPS
+URL. A separate bounded target socket checks the committed frame/loader
+identity before and after `Security.enable`; it returns only a bounded
+certificate summary and security-state enum, or null if unavailable/stale.
+No raw chain, safety-tip URL, certificate override or TLS policy mutation is
+exposed. The response is a snapshot, not an independent site-security audit.
+
 Foreground input reuses an existing authorized target session. Idle activity
 registration is bounded and independent of the global inventory lock; tabs
 without a working observer remain protected from idle closure. New Tab
