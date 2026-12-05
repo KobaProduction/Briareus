@@ -18,8 +18,7 @@ from scripts.deployment_layout import owner_directories  # noqa: E402
 
 IMAGE = "briareus-v1-contracts:local"
 TARGETED = (
-    "test_briareus_external_browser",
-    "test_briareus_browser_contracts",
+    "test_briareus_browser_admin_contracts",
     "test_briareus_websocket_authority",
 )
 

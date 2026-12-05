@@ -8,7 +8,10 @@ services:
     build:
       context: "../../../.."
       dockerfile: services/hands/web/playwright/Dockerfile
+    cap_drop:
+      - ALL
     environment:
+      BIND_HOST: 0.0.0.0
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
       BROWSER_CDP_URL: "http://chromium:9222"
       BROWSER_CONTROL_TOKEN: "${BROWSER_CONTROL_TOKEN:?}"
@@ -18,8 +21,15 @@ services:
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"
       OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"
+      OTEL_METRIC_EXPORT_INTERVAL_MS: "${OTEL_METRIC_EXPORT_INTERVAL_MS:-30000}"
       OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
       OTEL_SERVICE_NAME: briareus-playwright
+      PORT: "8000"
+      PRIVATE_MCP_ALLOWED_HOSTS: "playwright-mcp-hand:*,localhost:*,127.0.0.1:*"
+      PRIVATE_MCP_ALLOWED_ORIGINS: "http://playwright-mcp-hand:*,http://localhost:*"
+      RUST_MCP_AUDIT_ENABLED: "${RUST_MCP_AUDIT_ENABLED:-true}"
+      RUST_MCP_AUDIT_QUEUE_ENTRIES: "${RUST_MCP_AUDIT_QUEUE_ENTRIES:-64}"
+      RUST_MCP_DISCOVERY_ENABLED: "${RUST_MCP_DISCOVERY_ENABLED:-true}"
       SERVER_MOUNT_PATH: /workspace
       TMPDIR: /tmp/briareus-browser-transfers
       TZ: "${TZ:-Europe/Moscow}"
@@ -41,21 +51,20 @@ services:
         - "8000"
       timeout: 3s
     image: "briareus-v1-playwright:local"
+    init: true
     networks:
-      default: {}
+      - default
     restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
+    stop_grace_period: 35s
+    user: "1000:1000"
     volumes:
       - source: workspace
         target: /workspace
         type: volume
-      - source: browser-profile
-        target: /browser
-        type: volume
-        volume: {}
-      - source: browser-transfers
-        target: /tmp/briareus-browser-transfers
-        type: volume
-        volume: {}
+      - "browser-profile:/browser"
+      - "browser-transfers:/tmp/briareus-browser-transfers"
 volumes:
   browser-profile:
     external: true

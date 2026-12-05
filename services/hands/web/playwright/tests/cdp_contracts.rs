@@ -1,0 +1,874 @@
+//! Native HTTP discovery, WebSocket/CDP correlation, lifecycle and Supervisor
+//! contracts. The fixture never contacts a real browser or production service.
+use axum::{
+    Router,
+    extract::{
+        State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use briareus_playwright::{
+    browser::{Browser, Interaction},
+    cdp::{Cdp, CdpError, Endpoint},
+    control::{Action, Control},
+    lifecycle::{Deadlines, Lifecycle, LifecycleError},
+    settings::Settings,
+};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::Notify;
+
+const WAIT: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+struct FixtureState {
+    sockets: AtomicUsize,
+    requests: Mutex<Vec<Value>>,
+    rpc: Mutex<Vec<String>>,
+    supervisor: AtomicI32,
+    delay_discovery: AtomicUsize,
+    first_request: Notify,
+    targets: Mutex<Vec<Value>>,
+    download_next: AtomicBool,
+    transfer: Mutex<Option<std::path::PathBuf>>,
+}
+
+struct Fixture {
+    state: Arc<FixtureState>,
+    address: String,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Fixture {
+    async fn new() -> Self {
+        let state = Arc::new(FixtureState::default());
+        state.supervisor.store(20, Ordering::Relaxed);
+        let app = Router::new()
+            .route("/json/version", get(discovery))
+            .route("/devtools/browser/fixture", get(socket))
+            .route("/RPC2", post(supervisor))
+            .route("/internal/runtime-settings/browser",get(||async{
+                axum::Json(json!({"external_enabled":false,"external_mcp_url":"","call_timeout_seconds":300,
+                    "auto_disconnect_enabled":false,"idle_timeout_seconds":300,"profile_dir_name":"Default","extension_token_configured":false}))
+            }))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            state,
+            address,
+            task,
+        }
+    }
+    fn endpoint(&self) -> Endpoint {
+        Endpoint::parse(&self.address).unwrap()
+    }
+    fn control(&self) -> Control {
+        Control::new(&format!("{}/RPC2", self.address), "fixture-token".into()).unwrap()
+    }
+    fn lifecycle(&self) -> Lifecycle {
+        Lifecycle::new(
+            self.endpoint(),
+            self.control(),
+            Deadlines {
+                connect: WAIT,
+                startup: WAIT,
+                reconnect_backoff: WAIT,
+            },
+        )
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+async fn discovery(State(state): State<Arc<FixtureState>>) -> axum::Json<Value> {
+    tokio::time::sleep(Duration::from_millis(
+        state.delay_discovery.load(Ordering::Relaxed) as u64,
+    ))
+    .await;
+    axum::Json(json!({"webSocketDebuggerUrl":"ws://untrusted.invalid/devtools/browser/fixture"}))
+}
+async fn socket(ws: WebSocketUpgrade, State(state): State<Arc<FixtureState>>) -> Response {
+    ws.on_upgrade(move |socket| peer(socket, state))
+}
+async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
+    state.sockets.fetch_add(1, Ordering::Relaxed);
+    let (mut output, mut input) = socket.split();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Message>(32);
+    let sender = tokio::spawn(async move {
+        while let Some(m) = rx.recv().await {
+            if output.send(m).await.is_err() {
+                break;
+            }
+        }
+    });
+    while let Some(Ok(message)) = input.next().await {
+        let Message::Text(text) = message else {
+            break;
+        };
+        let req: Value = serde_json::from_str(&text).unwrap();
+        state.requests.lock().unwrap().push(req.clone());
+        state.first_request.notify_one();
+        let method = req["method"].as_str().unwrap();
+        if method == "Test.close" {
+            let _ = tx.send(Message::Close(None)).await;
+            break;
+        }
+        let mut reply = json!({"id":req["id"],"result":{"method":method}});
+        if let Some(session) = req.get("sessionId") {
+            reply["sessionId"] = session.clone();
+        }
+        if method == "Target.attachToTarget" {
+            reply["result"] = json!({"sessionId":"fixture-session"});
+        }
+        match method {
+            "Target.getBrowserContexts" => reply["result"] = json!({"browserContextIds":[]}),
+            "Target.getTargets" => {
+                reply["result"] = json!({"targetInfos":*state.targets.lock().unwrap()})
+            }
+            "Target.createTarget" => {
+                let mut targets = state.targets.lock().unwrap();
+                let id = format!("page-{}", targets.len() + 1);
+                targets.push(json!({"targetId":id,"type":"page","title":"","url":"about:blank"}));
+                reply["result"] = json!({"targetId":id});
+            }
+            "Target.closeTarget" => {
+                let mut targets = state.targets.lock().unwrap();
+                targets.retain(|t| t["targetId"] != req["params"]["targetId"]);
+                reply["result"] = json!({"success":true});
+            }
+            "Page.navigate" => {
+                {
+                    let mut targets = state.targets.lock().unwrap();
+                    targets.last_mut().unwrap()["url"] = req["params"]["url"].clone();
+                    targets.last_mut().unwrap()["title"] = json!("Fixture document");
+                }
+                reply["result"] = json!({"frameId":"root","loaderId":"loader-1"});
+                // Events may precede the command response. A loader from the
+                // previous document must not complete the new navigation.
+                for event in [
+                    json!({"method":"Page.lifecycleEvent","sessionId":req["sessionId"],"params":{"frameId":"root","loaderId":"old","name":"DOMContentLoaded"}}),
+                    json!({"method":"Network.responseReceived","sessionId":req["sessionId"],"params":{"frameId":"root","loaderId":"loader-1","type":"Document","response":{"status":201}}}),
+                    json!({"method":"Page.lifecycleEvent","sessionId":req["sessionId"],"params":{"frameId":"root","loaderId":"loader-1","name":"DOMContentLoaded"}}),
+                ] {
+                    let _ = tx.send(Message::Text(event.to_string().into())).await;
+                }
+            }
+            "Browser.setDownloadBehavior" => {
+                if let Some(path) = req["params"]["downloadPath"].as_str() {
+                    *state.transfer.lock().unwrap() = Some(path.into());
+                }
+            }
+            "Page.getFrameTree" => {
+                reply["result"] = json!({"frameTree":{"frame":{"id":"root","loaderId":"loader-1"}}})
+            }
+            "DOM.getDocument" => reply["result"] = json!({"root":{"nodeId":1}}),
+            "DOM.querySelectorAll" => reply["result"] = json!({"nodeIds":[2]}),
+            "Page.captureScreenshot" => reply["result"] = json!({"data":"iVBORw0KGgo="}),
+            "Page.getLayoutMetrics" => {
+                reply["result"] = json!({"cssContentSize":{"x":0,"y":0,"width":100,"height":200}})
+            }
+            "Input.dispatchMouseEvent"
+                if req["params"]["type"] == "mouseReleased"
+                    && state.download_next.swap(false, Ordering::Relaxed) =>
+            {
+                let path = state.transfer.lock().unwrap().clone().unwrap();
+                std::fs::write(path.join("fixture-guid"), b"fixture-download").unwrap();
+                for event in [
+                    json!({"method":"Browser.downloadWillBegin","params":{"frameId":"root","guid":"fixture-guid","suggestedFilename":"fixture.txt"}}),
+                    json!({"method":"Browser.downloadProgress","params":{"guid":"fixture-guid","state":"completed"}}),
+                ] {
+                    let _ = tx.send(Message::Text(event.to_string().into())).await;
+                }
+            }
+            "Page.startScreencast" => {
+                let _=tx.send(Message::Text(json!({"method":"Page.screencastFrame","sessionId":req["sessionId"],"params":{"sessionId":1,"data":"fixture-jpeg","metadata":{"deviceWidth":1280,"deviceHeight":720}}}).to_string().into())).await;
+            }
+            "Runtime.evaluate" => {
+                let script = req["params"]["expression"].as_str().unwrap_or("");
+                let value = if script.contains("chrome.developerPrivate") {
+                    json!({"inDeveloperMode":false,"extensions":[],"eligibleExtensionIds":[]})
+                } else if script.contains("document.readyState") {
+                    json!(true)
+                } else if script.contains("const elements = [...document.querySelectorAll") {
+                    let args: Value = serde_json::from_str(
+                        script
+                            .rsplit_once(")(")
+                            .unwrap()
+                            .1
+                            .strip_suffix(')')
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    match args["ref"].as_str() {
+                        Some("e2") => json!({"state":"overlay"}),
+                        Some("e3") => json!({"state":"stale"}),
+                        _ if args["action"] == "select" => {
+                            json!({"state":"ready","selected":[args["value"]]})
+                        }
+                        _ => json!({"state":"ready","x":40,"y":50}),
+                    }
+                } else if script.contains("window.innerWidth") {
+                    json!({"width":1280,"height":720})
+                } else {
+                    json!({"text":"fixture body","text_truncated":false,"elements":[],"element_count":0})
+                };
+                reply["result"] = json!({"result":{"type":"object","value":value}});
+            }
+            _ => {}
+        }
+        if method == "Test.reject" {
+            reply = json!({"id":req["id"],"error":{"code":-32000,"message":"never expose this provider payload"}});
+        }
+        if method == "Test.crossSession" {
+            reply["sessionId"] = json!("wrong-session");
+        }
+        if method == "Test.event" {
+            let _=tx.send(Message::Text(json!({"method":"Page.loadEventFired","sessionId":"fixture-session","params":{"timestamp":1}}).to_string().into())).await;
+        }
+        let delay = match method {
+            "Test.slow" => 150,
+            "Test.late" => 200,
+            _ => 0,
+        };
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            let _ = tx.send(Message::Text(reply.to_string().into())).await;
+        });
+    }
+    drop(tx);
+    let _ = sender.await;
+}
+async fn supervisor(
+    State(state): State<Arc<FixtureState>>,
+    headers: axum::http::HeaderMap,
+    body: String,
+) -> Response {
+    if headers.get("authorization").and_then(|v| v.to_str().ok())
+        != Some("Basic YnJvd3NlcjpmaXh0dXJlLXRva2Vu")
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let method = {
+        let doc = roxmltree::Document::parse(&body).unwrap();
+        doc.descendants()
+            .find(|n| n.has_tag_name("methodName"))
+            .unwrap()
+            .text()
+            .unwrap()
+            .to_owned()
+    };
+    state.rpc.lock().unwrap().push(method.clone());
+    let response = match method.as_str() {
+        "supervisor.getProcessInfo" => format!(
+            "<struct><member><name>state</name><value><int>{}</int></value></member></struct>",
+            state.supervisor.load(Ordering::Relaxed)
+        ),
+        "supervisor.stopProcess" => {
+            state.supervisor.store(0, Ordering::Relaxed);
+            "<boolean>1</boolean>".into()
+        }
+        "supervisor.startProcess" => {
+            state.supervisor.store(20, Ordering::Relaxed);
+            "<boolean>1</boolean>".into()
+        }
+        _ => panic!("unexpected supervisor method"),
+    };
+    format!(
+        "<methodResponse><params><param><value>{response}</value></param></params></methodResponse>"
+    )
+    .into_response()
+}
+
+#[tokio::test]
+async fn requests_correlate_sessions_and_events_without_replay() {
+    let fixture = Fixture::new().await;
+    let cdp = Cdp::connect(&fixture.endpoint(), WAIT).await.unwrap();
+    let session = cdp.attach("target", WAIT).await.unwrap();
+    assert_eq!(session, "fixture-session");
+    let mut events = cdp.events();
+    let slow = cdp.call_session(Some(&session), "Test.slow", json!({}), WAIT);
+    let fast = cdp.call_session(Some(&session), "Test.event", json!({}), WAIT);
+    let (slow, fast) = tokio::join!(slow, fast);
+    assert_eq!(slow.unwrap()["method"], "Test.slow");
+    assert_eq!(fast.unwrap()["method"], "Test.event");
+    let event = tokio::time::timeout(WAIT, events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.method, "Page.loadEventFired");
+    assert_eq!(event.session_id.as_deref(), Some("fixture-session"));
+    assert_eq!(event.params["timestamp"], 1);
+    assert_eq!(
+        cdp.call("Test.reject", json!({}), WAIT).await,
+        Err(CdpError::Rejected(-32000))
+    );
+    assert_eq!(
+        cdp.call_session(Some(&session), "Test.crossSession", json!({}), WAIT)
+            .await,
+        Err(CdpError::Protocol)
+    );
+    cdp.detach(&session, WAIT).await.unwrap();
+    cdp.close().await;
+    assert!(!cdp.alive());
+    assert_eq!(
+        cdp.call("Test.event", json!({}), WAIT).await,
+        Err(CdpError::Disconnected)
+    );
+    assert!(
+        !fixture
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r["method"] == "Browser.close")
+    );
+}
+#[tokio::test]
+async fn deadline_and_disconnect_never_replay_sent_commands() {
+    let fixture = Fixture::new().await;
+    let cdp = Cdp::connect(&fixture.endpoint(), WAIT).await.unwrap();
+    assert_eq!(
+        cdp.call("Test.late", json!({}), Duration::from_millis(50))
+            .await,
+        Err(CdpError::Deadline)
+    );
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(
+        cdp.call("Test.next", json!({}), WAIT).await.unwrap()["method"],
+        "Test.next"
+    );
+    assert_eq!(
+        cdp.call("Test.close", json!({}), WAIT).await,
+        Err(CdpError::Disconnected)
+    );
+    cdp.close().await;
+    let requests = fixture.state.requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r["method"] == "Test.late")
+            .count(),
+        1
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r["method"] == "Test.close")
+            .count(),
+        1
+    );
+}
+#[tokio::test]
+async fn passive_status_and_cancelled_waiter_do_not_start_or_restart_chromium() {
+    let fixture = Fixture::new().await;
+    let lifecycle = fixture.lifecycle();
+    assert!(lifecycle.attached().is_none());
+    assert!(lifecycle.process_state().await.unwrap().running);
+    assert_eq!(fixture.state.sockets.load(Ordering::Relaxed), 0);
+    fixture.state.delay_discovery.store(200, Ordering::Relaxed);
+    let first = tokio::spawn({
+        let lifecycle = lifecycle.clone();
+        async move { lifecycle.ensure().await }
+    });
+    tokio::time::sleep(Duration::from_millis(70)).await;
+    first.abort();
+    let (a, b) = tokio::join!(lifecycle.ensure(), lifecycle.ensure());
+    assert!(a.unwrap().alive());
+    assert!(b.unwrap().alive());
+    assert_eq!(fixture.state.sockets.load(Ordering::Relaxed), 1);
+    lifecycle.shutdown().await;
+    assert!(lifecycle.attached().is_none());
+    assert!(
+        fixture
+            .state
+            .rpc
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|m| m == "supervisor.getProcessInfo")
+    );
+}
+#[tokio::test]
+async fn explicit_lifecycle_is_idempotent_and_manual_stop_is_respected() {
+    let fixture = Fixture::new().await;
+    let lifecycle = fixture.lifecycle();
+    let client = lifecycle.ensure().await.unwrap();
+    lifecycle.hard_stop().await.unwrap();
+    assert!(!client.alive());
+    assert!(matches!(
+        lifecycle.ensure().await,
+        Err(LifecycleError::Stopped)
+    ));
+    assert!(lifecycle.process_state().await.unwrap().manually_stopped);
+    let prepared = Arc::new(AtomicUsize::new(0));
+    let p = prepared.clone();
+    assert!(
+        lifecycle
+            .restart(move || {
+                p.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            })
+            .await
+            .unwrap()
+            .alive()
+    );
+    assert_eq!(prepared.load(Ordering::Relaxed), 1);
+    assert!(
+        fixture
+            .control()
+            .command(Action::Start, || panic!("already running"))
+            .await
+            .unwrap()
+            .running
+    );
+    lifecycle.shutdown().await;
+    let calls = fixture.state.rpc.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|s| *s == "supervisor.stopProcess")
+            .count(),
+        2
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|s| *s == "supervisor.startProcess")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn native_browser_inventory_navigation_and_session_reuse() {
+    let fixture = Fixture::new().await;
+    let (root, browser) = browser_fixture(&fixture);
+    let _root = root;
+    assert_eq!(browser.status().await.unwrap()["context_usable"], false);
+    assert_eq!(fixture.state.sockets.load(Ordering::Relaxed), 0);
+    assert_eq!(browser.pages().await.unwrap()["count"], 0);
+    let opened = browser
+        .open("https://fixture.example/page".into(), String::new())
+        .await
+        .unwrap();
+    assert_eq!(opened["page_id"], "page-1");
+    assert_eq!(opened["http_status"], 201);
+    assert_eq!(opened["url"], "https://fixture.example/page");
+    let snap = browser
+        .snapshot("page-1".into(), Some(100), Some(10))
+        .await
+        .unwrap();
+    assert_eq!(snap["text"], "fixture body");
+    browser.set_label("page-1", "Fixture", false).await.unwrap();
+    assert_eq!(
+        browser.pages().await.unwrap()["pages"][0]["label"],
+        "Fixture"
+    );
+    assert_eq!(
+        fixture
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|v| v["method"] == "Target.attachToTarget")
+            .count(),
+        2
+    );
+    browser
+        .policy()
+        .update(|p| {
+            p.blocked_target_ids.insert("page-1".into());
+        })
+        .unwrap();
+    assert!(browser.snapshot("page-1".into(), None, None).await.is_err());
+    let locked = browser.pages().await.unwrap();
+    assert_eq!(locked["pages"][0]["locked"], true);
+    assert_eq!(locked["pages"][0]["url"], "");
+    assert!(browser.close_page("page-1".into(), false).await.is_err());
+    browser.close_page("page-1".into(), true).await.unwrap();
+    assert_eq!(browser.pages().await.unwrap()["count"], 0);
+    browser.shutdown().await;
+    assert!(
+        !fixture
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r["method"] == "Browser.close")
+    );
+}
+
+fn browser_fixture(fixture: &Fixture) -> (tempfile::TempDir, Browser) {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let browser = Browser::new(Settings {
+        cdp_url: fixture.address.clone(),
+        endpoint: fixture.endpoint(),
+        control_url: format!("{}/RPC2", fixture.address),
+        control_token: "fixture-token".into(),
+        workspace,
+        profile_dir: root.path().join("profile"),
+        transfer_dir: root.path().to_owned(),
+        executable_path: "/usr/bin/chromium".into(),
+        timezone: "UTC".into(),
+        timeout: WAIT,
+        click_timeout: Duration::from_millis(250),
+        deadlines: Deadlines {
+            connect: WAIT,
+            startup: WAIT,
+            reconnect_backoff: WAIT,
+        },
+        developer_sync_timeout: WAIT,
+        idle_cleanup_interval: WAIT,
+        max_snapshot_text_chars: 30000,
+        max_snapshot_elements: 250,
+    })
+    .unwrap();
+    (root, browser)
+}
+
+#[tokio::test]
+async fn native_input_and_file_operations() {
+    let fixture = Fixture::new().await;
+    let (root, browser) = browser_fixture(&fixture);
+    let opened = browser
+        .open("https://fixture.example/page".into(), String::new())
+        .await
+        .unwrap();
+    let id = opened["page_id"].as_str().unwrap().to_owned();
+    browser.snapshot(id.clone(), None, None).await.unwrap();
+    browser
+        .interact(
+            id.clone(),
+            Interaction::Click {
+                reference: "e1".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let pressed = fixture
+        .state
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            r["method"] == "Input.dispatchMouseEvent" && r["params"]["type"] == "mousePressed"
+        })
+        .count();
+    assert_eq!(pressed, 1);
+    let blocked = browser
+        .interact(
+            id.clone(),
+            Interaction::Click {
+                reference: "e2".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        blocked,
+        briareus_playwright::browser::BrowserError::Page(
+            briareus_playwright::page::PageError::Overlay
+        )
+    ));
+    assert_eq!(
+        fixture
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "Input.dispatchMouseEvent"
+                && r["params"]["type"] == "mousePressed")
+            .count(),
+        pressed
+    );
+    browser
+        .interact(
+            id.clone(),
+            Interaction::Fill {
+                reference: "e1".into(),
+                value: "fixture text".into(),
+                press_enter: true,
+            },
+        )
+        .await
+        .unwrap();
+    browser
+        .interact(
+            id.clone(),
+            Interaction::Press {
+                reference: "e1".into(),
+                key: "Control+A".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let select = browser
+        .interact(
+            id.clone(),
+            Interaction::Select {
+                reference: "e1".into(),
+                value: "option".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(select["selected"], json!(["option"]));
+    std::fs::write(root.path().join("workspace/upload.txt"), b"upload").unwrap();
+    browser
+        .interact(
+            id.clone(),
+            Interaction::Upload {
+                reference: "e1".into(),
+                workspace_path: "upload.txt".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r["method"] == "DOM.setFileInputFiles")
+    );
+    let image = browser
+        .screenshot(id.clone(), "image.png".into(), true, false)
+        .await
+        .unwrap();
+    assert_eq!(image["mime_type"], "image/png");
+    assert!(
+        browser
+            .screenshot(id.clone(), "image.png".into(), true, false)
+            .await
+            .is_err()
+    );
+    fixture.state.download_next.store(true, Ordering::Relaxed);
+    let saved = browser
+        .download(id.clone(), "e1".into(), "downloaded.txt".into(), false)
+        .await
+        .unwrap();
+    assert_eq!(saved["suggested_filename"], "fixture.txt");
+    assert_eq!(
+        std::fs::read(root.path().join("workspace/downloaded.txt")).unwrap(),
+        b"fixture-download"
+    );
+    assert!(
+        !root
+            .path()
+            .join("workspace/browser/downloads/fixture.txt")
+            .exists()
+    );
+    browser
+        .interact(
+            id,
+            Interaction::Wait {
+                state: "load".into(),
+                timeout_seconds: 1.,
+            },
+        )
+        .await
+        .unwrap();
+    browser.shutdown().await;
+}
+
+#[tokio::test]
+async fn native_http_mcp_and_operator_contract() {
+    use briareus_hand_core::{
+        AuditReporter, AuditReporterConfig, ServiceIdentity, Telemetry, TelemetryConfig,
+    };
+    use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
+    use briareus_playwright::{
+        external::{External, PolicyClient},
+        mcp::Hand,
+        operator,
+    };
+    use rmcp::{
+        ServiceExt, model::CallToolRequestParams, transport::StreamableHttpClientTransport,
+    };
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message as WsMessage, client::IntoClientRequest},
+    };
+    let fixture = Fixture::new().await;
+    let (_root, browser) = browser_fixture(&fixture);
+    let external =
+        External::new(PolicyClient::new(&fixture.address, "fixture-token".into()).unwrap());
+    let audit = AuditReporter::start(
+        &fixture.address,
+        "fixture-token",
+        AuditReporterConfig::default(),
+    )
+    .unwrap();
+    let telemetry = Telemetry::start(TelemetryConfig {
+        endpoint: String::new(),
+        bearer_token: String::new(),
+        environment: "test".into(),
+        service_name: "briareus-playwright".into(),
+        scope: "playwright".into(),
+        namespace: "test".into(),
+        metric_interval: Duration::from_secs(30),
+    })
+    .unwrap();
+    let app = private_mcp_router(
+        Hand {
+            browser: browser.clone(),
+            external,
+            telemetry,
+            audit,
+        },
+        ServiceIdentity::new("playwright", "Playwright", "web").unwrap(),
+        "test".into(),
+        PrivateMcpSettings::from_csv(None, None),
+    )
+    .merge(operator::router(browser.clone(), "fixture-token".into()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = ()
+        .serve(StreamableHttpClientTransport::from_uri(format!(
+            "http://{address}/mcp"
+        )))
+        .await
+        .unwrap();
+    let tools = client.peer().list_all_tools().await.unwrap();
+    assert_eq!(tools.len(), 28);
+    let result = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("browser_status"))
+        .await
+        .unwrap();
+    assert_eq!(result.structured_content.unwrap()["context_usable"], false);
+    let opened = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("browser_open").with_arguments(
+                json!({"url":"https://fixture.example/page"})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_ne!(opened.is_error, Some(true));
+    let opened = opened.structured_content.unwrap();
+    let id = opened["page_id"].as_str().unwrap();
+    assert_eq!(opened["http_status"], 201);
+    let endpoint = format!("ws://{address}/operator/ws");
+    let (mut unauthorized, _) = connect_async(&endpoint).await.unwrap();
+    let message = unauthorized.next().await.unwrap().unwrap();
+    assert!(matches!(message,WsMessage::Close(Some(frame)) if u16::from(frame.code)==4401));
+    let mut request = endpoint.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer fixture-token".parse().unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    let state = async {
+        loop {
+            if let Some(Ok(WsMessage::Text(text))) = socket.next().await {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "state" {
+                    return value;
+                }
+            } else {
+                panic!("operator socket closed");
+            }
+        }
+    };
+    let state = tokio::time::timeout(WAIT, state).await.unwrap();
+    assert_eq!(state["selected_page_id"], id);
+    let frame = async {
+        loop {
+            if let Some(Ok(WsMessage::Text(text))) = socket.next().await {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "frame" {
+                    return value;
+                }
+            } else {
+                panic!("operator socket closed");
+            }
+        }
+    };
+    let frame = tokio::time::timeout(WAIT, frame).await.unwrap();
+    assert_eq!(frame["data"], "fixture-jpeg");
+    socket
+        .send(WsMessage::Text(
+            json!({"type":"set_page_agent_access","page_id":id,"allowed":false})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let state = tokio::time::timeout(WAIT, async {
+        loop {
+            let message = socket.next().await.unwrap().unwrap();
+            if let WsMessage::Text(text) = message {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "state" {
+                    return value;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(state["pages"][0]["page_agent_access"], false);
+    let denied = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("browser_snapshot")
+                .with_arguments(json!({"page_id":id}).as_object().cloned().unwrap()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.is_error, Some(true));
+    socket
+        .send(WsMessage::Text(
+            json!({"type":"release"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    drop(socket);
+    tokio::time::timeout(WAIT, async {
+        while browser.tabs().operator_count().unwrap() != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(client);
+    browser.shutdown().await;
+    server.abort();
+    assert!(
+        fixture
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r["method"] == "Page.screencastFrameAck")
+    );
+}

@@ -17,16 +17,27 @@ failures and must remain observable as errors. Check the Chromium container's
 `memory.events` (`oom_kill`), relevant kernel logs and the configured memory
 limit before assuming a provider bug or increasing timeouts.
 
-The idle-tab cleanup task attempts to reconnect after an MCP restart. Foreground
-browser operations and idle cleanup share one recovery task and a common retry
-cooldown. Cancelling an MCP caller cannot cancel that shared recovery or abandon
-its local Node.js driver. A driver that is still starting or stopping remains
-owned; no replacement is launched until disposal completes. If disposal fails,
-recovery fails closed and requires restarting the Playwright Hand, not Chromium.
-`browser_status` is passive: it reports Chromium reachability and attached context
-state without starting or reconnecting Playwright. Actual browser operations
-(including `browser_pages`) and idle cleanup may initiate recovery. An explicit
-browser restart clears the cooldown. Errors from actual operations remain visible.
+The Hand is a native Rust service. It attaches directly to Chromium's private
+browser CDP WebSocket; no Python or Node.js driver is part of the production
+image. The original 28 internal MCP tools keep their schemas. External tools,
+resources, resource templates and prompts retain the `external` namespace and
+are visible only after an explicit upstream connection.
+
+Foreground operations and idle cleanup share one owned CDP connection, bounded
+startup deadlines and a reconnect cooldown. Dropping an MCP request cannot
+cancel the recovery owner. A lost CDP transport returns an error; commands with
+unknown outcomes are never automatically replayed. A Hand shutdown detaches
+its own sessions only, and never stops or restarts Chromium.
+`browser_status` remains passive: it reports the independent Chromium process
+and the already-owned CDP connection without initiating attachment.
+
+Browser policy remains in the existing profile's `koba-browser-policy.json`;
+extension and launch manifests retain their locations and JSON formats. Policy
+writes are atomic. Browser Operator and MCP use the same target inventory and
+access policy. An idle close reserves its target atomically, protects active
+operations and operator-selected tabs, and skips tabs whose activity observation
+is unavailable. Completed downloads are published once to the shared workspace
+using collision-safe names. Incomplete transfers are retained.
 
 The following optional environment settings are validated and apply only to
 Playwright runtime behavior:
@@ -70,3 +81,24 @@ one entry; a browser profile reset clears the history. This recreates a tab at
 its recorded URL, not a full Chromium back/forward history or unsaved form state.
 The operator state advertises `can_reopen_closed_tab` and `correlated_restore`;
 an optional restore `request_id` is echoed in success/error responses.
+
+## Native validation and rollout
+
+From the repository root:
+
+```sh
+cargo fmt --check --manifest-path services/hands/web/playwright/Cargo.toml
+cargo clippy --locked --all-targets --manifest-path services/hands/web/playwright/Cargo.toml -- -D warnings
+cargo test --locked --manifest-path services/hands/web/playwright/Cargo.toml
+docker build -f services/hands/web/playwright/Dockerfile -t briareus-v1-playwright:local .
+```
+
+The native contracts cover the actual HTTP MCP service, CDP and Supervisor
+transports, operator authorization and stream, external upstream session,
+workspace containment and browser behavior. The opt-in real Chromium test
+requires an isolated browser/profile/workspace/transfer directory; see
+[validation](tests/README.md). Never run it against the deployed browser.
+
+Replace only the existing Playwright resource. Keep Chromium and the existing
+workspace, browser-profile and browser-transfers mounts unchanged. Confirm
+`browser_pages` after rollout and check the private operator/CDP routes.

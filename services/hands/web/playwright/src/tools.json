@@ -1,0 +1,928 @@
+[
+  {
+    "name": "browser_diagnostics",
+    "title": "Browser diagnostics",
+    "description": "Report the persistent Chromium owner and its CDP connection.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_status",
+    "title": "Browser status",
+    "description": "Report Chromium and attached browser/page status without initiating CDP recovery.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_restart",
+    "title": "Browser restart",
+    "description": "Restart Chromium while preserving profile, cookies, storage and dev extensions.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_hard_stop",
+    "title": "Browser hard stop",
+    "description": "Force-kill the independent Chromium process group without deleting its profile.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_pages",
+    "title": "Browser pages",
+    "description": "List open browser pages/tabs in the persistent browser context.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_open",
+    "title": "Browser open",
+    "description": "Open a URL in a new page, or navigate an existing page_id.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "page_id": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_set_tab_policy",
+    "title": "Browser tab policy",
+    "description": "Persist tab limit and idle closure (seconds); active work is protected.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_tabs": {
+          "type": "integer"
+        },
+        "idle_close_enabled": {
+          "type": "boolean"
+        },
+        "idle_timeout_seconds": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_tabs",
+        "idle_close_enabled",
+        "idle_timeout_seconds"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_close_all",
+    "title": "Browser close all tabs",
+    "description": "Explicitly close all managed tabs, preserving the browser profile.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_set_theme",
+    "title": "Browser set theme",
+    "description": "Set persistent browser color scheme: dark, light, or system.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color_scheme": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "color_scheme"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_debug_target",
+    "title": "Browser remote debug target",
+    "description": "Resolve the CDP target for one application page without exposing the raw debug port.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "page_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_set_viewport",
+    "title": "Browser set viewport",
+    "description": "Set one browser page viewport and return the effective measured viewport.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "page_id",
+        "width",
+        "height"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_set_page_label",
+    "title": "Browser set page label",
+    "description": "Assign or clear a short human-readable label for one browser tab.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "page_id",
+        "label"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_snapshot",
+    "title": "Browser snapshot",
+    "description": "Return bounded page text plus visible interactive elements with short refs.\n\nRefs are intentionally ephemeral. Take a fresh snapshot after meaningful DOM\nchanges before clicking/filling again.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        },
+        "max_text_chars": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_elements": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "page_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_click",
+    "title": "Browser click",
+    "description": "Click one interactive element ref from the latest browser_snapshot.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "page_id",
+        "ref"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_fill",
+    "title": "Browser fill",
+    "description": "Replace the value of one input/textarea ref; optionally press Enter.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "press_enter": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "page_id",
+        "ref",
+        "value"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_press",
+    "title": "Browser press key",
+    "description": "Press a Playwright key chord on one element ref (for example Enter or Control+A).",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "page_id",
+        "ref",
+        "key"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_select_option",
+    "title": "Browser select option",
+    "description": "Select one HTML select option by value.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "page_id",
+        "ref",
+        "value"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_upload",
+    "title": "Browser upload",
+    "description": "Attach one existing shared-workspace file to a file-input element ref.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "workspace_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "page_id",
+        "ref",
+        "workspace_path"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_download",
+    "title": "Browser download",
+    "description": "Download into Server browser/downloads, or move the saved file to workspace_path.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "workspace_path": {
+          "default": "",
+          "type": "string"
+        },
+        "overwrite": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "page_id",
+        "ref"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_screenshot",
+    "title": "Browser screenshot",
+    "description": "Capture a PNG screenshot directly into the shared workspace.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        },
+        "workspace_path": {
+          "type": "string"
+        },
+        "full_page": {
+          "default": true,
+          "type": "boolean"
+        },
+        "overwrite": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "page_id",
+        "workspace_path"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_wait",
+    "title": "Browser wait",
+    "description": "Wait for a browser page load state without repeatedly polling snapshots.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        },
+        "state": {
+          "default": "networkidle",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "default": 30,
+          "type": "number"
+        }
+      },
+      "required": [
+        "page_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_back",
+    "title": "Browser back",
+    "description": "Navigate one browser page backward.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "page_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_reload",
+    "title": "Browser reload",
+    "description": "Reload one browser page.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "page_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_close_page",
+    "title": "Browser close page",
+    "description": "Close one browser page/tab; the persistent browser profile remains intact.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "page_id"
+      ]
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_external_status",
+    "title": "External Playwright status",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_external_connect",
+    "title": "Connect external Playwright",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_external_disconnect",
+    "title": "Disconnect external Playwright",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "browser_external_reset",
+    "title": "Reset external Playwright",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  }
+]

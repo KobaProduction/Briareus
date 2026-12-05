@@ -1,0 +1,626 @@
+//! Existing private Browser Operator and raw CDP WebSocket surface.
+//! Authentication remains the Control Panel service-token boundary;
+//! the public Gateway and panel retain end-user identity enforcement.
+use crate::{
+    browser::{Browser, BrowserError},
+    page::{PageConnection, PageError},
+    tabs::TabError,
+};
+use axum::{
+    Router,
+    extract::{
+        Path, State, WebSocketUpgrade,
+        ws::{CloseFrame, Message, WebSocket},
+    },
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+use subtle::ConstantTimeEq;
+use tokio::sync::watch;
+use tokio_tungstenite::{
+    connect_async_with_config,
+    tungstenite::{Message as CdpMessage, protocol::WebSocketConfig},
+};
+use tokio_util::sync::CancellationToken;
+
+const MAX_MESSAGE: usize = 8 * 1024 * 1024;
+const MAX_COMMAND: usize = 1024 * 1024;
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+struct SocketState {
+    browser: Browser,
+    token: Arc<str>,
+}
+pub fn router(browser: Browser, token: String) -> Router {
+    Router::new()
+        .route("/operator/ws", get(operator_upgrade))
+        .route("/cdp/page/{target_id}", get(cdp_upgrade))
+        .with_state(SocketState {
+            browser,
+            token: token.into(),
+        })
+}
+fn authorized(headers: &HeaderMap, token: &str) -> bool {
+    let Some(value) = headers.get("authorization").and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let Some((scheme, supplied)) = value.split_once(' ') else {
+        return false;
+    };
+    !token.is_empty()
+        && scheme.eq_ignore_ascii_case("bearer")
+        && bool::from(supplied.trim().as_bytes().ct_eq(token.as_bytes()))
+}
+async fn close_with(mut socket: WebSocket, code: u16) {
+    let _ = socket
+        .send(Message::Close(Some(CloseFrame {
+            code,
+            reason: "".into(),
+        })))
+        .await;
+}
+async fn operator_upgrade(
+    State(state): State<SocketState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if !authorized(&headers, &state.token) {
+        return upgrade.on_upgrade(|s| close_with(s, 4401)).into_response();
+    }
+    upgrade
+        .max_message_size(MAX_COMMAND)
+        .max_frame_size(MAX_COMMAND)
+        .on_upgrade(move |s| operator_session(s, state.browser))
+        .into_response()
+}
+async fn cdp_upgrade(
+    State(state): State<SocketState>,
+    Path(target): Path<String>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if !authorized(&headers, &state.token) {
+        return upgrade.on_upgrade(|s| close_with(s, 4401)).into_response();
+    }
+    if state
+        .browser
+        .lifecycle()
+        .endpoint()
+        .page_ws(&target)
+        .is_err()
+    {
+        return upgrade.on_upgrade(|s| close_with(s, 4400)).into_response();
+    }
+    upgrade
+        .max_message_size(MAX_MESSAGE)
+        .max_frame_size(MAX_MESSAGE)
+        .on_upgrade(move |s| cdp_relay(s, state.browser, target))
+        .into_response()
+}
+async fn cdp_relay(mut socket: WebSocket, browser: Browser, target: String) {
+    if browser.ensure().await.is_err() {
+        close_with(socket, 4409).await;
+        return;
+    }
+    let Ok(_lease) = browser.tabs().acquire(&target) else {
+        close_with(socket, 4404).await;
+        return;
+    };
+    let Ok(url) = browser.lifecycle().endpoint().page_ws(&target) else {
+        close_with(socket, 4400).await;
+        return;
+    };
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE))
+        .max_write_buffer_size(MAX_MESSAGE);
+    let Ok(Ok((mut upstream, _))) = tokio::time::timeout(
+        SOCKET_TIMEOUT,
+        connect_async_with_config(url.as_str(), Some(config), true),
+    )
+    .await
+    else {
+        close_with(socket, 1011).await;
+        return;
+    };
+    loop {
+        tokio::select! {
+            from_browser=socket.next()=>{
+                let Some(Ok(message))=from_browser else{break;};
+                let message=match message{
+                    Message::Text(t)=>CdpMessage::Text(t.to_string().into()),
+                    Message::Binary(b)=>CdpMessage::Binary(b),
+                    Message::Ping(p)=>CdpMessage::Ping(p),
+                    Message::Pong(p)=>CdpMessage::Pong(p),
+                    Message::Close(_)=>break,
+                };
+                if !matches!(tokio::time::timeout(SOCKET_TIMEOUT,upstream.send(message)).await,Ok(Ok(()))){break;}
+            }
+            from_cdp=upstream.next()=>{
+                let Some(Ok(message))=from_cdp else{break;};
+                let message=match message{
+                    CdpMessage::Text(t)=>Message::Text(t.to_string().into()),
+                    CdpMessage::Binary(b)=>Message::Binary(b),
+                    CdpMessage::Ping(p)=>Message::Ping(p),
+                    CdpMessage::Pong(p)=>Message::Pong(p),
+                    CdpMessage::Close(_)=>break,
+                    _=>continue,
+                };
+                if !matches!(tokio::time::timeout(SOCKET_TIMEOUT,socket.send(message)).await,Ok(Ok(()))){break;}
+            }
+        }
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(1), upstream.close(None)).await;
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Command {
+    RefreshState,
+    Back,
+    Reload,
+    CleanApp,
+    CloseAllPages,
+    CleanBrowser,
+    ReopenClosedPage {
+        #[serde(default)]
+        request_id: String,
+    },
+    Release,
+    SelectPage {
+        #[serde(default)]
+        page_id: String,
+    },
+    Navigate {
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        request_id: String,
+    },
+    NewPage {
+        #[serde(default)]
+        url: String,
+    },
+    ClosePage {
+        #[serde(default)]
+        page_id: String,
+    },
+    SetLabel {
+        #[serde(default)]
+        page_id: String,
+        #[serde(default)]
+        label: String,
+    },
+    SetPageAgentAccess {
+        #[serde(default)]
+        page_id: String,
+        allowed: bool,
+    },
+    SetAgentAccess {
+        allowed: bool,
+    },
+    SetDeveloperAccess {
+        allowed: bool,
+    },
+    Mouse {
+        #[serde(default)]
+        page_id: String,
+        #[serde(default)]
+        event: String,
+        #[serde(default)]
+        x: f64,
+        #[serde(default)]
+        y: f64,
+        #[serde(default = "none")]
+        button: String,
+        #[serde(default)]
+        click_count: i32,
+        #[serde(default)]
+        buttons: u32,
+        #[serde(default)]
+        delta_x: f64,
+        #[serde(default)]
+        delta_y: f64,
+    },
+    Key {
+        #[serde(default)]
+        page_id: String,
+        #[serde(default)]
+        key: String,
+    },
+    Text {
+        #[serde(default)]
+        page_id: String,
+        #[serde(default)]
+        text: String,
+    },
+    ClipboardRead {
+        #[serde(default)]
+        page_id: String,
+        request_id: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+fn none() -> String {
+    "none".into()
+}
+impl Command {
+    fn request_id(&self) -> &str {
+        match self {
+            Self::Navigate { request_id, .. }
+            | Self::ReopenClosedPage { request_id }
+            | Self::ClipboardRead { request_id, .. } => request_id,
+            _ => "",
+        }
+    }
+}
+struct Owner {
+    browser: Browser,
+    token: String,
+}
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.browser.operator_release(&self.token);
+    }
+}
+struct Stream {
+    page: String,
+    stop: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Stream {
+    async fn stop(mut self) {
+        self.stop.cancel();
+        if tokio::time::timeout(Duration::from_secs(2), &mut self.task)
+            .await
+            .is_err()
+        {
+            self.task.abort();
+            let _ = self.task.await;
+        }
+    }
+}
+async fn send(socket: &mut WebSocket, value: Value) -> bool {
+    matches!(
+        tokio::time::timeout(
+            SOCKET_TIMEOUT,
+            socket.send(Message::Text(value.to_string().into()))
+        )
+        .await,
+        Ok(Ok(()))
+    )
+}
+async fn screencast(
+    browser: Browser,
+    page_id: String,
+    cancel: CancellationToken,
+    frames: watch::Sender<Option<Value>>,
+) {
+    let result=async{
+        let client=browser.ensure().await?;
+        let _activity=browser.tabs().acquire(&page_id)?;
+        let connection=PageConnection::attach(client,page_id.clone(),browser.settings().timeout).await?;
+        let session=connection.operation().await;
+        let mut events=session.frame_events();
+        session.call("Page.startScreencast",json!({"format":"jpeg","quality":72,"maxWidth":crate::launch::VIEWPORT_WIDTH,"maxHeight":crate::launch::VIEWPORT_HEIGHT,"everyNthFrame":1})).await?;
+        loop{
+            tokio::select!{
+                _=cancel.cancelled()=>break,
+                _=session.closed()=>break,
+                event=events.recv()=>{
+                    let Ok(event)=event else{break;};
+                    if event.method!="Page.screencastFrame"||event.session_id.as_deref()!=Some(session.session_id()){continue;}
+                    let p=&*event.params;
+                    if let Some(id)=p["sessionId"].as_u64()
+                        && session.call("Page.screencastFrameAck",json!({"sessionId":id})).await.is_err(){break;}
+                    let Some(data)=p["data"].as_str().filter(|v|v.len()<=MAX_MESSAGE)else{continue;};
+                    let url=browser.tabs().summary(&page_id,&browser.policy().snapshot()?,true).ok().and_then(|v|v["url"].as_str().map(str::to_owned)).unwrap_or_default();
+                    // Latest-frame queue: slow clients never block ACKs.
+                    frames.send_replace(Some(json!({"type":"frame","page_id":page_id,"data":data,"metadata":p["metadata"],"url":url})));
+                }
+            }
+        }
+        let _=tokio::time::timeout(Duration::from_millis(500),session.call("Page.stopScreencast",json!({}))).await;
+        Ok::<_,BrowserError>(())
+    }.await;
+    if result.is_err() && !cancel.is_cancelled() {
+        frames.send_replace(Some(
+            json!({"type":"error","message":"browser screencast unavailable"}),
+        ));
+    }
+}
+async fn update_state(
+    socket: &mut WebSocket,
+    owner: &Owner,
+    stream: &mut Option<Stream>,
+    frames: &watch::Sender<Option<Value>>,
+    connection_cancel: &CancellationToken,
+    request_id: &str,
+) -> std::result::Result<bool, BrowserError> {
+    let mut state = owner.browser.operator_state(&owner.token).await?;
+    let selected = state["selected_page_id"]
+        .as_str()
+        .ok_or(BrowserError::Protocol)?
+        .to_owned();
+    if stream
+        .as_ref()
+        .is_some_and(|s| s.page != selected || s.task.is_finished())
+    {
+        if let Some(old) = stream.take() {
+            old.stop().await;
+        }
+        frames.send_replace(None);
+    }
+    if stream.is_none() && !selected.is_empty() {
+        let stop = connection_cancel.child_token();
+        let task = tokio::spawn(screencast(
+            owner.browser.clone(),
+            selected.clone(),
+            stop.clone(),
+            frames.clone(),
+        ));
+        *stream = Some(Stream {
+            page: selected,
+            stop,
+            task,
+        });
+    }
+    state["type"] = json!("state");
+    if !request_id.is_empty() {
+        state["request_id"] = json!(request_id);
+    }
+    Ok(send(socket, state).await)
+}
+fn input_target(owner: &Owner, requested: &str) -> std::result::Result<String, BrowserError> {
+    let id = owner.browser.tabs().selected(&owner.token)?;
+    if id.is_empty() || (!requested.is_empty() && requested != id) {
+        return Err(TabError::Operator.into());
+    }
+    Ok(id)
+}
+async fn command(
+    owner: &Owner,
+    command: Command,
+    socket: &mut WebSocket,
+) -> std::result::Result<(bool, String), BrowserError> {
+    let browser = &owner.browser;
+    let token = &owner.token;
+    let request_id = command.request_id().to_owned();
+    if request_id.len() > 128 {
+        return Err(PageError::Input.into());
+    }
+    match command {
+        Command::RefreshState => {}
+        Command::SelectPage { page_id } => browser.operator_select(token, &page_id).await?,
+        Command::NewPage { url } => {
+            browser.operator_open(token, &url, None).await?;
+        }
+        Command::Navigate { url, request_id } => {
+            let id = input_target(owner, "")?;
+            let result = browser.operator_open(token, &url, Some(&id)).await?;
+            if !request_id.is_empty() {
+                send(socket,json!({"type":"navigation_complete","request_id":request_id,"page_id":id,"url":result["url"]})).await;
+            }
+        }
+        Command::ClosePage { page_id } => {
+            let id = if page_id.is_empty() {
+                input_target(owner, "")?
+            } else {
+                page_id
+            };
+            browser.operator_close(token, &id).await?;
+        }
+        Command::SetLabel { page_id, label } => {
+            browser.set_label(&page_id, &label, true).await?;
+        }
+        Command::SetPageAgentAccess { page_id, allowed } => {
+            browser
+                .operator_access(token, Some(&page_id), allowed)
+                .await?
+        }
+        Command::SetAgentAccess { allowed } => {
+            browser.operator_access(token, None, allowed).await?
+        }
+        Command::SetDeveloperAccess { allowed } => {
+            browser.operator_developer(token, allowed).await?
+        }
+        Command::Back | Command::Reload => {
+            let id = input_target(owner, "")?;
+            let (_activity, mut page) = browser.page_session(&id, true).await?;
+            if matches!(command, Command::Back) {
+                page.back().await?;
+            } else {
+                page.reload().await?;
+            }
+        }
+        Command::CleanApp => {
+            browser
+                .operator_clean_app(token, &input_target(owner, "")?)
+                .await?
+        }
+        Command::CleanBrowser => browser.operator_clean_browser(token).await?,
+        Command::CloseAllPages => {
+            browser.close_all(true).await?;
+        }
+        Command::ReopenClosedPage { .. } => {
+            browser.operator_reopen(token).await?;
+        }
+        Command::Mouse {
+            page_id,
+            event,
+            x,
+            y,
+            button,
+            click_count,
+            buttons,
+            delta_x,
+            delta_y,
+        } => {
+            let id = input_target(owner, &page_id)?;
+            if !matches!(
+                event.as_str(),
+                "mouseMoved" | "mouseWheel" | "mousePressed" | "mouseReleased"
+            ) || buttons > 31
+                || ![x, y, delta_x, delta_y].iter().all(|v| v.is_finite())
+            {
+                return Err(PageError::Input.into());
+            }
+            let (_activity, page) = browser.page_session(&id, true).await?;
+            let button_event = matches!(event.as_str(), "mousePressed" | "mouseReleased");
+            let button = if button_event {
+                if matches!(button.as_str(), "left" | "right" | "middle") {
+                    button.as_str()
+                } else {
+                    "left"
+                }
+            } else {
+                "none"
+            };
+            let buttons = if event == "mousePressed" && buttons == 0 {
+                match button {
+                    "right" => 2,
+                    "middle" => 4,
+                    _ => 1,
+                }
+            } else {
+                buttons
+            };
+            let mut params = json!({"type":event,"x":x,"y":y,"button":button,"buttons":buttons,"clickCount":if button_event{click_count.max(1)}else{0}});
+            if event == "mouseWheel" {
+                params["deltaX"] = json!(delta_x);
+                params["deltaY"] = json!(delta_y);
+            }
+            page.call("Input.dispatchMouseEvent", params).await?;
+            return Ok((false, String::new()));
+        }
+        Command::Key { page_id, key } => {
+            let (_activity, page) = browser
+                .page_session(&input_target(owner, &page_id)?, true)
+                .await?;
+            page.key(&key).await?;
+            return Ok((false, String::new()));
+        }
+        Command::Text { page_id, text } => {
+            if text.chars().count() > 100_000 {
+                return Err(PageError::Input.into());
+            }
+            let (_activity, page) = browser
+                .page_session(&input_target(owner, &page_id)?, true)
+                .await?;
+            page.call("Input.insertText", json!({"text":text})).await?;
+            return Ok((false, String::new()));
+        }
+        Command::ClipboardRead {
+            page_id,
+            request_id,
+        } => {
+            if request_id.is_empty() {
+                return Err(PageError::Input.into());
+            }
+            let id = input_target(owner, &page_id)?;
+            let (_activity, page) = browser.page_session(&id, true).await?;
+            let text = page.selection().await?;
+            send(
+                socket,
+                json!({"type":"clipboard","request_id":request_id,"page_id":id,"text":text}),
+            )
+            .await;
+            return Ok((false, String::new()));
+        }
+        Command::Unknown => return Ok((false, String::new())),
+        Command::Release => return Ok((false, String::new())),
+    }
+    Ok((true, request_id))
+}
+
+async fn operator_session(mut socket: WebSocket, browser: Browser) {
+    let owner = match browser.operator_acquire().await {
+        Ok(token) => Owner { browser, token },
+        Err(e) => {
+            send(&mut socket, json!({"type":"error","message":e.to_string()})).await;
+            close_with(socket, 4409).await;
+            return;
+        }
+    };
+    let connection_cancel = CancellationToken::new();
+    let _cancel_on_drop = connection_cancel.clone().drop_guard();
+    let (frames, mut received) = watch::channel(None);
+    let mut stream = None;
+    if !update_state(
+        &mut socket,
+        &owner,
+        &mut stream,
+        &frames,
+        &connection_cancel,
+        "",
+    )
+    .await
+    .unwrap_or(false)
+    {
+        if let Some(stream) = stream {
+            stream.stop().await;
+        }
+        return;
+    }
+    loop {
+        tokio::select! {
+            incoming=socket.next()=>{
+                let Some(Ok(message))=incoming else{break;};
+                let Message::Text(text)=message else{if matches!(message,Message::Close(_)){break;}continue;};
+                let parsed=serde_json::from_str::<Command>(&text);
+                let cmd=match parsed{Ok(cmd)=>cmd,Err(_)=>{if !send(&mut socket,json!({"type":"error","message":"invalid browser operator command"})).await{break;}continue;}};
+                if matches!(cmd,Command::Release){break;}
+                let request_id=cmd.request_id().to_owned();
+                if matches!(cmd,Command::CleanBrowser|Command::CloseAllPages){
+                    if let Some(old)=stream.take(){old.stop().await;}
+                    frames.send_replace(None);
+                }
+                match command(&owner,cmd,&mut socket).await{
+                    Ok((true,id))=>if !update_state(&mut socket,&owner,&mut stream,&frames,&connection_cancel,&id).await.unwrap_or(false){break;},
+                    Ok((false,_))=>{},
+                    Err(error)=>{
+                        let mut reply=json!({"type":"error","message":error.to_string()});
+                        if request_id.len()<=128&&!request_id.is_empty(){reply["request_id"]=json!(request_id);}
+                        if let BrowserError::Tab(TabError::Limit(limit))=error{reply["code"]=json!("browser_tab_limit");reply["max_tabs"]=json!(limit);}
+                        if !send(&mut socket,reply).await{break;}
+                    }
+                }
+            }
+            changed=received.changed()=>{
+                if changed.is_err(){break;}
+                let frame=received.borrow_and_update().clone();
+                if let Some(frame)=frame && !send(&mut socket,frame).await{break;}
+            }
+        }
+    }
+    if let Some(stream) = stream {
+        stream.stop().await;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn token_and_commands() {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer fixture-token".parse().unwrap());
+        assert!(authorized(&headers, "fixture-token"));
+        assert!(!authorized(&headers, "different"));
+        assert!(!authorized(&headers, ""));
+        assert!(
+            serde_json::from_value::<Command>(json!({"type":"set_agent_access","allowed":"true"}))
+                .is_err()
+        );
+        assert!(matches!(
+            serde_json::from_value::<Command>(json!({"type":"future_command"})).unwrap(),
+            Command::Unknown
+        ));
+    }
+}

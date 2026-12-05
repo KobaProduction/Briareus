@@ -328,7 +328,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
             "shared/contracts/json-values/src/briareus_json_values/__init__.py",
             "shared/python/environment-models/src/briareus_environment_models/__init__.py",
             "shared/server/workspace-mount/src/briareus_server_mount/__init__.py",
-            "services/hands/web/playwright/src/briareus_playwright/browser_control.py",
+            "services/hands/web/playwright/src/control.rs",
         ):
             self.assertNotIn("dependencies", consumers(path))
         dependency_dir = ROOT / "services/dependencies"
@@ -356,7 +356,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
             "github": {"control-panel-api"},
             "gitlab": {"control-panel-api"},
             "terminal": {"control-panel-api", "server"},
-            "browser": {"control-panel-api", "playwright"},
+            "browser": {"control-panel-api"},
         }
         for capability, owners in expected.items():
             path = f"shared/policies/{capability}/src/briareus_{capability}_policy/__init__.py"
@@ -395,7 +395,8 @@ class DeploymentIsolationContracts(unittest.TestCase):
         watched = consumers("shared/server/workspace-mount/src/briareus_server_mount/__init__.py")
         # Native owners retain the mount contract without importing the Python package.
         self.assertEqual(
-            watched, expected - {"github", "gitlab", "analysis-g", "serena", "radare2"}
+            watched,
+            expected - {"github", "gitlab", "analysis-g", "serena", "radare2", "playwright"},
         )
         self.assertEqual(consumers("shared/git/src/local_git.rs"), {"github", "gitlab"})
         volumes = set()
@@ -630,7 +631,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
             consumers("services/control-panel/ui/src/app/App.vue"), {"control-panel-ui"}
         )
         self.assertEqual(
-            consumers("services/hands/web/playwright/src/briareus_playwright/runtime.py"),
+            consumers("services/hands/web/playwright/src/main.rs"),
             {"playwright"},
         )
         self.assertEqual(
@@ -639,7 +640,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
         )
         self.assertNotIn(
             "dependencies",
-            consumers("services/hands/web/playwright/src/briareus_playwright/runtime.py"),
+            consumers("services/hands/web/playwright/src/main.rs"),
         )
         self.assertEqual(
             consumers("services/control-panel/api/src/control_panel_api/application/identity.py"),
@@ -653,7 +654,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
                 "control-panel-api"
             },
             "services/control-panel/api/src/control_panel_api/new_policy.py": {"control-panel-api"},
-            "services/hands/web/playwright/src/briareus_playwright/new_browser_action.py": {
+            "services/hands/web/playwright/src/new_browser_action.rs": {
                 "playwright"
             },
             "services/hands/svc/github/src/provider/new_provider_action.rs": {"github"},
@@ -679,7 +680,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
         # on the common Python MCP process template.
         self.assertEqual(
             consumers("deploy/templates/mcp-service.yaml"),
-            set(MCP_SURFACE_PATHS) - {"signoz", "grafana", "coolify", "serena"},
+            set(MCP_SURFACE_PATHS) - {"signoz", "grafana", "coolify", "serena", "playwright"},
         )
         self.assertNotIn("dependencies", consumers("deploy/templates/mcp-service.yaml"))
         self.assertNotIn("control-panel-ui", consumers("deploy/templates/mcp-service.yaml"))
@@ -776,7 +777,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
             {"control-panel-api"},
         )
         self.assertEqual(
-            consumers("services/hands/web/playwright/src/briareus_playwright/runtime.py"),
+            consumers("services/hands/web/playwright/src/main.rs"),
             {"playwright"},
         )
 
@@ -812,7 +813,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
             ("server", "services/hands/server/src/briareus_server/runtime.py"),
             (
                 "playwright",
-                "services/hands/web/playwright/src/briareus_playwright/browser_control.py",
+                "services/hands/web/playwright/src/control.rs",
             ),
             ("github", "services/hands/svc/github/src/main.rs"),
             ("gitlab", "services/hands/svc/gitlab/src/main.rs"),

@@ -1,0 +1,45 @@
+[package]
+name = "briareus-playwright"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+subtle = "2.6"
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+briareus-hand-core = { path = "../../../../shared/hand-core" }
+briareus-mcp-runtime = { path = "../../../../shared/mcp-runtime" }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+rmcp = { version = "=3.10.0", default-features = false, features = ["client", "server", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+mime_guess = "2"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+reqwest-mcp = { package = "reqwest", version = "=0.13.5", default-features = false, features = ["rustls"] }
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "fs", "io-util"] }
+tokio-tungstenite = { version = "=0.29.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tokio-util = "0.7"
+url = "2"
+
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 8
+panic = "abort"

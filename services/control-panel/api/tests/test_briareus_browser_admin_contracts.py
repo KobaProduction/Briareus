@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import json
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from briareus_browser_policy import BrowserRuntimePolicy
-from briareus_playwright.external import ExternalBrowserProxyRuntime
 from control_panel_api.domain.admin_data.browser import BrowserStatus, ExternalBrowserStatus
 from control_panel_api.infrastructure.web import WebAdminClient
 from fastmcp.client.client import CallToolResult
 from pydantic import ValidationError
+
+EXTERNAL_STATUS_FIXTURE = (
+    Path(__file__).resolve().parents[4]
+    / "services/hands/web/playwright/tests/fixtures/external-disabled.json"
+)
 
 
 class BrowserAdminBoundaryContracts(unittest.IsolatedAsyncioTestCase):
@@ -42,14 +47,12 @@ class BrowserAdminBoundaryContracts(unittest.IsolatedAsyncioTestCase):
             await client.status()
 
     async def test_external_status_and_action_match_existing_provider_without_network(self) -> None:
-        policy = AsyncMock(return_value=BrowserRuntimePolicy(external_enabled=False))
-        provider = ExternalBrowserProxyRuntime(policy)
-        status_payload = await provider.status()
+        status_payload = json.loads(EXTERNAL_STATUS_FIXTURE.read_text(encoding="utf-8"))
         state = ExternalBrowserStatus.model_validate(status_payload)
         self.assertFalse(state.connected)
         self.assertEqual(state.model_dump(mode="json", exclude_unset=True), status_payload)
         pool = AsyncMock()
-        action_payload = await provider.disconnect()
+        action_payload = {**status_payload, "ok": True}
         pool.call_tool.return_value = CallToolResult(
             content=[],
             structured_content=action_payload,

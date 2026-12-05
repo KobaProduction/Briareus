@@ -1,0 +1,799 @@
+//! An explicitly connected external MCP session, separate from local CDP.
+//! Catalog discovery and status never initialize an external browser.
+use futures_util::StreamExt;
+use rmcp::{
+    ServiceExt,
+    model::{
+        CallToolRequestParams, CallToolResult, GetPromptRequestParams, GetPromptResult, Prompt,
+        ReadResourceRequestParams, ReadResourceResult, Resource, ResourceContents,
+        ResourceTemplate, Tool,
+    },
+    service::{RoleClient, RunningService},
+    transport::{
+        StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
+    },
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, future::Future, pin::Pin, sync::Arc, time::Duration};
+use thiserror::Error;
+use tokio::{
+    sync::Mutex,
+    time::{Instant, timeout},
+};
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+type Session = RunningService<RoleClient, ()>;
+const POLICY_LIMIT: usize = 64 * 1024;
+const MAX_TOOLS: usize = 256;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalPolicy {
+    pub external_enabled: bool,
+    pub external_mcp_url: String,
+    pub call_timeout_seconds: u64,
+    pub auto_disconnect_enabled: bool,
+    pub idle_timeout_seconds: u64,
+    pub profile_dir_name: String,
+    pub extension_token_configured: bool,
+}
+impl ExternalPolicy {
+    fn validate(&self) -> Result<()> {
+        if !(1..=1800).contains(&self.call_timeout_seconds)
+            || !(30..=86400).contains(&self.idle_timeout_seconds)
+            || self.profile_dir_name.is_empty()
+            || self.profile_dir_name.len() > 512
+        {
+            return Err(ExternalError::Configuration);
+        }
+        if self.external_mcp_url.is_empty() {
+            if self.external_enabled {
+                return Err(ExternalError::Configuration);
+            }
+        } else {
+            endpoint(&self.external_mcp_url)?;
+        }
+        Ok(())
+    }
+    fn deadline(&self) -> Duration {
+        Duration::from_secs(self.call_timeout_seconds)
+    }
+}
+fn endpoint(raw: &str) -> Result<Url> {
+    let url = Url::parse(raw).map_err(|_| ExternalError::Configuration)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(ExternalError::Configuration);
+    }
+    Ok(url)
+}
+#[derive(Debug, Error)]
+pub enum ExternalError {
+    #[error("external browser configuration is unavailable or disabled")]
+    Configuration,
+    #[error("External Playwright MCP is not connected; use browser_external_connect")]
+    Disconnected,
+    #[error("unknown external Playwright tool")]
+    Unknown,
+    #[error("external Playwright MCP operation timed out; outcome may be unknown")]
+    Timeout,
+    #[error("external Playwright MCP transport failed; outcome may be unknown")]
+    Transport,
+    #[error("external Playwright MCP returned an invalid catalog")]
+    Protocol,
+}
+type Result<T> = std::result::Result<T, ExternalError>;
+
+#[derive(Clone)]
+pub struct PolicyClient {
+    http: reqwest::Client,
+    url: Url,
+    token: Arc<str>,
+}
+impl PolicyClient {
+    pub fn new(panel: &str, token: String) -> Result<Self> {
+        let mut url = endpoint(panel)?;
+        if url.query().is_some() || token.is_empty() {
+            return Err(ExternalError::Configuration);
+        }
+        url.set_path("/internal/runtime-settings/browser");
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| ExternalError::Configuration)?;
+        Ok(Self {
+            http,
+            url,
+            token: token.into(),
+        })
+    }
+    async fn policy(&self) -> Result<ExternalPolicy> {
+        let response = self
+            .http
+            .get(self.url.clone())
+            .bearer_auth(self.token.as_ref())
+            .send()
+            .await
+            .map_err(|_| ExternalError::Configuration)?;
+        if !response.status().is_success() {
+            return Err(ExternalError::Configuration);
+        }
+        let mut stream = response.bytes_stream();
+        let mut data = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| ExternalError::Configuration)?;
+            if chunk.len() > POLICY_LIMIT.saturating_sub(data.len()) {
+                return Err(ExternalError::Configuration);
+            }
+            data.extend_from_slice(&chunk);
+        }
+        let policy: ExternalPolicy =
+            serde_json::from_slice(&data).map_err(|_| ExternalError::Configuration)?;
+        policy.validate()?;
+        Ok(policy)
+    }
+}
+struct State {
+    policy: Option<ExternalPolicy>,
+    session: Option<Session>,
+    catalog: Vec<Tool>,
+    pending: Option<CancellationToken>,
+    phase: &'static str,
+    probe: &'static str,
+    probe_at: String,
+    error: Option<Value>,
+    connect_count: u64,
+    activity_at: String,
+    activity: Option<Instant>,
+    connected: bool,
+    tool_count: Option<usize>,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            policy: None,
+            session: None,
+            catalog: Vec::new(),
+            pending: None,
+            phase: "idle",
+            probe: "not_checked",
+            probe_at: String::new(),
+            error: None,
+            connect_count: 0,
+            activity_at: String::new(),
+            activity: None,
+            connected: false,
+            tool_count: None,
+        }
+    }
+}
+struct Inner {
+    policies: PolicyClient,
+    state: Mutex<State>,
+    operation: Mutex<()>,
+    transition: Mutex<()>,
+}
+#[derive(Clone)]
+pub struct External(Arc<Inner>);
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+fn diagnostic(stage: &str, error: &ExternalError) -> Value {
+    let (code, message, action, retryable) = match error {
+        ExternalError::Configuration => (
+            "CONFIGURATION_UNAVAILABLE",
+            "External browser configuration is unavailable or disabled.",
+            "Check External Browser settings before connecting.",
+            false,
+        ),
+        ExternalError::Timeout => (
+            "UPSTREAM_TIMEOUT",
+            "The external Playwright MCP did not finish the requested stage in time.",
+            "Check the MCP server, browser prompt and network; retry the same session rather than starting another.",
+            true,
+        ),
+        ExternalError::Transport => (
+            "UPSTREAM_UNREACHABLE",
+            "The configured Playwright MCP endpoint could not be reached or its session was lost.",
+            "Check the endpoint and existing Chrome prompt; reconnect deliberately.",
+            true,
+        ),
+        _ => (
+            "UPSTREAM_PROTOCOL_ERROR",
+            "The external Playwright MCP protocol stage failed.",
+            "Inspect upstream MCP logs for this stage; verify protocol compatibility.",
+            false,
+        ),
+    };
+    json!({"code":code,"stage":stage,"message":message,"next_action":action,"retryable":retryable})
+}
+fn namespace_uri(uri: &str) -> String {
+    match uri.split_once("://") {
+        Some((scheme, path)) => format!("{scheme}://external/{path}"),
+        None => uri.into(),
+    }
+}
+fn reverse_uri(uri: &str) -> Option<String> {
+    let (scheme, path) = uri.split_once("://")?;
+    Some(format!("{scheme}://{}", path.strip_prefix("external/")?))
+}
+impl External {
+    pub fn new(policies: PolicyClient) -> Self {
+        Self(Arc::new(Inner {
+            policies,
+            state: Mutex::new(State::default()),
+            operation: Mutex::new(()),
+            transition: Mutex::new(()),
+        }))
+    }
+    fn describe(state: &State, policy: &ExternalPolicy) -> Value {
+        let same = state.policy.as_ref() == Some(policy);
+        let pending = state.pending.is_some();
+        let connected = same
+            && state.connected
+            && !pending
+            && state.session.as_ref().is_none_or(|s| !s.is_closed());
+        let probe = if same { state.probe } else { "not_checked" };
+        let connection_state = if !policy.external_enabled {
+            "disabled"
+        } else if !connected {
+            "proxy_disconnected"
+        } else {
+            match probe {
+                "responded" => "tab_list_responded",
+                "failed" => "tab_check_failed",
+                _ => "proxy_connected_unverified",
+            }
+        };
+        let phase = if !policy.external_enabled {
+            "disabled"
+        } else if policy.external_mcp_url.is_empty() {
+            "not_configured"
+        } else if pending {
+            state.phase
+        } else {
+            connection_state
+        };
+        let error = if same { state.error.clone() } else { None };
+        let next = if pending {
+            "External browser access is being checked. Approve or deny the existing Chrome prompt; do not reconnect."
+        } else if let Some(action) = error.as_ref().and_then(|v| v["next_action"].as_str()) {
+            action
+        } else if connected {
+            "Web-owned session is connected. Tab and debugger permissions must be checked separately."
+        } else {
+            "Use Connect to check Web-owned tabs; other clients' approved sessions are not listed."
+        };
+        json!({
+            "phase":phase,"connecting":pending,"tool_count":if same{state.tool_count}else{None},
+            "configured":!policy.external_mcp_url.is_empty(),"enabled":policy.external_enabled,
+            "provider":"playwright-mcp","namespace":"external",
+            "endpoint_origin":if policy.external_mcp_url.is_empty(){String::new()}else{endpoint(&policy.external_mcp_url).map(|u|u.origin().ascii_serialization()).unwrap_or_default()},
+            "connected":connected,"proxy_connected":connected,"connection_state":connection_state,
+            "session_scope":"playwright_external_proxy_only","other_client_sessions":"not_observable","grant_state":"unverified",
+            "tab_access_state":if connected{probe}else if probe=="responded"{"stale"}else{"not_checked"},
+            "browser_ready":if connected&&probe!="not_checked"{Some(probe=="responded")}else{None},
+            "last_successful_tab_probe_at":if same{state.probe_at.as_str()}else{""},"last_error":error,"next_action":next,
+            "session_connect_count":if same{state.connect_count}else{0},
+            "last_activity_at":if same{state.activity_at.as_str()}else{""},
+            "call_timeout_seconds":policy.call_timeout_seconds,"auto_disconnect_enabled":policy.auto_disconnect_enabled,
+            "idle_timeout_seconds":policy.idle_timeout_seconds,"profile_dir_name":policy.profile_dir_name,
+            "extension_token_configured":policy.extension_token_configured
+        })
+    }
+    pub async fn status(&self) -> Result<Value> {
+        let policy = self.0.policies.policy().await?;
+        let state = self.0.state.lock().await;
+        Ok(Self::describe(&state, &policy))
+    }
+    pub async fn tools(&self) -> Vec<Tool> {
+        let state = self.0.state.lock().await;
+        if state.connected
+            && state.pending.is_none()
+            && state.probe == "responded"
+            && state.session.as_ref().is_none_or(|s| !s.is_closed())
+        {
+            state.catalog.clone()
+        } else {
+            Vec::new()
+        }
+    }
+    pub async fn connect(&self) -> Result<Value> {
+        let _transition = self.0.transition.lock().await;
+        let policy = self.0.policies.policy().await?;
+        if !policy.external_enabled {
+            if let Some(token) = self.0.state.lock().await.pending.as_ref() {
+                token.cancel();
+            }
+            let _operation = self.0.operation.lock().await;
+            let old = {
+                let mut state = self.0.state.lock().await;
+                let old = state.session.take();
+                *state = State {
+                    policy: Some(policy.clone()),
+                    error: Some(diagnostic("configuration", &ExternalError::Configuration)),
+                    ..State::default()
+                };
+                old
+            };
+            if let Some(mut old) = old {
+                let _ = old.close_with_timeout(Duration::from_secs(3)).await;
+            }
+            let mut result = Self::describe(&*self.0.state.lock().await, &policy);
+            result["ok"] = json!(false);
+            return Ok(result);
+        }
+        {
+            let state = self.0.state.lock().await;
+            if state.pending.is_some() {
+                let mut result = Self::describe(&state, &policy);
+                result["ok"] = Value::Null;
+                return Ok(result);
+            }
+            if state.policy.as_ref() == Some(&policy)
+                && state.connected
+                && state.pending.is_none()
+                && state.probe == "responded"
+                && state.session.as_ref().is_none_or(|s| !s.is_closed())
+            {
+                let mut result = Self::describe(&state, &policy);
+                result["ok"] = json!(true);
+                return Ok(result);
+            }
+        }
+        // State creation is independent of the upstream initialization.
+        // Repeated Connect calls observe one pending approval task.
+        let token = {
+            let mut state = self.0.state.lock().await;
+            if state.pending.is_some() {
+                let mut result = Self::describe(&state, &policy);
+                result["ok"] = Value::Null;
+                return Ok(result);
+            }
+            let token = CancellationToken::new();
+            state.pending = Some(token.clone());
+            state.connected = false;
+            state.catalog.clear();
+            state.phase = "mcp_initialize";
+            state.probe = "not_checked";
+            state.error = None;
+            state.tool_count = None;
+            token
+        };
+        let owner = self.clone();
+        let selected = policy.clone();
+        tokio::spawn(async move {
+            owner.probe(selected, token).await;
+        });
+        let state = self.0.state.lock().await;
+        let mut result = Self::describe(&state, &policy);
+        // Initial status can precede the worker acquiring the operation lock.
+        result["connecting"] = json!(state.pending.is_some());
+        if state.pending.is_some() {
+            result["phase"] = json!("mcp_initialize");
+            result["ok"] = Value::Null;
+        } else {
+            result["ok"] = json!(result["browser_ready"] == true);
+        }
+        Ok(result)
+    }
+    async fn probe(&self, policy: ExternalPolicy, token: CancellationToken) {
+        let _operation = self.0.operation.lock().await;
+        let mut session = {
+            let mut state = self.0.state.lock().await;
+            if token.is_cancelled() {
+                state.pending = None;
+                return;
+            }
+            let reuse = state.policy.as_ref() == Some(&policy);
+            let session = state.session.take();
+            if !reuse {
+                let old = session;
+                *state = State {
+                    policy: Some(policy.clone()),
+                    pending: Some(token.clone()),
+                    phase: "mcp_initialize",
+                    ..State::default()
+                };
+                drop(state);
+                if let Some(mut old) = old {
+                    let _ = old.close_with_timeout(Duration::from_secs(3)).await;
+                }
+                None
+            } else {
+                state.policy = Some(policy.clone());
+                session.filter(|s| !s.is_closed())
+            }
+        };
+        let deadline = policy.deadline();
+        let mut stage = "mcp_initialize";
+        let result = async {
+            if session.is_none() {
+                let http = reqwest_mcp::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest_mcp::redirect::Policy::none())
+                    .connect_timeout(Duration::from_secs(10))
+                    .build()
+                    .map_err(|_| ExternalError::Transport)?;
+                let config =
+                    StreamableHttpClientTransportConfig::with_uri(policy.external_mcp_url.clone())
+                        .max_concurrent_requests(1)
+                        .reinit_on_expired_session(false);
+                let transport = StreamableHttpClientTransport::with_client(http, config);
+                session = Some(
+                    timeout(deadline, ().serve(transport))
+                        .await
+                        .map_err(|_| ExternalError::Timeout)?
+                        .map_err(|_| ExternalError::Transport)?,
+                );
+                self.0.state.lock().await.connect_count += 1;
+            }
+            self.0.state.lock().await.connected = true;
+            stage = "tools_list";
+            self.0.state.lock().await.phase = stage;
+            let client = session.as_ref().ok_or(ExternalError::Disconnected)?;
+            let tools = timeout(deadline, client.peer().list_all_tools())
+                .await
+                .map_err(|_| ExternalError::Timeout)?
+                .map_err(|_| ExternalError::Protocol)?;
+            if tools.len() > MAX_TOOLS {
+                return Err(ExternalError::Protocol);
+            }
+            let mut names = BTreeSet::new();
+            if tools.iter().any(|t| {
+                t.name.is_empty()
+                    || t.name.len() > 100
+                    || !t
+                        .name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                    || !names.insert(t.name.to_string())
+            }) {
+                return Err(ExternalError::Protocol);
+            }
+            self.0.state.lock().await.tool_count = Some(tools.len());
+            stage = "tabs_list";
+            self.0.state.lock().await.phase = stage;
+            let args = json!({"action":"list"}).as_object().cloned().unwrap();
+            let tabs = timeout(
+                deadline,
+                client
+                    .peer()
+                    .call_tool(CallToolRequestParams::new("browser_tabs").with_arguments(args)),
+            )
+            .await
+            .map_err(|_| ExternalError::Timeout)?
+            .map_err(|_| ExternalError::Transport)?;
+            let mut renamed = tools;
+            for tool in &mut renamed {
+                tool.name = format!("external_{}", tool.name).into();
+            }
+            Ok::<_, ExternalError>((renamed, tabs.is_error != Some(true)))
+        };
+        let outcome = tokio::select! {
+            _=token.cancelled()=>None,
+            result=result=>Some(result),
+        };
+        let mut state = self.0.state.lock().await;
+        state.pending = None;
+        match outcome {
+            Some(Ok((tools, true))) => {
+                state.catalog = tools;
+                state.probe = "responded";
+                state.probe_at = now();
+                state.phase = "ready";
+                state.error = None;
+                state.connected = true;
+                state.activity = Some(Instant::now());
+                state.activity_at = now();
+                state.session = session.take();
+            }
+            Some(Ok((_, false))) => {
+                state.catalog.clear();
+                state.probe = "failed";
+                state.phase = "failed";
+                state.error = Some(
+                    json!({"code":"BROWSER_TABS_FAILED","stage":"tabs_list","message":"Playwright MCP could not list permitted tabs.","next_action":"Inspect the existing Chrome prompt and upstream MCP logs. Do not treat this as revocation or open another session.","retryable":false}),
+                );
+                state.connected = session.is_some();
+                state.session = session.take();
+            }
+            Some(Err(error)) => {
+                state.catalog.clear();
+                state.phase = "failed";
+                state.probe = if stage == "tabs_list" {
+                    "failed"
+                } else {
+                    "not_checked"
+                };
+                state.error = Some(diagnostic(stage, &error));
+                state.connected = false;
+            }
+            None => {
+                *state = State::default();
+            }
+        }
+        drop(state);
+        if let Some(mut session) = session {
+            let _ = session.close_with_timeout(Duration::from_secs(3)).await;
+        }
+    }
+    pub async fn call(&self, request: CallToolRequestParams) -> Result<CallToolResult> {
+        let _operation = self.0.operation.lock().await;
+        let policy = self.0.policies.policy().await?;
+        let mut state = self.0.state.lock().await;
+        if !policy.external_enabled
+            || state.policy.as_ref() != Some(&policy)
+            || state.probe != "responded"
+            || !state.connected
+            || state.pending.is_some()
+        {
+            return Err(ExternalError::Disconnected);
+        }
+        if !state.catalog.iter().any(|t| t.name == request.name) {
+            return Err(ExternalError::Unknown);
+        }
+        let name = request
+            .name
+            .strip_prefix("external_")
+            .ok_or(ExternalError::Unknown)?
+            .to_owned();
+        let session = state
+            .session
+            .take()
+            .filter(|s| !s.is_closed())
+            .ok_or(ExternalError::Disconnected)?;
+        drop(state);
+        let result = timeout(
+            policy.deadline(),
+            session.peer().call_tool(
+                CallToolRequestParams::new(name)
+                    .with_arguments(request.arguments.unwrap_or_default()),
+            ),
+        )
+        .await;
+        let mut state = self.0.state.lock().await;
+        state.activity = Some(Instant::now());
+        state.activity_at = now();
+        match result {
+            Ok(Ok(reply)) => {
+                state.session = Some(session);
+                Ok(reply)
+            }
+            other => {
+                state.connected = false;
+                state.catalog.clear();
+                let error = if other.is_err() {
+                    ExternalError::Timeout
+                } else {
+                    ExternalError::Transport
+                };
+                state.error = Some(diagnostic("tool_call", &error));
+                drop(state);
+                let mut session = session;
+                let _ = session.close_with_timeout(Duration::from_secs(3)).await;
+                Err(error)
+            }
+        }
+    }
+    // FastMCP's previous mount also forwarded resources and prompts when
+    // advertised by the already-connected upstream. No discovery connects.
+    async fn supplementary<T>(
+        &self,
+        capability: &str,
+        call: impl for<'a> FnOnce(
+            &'a Session,
+        ) -> Pin<
+            Box<dyn Future<Output = std::result::Result<T, rmcp::ServiceError>> + Send + 'a>,
+        >,
+    ) -> Result<T> {
+        let _operation = self.0.operation.lock().await;
+        let policy = self.0.policies.policy().await?;
+        let mut state = self.0.state.lock().await;
+        if !policy.external_enabled
+            || state.policy.as_ref() != Some(&policy)
+            || !state.connected
+            || state.pending.is_some()
+            || state.probe != "responded"
+        {
+            return Err(ExternalError::Disconnected);
+        }
+        let session = state
+            .session
+            .as_ref()
+            .filter(|s| !s.is_closed())
+            .ok_or(ExternalError::Disconnected)?;
+        let supported = session
+            .peer()
+            .peer_info()
+            .is_some_and(|info| match capability {
+                "resources" => info.capabilities.resources.is_some(),
+                "prompts" => info.capabilities.prompts.is_some(),
+                _ => false,
+            });
+        if !supported {
+            return Err(ExternalError::Unknown);
+        }
+        let result = timeout(policy.deadline(), call(session)).await;
+        state.activity = Some(Instant::now());
+        state.activity_at = now();
+        match result {
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err(_)) => Err(ExternalError::Protocol),
+            Err(_) => Err(ExternalError::Timeout),
+        }
+    }
+    pub async fn resources(&self) -> Result<Vec<Resource>> {
+        match self
+            .supplementary("resources", |s| {
+                Box::pin(async move { s.peer().list_all_resources().await })
+            })
+            .await
+        {
+            Ok(mut items) => {
+                if items.len() > MAX_TOOLS {
+                    return Err(ExternalError::Protocol);
+                }
+                for item in &mut items {
+                    item.uri = namespace_uri(&item.uri);
+                }
+                Ok(items)
+            }
+            Err(ExternalError::Disconnected | ExternalError::Unknown) => Ok(vec![]),
+            Err(error) => Err(error),
+        }
+    }
+    pub async fn resource_templates(&self) -> Result<Vec<ResourceTemplate>> {
+        match self
+            .supplementary("resources", |s| {
+                Box::pin(async move { s.peer().list_all_resource_templates().await })
+            })
+            .await
+        {
+            Ok(mut items) => {
+                if items.len() > MAX_TOOLS {
+                    return Err(ExternalError::Protocol);
+                }
+                for item in &mut items {
+                    item.uri_template = namespace_uri(&item.uri_template);
+                }
+                Ok(items)
+            }
+            Err(ExternalError::Disconnected | ExternalError::Unknown) => Ok(vec![]),
+            Err(error) => Err(error),
+        }
+    }
+    pub async fn prompts(&self) -> Result<Vec<Prompt>> {
+        match self
+            .supplementary("prompts", |s| {
+                Box::pin(async move { s.peer().list_all_prompts().await })
+            })
+            .await
+        {
+            Ok(mut items) => {
+                if items.len() > MAX_TOOLS {
+                    return Err(ExternalError::Protocol);
+                }
+                for item in &mut items {
+                    item.name = format!("external_{}", item.name);
+                }
+                Ok(items)
+            }
+            Err(ExternalError::Disconnected | ExternalError::Unknown) => Ok(vec![]),
+            Err(error) => Err(error),
+        }
+    }
+    pub async fn read_resource(
+        &self,
+        mut request: ReadResourceRequestParams,
+    ) -> Result<ReadResourceResult> {
+        if request.input_responses.is_some() || request.request_state.is_some() {
+            return Err(ExternalError::Protocol);
+        }
+        request.uri = reverse_uri(&request.uri).ok_or(ExternalError::Unknown)?;
+        let mut result = self
+            .supplementary("resources", move |s| {
+                Box::pin(async move { s.read_resource(request).await })
+            })
+            .await?;
+        for content in &mut result.contents {
+            match content {
+                ResourceContents::TextResourceContents { uri, .. }
+                | ResourceContents::BlobResourceContents { uri, .. } => *uri = namespace_uri(uri),
+                _ => {}
+            }
+        }
+        Ok(result)
+    }
+    pub async fn get_prompt(&self, mut request: GetPromptRequestParams) -> Result<GetPromptResult> {
+        if request.input_responses.is_some() || request.request_state.is_some() {
+            return Err(ExternalError::Protocol);
+        }
+        request.name = request
+            .name
+            .strip_prefix("external_")
+            .ok_or(ExternalError::Unknown)?
+            .into();
+        self.supplementary("prompts", move |s| {
+            Box::pin(async move { s.get_prompt(request).await })
+        })
+        .await
+    }
+    pub async fn disconnect(&self) -> Result<Value> {
+        let _transition = self.0.transition.lock().await;
+        {
+            let state = self.0.state.lock().await;
+            if let Some(token) = &state.pending {
+                token.cancel();
+            }
+        }
+        let _operation = self.0.operation.lock().await;
+        let session = {
+            let mut state = self.0.state.lock().await;
+            let session = state.session.take();
+            *state = State::default();
+            session
+        };
+        if let Some(mut session) = session {
+            let _ = session.close_with_timeout(Duration::from_secs(3)).await;
+        }
+        let mut result = self.status().await?;
+        result["ok"] = json!(true);
+        Ok(result)
+    }
+    pub async fn reset(&self) -> Result<Value> {
+        self.disconnect().await?;
+        self.connect().await
+    }
+    pub async fn reap(&self) {
+        let Ok(_operation) = self.0.operation.try_lock() else {
+            return;
+        };
+        let mut state = self.0.state.lock().await;
+        let idle = state.pending.is_none()
+            && state.policy.as_ref().is_some_and(|p| {
+                p.auto_disconnect_enabled
+                    && state
+                        .activity
+                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(p.idle_timeout_seconds))
+            });
+        if !idle {
+            return;
+        }
+        let session = state.session.take();
+        state.connected = false;
+        state.catalog.clear();
+        drop(state);
+        if let Some(mut session) = session {
+            let _ = session.close_with_timeout(Duration::from_secs(3)).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn disabled_status_matches_control_panel_contract() {
+        let policy = ExternalPolicy {
+            external_enabled: false,
+            external_mcp_url: String::new(),
+            call_timeout_seconds: 300,
+            auto_disconnect_enabled: false,
+            idle_timeout_seconds: 300,
+            profile_dir_name: "Default".into(),
+            extension_token_configured: false,
+        };
+        let expected: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/external-disabled.json")).unwrap();
+        assert_eq!(External::describe(&State::default(), &policy), expected);
+    }
+}

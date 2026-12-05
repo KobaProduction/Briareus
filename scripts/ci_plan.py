@@ -59,11 +59,8 @@ CONTRACTS: dict[str, tuple[str, ...]] = {
         "test_briareus_server_audit",
     ),
     "dependencies": ("test_briareus_deployment_boundaries", "test_briareus_image_packaging"),
-    "playwright": (
-        "test_briareus_external_browser",
-        "test_briareus_browser_contracts",
-        "test_briareus_supervisor",
-    ),
+    # Native Playwright's own workflow covers its CDP, operator and external MCP.
+    "playwright": ("test_briareus_browser_admin_contracts", "test_briareus_websocket_authority"),
     "analysis": ("test_briareus_operational_integrity",),
     "analysis-g": ("test_briareus_operational_integrity",),
     # GitHub/GitLab domain and wire tests are owned by their Rust workflow.

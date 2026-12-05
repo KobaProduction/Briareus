@@ -1,40 +1,4 @@
-"""The typed result of Chromium's developerPrivate synchronization."""
-
-from __future__ import annotations
-
-from briareus_json_values import JsonObject, json_object
-from pydantic import BaseModel, Field
-
-
-class ExtensionSyncResult(BaseModel):
-    id: str
-    userScriptsAccess: bool
-    ok: bool
-    error: str = ""
-
-
-class DeveloperSyncResult(BaseModel):
-    inDeveloperMode: bool | None = None
-    extensions: list[ExtensionSyncResult] = Field(default_factory=list)
-    eligibleExtensionIds: list[str] = Field(default_factory=list)
-
-    def failure_details(self) -> str:
-        failures = [item for item in self.extensions if not item.ok]
-        return "; ".join(f"{item.id}: {item.error or 'unknown error'}" for item in failures[:5])
-
-    def response(self, enabled: bool) -> JsonObject:
-        return {
-            "in_developer_mode": self.inDeveloperMode,
-            "user_scripts_enabled": enabled,
-            "user_scripts_extension_count": len(set(self.eligibleExtensionIds)),
-            "extensions": [
-                json_object(item.model_dump(exclude_defaults=True)) for item in self.extensions
-            ],
-        }
-
-
-DEVELOPER_SYNC_SCRIPT = """
-                async ({enabled, extensionIds, updateProfileMode}) => {
+async ({enabled, extensionIds, updateProfileMode}) => {
                   if (!chrome?.developerPrivate) {
                     throw new Error(
                       'chrome.developerPrivate is unavailable on chrome://extensions'
@@ -102,4 +66,3 @@ DEVELOPER_SYNC_SCRIPT = """
                     eligibleExtensionIds: eligible.map(info => info.id),
                   };
                 }
-                """
