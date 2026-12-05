@@ -299,9 +299,90 @@ def check_settings(driver: Driver, width: int, height: int) -> None:
     print(f"PASS {width}x{height}: one settings entry, viewport, scale and runtime controls")
 
 
+def check_toolbar(driver: Driver) -> None:
+    until(
+        lambda: driver.evaluate("typeof window.connectionFixture?.setLocale === 'function'"),
+        "fixture locale control not ready",
+    )
+    until(lambda: driver.scheme_is("https"), "operator not ready")
+    # Exercise available content width, not just device width. The real shell
+    # removes sidebar rail and padding from the mobile viewport.
+    for locale, labels in (
+        ("en", ["Agents", "Agent developer mode", "Restart", "Settings"]),
+        ("ru", ["Агенты", "Developer для агентов", "Перезапуск", "Настройки"]),
+    ):
+        driver.evaluate(f"connectionFixture.setLocale({json.dumps(locale)})")
+        until(
+            lambda expected=labels[3]: (
+                driver.evaluate(
+                    'document.querySelector("[data-browser-settings]").textContent.trim()'
+                )
+                == expected
+            ),
+            "toolbar locale not applied",
+        )
+        for width in (1024, 640, 520, 390, 320, 240):
+            driver.call(
+                "Emulation.setDeviceMetricsOverride",
+                {
+                    "width": max(width, 320),
+                    "height": 768,
+                    "deviceScaleFactor": 1,
+                    "mobile": False,
+                },
+            )
+            driver.evaluate(f'document.querySelector("#app").style.width="{width}px"')
+            time.sleep(0.1)
+            result = cast(
+                dict[str, object],
+                driver.evaluate("""(() => {
+                const bar = document.querySelector('.browser-access-toolbar');
+                const box = bar.getBoundingClientRect();
+                const items = ['[data-browser-toolbar-access]', '[data-browser-toolbar-developer]',
+                    '[data-browser-restart]', '[data-browser-settings]'].map(selector => {
+                    const el = document.querySelector(selector), r = el.getBoundingClientRect();
+                    return {text: el.textContent.trim().replace(/\\s+/g,' '), x: r.x,
+                        y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom};
+                });
+                return {width:box.width, height:box.height, left:box.left, right:box.right,
+                    top:box.top, bottom:box.bottom, overflow:bar.scrollWidth-bar.clientWidth,
+                    items};
+            })()"""),
+            )
+            items = cast(list[dict[str, object]], result["items"])
+            assert [item["text"] for item in items] == labels, result
+            assert cast(float, result["overflow"]) <= 1, result
+            for item in items:
+                assert cast(float, item["x"]) >= cast(float, result["left"]) - 1, result
+                assert cast(float, item["right"]) <= cast(float, result["right"]) + 1, result
+                assert cast(float, item["y"]) >= cast(float, result["top"]) - 1, result
+                assert cast(float, item["bottom"]) <= cast(float, result["bottom"]) + 1, result
+                assert cast(float, item["h"]) >= 27, result
+            rows = {round(cast(float, item["y"])) for item in items}
+            if width >= 520:
+                assert len(rows) == 1, result
+            for i, left in enumerate(items):
+                for right in items[i + 1 :]:
+                    overlap_x = min(cast(float, left["right"]), cast(float, right["right"])) - max(
+                        cast(float, left["x"]), cast(float, right["x"])
+                    )
+                    overlap_y = min(
+                        cast(float, left["bottom"]), cast(float, right["bottom"])
+                    ) - max(cast(float, left["y"]), cast(float, right["y"]))
+                    assert overlap_x <= 0.5 or overlap_y <= 0.5, result
+            print(
+                f"PASS {locale} toolbar width={width}: {len(rows)} row(s), "
+                f"height={result['height']}"
+            )
+    driver.evaluate(
+        'document.querySelector("#app").style.width=""; connectionFixture.setLocale("en")'
+    )
+
+
 def main() -> None:
     driver = Driver()
     try:
+        check_toolbar(driver)
         for width, height in ((1024, 768), (390, 640)):
             check_https(driver, width, height)
             check_settings(driver, width, height)

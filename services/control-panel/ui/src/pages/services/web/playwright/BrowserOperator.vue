@@ -31,7 +31,6 @@ import {
   ArrowLeft,
   ChevronDown,
   Circle,
-  Code2,
   Settings,
   Ellipsis,
   ExternalLink,
@@ -42,7 +41,6 @@ import {
   Puzzle,
   RefreshCw,
   RotateCcw,
-  ShieldCheck,
   Trash2,
   X,
 } from "lucide-vue-next"
@@ -988,14 +986,23 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="browser-access-toolbar flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
-    <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
-      <label class="flex items-center gap-2 text-xs font-medium"><ShieldCheck class="size-3.5 shrink-0 text-muted-foreground" />{{ t("browser.agents") }}<Switch :model-value="state.agent_access_enabled !== false" :disabled="!live || Boolean(runtimeAction)" @update:model-value="send({ type: 'set_agent_access', allowed: $event })" /></label>
-      <label class="flex items-center gap-2 text-xs font-medium"><Code2 class="size-3.5 shrink-0 text-muted-foreground" />{{ t("browser.agentDeveloper") }}<Switch :model-value="state.developer_access_enabled === true" :disabled="!live || Boolean(runtimeAction)" @update:model-value="developer" /></label>
-    </div>
-    <div class="flex flex-wrap items-center gap-1.5">
-      <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2.5 text-xs" :disabled="Boolean(runtimeAction)" @click="runRuntimeAction('restart')"><RefreshCw class="size-3.5" :class="runtimeAction === 'restart' && 'animate-spin'" />{{ t("services.restartBrowser") }}</Button>
-      <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2.5 text-xs" data-browser-settings @click="openPreferences()"><Settings class="size-3.5" />{{ t("browser.playwrightSettings") }}</Button>
+  <div class="browser-access-toolbar flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 rounded-lg border border-border bg-card px-2 py-1 text-xs">
+    <label data-browser-toolbar-access class="flex min-h-7 shrink-0 items-center gap-1.5 whitespace-nowrap font-medium">
+      {{ t("browser.agents") }}
+      <Switch :model-value="state.agent_access_enabled !== false" :disabled="!live || Boolean(runtimeAction)" @update:model-value="send({ type: 'set_agent_access', allowed: $event })" />
+    </label>
+    <label data-browser-toolbar-developer class="flex min-h-7 shrink-0 items-center gap-1.5 whitespace-nowrap font-medium">
+      {{ t("browser.agentDeveloper") }}
+      <Switch :model-value="state.developer_access_enabled === true" :disabled="!live || Boolean(runtimeAction)" @update:model-value="developer" />
+    </label>
+    <div class="ms-auto flex min-w-0 max-w-full flex-wrap items-center gap-1">
+      <Button variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-1.5 text-xs whitespace-nowrap" data-browser-restart
+        :title="t('services.restartBrowser')" :aria-label="t('services.restartBrowser')" :disabled="Boolean(runtimeAction)" @click="runRuntimeAction('restart')">
+        <RefreshCw class="size-3.5 shrink-0" :class="runtimeAction === 'restart' && 'animate-spin'" />{{ t("browser.restartShort") }}
+      </Button>
+      <Button variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-1.5 text-xs whitespace-nowrap" data-browser-settings @click="openPreferences()">
+        <Settings class="size-3.5 shrink-0" />{{ t("browser.playwrightSettings") }}
+      </Button>
     </div>
   </div>
   <AppDialog :open="preferencesOpen" :title="t('browser.playwrightSettings')" :close-label="t('common.close')" width="680px" @close="preferencesOpen = false">

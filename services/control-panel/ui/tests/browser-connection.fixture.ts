@@ -47,5 +47,6 @@ const app=createApp({render:()=>h(TooltipProvider,{delayDuration:150,skipDelayDu
 app.use(panelPinia)
 const {i18n}=await import("@/shared/i18n")
 i18n.global.locale.value="en"
+Object.assign(fixture, { setLocale: (locale: "en" | "ru") => { i18n.global.locale.value = locale } })
 app.use(i18n)
 app.mount("#app")
