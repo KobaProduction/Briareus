@@ -348,13 +348,13 @@ function start(): void {
   started = true
   unsubscribe = eventBus.subscribe("mcp.calls", handle)
   stopStatus = watch(
-    () => [eventBus.state.status, eventBus.state.enabled, eventBus.state.active, eventBus.state.transport] as const,
-    ([status, , active, transport], [previousStatus, , wasActive, previousTransport]) => {
+    () => [eventBus.state.status, eventBus.state.enabled, eventBus.state.active, eventBus.state.transport, eventBus.state.resumeEpoch] as const,
+    ([status, , active, transport, resumeEpoch], [previousStatus, , wasActive, previousTransport, previousResumeEpoch]) => {
       if (!liveTransport()) {
         setSynced(false)
         return
       }
-      if (status === "connected" && (previousStatus !== "connected" || transport !== previousTransport || (active && !wasActive))) {
+      if (status === "connected" && (previousStatus !== "connected" || transport !== previousTransport || (active && !wasActive) || resumeEpoch !== previousResumeEpoch)) {
         setSynced(false)
         void reconcileRecent()
         scheduleReconcile(0)

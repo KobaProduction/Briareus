@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { nextTick } from "vue"
 import { MemoryStorage } from "./browser-storage"
 
-test("silent realtime socket failure reconnects without a page reload", async () => {
+test("unfocused open tab receives realtime and recovers silent socket failure", async () => {
   const saved = new Map<string, PropertyDescriptor | undefined>()
   const put = (key: string, value: unknown) => {
     saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
@@ -57,7 +57,7 @@ test("silent realtime socket failure reconnects without a page reload", async ()
     },
   })
   const fixtureDocument = Object.assign(new EventTarget(), {
-    visibilityState: "visible", hasFocus: () => true, createElement: () => ({}),
+    visibilityState: "visible", hasFocus: () => false, createElement: () => ({}),
     documentElement: { classList: { toggle: () => undefined }, dataset: {} },
   })
   put("window", fixtureWindow)
@@ -89,6 +89,12 @@ test("silent realtime socket failure reconnects without a page reload", async ()
     sockets[0].message({ topic: "mcp.calls", type: "snapshot", data: { events: [] } })
     expect(received).toEqual(["snapshot"])
     expect(eventBus.state.status).toBe("connected")
+    fixtureDocument.visibilityState = "hidden"
+    fixtureDocument.dispatchEvent(new Event("visibilitychange"))
+    await flush()
+    sockets[0].message({ topic: "mcp.calls", type: "batch", data: { events: [] } })
+    expect(received).toEqual(["snapshot", "batch"])
+    expect(eventBus.state.status).toBe("connected")
     await advance(15000)
     expect(sockets[0].sent.some(value => JSON.parse(value).type === "ping")).toBe(true)
     sockets[0].message({ type: "pong" })
@@ -102,8 +108,19 @@ test("silent realtime socket failure reconnects without a page reload", async ()
     sockets[1].open()
     sockets[1].message({ type: "ready" })
     sockets[1].message({ topic: "mcp.calls", type: "snapshot", data: { events: [] } })
-    expect(received).toEqual(["snapshot", "snapshot"])
+    expect(received).toEqual(["snapshot", "batch", "snapshot"])
     expect(eventBus.state.status).toBe("connected")
+    fixtureDocument.dispatchEvent(new Event("freeze"))
+    await flush()
+    expect(eventBus.state.active).toBe(false)
+    expect(timers.size).toBe(0)
+    fixtureDocument.visibilityState = "visible"
+    fixtureDocument.dispatchEvent(new Event("resume"))
+    await flush()
+    expect(eventBus.state.active).toBe(true)
+    expect(eventBus.state.resumeEpoch).toBe(1)
+    await advance(0)
+    expect(sockets[1].sent.some(value => JSON.parse(value).type === "ping")).toBe(true)
     deactivate()
     stop()
     expect(timers.size).toBe(0)

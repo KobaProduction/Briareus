@@ -1,6 +1,6 @@
 import { defineStore } from "pinia"
 import { panelPinia } from "@/shared/state/pinia"
-import { readonly } from "vue"
+import { readonly, watch } from "vue"
 
 import { runtimeConfig } from "@/shared/config/runtime"
 import { pageActivity } from "@/shared/lib/page-activity"
@@ -22,7 +22,8 @@ const useState = defineStore("realtime", { state: () => ({ data: {
   lastRemoteEventAt: "",
   enabled: true,
   sessionActive: false,
-  active: pageActivity.isActive(),
+  active: !pageActivity.state.frozen,
+  resumeEpoch: 0,
   retryAttempt: 0,
 } }) })
 const state = useState(panelPinia).data
@@ -322,25 +323,39 @@ function setSessionActive(active: boolean): void {
   connectTopics()
 }
 
-pageActivity.subscribe((active) => {
-  state.active = active
-  if (!active) {
-    clearTimeout(reconnectTimer)
-    reconnectTimer = 0
-    if (socket?.readyState === WebSocket.OPEN) clearLiveness()
-    return
-  }
-  if (!canConnect() || runtimeConfig.events.mode === "mock") return
-  if (socket?.readyState === WebSocket.OPEN) {
-    heartbeat(socket, socketGeneration, 0)
-  } else if (socket && socket.readyState !== WebSocket.CONNECTING) {
-    failSocket(socket, socketGeneration)
-  } else if (!socket) {
-    clearTimeout(reconnectTimer)
-    reconnectTimer = 0
-    connectWebSocket()
-  }
-})
+// The event bus serves every open authenticated tab. Focus/visibility
+// are rendering concerns (e.g. Browser Operator), not event admission.
+watch(
+  () => [pageActivity.state.frozen, pageActivity.state.visible, pageActivity.state.focused] as const,
+  ([frozen, visible, focused], [wasFrozen, wasVisible, wasFocused]) => {
+    state.active = !frozen
+    if (frozen) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = 0
+      clearLiveness()
+      return
+    }
+    const resumed = wasFrozen || (visible && !wasVisible) || (focused && !wasFocused)
+    if (resumed) state.resumeEpoch += 1
+    if (!canConnect() || runtimeConfig.events.mode === "mock") return
+    if (socket?.readyState === WebSocket.OPEN) {
+      if (resumed) heartbeat(socket, socketGeneration, 0)
+    } else if (socket?.readyState === WebSocket.CONNECTING) {
+      if (resumed) {
+        const current = socket
+        const generation = socketGeneration
+        clearLiveness()
+        livenessTimer = window.setTimeout(() => failSocket(current, generation), CONNECT_TIMEOUT_MS)
+      }
+    } else if (socket) {
+      failSocket(socket, socketGeneration)
+    } else if (resumed) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = 0
+      connectWebSocket()
+    }
+  },
+)
 
 function publishMock(topic: EventTopic, type: string, data: unknown): void {
   dispatch({ topic, type, occurredAt: new Date().toISOString(), data })
