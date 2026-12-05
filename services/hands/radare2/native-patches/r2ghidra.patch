@@ -1,5 +1,31 @@
+diff --git a/src/PcodeFixupPreprocessor.cpp b/src/PcodeFixupPreprocessor.cpp
+index 2b62a16..5735564 100644
+--- a/src/PcodeFixupPreprocessor.cpp
++++ b/src/PcodeFixupPreprocessor.cpp
+@@ -163,7 +163,7 @@ void PcodeFixupPreprocessor::fixupSharedReturnJumpToRelocs(RAnalFunction *r2Func
+ #if 0
+ 	auto ops = ghFunc->getBasicBlocks();
+ #endif
+-	if (r2Func->is_noreturn) {
++	if (r_anal_function_is_noreturn_cpp (r2Func)) {
+ 		ghFunc->getFuncProto().setNoReturn(true);
+ 	}
+ 	R_VEC_FOREACH (refs, refi) {
+diff --git a/src/R2Architecture.cpp b/src/R2Architecture.cpp
+index 96d438d..e8e6181 100644
+--- a/src/R2Architecture.cpp
++++ b/src/R2Architecture.cpp
+@@ -318,7 +318,7 @@ void R2Architecture::postSpecFile() {
+ 	registerR2DalvikPostSpecInjects (this);
+ 	RCoreLock core(getCore());
+ 	r_list_foreach_cpp<RAnalFunction>(core->anal->fcns, [&](RAnalFunction *func) {
+-		if (func->is_noreturn) {
++		if (r_anal_function_is_noreturn_cpp (func)) {
+ 			// Configure noreturn functions
+ 			Funcdata *infd = symboltab->getGlobalScope()->queryFunction(Address(getDefaultCodeSpace(), func->addr));
+ 			if (!infd) {
 diff --git a/src/R2Scope.cpp b/src/R2Scope.cpp
-index 4442184..5c8b123 100644
+index 4442184..d9893a0 100644
 --- a/src/R2Scope.cpp
 +++ b/src/R2Scope.cpp
 @@ -349,9 +349,30 @@ struct FunctionVars {
@@ -89,6 +115,49 @@ index 4442184..5c8b123 100644
  		});
  		emitPlaceholders (symbollistElement, argsByIndex, childRegRange);
  	}
+@@ -803,11 +842,11 @@ FunctionSymbol *R2Scope::registerFunction(RAnalFunction *fcn) const {
+ 			fd->getFuncProto().setPieces(sig_proto);
+ 		}
+ 	}
+-	if (fcn->is_noreturn) {
++	if (r_anal_function_is_noreturn_cpp (fcn)) {
+ 		markNoReturn (funcsym, noreturnHasNoArgs (core, fcn, fcn_name));
+ 	}
+ #if R2_ABIVERSION >= 163
+-	if (funcsym && r_config_get_b (core->config, "r2ghidra.inline") && r_anal_function_is_inline (fcn)) {
++	if (funcsym && r_config_get_b (core->config, "r2ghidra.inline") && r_anal_function_is_inline_cpp (fcn)) {
+ 		if (Funcdata *fd = funcsym->getFunction ()) {
+ 			fd->getFuncProto ().setInline (true);
+ 		}
+diff --git a/src/R2Utils.h b/src/R2Utils.h
+index 9d6386b..239907b 100644
+--- a/src/R2Utils.h
++++ b/src/R2Utils.h
+@@ -10,6 +10,24 @@
+ typedef struct r_list_t RList;
+ typedef struct r_list_iter_t RListIter;
+ 
++static inline bool r_anal_function_is_noreturn_cpp(const RAnalFunction *function) {
++#if R2_ABIVERSION >= 183
++	return (function->attrs & R_ANAL_FCN_ATTR_NORETURN) != 0;
++#else
++	return function->is_noreturn;
++#endif
++}
++
++#if R2_ABIVERSION >= 163
++static inline bool r_anal_function_is_inline_cpp(RAnalFunction *function) {
++#if R2_ABIVERSION >= 183
++	return (function->attrs & R_ANAL_FCN_ATTR_INLINE) != 0;
++#else
++	return r_anal_function_is_inline (function);
++#endif
++}
++#endif
++
+ template<typename T, typename F> void r_list_foreach_cpp(RList *list, const F &cb) {
+ 	for (RListIter *it = list->head; it; it = it->n) {
+ 		cb (reinterpret_cast<T *>(it->data));
 diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
 index 5e7eb22..6078bdb 100644
 --- a/src/core_ghidra.cpp
@@ -125,3 +194,24 @@ index 5e7eb22..6078bdb 100644
  	if (!strcmp (node->value, "?")) {
  		auto c = findGhidraCompiler (core, node->value);
  		// eprintf ("list compilers%c", 10);
+diff --git a/src/r2harvest.cpp b/src/r2harvest.cpp
+index 73bf780..adabcc0 100644
+--- a/src/r2harvest.cpp
++++ b/src/r2harvest.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "r2harvest.h"
+ #include "R2TypeFactory.h"
++#include "R2Utils.h"
+ 
+ #include <funcdata.hh>
+ #include <fspec.hh>
+@@ -271,7 +272,7 @@ static bool WriteSignature(RCore *core, RAnalFunction *fcn, const Harvest &h) {
+ 	RAnalFunctionSignature sig = {};
+ 	sig.ret_type = (char *)ret.c_str ();
+ 	sig.callconv = (char *)fcn->callconv;
+-	sig.noreturn = h.proto.noreturn || fcn->is_noreturn;
++	sig.noreturn = h.proto.noreturn || r_anal_function_is_noreturn_cpp (fcn);
+ 	sig.params = r_list_newf (param_free);
+ 	bool complete = true;
+ 	int idx = 0;

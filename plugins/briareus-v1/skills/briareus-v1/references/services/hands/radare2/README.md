@@ -9,7 +9,9 @@ not a process failure. Other engine/transport failures remain errors.
 ## Installed decompiler backends
 
 The engine image builds r2ghidra 6.2.6 from source against the exact installed
-radare2 headers/libraries (6.2.6, ABI 176). Its native Ghidra C++ decompiler
+radare2 headers/libraries (6.2.7, ABI 202). The maintained r2ghidra patch
+includes upstream commit `a23c34ac6a5d2ae9bb4b48db6fd8c0f8e09d2164`
+(function attributes on ABI 183 and newer). Its native Ghidra C++ decompiler
 and SLEIGH compiler do not require Java, a Ghidra installation or the separate
 Analyzer-G/Ghidra MCP service. System-wide plugin installation is independent
 of the runtime user's home directory.
@@ -20,7 +22,7 @@ build time. It does not need Node.js, a browser or another runtime service.
 
 The owner Dockerfile builds the current HEAD of the maintained
 [KobaProduction/radare2](https://github.com/KobaProduction/radare2) fork
-(`briareus` branch) directly, without replaying an engine patch or pinning
+(`master` branch) directly, without replaying an engine patch or pinning
 an engine commit. Docker BuildKit resolves the Git source on each build;
 branch updates invalidate its source cache. The actual engine revision is
 recorded in the image for diagnosis, not used as a build pin. A fork push

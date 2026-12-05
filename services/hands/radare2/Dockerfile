@@ -29,7 +29,7 @@ RUN cargo build --locked --release
 
 # Resolve the maintained branch on every build, including cache-key changes.
 FROM scratch AS radare2-source
-ADD --keep-git-dir=true https://github.com/KobaProduction/radare2.git#briareus /radare2
+ADD --keep-git-dir=true https://github.com/KobaProduction/radare2.git#master /radare2
 
 FROM debian:bookworm-slim AS engine-build
 WORKDIR /tmp
@@ -39,7 +39,7 @@ COPY services/hands/radare2/system-packages.txt /tmp/service-packages.txt
 RUN apt-get update && xargs -r apt-get install -y --no-install-recommends < /tmp/service-packages.txt && rm -rf /var/lib/apt/lists/* /tmp/service-packages.txt
 RUN install -d -o 1000 -g 1000 -m 0755 /home/briareus /workspace
 RUN install -d -o 1000 -g 1000 -m 0700 /var/lib/briareus/analysis-state /var/lib/briareus/analysis-state/.checkpoints
-RUN --mount=type=bind,from=radare2-source,source=/radare2,target=/tmp/radare2,rw cd /tmp/radare2 && ./configure --prefix=/usr/local && make -j2 && make install && ldconfig && install -d /usr/local/share/licenses && printf 'radare2 KobaProduction/radare2 %s\n' "$(git rev-parse HEAD)" > /usr/local/share/licenses/radare2-package-revisions.txt
+RUN --mount=type=bind,from=radare2-source,source=/radare2,target=/tmp/radare2,rw cd /tmp/radare2 && ./configure --prefix=/usr/local && make -j2 HOST_CC=gcc CC=gcc && make install && ldconfig && install -d /usr/local/share/licenses && printf 'radare2 KobaProduction/radare2 %s\n' "$(git rev-parse HEAD)" > /usr/local/share/licenses/radare2-package-revisions.txt
 
 COPY --from=engine-contracts-build /tests/target/release/briareus-radare2-engine-contracts /tmp/briareus-radare2-engine-contracts
 RUN gosu 1000:1000 /tmp/briareus-radare2-engine-contracts loader
