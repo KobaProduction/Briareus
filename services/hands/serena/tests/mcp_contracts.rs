@@ -1,0 +1,685 @@
+//! Real native HTTP-to-stdio contracts over disposable synthetic projects.
+use rmcp::{
+    RoleClient, ServiceExt,
+    model::{CallToolRequestParams, CallToolResponse, CallToolResult},
+    service::RunningService,
+    transport::StreamableHttpClientTransport,
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+use tokio::time::{sleep, timeout};
+
+type Client = RunningService<RoleClient, ()>;
+
+fn binary(name: &str) -> PathBuf {
+    // Cargo places native test executables in target/<profile>/deps and binaries
+    // in the parent directory, including custom CARGO_TARGET_DIR builds.
+    let path = std::env::current_exe().unwrap();
+    let binary = path.parent().unwrap().parent().unwrap().join(name);
+    assert!(
+        binary.is_file(),
+        "missing contract binary: {}",
+        binary.display()
+    );
+    binary
+}
+
+struct Fixture {
+    workspace: PathBuf,
+    root: TempDir,
+    process: Option<Child>,
+    port: u16,
+}
+
+impl Fixture {
+    async fn new(limit: usize) -> Self {
+        Self::with_engine(limit, &binary("serena-contract-engine")).await
+    }
+
+    async fn with_engine(limit: usize, engine: &Path) -> Self {
+        let workspace = PathBuf::from(
+            std::env::var_os("SERENA_TEST_WORKSPACE").unwrap_or_else(|| "/workspace".into()),
+        )
+        .canonicalize()
+        .unwrap();
+        let temp = PathBuf::from(
+            std::env::var_os("SERENA_TEST_TEMP_ROOT")
+                .unwrap_or_else(|| workspace.as_os_str().to_owned()),
+        )
+        .canonicalize()
+        .unwrap();
+        assert!(temp.starts_with(&workspace));
+        let root = tempfile::Builder::new()
+            .prefix("serena-contract-")
+            .tempdir_in(temp)
+            .unwrap();
+        for name in ["alpha", "beta", "gamma"] {
+            fs::create_dir(root.path().join(name)).unwrap();
+            fs::write(root.path().join(name).join("marker.txt"), name).unwrap();
+        }
+        let mut fixture = Self {
+            workspace,
+            root,
+            process: None,
+            port: 0,
+        };
+        fixture.start(limit, engine).await;
+        fixture
+    }
+
+    async fn start(&mut self, limit: usize, engine: &Path) {
+        assert!(self.process.is_none());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        self.port = listener.local_addr().unwrap().port();
+        drop(listener);
+        self.process = Some(
+            Command::new(binary("briareus-serena"))
+                .env("SERVER_MOUNT_PATH", &self.workspace)
+                .env("SERENA_STATE_ROOT", self.root.path().join("state"))
+                .env("SERENA_COMMAND", engine)
+                .env("SERENA_MAX_PROCESSES", limit.to_string())
+                .env("SERENA_IDLE_SECONDS", "30")
+                .env("SERENA_REAP_INTERVAL_SECONDS", "1")
+                .env("SERENA_PROJECTS", "[]")
+                .env("BRIAREUS_SERVICE_TOKEN", "fixture-only")
+                .env("OTEL_BEARER_TOKEN", "fixture-only-telemetry")
+                .env("OTEL_ENDPOINT", "")
+                .env("DEPLOYMENT_ENVIRONMENT", "test")
+                .env("RUST_MCP_AUDIT_ENABLED", "false")
+                .env("RUST_MCP_DISCOVERY_ENABLED", "false")
+                .env("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*,localhost:*")
+                .env("BIND_HOST", "127.0.0.1")
+                .env("PORT", self.port.to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
+        timeout(Duration::from_secs(10), async {
+            loop {
+                assert!(
+                    self.process.as_mut().unwrap().try_wait().unwrap().is_none(),
+                    "Hand exited before readiness"
+                );
+                if tokio::net::TcpStream::connect(("127.0.0.1", self.port))
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("Hand did not start");
+    }
+
+    async fn connect(&self) -> Client {
+        timeout(
+            Duration::from_secs(20),
+            ().serve(StreamableHttpClientTransport::from_uri(format!(
+                "http://127.0.0.1:{}/mcp",
+                self.port
+            ))),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    async fn stop(&mut self) {
+        let Some(mut child) = self.process.take() else {
+            return;
+        };
+        // SAFETY: this PID belongs to our owned, unreaped Hand child.
+        assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "Hand shutdown: {status}");
+                return;
+            }
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("Hand did not shut down gracefully");
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    fn folder(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.process.take() {
+            // SAFETY: owned child PID, still unreaped.
+            let _ = unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+            for _ in 0..100 {
+                if child.try_wait().ok().flatten().is_some() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+async fn call(client: &Client, name: &str, args: Value) -> CallToolResult {
+    let request = CallToolRequestParams::new(name.to_owned())
+        .with_arguments(args.as_object().unwrap().clone());
+    let response = timeout(Duration::from_secs(80), client.call_tool_once(request))
+        .await
+        .unwrap()
+        .unwrap();
+    match response {
+        CallToolResponse::Complete(result) => result,
+        _ => panic!("unexpected interactive response"),
+    }
+}
+fn content(result: &CallToolResult) -> String {
+    result
+        .content
+        .iter()
+        .filter_map(|block| {
+            let value = serde_json::to_value(block).unwrap();
+            value["text"].as_str().map(str::to_owned)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+async fn success(client: &Client, name: &str, args: Value) -> CallToolResult {
+    let result = call(client, name, args).await;
+    assert_ne!(result.is_error, Some(true), "{name}: {}", content(&result));
+    result
+}
+async fn denied(client: &Client, name: &str, args: Value, expected: &str) {
+    let result = call(client, name, args).await;
+    assert_eq!(result.is_error, Some(true), "{name}: {}", content(&result));
+    assert!(
+        content(&result).contains(expected),
+        "{name}: {}",
+        content(&result)
+    );
+}
+async fn register(client: &Client, id: &str, folder: &Path) {
+    success(
+        client,
+        "register_project",
+        json!({"project_id":id,"folder":folder}),
+    )
+    .await;
+}
+async fn marker(client: &Client, id: &str) -> Value {
+    success(client, "marker", json!({"project_id":id}))
+        .await
+        .structured_content
+        .unwrap()
+}
+async fn states(client: &Client) -> Value {
+    let reply = success(client, "list_projects", json!({})).await;
+    let text_value: Value = serde_json::from_str(&content(&reply)).unwrap();
+    let result = reply.structured_content.unwrap();
+    assert_eq!(text_value, result["result"]);
+    let entries = result["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["project"]["project_id"].as_str().unwrap().to_owned(),
+                p.clone(),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    Value::Object(entries)
+}
+async fn wait_for_file(path: &Path) {
+    timeout(Duration::from_secs(10), async {
+        while !path.exists() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+fn running(pid: u64) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| s.rsplit_once(") ").map(|(_, rest)| !rest.starts_with("Z ")))
+        .unwrap_or(false)
+}
+
+#[tokio::test]
+async fn catalog_registry_paths_restart() {
+    let mut fixture = Fixture::new(2).await;
+    let client = fixture.connect().await;
+    let tools = client.list_all_tools().await.unwrap();
+    assert!(
+        !tools
+            .iter()
+            .any(|t| ["execute_shell_command", "activate_project"].contains(&t.name.as_ref()))
+    );
+    let registration = tools.iter().find(|t| t.name == "register_project").unwrap();
+    let schema = serde_json::to_value(registration).unwrap();
+    assert_eq!(schema["title"], "Register Project");
+    assert_eq!(
+        schema["outputSchema"]["required"],
+        json!(["project", "state"])
+    );
+    let listing = tools.iter().find(|t| t.name == "list_projects").unwrap();
+    let schema = serde_json::to_value(listing).unwrap();
+    assert_eq!(
+        schema["outputSchema"]["properties"]["result"]["type"],
+        "array"
+    );
+    assert_eq!(schema["outputSchema"]["x-fastmcp-wrap-result"], true);
+    let marker_tool = tools.iter().find(|t| t.name == "marker").unwrap();
+    assert_eq!(marker_tool.input_schema["required"], json!(["project_id"]));
+    denied(
+        &client,
+        "execute_shell_command",
+        json!({"project_id":"alpha"}),
+        "unknown tool",
+    )
+    .await;
+    denied(
+        &client,
+        "marker",
+        json!({"project_id":"alpha"}),
+        "Register the Server project",
+    )
+    .await;
+    register(&client, "alpha", &fixture.folder("alpha")).await;
+    register(&client, "beta", &fixture.folder("beta")).await;
+    denied(
+        &client,
+        "register_project",
+        json!({"project_id":"alias","folder":fixture.folder("alpha")}),
+        "already registered",
+    )
+    .await;
+    denied(
+        &client,
+        "register_project",
+        json!({"project_id":"escape","folder":"/"}),
+        "inside Server workspace",
+    )
+    .await;
+    std::os::unix::fs::symlink("/", fixture.folder("escape")).unwrap();
+    denied(
+        &client,
+        "register_project",
+        json!({"project_id":"escape","folder":fixture.folder("escape")}),
+        "inside Server workspace",
+    )
+    .await;
+    let (a, b) = tokio::join!(marker(&client, "alpha"), marker(&client, "beta"));
+    assert_eq!(a["marker"], "alpha");
+    assert_eq!(b["marker"], "beta");
+    assert_ne!(a["pid"], b["pid"]);
+    assert_eq!(marker(&client, "alpha").await["pid"], a["pid"]);
+    denied(
+        &client,
+        "register_project",
+        json!({"project_id":"alpha","folder":fixture.folder("gamma")}),
+        "Close the project's process",
+    )
+    .await;
+    let saved: Value =
+        serde_json::from_slice(&fs::read(fixture.folder("state/projects.json")).unwrap()).unwrap();
+    assert_eq!(saved["projects"].as_array().unwrap().len(), 2);
+    drop(client);
+    fixture.stop().await;
+    fixture.start(2, &binary("serena-contract-engine")).await;
+    let client = fixture.connect().await;
+    assert!(
+        states(&client)
+            .await
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|p| p["state"] == "stopped")
+    );
+    assert_eq!(marker(&client, "beta").await["marker"], "beta");
+    success(&client, "unregister_project", json!({"project_id":"beta"})).await;
+    assert!(fixture.folder("beta/marker.txt").exists());
+    assert_eq!(states(&client).await.as_object().unwrap().len(), 1);
+    drop(client);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn busy_limit_eviction_no_replay() {
+    let mut fixture = Fixture::new(1).await;
+    let client = fixture.connect().await;
+    register(&client, "alpha", &fixture.folder("alpha")).await;
+    register(&client, "beta", &fixture.folder("beta")).await;
+    let pending = success(&client, "wait_for_release", json!({"project_id":"alpha"}));
+    let check = async {
+        wait_for_file(&fixture.folder("alpha/started")).await;
+        assert_eq!(states(&client).await["alpha"]["state"], "busy");
+        denied(
+            &client,
+            "stop_project",
+            json!({"project_id":"alpha"}),
+            "active operations",
+        )
+        .await;
+        denied(
+            &client,
+            "marker",
+            json!({"project_id":"beta"}),
+            "all processes are busy",
+        )
+        .await;
+        fs::write(fixture.folder("alpha/release"), "").unwrap();
+    };
+    tokio::join!(pending, check);
+    let first = marker(&client, "alpha").await;
+    assert_eq!(marker(&client, "beta").await["marker"], "beta");
+    assert_eq!(states(&client).await["alpha"]["state"], "stopped");
+    assert_ne!(marker(&client, "alpha").await["pid"], first["pid"]);
+    denied(
+        &client,
+        "interrupt",
+        json!({"project_id":"alpha"}),
+        "no retry was attempted",
+    )
+    .await;
+    assert_eq!(
+        fs::read_to_string(fixture.folder("alpha/interrupt-count")).unwrap(),
+        "1\n"
+    );
+    assert_eq!(marker(&client, "alpha").await["marker"], "alpha");
+    assert_eq!(
+        fs::read_to_string(fixture.folder("alpha/interrupt-count")).unwrap(),
+        "1\n"
+    );
+    drop(client);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn upstream_errors_and_descendant_shutdown() {
+    let mut fixture = Fixture::new(2).await;
+    let client = fixture.connect().await;
+    register(&client, "alpha", &fixture.folder("alpha")).await;
+    for (scenario, expected) in [
+        ("missing", "No matches"),
+        ("ambiguous", "Expression matches"),
+        ("failure", "backend process crashed"),
+    ] {
+        denied(
+            &client,
+            "replace_content",
+            json!({"project_id":"alpha","scenario":scenario}),
+            expected,
+        )
+        .await;
+    }
+    success(
+        &client,
+        "replace_content",
+        json!({"project_id":"alpha","scenario":"normal"}),
+    )
+    .await;
+    let result = success(&client, "spawn_descendant", json!({"project_id":"alpha"})).await;
+    let pid = result.structured_content.unwrap()["pid"].as_u64().unwrap();
+    assert!(running(pid));
+    success(&client, "stop_project", json!({"project_id":"alpha"})).await;
+    timeout(Duration::from_secs(5), async {
+        while running(pid) {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("language-server descendant survived project stop");
+    assert_eq!(states(&client).await["alpha"]["state"], "stopped");
+    drop(client);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn unlimited_sessions_idle_reaping_and_moved_folder() {
+    let mut fixture = Fixture::new(0).await;
+    let client = fixture.connect().await;
+    for id in ["alpha", "beta", "gamma"] {
+        register(&client, id, &fixture.folder(id)).await;
+    }
+    let (a, b, c) = tokio::join!(
+        marker(&client, "alpha"),
+        marker(&client, "beta"),
+        marker(&client, "gamma")
+    );
+    assert_eq!(a["marker"], "alpha");
+    assert_eq!(b["marker"], "beta");
+    assert_eq!(c["marker"], "gamma");
+    assert!(
+        states(&client)
+            .await
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|p| p["state"] == "running")
+    );
+    timeout(Duration::from_secs(36), async {
+        loop {
+            if states(&client)
+                .await
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|p| p["state"] == "stopped")
+            {
+                break;
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("idle reaper failed");
+    fs::rename(fixture.folder("beta"), fixture.folder("moved-beta")).unwrap();
+    register(&client, "moved-beta", &fixture.folder("moved-beta")).await;
+    assert_eq!(marker(&client, "moved-beta").await["marker"], "beta");
+    denied(
+        &client,
+        "marker",
+        json!({"project_id":"beta"}),
+        "inside Server workspace",
+    )
+    .await;
+    drop(client);
+    fixture.stop().await;
+}
+
+fn file(root: &Path, relative: &str, body: &str) {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires pinned external upstream Serena and operator-provisioned language servers"]
+async fn real_upstream_symbols_references_and_edit() {
+    let command =
+        PathBuf::from(std::env::var_os("SERENA_REAL_COMMAND").expect("SERENA_REAL_COMMAND"));
+    assert!(command.is_file());
+    let mut fixture = Fixture::with_engine(2, &command).await;
+    let rust = fixture.folder("alpha");
+    let python = fixture.folder("beta");
+    file(
+        &rust,
+        ".serena/project.yml",
+        "project_name: fixture-rust\nlanguage_servers: [rust]\n",
+    );
+    file(
+        &rust,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"libcrate\", \"appcrate\"]\nresolver = \"2\"\n",
+    );
+    file(
+        &rust,
+        "libcrate/Cargo.toml",
+        "[package]\nname = \"fixture_lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    file(
+        &rust,
+        "libcrate/src/lib.rs",
+        "pub fn shared_value() -> u32 { 41 }\n",
+    );
+    file(
+        &rust,
+        "appcrate/Cargo.toml",
+        "[package]\nname = \"fixture_app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nfixture_lib = { path = \"../libcrate\" }\n",
+    );
+    file(
+        &rust,
+        "appcrate/src/main.rs",
+        "use fixture_lib::shared_value;\nfn main() { assert_eq!(shared_value(), 41); }\n",
+    );
+    file(
+        &python,
+        ".serena/project.yml",
+        "project_name: fixture-python\nlanguage_servers: [python]\n",
+    );
+    file(
+        &python,
+        "sample.py",
+        "def python_fixture_value():\n    return 42\n",
+    );
+
+    let client = fixture.connect().await;
+    let tools = client.list_all_tools().await.unwrap();
+    for name in [
+        "get_symbols_overview",
+        "find_symbol",
+        "find_referencing_symbols",
+        "replace_content",
+    ] {
+        let tool = tools
+            .iter()
+            .find(|t| t.name == name)
+            .expect("upstream tool missing");
+        assert!(
+            tool.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("project_id"))
+        );
+    }
+    assert!(
+        !tools
+            .iter()
+            .any(|t| t.name == "execute_shell_command" || t.name == "activate_project")
+    );
+    let mut names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "create_text_file",
+            "delete_memory",
+            "edit_memory",
+            "find_declaration",
+            "find_file",
+            "find_implementations",
+            "find_referencing_symbols",
+            "find_symbol",
+            "get_current_config",
+            "get_diagnostics_for_file",
+            "get_symbols_overview",
+            "initial_instructions",
+            "insert_after_symbol",
+            "insert_before_symbol",
+            "list_dir",
+            "list_memories",
+            "list_projects",
+            "onboarding",
+            "read_file",
+            "read_memory",
+            "register_project",
+            "rename_memory",
+            "rename_symbol",
+            "replace_content",
+            "replace_in_files",
+            "replace_symbol_body",
+            "safe_delete_symbol",
+            "search_for_pattern",
+            "stop_project",
+            "unregister_project",
+            "write_memory",
+        ]
+    );
+    eprintln!("real upstream: {} scoped tools", tools.len());
+    register(&client, "alpha", &rust).await;
+    register(&client, "beta", &python).await;
+    let symbols = success(
+        &client,
+        "get_symbols_overview",
+        json!({"project_id":"alpha","relative_path":"libcrate/src/lib.rs"}),
+    )
+    .await;
+    assert!(
+        content(&symbols).contains("shared_value"),
+        "{}",
+        content(&symbols)
+    );
+    let mut references = String::new();
+    for _ in 0..10 {
+        let result=call(&client,"find_referencing_symbols",json!({"project_id":"alpha","name_path":"shared_value","relative_path":"libcrate/src/lib.rs"})).await;
+        references = content(&result);
+        if result.is_error != Some(true) && references.contains("appcrate/src/main.rs") {
+            break;
+        }
+        sleep(Duration::from_secs(2)).await;
+    }
+    assert!(
+        references.contains("appcrate/src/main.rs"),
+        "cross-crate references: {references}"
+    );
+    let other = success(
+        &client,
+        "get_symbols_overview",
+        json!({"project_id":"beta","relative_path":"sample.py"}),
+    )
+    .await;
+    assert!(
+        content(&other).contains("python_fixture_value"),
+        "{}",
+        content(&other)
+    );
+    success(&client,"replace_content",json!({"project_id":"alpha","relative_path":"libcrate/src/lib.rs","needle":"41","repl":"42","mode":"literal"})).await;
+    assert_eq!(
+        fs::read_to_string(rust.join("libcrate/src/lib.rs")).unwrap(),
+        "pub fn shared_value() -> u32 { 42 }\n"
+    );
+    let rejected=call(&client,"replace_content",json!({"project_id":"alpha","relative_path":"libcrate/src/lib.rs","needle":"41","repl":"99","mode":"literal"})).await;
+    assert_eq!(rejected.is_error, Some(true), "{}", content(&rejected));
+    assert_eq!(
+        fs::read_to_string(rust.join("libcrate/src/lib.rs")).unwrap(),
+        "pub fn shared_value() -> u32 { 42 }\n"
+    );
+    for id in ["alpha", "beta"] {
+        success(&client, "stop_project", json!({"project_id":id})).await;
+        assert_eq!(states(&client).await[id]["state"], "stopped");
+    }
+    eprintln!(
+        "real upstream: Rust symbols, cross-crate references, Pyright, edit and rejection passed"
+    );
+    drop(client);
+    fixture.stop().await;
+}

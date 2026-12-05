@@ -45,7 +45,7 @@ class AccountsRoutes:
         return AccountList(accounts=items, count=len(items))
 
     async def create_account(self, payload: AccountPayload, request: Request) -> AccountPublic:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             account = _account_from_payload(payload)
             saved = await asyncio.to_thread(
@@ -58,7 +58,7 @@ class AccountsRoutes:
     async def update_account(
         self, provider: Provider, account_id: str, payload: AccountUpdatePayload, request: Request
     ) -> AccountPublic:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         if payload.provider is not provider:
             raise HTTPException(status_code=400, detail="provider cannot be changed")
         try:
@@ -109,7 +109,7 @@ class AccountsRoutes:
     async def delete_account(
         self, provider: Provider, account_id: str, request: Request
     ) -> AccountDeletion:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             await asyncio.to_thread(api.accounts.delete, account_id, provider=provider)
         except KeyError as exc:
@@ -119,7 +119,7 @@ class AccountsRoutes:
     async def verify_account_candidate(
         self, payload: AccountCandidatePayload, request: Request
     ) -> CandidateVerification:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         await self.context.enforce_candidate_verify_rate(request)
         existing: Account | None = None
         try:
@@ -169,7 +169,7 @@ class AccountsRoutes:
     async def verify_account(
         self, provider: Provider, account_id: str, request: Request
     ) -> ConnectionVerification:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             return await asyncio.to_thread(api.accounts.verify, account_id, provider=provider)
         except KeyError as exc:

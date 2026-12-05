@@ -55,7 +55,7 @@ class TerminalRoutes:
         return TerminalJobView(job=job, tail=tail)
 
     async def terminal_cancel(self, job_id: str, request: Request) -> TerminalJob:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.terminal.cancel_job(job_id)
             await self.context.publish_management_event(api, "terminal.job.cancelled", result)
@@ -64,7 +64,7 @@ class TerminalRoutes:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def terminal_delete_job(self, job_id: str, request: Request) -> JobDeletion:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.terminal.delete_job(job_id)
             await self.context.publish_management_event(api, "terminal.job.deleted", result)
@@ -75,7 +75,7 @@ class TerminalRoutes:
     async def terminal_cleanup(
         self, request: Request, older_than_hours: int = Query(168, ge=0, le=87600)
     ) -> JobCleanup:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.terminal.cleanup_jobs(
                 older_than_hours=older_than_hours, dry_run=False
@@ -88,7 +88,7 @@ class TerminalRoutes:
     async def terminal_delete_workspace(
         self, workspace_id: str, request: Request
     ) -> WorkspaceDeletion:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.terminal.delete_workspace(workspace_id)
             await self.context.publish_management_event(api, "terminal.workspace.deleted", result)

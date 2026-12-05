@@ -65,22 +65,44 @@ class GatewayIdentityClient:
             trust_env=False,
             timeout=8,
         )
-        self._metadata: GatewayMetadata | None = None
+        self._node_id: str | None = None
 
-    def bootstrap(self) -> GatewayMetadata:
+    def _validated_metadata(self, body: bytes) -> GatewayMetadata:
+        metadata = GatewayMetadata.model_validate_json(body)
+        if self._node_id is not None and metadata.node_id != self._node_id:
+            raise GatewayIdentityUnavailable("Gateway node changed")
+        return metadata
+
+    def _read_metadata(self) -> GatewayMetadata:
         try:
             with self._sync.stream("GET", METADATA_PATH) as response:
                 if response.status_code != 200:
                     raise GatewayIdentityUnavailable("Gateway metadata unavailable")
-                self._metadata = GatewayMetadata.model_validate_json(_read(response))
-                return self._metadata
+                return self._validated_metadata(_read(response))
         except (httpx.HTTPError, ValueError):
             raise GatewayIdentityUnavailable("Gateway metadata unavailable") from None
 
+    def bootstrap(self) -> GatewayMetadata:
+        metadata = self._read_metadata()
+        self._node_id = metadata.node_id
+        return metadata
+
     def _node(self) -> str:
-        if self._metadata is None:
+        if self._node_id is None:
             raise GatewayIdentityUnavailable("Gateway metadata not initialized")
-        return self._metadata.node_id
+        return self._node_id
+
+    async def public_origin_async(self) -> str:
+        # Keep the node identity pinned, but never trust a startup-time Origin
+        # after the independently deployed Gateway changes its public URL.
+        self._node()
+        try:
+            async with self._async.stream("GET", METADATA_PATH) as response:
+                if response.status_code != 200:
+                    raise GatewayIdentityUnavailable("Gateway metadata unavailable")
+                return self._validated_metadata(await _read_async(response)).public_origin
+        except (httpx.HTTPError, ValueError):
+            raise GatewayIdentityUnavailable("Gateway metadata unavailable") from None
 
     def verify(self, token: str) -> VerifiedPrincipal:
         node = self._node()

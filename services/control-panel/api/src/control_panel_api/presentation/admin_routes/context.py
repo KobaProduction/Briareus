@@ -21,7 +21,6 @@ class WebApiContext:
     settings: ControlPanelSettings
     services: WebApiServices | None
     identity: PanelTokenIdentity
-    public_origin: str
     discovery: ServiceDiscovery | None = None
     settings_update_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     candidate_verify_slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
@@ -43,8 +42,8 @@ class WebApiContext:
             raise HTTPException(status_code=503, detail="management API services unavailable")
         return self.services
 
-    def mutation(self, request: Request) -> WebApiServices:
-        require_mutation(request, self.identity, self.public_origin)
+    async def mutation(self, request: Request) -> WebApiServices:
+        await require_mutation(request, self.identity)
         return self.available()
 
     async def publish_management_event(

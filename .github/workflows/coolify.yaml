@@ -1,0 +1,47 @@
+name: Coolify Contracts
+
+on:
+  pull_request:
+    branches: [v1]
+    paths:
+      - 'shared/hand-core/**'
+      - 'shared/mcp-runtime/**'
+      - 'shared/service-discovery/**'
+      - 'shared/telemetry/**'
+      - 'services/hands/infrastructure/coolify/**'
+      - '.github/workflows/coolify.yaml'
+  push:
+    branches: [v1]
+    paths:
+      - 'shared/hand-core/**'
+      - 'shared/mcp-runtime/**'
+      - 'shared/service-discovery/**'
+      - 'shared/telemetry/**'
+      - 'services/hands/infrastructure/coolify/**'
+      - '.github/workflows/coolify.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coolify-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coolify-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.95.0
+      - name: Check Rust formatting
+        run: cargo fmt --check --manifest-path services/hands/infrastructure/coolify/Cargo.toml
+      - name: Run frozen Rust unit and MCP integration tests and lints
+        run: |
+          cargo test --locked --manifest-path services/hands/infrastructure/coolify/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path services/hands/infrastructure/coolify/Cargo.toml -- -D warnings
+      - name: Build Coolify
+        run: cargo build --locked --manifest-path services/hands/infrastructure/coolify/Cargo.toml

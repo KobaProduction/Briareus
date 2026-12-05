@@ -2,7 +2,41 @@
 
 Semantic code navigation and refactoring over Server workspace folders. Register project_id and folder through MCP or SERENA_PROJECTS; each project receives its own stdio process and private Serena state. Process count and idle closure are configurable. No per-project container or network port is created.
 
-The service uses the node private network, standard telemetry and the same external OIDC authorization as other hands.
+The Briareus Hand is native Rust: its private Streamable HTTP endpoint uses
+the shared MCP runtime, discovery, audit and telemetry. Gateway retains the
+external OIDC boundary. The pinned upstream Serena Python distribution and
+its stdio MCP interface remain independent dependencies; no Briareus Python
+facade is installed in the image.
+
+Each registered project has a serialized stdio session with a bounded
+300-second call deadline. A disconnected HTTP caller does not cause a possibly
+committed edit to be replayed. A lost child transport produces an explicit
+unknown-outcome error; a subsequent independent call may start a fresh child
+only after cleanup. Stop and idle eviction terminate the owned process group,
+including language-server descendants, without stopping another project.
+The registry retains the existing `projects.json` format and state volume,
+and project HOME directories retain their identities. Registration and
+unregistration use atomic replacement of the registry; neither deletes
+source files. The temporary catalog process has a separate private HOME.
+The existing tool catalog and payloads are forwarded dynamically, with
+`project_id` required on every upstream tool. Project activation, shell
+execution and the other blocked upstream management tools are not exposed
+and cannot be invoked by direct name.
+
+## Native validation
+
+```sh
+cargo fmt --check --manifest-path services/hands/serena/Cargo.toml
+cargo test --locked --manifest-path services/hands/serena/Cargo.toml
+cargo clippy --locked --all-targets --features contract-fixture --manifest-path services/hands/serena/Cargo.toml -- -D warnings
+cargo build --locked --manifest-path services/hands/serena/Cargo.toml
+```
+
+See [test fixtures](https://github.com/KobaProduction/Briareus/blob/v1/services/hands/serena/tests/README.md) for native HTTP-to-stdio acceptance and
+pinned upstream image checks. A synthetic fixture is not proof of real
+language-server or deployment acceptance. Deployments retain the existing
+UID 1000, workspace and Serena state volumes; do not run two owners against
+one state volume.
 
 By default, project session count is unlimited (`SERENA_MAX_PROCESSES=0`);
 the operator can set a positive limit from 1 to 64 if needed. Each idle

@@ -10,6 +10,11 @@ Run one suite from the repository root:
 python tests/run_briareus_contracts.py test_briareus_panel_identity
 ```
 
+Native Compose rendering and Coolify deployment-model tests run with
+`cargo test --locked --manifest-path scripts/compose-native/Cargo.toml`.
+The full local quality gate requires Cargo; the optional Docker Python contract
+runner remains a separate check for Python-owned code.
+
 At the final review boundary, run the aggregate once:
 
 ```sh

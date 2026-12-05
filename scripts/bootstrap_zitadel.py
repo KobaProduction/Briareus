@@ -309,7 +309,7 @@ def bootstrap(directory: Path, issuer: str, public_url: str) -> None:
                 "OIDC_AUDIENCE=" + state.project_id,
                 "BRIAREUS_NODE_ID=localhost",
                 "OIDC_ROLES_ORGANIZATION_ID=" + organization_id,
-                "MCP_PUBLIC_BASE_URL=" + public_url,
+                "SERVICE_URL_GATEWAY=" + public_url,
                 "",
             )
         ),

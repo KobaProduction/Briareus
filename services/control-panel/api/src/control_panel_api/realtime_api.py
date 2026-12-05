@@ -69,7 +69,6 @@ class RealtimeServices:
     snapshots: SnapshotService
     web: BrowserAdminPort
     identity: PanelTokenIdentity
-    public_origin: str
 
 
 class RealtimeConnection:
@@ -200,14 +199,13 @@ def build_realtime_router(
     web: BrowserAdminPort,
     *,
     identity: PanelTokenIdentity,
-    public_origin: str,
 ) -> APIRouter:
-    services = RealtimeServices(bus, accounts, audit, snapshots, web, identity, public_origin)
+    services = RealtimeServices(bus, accounts, audit, snapshots, web, identity)
     router = APIRouter()
 
     @router.websocket("/admin/api/realtime")
     async def realtime_socket(websocket: WebSocket) -> None:
-        session = await websocket_principal(websocket, identity, public_origin)
+        session = await websocket_principal(websocket, identity)
         if session is None:
             return
         await websocket.accept(

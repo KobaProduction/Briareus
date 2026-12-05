@@ -1,0 +1,56 @@
+name: Serena Contracts
+
+on:
+  pull_request:
+    branches: [v1]
+    paths:
+      - 'shared/hand-core/**'
+      - 'shared/mcp-runtime/**'
+      - 'shared/service-discovery/**'
+      - 'shared/telemetry/**'
+      - 'services/hands/serena/**'
+      - '.github/workflows/serena.yaml'
+  push:
+    branches: [v1, feat/v1-serena-rust]
+    paths:
+      - 'shared/hand-core/**'
+      - 'shared/mcp-runtime/**'
+      - 'shared/service-discovery/**'
+      - 'shared/telemetry/**'
+      - 'services/hands/serena/**'
+      - '.github/workflows/serena.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: serena-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  serena-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.95.0
+      - name: Provision isolated operator-owned fixture
+        run: |
+          workspace="$RUNNER_TEMP/serena-contract-workspace"
+          sudo install -d -o root -g root -m 1777 "$workspace"
+          sudo install -d -o root -g root -m 0755 "$workspace/toolchains" "$workspace/toolchains/bin" "$workspace/toolchains/serena"
+          printf 'projects: []\n' | sudo tee "$workspace/toolchains/serena/serena_config.yml" >/dev/null
+          sudo chmod 0644 "$workspace/toolchains/serena/serena_config.yml"
+          echo "SERENA_TEST_WORKSPACE=$workspace" >> "$GITHUB_ENV"
+          echo "SERENA_TEST_TEMP_ROOT=$workspace" >> "$GITHUB_ENV"
+      - name: Check frozen native runtime and HTTP/stdio contracts
+        run: |
+          cargo fmt --check --manifest-path services/hands/serena/Cargo.toml
+          cargo clippy --locked --all-targets --features contract-fixture --manifest-path services/hands/serena/Cargo.toml -- -D warnings
+          cargo test --locked --features contract-fixture --manifest-path services/hands/serena/Cargo.toml
+          cargo build --locked --manifest-path services/hands/serena/Cargo.toml
+      - name: Build owner image with pinned upstream Serena
+        run: docker build -f services/hands/serena/Dockerfile -t briareus-serena-contract .

@@ -122,7 +122,7 @@ class AnalysisRoutes:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def analysis_create(self, payload: ProjectCreatePayload, request: Request) -> JsonObject:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.reverse.create_project(payload.name, payload.parent_dir)
             await self.context.publish_management_event(api, "analysis.project.created", result)
@@ -131,7 +131,7 @@ class AnalysisRoutes:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def analysis_open(self, project_id: str, request: Request) -> JsonObject:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.reverse.open_session(project_id)
             await self.context.publish_management_event(api, "analysis.project.opened", result)
@@ -140,7 +140,7 @@ class AnalysisRoutes:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def analysis_release(self, project_id: str, request: Request) -> JsonObject:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.reverse.release_session(project_id)
             await self.context.publish_management_event(api, "analysis.project.released", result)
@@ -149,7 +149,7 @@ class AnalysisRoutes:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def analysis_delete(self, project_id: str, request: Request) -> JsonObject:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.reverse.delete_project(project_id)
             await self.context.publish_management_event(api, "analysis.project.deleted", result)
@@ -160,7 +160,7 @@ class AnalysisRoutes:
     async def analysis_worker(
         self, worker_index: int, payload: WorkerControlPayload, request: Request
     ) -> JsonObject:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.reverse.set_worker_enabled(worker_index, payload.enabled)
             await self.context.publish_management_event(
@@ -204,7 +204,7 @@ class AnalysisRoutes:
     async def analysis_worker_set_heap(
         self, worker_index: int, payload: WorkerHeapPayload, request: Request
     ) -> JsonObject:
-        service = self.context.mutation(request)
+        service = await self.context.mutation(request)
         try:
             result = await service.reverse.set_worker_heap(worker_index, payload.max_heap_mb)
             await self.context.publish_management_event(
@@ -215,7 +215,7 @@ class AnalysisRoutes:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def analysis_worker_hard_stop(self, worker_index: int, request: Request) -> JsonObject:
-        service = self.context.mutation(request)
+        service = await self.context.mutation(request)
         try:
             result = await service.reverse.hard_stop_worker(worker_index)
             await self.context.publish_management_event(
@@ -226,7 +226,7 @@ class AnalysisRoutes:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def analysis_worker_start(self, worker_index: int, request: Request) -> JsonObject:
-        service = self.context.mutation(request)
+        service = await self.context.mutation(request)
         try:
             result = await service.reverse.start_worker(worker_index)
             await self.context.publish_management_event(service, "analysis.worker.started", result)
@@ -237,7 +237,7 @@ class AnalysisRoutes:
     async def analysis_worker_clear_queue(
         self, worker_index: int, request: Request
     ) -> AnalysisWorkerOperation:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.reverse.clear_worker_queue(worker_index)
             state = await self.worker_state(api, worker_index)
@@ -254,7 +254,7 @@ class AnalysisRoutes:
     async def analysis_worker_recover(
         self, worker_index: int, payload: WorkerRecoverPayload, request: Request
     ) -> AnalysisWorkerOperation:
-        api = self.context.mutation(request)
+        api = await self.context.mutation(request)
         try:
             result = await api.reverse.recover_worker(
                 worker_index, timeout_seconds=payload.timeout_seconds

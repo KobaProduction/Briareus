@@ -1,0 +1,13 @@
+[
+  {
+    "name": "coolify-deployment-workflow_files",
+    "uriTemplate": "skill://coolify-deployment-workflow/{path*}",
+    "description": "Access files within coolify-deployment-workflow",
+    "mimeType": "application/octet-stream",
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  }
+]

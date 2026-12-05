@@ -1,0 +1,32 @@
+[
+  {
+    "name": "coolify-deployment-workflow/SKILL.md",
+    "uri": "skill://coolify-deployment-workflow/SKILL.md",
+    "description": "Skill: coolify-deployment-workflow",
+    "mimeType": "text/markdown",
+    "_meta": {
+      "fastmcp": {
+        "tags": [],
+        "skill": {
+          "name": "coolify-deployment-workflow",
+          "is_manifest": false
+        }
+      }
+    }
+  },
+  {
+    "name": "coolify-deployment-workflow/_manifest",
+    "uri": "skill://coolify-deployment-workflow/_manifest",
+    "description": "File listing for coolify-deployment-workflow",
+    "mimeType": "application/json",
+    "_meta": {
+      "fastmcp": {
+        "tags": [],
+        "skill": {
+          "name": "coolify-deployment-workflow",
+          "is_manifest": true
+        }
+      }
+    }
+  }
+]

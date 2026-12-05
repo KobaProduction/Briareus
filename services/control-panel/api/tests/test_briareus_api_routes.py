@@ -41,7 +41,6 @@ class ApiRouteContracts(unittest.TestCase):
                 ControlPanelSettings(),
                 services,
                 identity=Mock(spec=PanelTokenIdentity),
-                public_origin="https://panel.example.test",
             )
         )
         app.include_router(
@@ -73,7 +72,7 @@ class ApiRouteContracts(unittest.TestCase):
             response = client.put("/admin/api/settings/grafana", json=payload)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["revision"], 2)
-            mutation.assert_called_once()
+            mutation.assert_awaited_once()
             for bad in [
                 {"revision": 0},
                 {"enabled_categories": ["unknown"]},
@@ -114,7 +113,6 @@ class ApiRouteContracts(unittest.TestCase):
                 ControlPanelSettings(),
                 services,
                 identity=Mock(spec=PanelTokenIdentity),
-                public_origin="https://panel.example.test",
             )
         )
         payload = {"max_tabs": 20, "idle_close_enabled": True, "idle_timeout_seconds": 300}
@@ -125,7 +123,7 @@ class ApiRouteContracts(unittest.TestCase):
             response = client.put("/admin/api/browser/tabs/policy", json=payload)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["tab_policy"], payload)
-            mutation.assert_called_once()
+            mutation.assert_awaited_once()
             for invalid in (
                 {"max_tabs": 0},
                 {"max_tabs": 101},
@@ -134,7 +132,7 @@ class ApiRouteContracts(unittest.TestCase):
             ):
                 result = client.put("/admin/api/browser/tabs/policy", json={**payload, **invalid})
                 self.assertEqual(result.status_code, 422)
-            mutation.assert_called_once()
+            mutation.assert_awaited_once()
         services.web.set_tab_policy.assert_awaited_once_with(**payload)
 
     def test_disconnected_provider_is_not_invoked_and_reconnect_requires_no_api_restart(
@@ -150,7 +148,6 @@ class ApiRouteContracts(unittest.TestCase):
                 ControlPanelSettings(),
                 services,
                 identity=Mock(spec=PanelTokenIdentity),
-                public_origin="https://panel.example.test",
                 discovery=discovery,
             )
         )
@@ -171,11 +168,11 @@ class ApiRouteContracts(unittest.TestCase):
             origin = "https://gateway.example.test"
             identity = Mock(spec=PanelTokenIdentity)
             identity.node_id = city
+            identity.public_origin_async = AsyncMock(return_value=origin)
             context = WebApiContext(
                 ControlPanelSettings(),
                 None,
                 identity,
-                origin,
             )
             with patch.object(context, "require_user", return_value="user-1"):
                 response = asyncio.run(OverviewRoutes(context).bootstrap(Request({"type": "http"})))
@@ -219,7 +216,6 @@ class ApiRouteContracts(unittest.TestCase):
             build_admin_api_router(
                 ControlPanelSettings(),
                 identity=identity,
-                public_origin="https://panel.example.test",
             )
         )
         with TestClient(app) as client:
@@ -240,7 +236,6 @@ class ApiRouteContracts(unittest.TestCase):
             ControlPanelSettings(),
             None,
             Mock(spec=PanelTokenIdentity),
-            "https://panel.example.test",
         )
         routes = SettingsRoutes(context)
         current = BrowserRuntimePolicy(

@@ -45,13 +45,19 @@ def request_principal(request: Request, identity: PanelTokenIdentity) -> Verifie
     return principal
 
 
-def require_mutation(
+async def require_mutation(
     request: Request,
     identity: PanelTokenIdentity,
-    public_origin: str,
 ) -> VerifiedPrincipal:
     principal = request_principal(request, identity)
-    if request.headers.get("origin", "") != public_origin:
+    origins = request.headers.getlist("origin")
+    if len(origins) != 1:
+        raise HTTPException(status_code=403, detail="origin rejected")
+    try:
+        public_origin = await identity.public_origin_async()
+    except GatewayIdentityUnavailable:
+        raise HTTPException(status_code=503, detail={"code": "identity_unavailable"}) from None
+    if origins[0] != public_origin:
         raise HTTPException(status_code=403, detail="origin rejected")
     return principal
 
@@ -59,12 +65,15 @@ def require_mutation(
 async def websocket_principal(
     websocket: WebSocket,
     identity: PanelTokenIdentity,
-    public_origin: str,
 ) -> VerifiedPrincipal | None:
-    if websocket.headers.get("origin", "") != public_origin:
+    origins = websocket.headers.getlist("origin")
+    if len(origins) != 1:
         await websocket.close(code=4403)
         return None
     try:
+        if origins[0] != await identity.public_origin_async():
+            await websocket.close(code=4403)
+            return None
         authorization = websocket.headers.get("authorization", "")
         if authorization:
             token = bearer_token(authorization)

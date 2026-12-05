@@ -1,0 +1,13 @@
+[
+  {
+    "name": "project_workflow",
+    "title": "Briareus Hand workflow",
+    "description": "Load the locally packaged Briareus workflow, independent of external Git.",
+    "arguments": [],
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  }
+]

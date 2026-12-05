@@ -57,7 +57,6 @@ settings.validate_bootstrap()
 gateway_identity = GatewayIdentityClient(settings.service_token)
 identity_metadata = gateway_identity.bootstrap()
 identity = PanelTokenIdentity(gateway_identity, identity_metadata.node_id)
-public_origin = identity_metadata.public_origin
 _observability = build_observability("control-panel-api")
 announce_runtime_started(_observability, "control-panel-api")
 engine, sessions = create_database(settings.database_url)
@@ -209,7 +208,6 @@ app.include_router(
             telemetry=telemetry,
         ),
         identity=identity,
-        public_origin=public_origin,
         discovery=service_discovery,
     )
 )
@@ -221,14 +219,12 @@ app.include_router(
         snapshots,
         web_admin,
         identity=identity,
-        public_origin=public_origin,
     )
 )
 app.include_router(
     build_browser_operator_api_router(
         settings,
         identity=identity,
-        public_origin=public_origin,
         discovery=service_discovery,
     )
 )

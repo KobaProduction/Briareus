@@ -23,10 +23,9 @@ def build_admin_api_router(
     services: WebApiServices | None = None,
     *,
     identity: PanelTokenIdentity,
-    public_origin: str,
     discovery: ServiceDiscovery | None = None,
 ) -> APIRouter:
-    context = WebApiContext(settings, services, identity, public_origin, discovery=discovery)
+    context = WebApiContext(settings, services, identity, discovery=discovery)
     router = APIRouter(prefix="/admin/api", tags=["admin"], route_class=provider_route(context))
     OverviewRoutes(context).register(router)
     AccountsRoutes(context).register(router)

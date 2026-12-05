@@ -85,9 +85,9 @@ def runtime_type(directory: Path) -> Runtime:
 def discover_services(root: Path = ROOT) -> tuple[DeploymentOwner, ...]:
     # Use the existing Compose reader; filesystem discovery itself is stdlib-only.
     if __package__:
-        from .compose_portable import mapping, read
+        from .compose_yaml import mapping, read
     else:
-        from compose_portable import mapping, read
+        from compose_yaml import mapping, read
 
     result: list[DeploymentOwner] = []
     names: set[str] = set()
