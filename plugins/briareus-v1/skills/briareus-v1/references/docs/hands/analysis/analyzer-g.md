@@ -55,6 +55,10 @@ Do not bypass Analyzer-G by calling the underlying native adapter merely
 to work around an error or an unloaded group. The external analysis engine
 and its database are **not** the shared Server workspace.
 
+For manual cross-program references and individual semantic relations, see
+the [native relation contract](../../../services/hands/ghidra/README.md#manual-cross-program-navigation-and-semantic-relations).
+Use explicit review provenance and save/readback.
+
 ## Worker/session errors and safety blocks
 
 An idle session released or worker moved does not change canonical

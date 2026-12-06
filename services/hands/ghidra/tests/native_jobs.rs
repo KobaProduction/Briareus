@@ -446,3 +446,90 @@ async fn stored_source_requires_exact_digest_and_project_scope() {
     }
     server.abort();
 }
+
+#[test]
+fn install_reviewed_source_is_project_scoped_and_no_clobber() {
+    use briareus_ghidra::transfer::Transfers;
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let project = "ghp_000000000000000000000001";
+    let other = "ghp_000000000000000000000002";
+    let imports = root.join("analysis-script-imports").join(project);
+    std::fs::create_dir_all(&imports).unwrap();
+    let source = b"// reviewed test source\n";
+    std::fs::write(imports.join("Review.java"), source).unwrap();
+    let digest = format!("{:x}", Sha256::digest(source));
+    let transfers = Transfers::new(root, 1024 * 1024).unwrap();
+    assert!(
+        transfers
+            .install_script(other, "Review.java", &digest)
+            .is_err()
+    );
+    assert!(
+        transfers
+            .install_script(project, "../Review.java", &digest)
+            .is_err()
+    );
+    assert!(
+        transfers
+            .install_script(project, "Review.java", "wrong")
+            .is_err()
+    );
+    assert_eq!(transfers.list_scripts(project, "").unwrap()["count"], 0);
+    let first = transfers
+        .install_script(project, "Review.java", &digest)
+        .unwrap();
+    assert_eq!(first["changed"], true);
+    assert_eq!(first["executed"], false);
+    assert_eq!(
+        transfers
+            .read_script(project, "Review.java")
+            .unwrap()
+            .identity
+            .source_sha256,
+        digest
+    );
+    assert_eq!(
+        transfers
+            .install_script(project, "Review.java", &digest)
+            .unwrap()["changed"],
+        false
+    );
+    assert_eq!(transfers.list_scripts(other, "").unwrap()["count"], 0);
+    let changed = b"// changed source\n";
+    std::fs::write(imports.join("Review.java"), changed).unwrap();
+    assert!(
+        transfers
+            .install_script(
+                project,
+                "Review.java",
+                &format!("{:x}", Sha256::digest(changed))
+            )
+            .is_err()
+    );
+    assert_eq!(
+        transfers
+            .read_script(project, "Review.java")
+            .unwrap()
+            .identity
+            .source_sha256,
+        digest
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(imports.join("Review.java"), imports.join("Escape.java"))
+            .unwrap();
+        assert!(
+            transfers
+                .install_script(
+                    project,
+                    "Escape.java",
+                    &format!("{:x}", Sha256::digest(changed))
+                )
+                .is_err()
+        );
+    }
+    assert_eq!(transfers.list_scripts(project, "").unwrap()["count"], 1);
+    assert_eq!(std::fs::read(imports.join("Review.java")).unwrap(), changed);
+}

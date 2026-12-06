@@ -69,7 +69,10 @@ fn worker_index(args: &Arguments) -> Result<usize, EngineError> {
 impl Ghidra {
     async fn local(&self, kind: LocalTool, args: Arguments) -> Result<Value, EngineError> {
         match kind {
-            LocalTool::ListScripts | LocalTool::ReadScript | LocalTool::StartStoredScriptJob => {
+            LocalTool::ListScripts
+            | LocalTool::ReadScript
+            | LocalTool::InstallScript
+            | LocalTool::StartStoredScriptJob => {
                 let transfers = self
                     .transfers
                     .as_ref()
@@ -87,6 +90,14 @@ impl Ghidra {
                             transfers.read_script(id, string_arg(&args, "script_name", true)?)?;
                         Ok(
                             serde_json::json!({"project_id":id,"script_name":source.identity.script_name,"source_sha256":source.identity.source_sha256,"code":source.code}),
+                        )
+                    }
+                    LocalTool::InstallScript => {
+                        local_args(&args, &["project_id", "script_name", "source_sha256"])?;
+                        transfers.install_script(
+                            id,
+                            string_arg(&args, "script_name", true)?,
+                            string_arg(&args, "source_sha256", true)?,
                         )
                     }
                     _ => {

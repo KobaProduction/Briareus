@@ -35,6 +35,7 @@ pub enum LocalTool {
     JobDiscardOutput,
     ListScripts,
     ReadScript,
+    InstallScript,
     StartStoredScriptJob,
     ListToolGroups,
     LoadToolGroup,
@@ -1004,6 +1005,16 @@ impl Catalog {
                     &[
                         ("project_id", "string", true),
                         ("script_name", "string", true),
+                    ],
+                ),
+                local_entry(
+                    LocalTool::InstallScript,
+                    "install_analysis_script",
+                    "Copy an exact reviewed Java source from analysis-script-imports/<project_id>/ into the same project's script directory. SHA-256 checked, no overwrite or execution.",
+                    &[
+                        ("project_id", "string", true),
+                        ("script_name", "string", true),
+                        ("source_sha256", "string", true),
                     ],
                 ),
                 local_entry(
