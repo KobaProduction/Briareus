@@ -149,7 +149,7 @@ impl Runtime {
                 accounts,
                 policies,
                 audit,
-                skills: crate::skills::SkillStore::new(db.clone()),
+                skills: crate::skills::SkillsClient::new(&token)?,
                 token,
                 events,
             },

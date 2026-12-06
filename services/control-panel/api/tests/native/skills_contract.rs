@@ -1,4 +1,4 @@
-use briareus_control_panel_api::{database::Database, skills::*};
+use briareus_skills_registry::{database::Database, *};
 use std::collections::BTreeMap;
 
 pub async fn exercise(db: Database) {
@@ -206,4 +206,126 @@ pub async fn exercise(db: Database) {
             .unwrap(),
     };
     assert_eq!(count, 0);
+}
+
+/// Retain an active and an unapproved revision with disabled settings, then
+/// verify the exact transferred bytes and policy in the independent owner.
+pub async fn migration(legacy: Database, target: Database) {
+    let store = SkillStore::new(legacy.clone());
+    let source = "transfer-fixture";
+    store
+        .create(SourceSpec {
+            id: source.into(),
+            kind: SourceKind::Local,
+            repository: String::new(),
+            marketplace_root: String::new(),
+        })
+        .await
+        .unwrap();
+    let first = store
+        .stage_edit(
+            source,
+            0,
+            None,
+            DraftEdit::CreateSkill {
+                package: "local".into(),
+                name: "demo".into(),
+                description: "Migration test".into(),
+                body: "Original instructions.\n".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .revisions[0]
+        .digest
+        .clone();
+    store.activate(source, 1, first.clone()).await.unwrap();
+    let key = SkillKey {
+        package: "local".into(),
+        name: "demo".into(),
+    };
+    store
+        .configure(
+            source,
+            2,
+            Settings {
+                enabled: true,
+                mandatory: vec![MandatoryRule {
+                    skill: key.clone(),
+                    scope: Applicability::Service {
+                        id: "server".into(),
+                    },
+                    priority: 42,
+                }],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let edited = store
+        .stage_edit(
+            source,
+            3,
+            Some(first.clone()),
+            DraftEdit::PutText {
+                skill: key.clone(),
+                path: "references/guide.md".into(),
+                text: "Retained draft.\n".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let second = edited
+        .revisions
+        .iter()
+        .find(|r| r.digest != first)
+        .unwrap()
+        .digest
+        .clone();
+    let before = store.sources().await.unwrap();
+    assert!(target.require_ready().await.is_err());
+    assert_eq!(
+        SkillStore::copy_legacy(&legacy, &target).await.unwrap(),
+        (1, 2)
+    );
+    target.require_ready().await.unwrap();
+    let transferred = SkillStore::new(target.clone());
+    assert_eq!(transferred.sources().await.unwrap(), before);
+    assert_eq!(
+        transferred.bootstrap(source, Some("server")).await.unwrap(),
+        store.bootstrap(source, Some("server")).await.unwrap()
+    );
+    assert_eq!(
+        transferred
+            .read(source, &first, &key, "SKILL.md", 0, 200)
+            .await
+            .unwrap(),
+        store
+            .read(source, &first, &key, "SKILL.md", 0, 200)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        transferred
+            .review_read(source, &second, &key, "references/guide.md", 0, 200)
+            .await
+            .unwrap()
+            .data,
+        "Retained draft.\n"
+    );
+    assert_eq!(
+        transferred
+            .read(source, &second, &key, "references/guide.md", 0, 200)
+            .await,
+        Err(SkillError::Conflict)
+    );
+    assert!(SkillStore::copy_legacy(&legacy, &target).await.is_err());
+    assert_eq!(store.sources().await.unwrap(), before);
+    // New mutations cannot write back into the legacy registry.
+    transferred
+        .activate(source, 4, second.clone())
+        .await
+        .unwrap();
+    assert_eq!(transferred.info(source).await.unwrap().active, Some(second));
+    assert_eq!(store.info(source).await.unwrap().active, Some(first));
 }

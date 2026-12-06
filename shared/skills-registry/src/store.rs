@@ -90,6 +90,85 @@ enum Change {
     RemoveSource,
 }
 impl SkillStore {
+    /// One-time transfer from the legacy Control Panel registry. The operator
+    /// must quiesce legacy writers before starting this operation. The source
+    /// is never modified; the destination is committed only after all
+    /// metadata, revisions and file bytes have passed integrity validation.
+    /// Both databases must be independently provisioned with the same backend.
+    pub async fn copy_legacy(legacy: &Database, destination: &Database) -> Result<(usize, usize)> {
+        macro_rules! copy { ($src:expr, $dst:expr, $readonly:expr, $empty:expr) => {{
+            let mut from = $src.begin().await.map_err(storage)?;
+            if let Some(command) = $readonly {
+                sqlx::raw_sql(command).execute(&mut *from).await.map_err(storage)?;
+            }
+            let mut to = $dst.begin().await.map_err(storage)?;
+            let tables: i64 = sqlx::query_scalar($empty).fetch_one(&mut *to).await.map_err(storage)?;
+            if tables != 0 { return Err(SkillError::Conflict); }
+            sqlx::raw_sql(include_str!("schema.sql")).execute(&mut *to).await.map_err(storage)?;
+            let sources = sqlx::query_as::<_, (String, i64, String, String)>(
+                "SELECT id,generation,active_revision,metadata_json FROM skill_sources ORDER BY id LIMIT 33"
+            ).fetch_all(&mut *from).await.map_err(storage)?;
+            if sources.len() > MAX_SOURCES as usize { return Err(SkillError::Limit); }
+            if sources.is_empty() { return Err(SkillError::NotFound); }
+            let mut copied = 0usize;
+            for (id, g, a, j) in &sources {
+                let info = metadata((*g,a.clone(),j.clone()),id)?;
+                let rows = sqlx::query_as::<_, (String,String,String,String)>(
+                    "SELECT id,source_id,digest,snapshot_json FROM skill_revisions WHERE source_id=$1 ORDER BY id LIMIT 5"
+                ).bind(id).fetch_all(&mut *from).await.map_err(storage)?;
+                if rows.len() != info.revisions.len() { return Err(SkillError::Integrity); }
+                let mut snapshots = BTreeMap::new();
+                for (key, source, digest, body) in &rows {
+                    if source != id || !digest_key(digest) || key != &format!("{id}:{digest}") {
+                        return Err(SkillError::Integrity);
+                    }
+                    let snapshot = parse_snapshot(body)?;
+                    if snapshot.source != info.source || snapshot.digest()? != *digest {
+                        return Err(SkillError::Integrity);
+                    }
+                    for package in snapshot.packages.values() {
+                        for skill in package.skills.values() {
+                            for (path, blob) in &skill.files {
+                                relative_path(path)?;
+                                blob.verified_bytes()?;
+                            }
+                        }
+                    }
+                    if snapshots.insert(digest.clone(), snapshot).is_some() { return Err(SkillError::Integrity); }
+                }
+                SourceState::restore(info, snapshots, false)?;
+                sqlx::query("INSERT INTO skill_sources(id,generation,active_revision,metadata_json) VALUES($1,$2,$3,$4)")
+                    .bind(id).bind(g).bind(a).bind(j).execute(&mut *to).await.map_err(storage)?;
+                for (key,source,digest,body) in &rows {
+                    sqlx::query("INSERT INTO skill_revisions(id,source_id,digest,snapshot_json) VALUES($1,$2,$3,$4)")
+                        .bind(key).bind(source).bind(digest).bind(body).execute(&mut *to).await.map_err(storage)?;
+                    copied += 1;
+                }
+            }
+            let expected: i64 = sqlx::query_scalar("SELECT count(*) FROM skill_revisions")
+                .fetch_one(&mut *from).await.map_err(storage)?;
+            if expected != copied as i64 { return Err(SkillError::Integrity); }
+            from.commit().await.map_err(storage)?;
+            to.commit().await.map_err(storage)?;
+            Ok((sources.len(), copied))
+        }}; }
+        match (legacy, destination) {
+            (Database::Postgres(src), Database::Postgres(dst)) => copy!(
+                src,
+                dst,
+                Some("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"),
+                "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname=current_schema()"
+            ),
+            (Database::Sqlite(src), Database::Sqlite(dst)) => copy!(
+                src,
+                dst,
+                None::<&str>,
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ),
+            _ => Err(SkillError::InvalidSource),
+        }
+    }
+
     pub fn new(db: Database) -> Self {
         Self {
             db,

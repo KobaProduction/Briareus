@@ -1,8 +1,9 @@
 # Skills Manager (V1)
 
-Owner: [Rust Skills Manager Hand](../../services/hands/skills-manager/README.md);
-persistent registry and administration belong to Control Panel API. The
-canonical service ID is `skills-manager`, group `knowledge`.
+Owner: [Rust Skills Manager Hand](../../services/hands/skills-manager/README.md).
+The Hand owns persistent registry and domain administration. Control Panel
+API is its authenticated management client. The canonical service ID is
+`skills-manager`, group `knowledge`.
 
 Agent Skills are portable directories with `SKILL.md` frontmatter and
 supporting files. Native client installation, GitHub plugin marketplace
@@ -25,10 +26,12 @@ revision; it does not write back to Git. Disabled skills suspend their rules
 without deleting them.
 
 Skills Manager is the first Hand in the [Knowledge family](README.md#knowledge-family).
-The current Control Panel-owned registry is transitional. The intended
-follow-up is to move registry ownership and domain operations into Skills
-Manager itself, with Control Panel API consuming its private management API.
-This route/category change does not perform that storage migration.
+The independent registry uses a dedicated PostgreSQL database and login on
+the existing node PostgreSQL service. The Hand serves MCP reads locally and
+the panel uses its private management API. The legacy registry can be
+transferred once, with exact source and snapshot preservation, according to
+the [owner cutover procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
+This source contract alone does not certify that a deployed node has migrated.
 
 Source contracts do not certify live availability or authenticated consumer
 acceptance. Private repository adapters and native client export remain

@@ -1,8 +1,8 @@
 //! Callable discovery and reading for ordinary MCP clients.
 //! No tool can approve, import, execute or modify a skill.
-use crate::panel::{Panel, digest, path, slug};
 use briareus_hand_core::{AuditReporter, HandError, Telemetry};
-use briareus_skills_contracts::{Bootstrap, EnabledSource, FileInfo, ReadChunk};
+use briareus_skills_contracts::EnabledSource;
+use briareus_skills_registry::{SkillError, SkillKey, SkillStore, relative_path, slug};
 use rmcp::{
     Json, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -79,12 +79,34 @@ struct ReadFile {
 }
 #[derive(Clone)]
 pub struct SkillsManager {
-    panel: Panel,
+    store: SkillStore,
     audit: AuditReporter,
     telemetry: Telemetry,
     tool_router: ToolRouter<Self>,
 }
 type Output = Result<Json<Value>, String>;
+fn digest(v: &str) -> bool {
+    v.len() == 64
+        && v.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+fn path(v: &str) -> bool {
+    relative_path(v).is_ok()
+}
+fn registry_error(e: SkillError) -> HandError {
+    match e {
+        SkillError::NotFound
+        | SkillError::Disabled
+        | SkillError::Conflict
+        | SkillError::InvalidSource
+        | SkillError::Range
+        | SkillError::Limit
+        | SkillError::Metadata
+        | SkillError::Manifest
+        | SkillError::Policy => HandError::Invalid(e.to_string()),
+        _ => HandError::UpstreamStatus(503),
+    }
+}
 fn invalid() -> HandError {
     HandError::Invalid("invalid skill identifier, revision, or read range".into())
 }
@@ -111,9 +133,9 @@ fn page<T: serde::Serialize>(
 }
 #[tool_router(router=tool_router)]
 impl SkillsManager {
-    pub fn new(panel: Panel, audit: AuditReporter, telemetry: Telemetry) -> Self {
+    pub fn new(store: SkillStore, audit: AuditReporter, telemetry: Telemetry) -> Self {
         Self {
-            panel,
+            store,
             audit,
             telemetry,
             tool_router: Self::tool_router(),
@@ -139,10 +161,24 @@ impl SkillsManager {
     async fn sources(&self) -> Output {
         let at = Instant::now();
         let r = self
-            .panel
-            .get::<Vec<EnabledSource>>(None, "sources", &[])
+            .store
+            .sources()
             .await
-            .map(|s| json!({"sources":s}));
+            .map_err(registry_error)
+            .map(|rows| {
+                let sources: Vec<_> = rows
+                    .into_iter()
+                    .filter(|s| s.settings.enabled)
+                    .filter_map(|s| {
+                        s.active.map(|revision| EnabledSource {
+                            source: s.source.id,
+                            revision,
+                            generation: s.generation,
+                        })
+                    })
+                    .collect();
+                json!({"sources":sources})
+            });
         self.finish("list_skill_sources", at, r)
     }
     #[tool(
@@ -162,9 +198,10 @@ impl SkillsManager {
                 return Err(invalid());
             }
             let b = self
-                .panel
-                .get::<Bootstrap>(Some(&p.source), "bootstrap", &[])
-                .await?;
+                .store
+                .bootstrap(&p.source, None)
+                .await
+                .map_err(registry_error)?;
             if p.generation.is_some_and(|g| g != b.generation) {
                 return Err(HandError::Invalid(
                     "catalog changed; restart listing".into(),
@@ -197,8 +234,7 @@ impl SkillsManager {
         let at = Instant::now();
         let r=async{
             if p.service.as_deref().is_some_and(|s|!slug(s)){return Err(invalid());}
-            let q=p.service.map(|s|vec![("service",s)]).unwrap_or_default();
-            let b=self.panel.get::<Bootstrap>(Some(&p.source),"bootstrap",&q).await?;
+            let b=self.store.bootstrap(&p.source,p.service.as_deref()).await.map_err(registry_error)?;
             Ok(json!({"generation":b.generation,"mandatory":b.mandatory,"advisory_only":b.advisory_only}))
         }.await;
         self.finish("get_workflow", at, r)
@@ -212,15 +248,15 @@ impl SkillsManager {
         let at = Instant::now();
         let r = async {
             validate_key(&p.source, &p.revision, &p.package, &p.name)?;
-            let q = [
-                ("revision", p.revision),
-                ("package", p.package),
-                ("name", p.name),
-            ];
+            let key = SkillKey {
+                package: p.package,
+                name: p.name,
+            };
             let rows = self
-                .panel
-                .get::<Vec<FileInfo>>(Some(&p.source), "files", &q)
-                .await?;
+                .store
+                .list_files(&p.source, &p.revision, &key)
+                .await
+                .map_err(registry_error)?;
             page(rows, p.offset, p.limit)
         }
         .await;
@@ -261,18 +297,15 @@ impl SkillsManager {
         if !path(&p.path) || !(4..=16 * 1024).contains(&p.limit) {
             return Err(invalid());
         }
-        let q = [
-            ("revision", p.revision.clone()),
-            ("package", p.package),
-            ("name", p.name),
-            ("path", p.path.clone()),
-            ("offset", p.offset.to_string()),
-            ("limit", p.limit.to_string()),
-        ];
+        let key = SkillKey {
+            package: p.package,
+            name: p.name,
+        };
         let b = self
-            .panel
-            .get::<ReadChunk>(Some(&p.source), "read", &q)
-            .await?;
+            .store
+            .read(&p.source, &p.revision, &key, &p.path, p.offset, p.limit)
+            .await
+            .map_err(registry_error)?;
         if b.revision != p.revision
             || b.path != p.path
             || b.offset != p.offset
@@ -297,7 +330,6 @@ impl ServerHandler for SkillsManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, routing::get};
     use briareus_hand_core::{AuditReporterConfig, ServiceIdentity, TelemetryConfig};
     use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
     use std::time::Duration;
@@ -317,26 +349,72 @@ mod tests {
 
     #[tokio::test]
     async fn private_streamable_http_lists_and_calls_read_only_tools() {
-        let revision = "a".repeat(64);
-        let fixture_revision = revision.clone();
-        let panel_app = Router::new().route(
-            "/internal/skills/sources",
-            get(move || {
-                let revision = fixture_revision.clone();
-                async move {
-                    axum::Json(json!([{"source":"fixture","revision":revision,"generation":1}]))
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let panel_url = format!("http://{}", listener.local_addr().unwrap());
-        let panel_task = tokio::spawn(async move {
-            axum::serve(listener, panel_app).await.unwrap();
-        });
-        let panel = Panel::new(&panel_url, "fixture-only").unwrap();
-        let audit =
-            AuditReporter::start(&panel_url, "fixture-only", AuditReporterConfig::default())
-                .unwrap();
+        use briareus_skills_registry::{
+            DraftEdit, Settings, SourceKind, SourceSpec,
+            database::{Database, DatabaseSettings},
+        };
+        let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+            .await
+            .unwrap();
+        db.initialize_empty().await.unwrap();
+        let store = SkillStore::new(db);
+        store
+            .create(SourceSpec {
+                id: "fixture".into(),
+                kind: SourceKind::Local,
+                repository: String::new(),
+                marketplace_root: String::new(),
+            })
+            .await
+            .unwrap();
+        let draft = store
+            .stage_edit(
+                "fixture",
+                0,
+                None,
+                DraftEdit::CreateSkill {
+                    package: "local".into(),
+                    name: "demo".into(),
+                    description: "Fixture".into(),
+                    body: "Instructions.".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let revision = draft.revisions[0].digest.clone();
+        store
+            .activate("fixture", 1, revision.clone())
+            .await
+            .unwrap();
+        store
+            .configure(
+                "fixture",
+                2,
+                Settings {
+                    enabled: true,
+                    mandatory: vec![briareus_skills_registry::MandatoryRule {
+                        skill: SkillKey {
+                            package: "local".into(),
+                            name: "demo".into(),
+                        },
+                        scope: briareus_skills_registry::Applicability::All,
+                        priority: 42,
+                    }],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        // No Control Panel listener exists. Audit is intentionally unreachable.
+        let audit = AuditReporter::start(
+            "http://127.0.0.1:1",
+            "fixture-only",
+            AuditReporterConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let telemetry = Telemetry::start(TelemetryConfig {
             endpoint: String::new(),
             bearer_token: String::new(),
@@ -347,12 +425,15 @@ mod tests {
             metric_interval: Duration::from_secs(1),
         })
         .unwrap();
+        let private_admin =
+            briareus_skills_registry::routes::router(store.clone(), "fixture-only").unwrap();
         let app = private_mcp_router(
-            SkillsManager::new(panel, audit, telemetry),
+            SkillsManager::new(store, audit, telemetry),
             ServiceIdentity::new("skills-manager", "Skills Manager", "knowledge").unwrap(),
             "test".into(),
             PrivateMcpSettings::from_csv(None, None),
-        );
+        )
+        .merge(private_admin);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         let hand_task = tokio::spawn(async move {
@@ -419,7 +500,57 @@ mod tests {
             content.contains("fixture") && content.contains(&revision),
             "{result}"
         );
+        let root = url.strip_suffix("/mcp").unwrap();
+        let admin = format!("{root}/private/skills/sources");
+        assert_eq!(
+            client.get(&admin).send().await.unwrap().status(),
+            reqwest::StatusCode::UNAUTHORIZED
+        );
+        let admin_rows: Value = client
+            .get(&admin)
+            .bearer_auth("fixture-only")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(admin_rows[0]["active"], revision);
+        // Actual calls remain successful without a running Control Panel,
+        // including after the asynchronous audit sender attempts delivery.
+        let cases = [
+            ("list_skills", json!({"source":"fixture","limit":10})),
+            ("get_workflow", json!({"source":"fixture"})),
+            (
+                "list_skill_files",
+                json!({"source":"fixture","package":"local","name":"demo","revision":revision}),
+            ),
+            (
+                "read_skill",
+                json!({"source":"fixture","package":"local","name":"demo","revision":revision}),
+            ),
+            (
+                "read_skill_file",
+                json!({"source":"fixture","package":"local","name":"demo","revision":revision,"path":"SKILL.md"}),
+            ),
+        ];
+        for (i, (name, args)) in cases.into_iter().enumerate() {
+            let response = request(json!({"jsonrpc":"2.0","id":10+i,"method":"tools/call","params":{"name":name,"arguments":args}})).send().await.unwrap();
+            assert!(response.status().is_success());
+            let result: Value = response.json().await.unwrap();
+            assert_ne!(result["result"]["isError"], true, "{name}");
+            assert!(result["error"].is_null(), "{name}");
+            let value = result["result"]["structuredContent"].clone();
+            match name {
+                "list_skills" => assert_eq!(value["total"], 1),
+                "get_workflow" => assert_eq!(value["mandatory"][0]["priority"], 42),
+                "list_skill_files" => assert_eq!(value["items"][0]["path"], "SKILL.md"),
+                "read_skill" | "read_skill_file" => {
+                    assert!(value["data"].as_str().unwrap().contains("Instructions."))
+                }
+                _ => unreachable!(),
+            }
+        }
         hand_task.abort();
-        panel_task.abort();
     }
 }

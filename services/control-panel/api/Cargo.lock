@@ -289,12 +289,11 @@ dependencies = [
  "briareus-mcp-runtime",
  "briareus-service-catalog",
  "briareus-service-discovery-rs",
- "briareus-skills-contracts",
+ "briareus-skills-registry",
  "briareus-telemetry",
  "cap-std",
  "chrono",
  "fernet",
- "flate2",
  "futures-util",
  "jsonschema",
  "jsonwebtoken",
@@ -313,7 +312,6 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "subtle",
- "tar",
  "tempfile",
  "thiserror",
  "tokio",
@@ -321,7 +319,6 @@ dependencies = [
  "tokio-util",
  "url",
  "uuid",
- "yaml-rust2",
  "zeroize",
 ]
 
@@ -360,6 +357,28 @@ name = "briareus-skills-contracts"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "briareus-skills-registry"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "briareus-skills-contracts",
+ "flate2",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "subtle",
+ "tar",
+ "thiserror",
+ "tokio",
+ "yaml-rust2",
+ "zeroize",
 ]
 
 [[package]]

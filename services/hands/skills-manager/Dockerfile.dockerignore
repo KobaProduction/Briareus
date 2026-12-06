@@ -29,6 +29,10 @@
 !shared/contracts/skills/Cargo.toml
 !shared/contracts/skills/src/
 !shared/contracts/skills/src/**
+!shared/skills-registry/
+!shared/skills-registry/Cargo.toml
+!shared/skills-registry/src/
+!shared/skills-registry/src/**
 !services/
 !services/hands/
 !services/hands/skills-manager/

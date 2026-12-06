@@ -40,11 +40,11 @@ contracts and access scopes are designed. They share a navigation family,
 not an implicit trust boundary or a required monolithic database. Imported
 documents, retrieved context and agent-generated notes remain distinguishable
 from operator-approved instructions. Retrieval does not grant tool permissions.
-Future Knowledge administration must use Control Panel API as a client of
-the owning service, rather than making the service depend on the panel for
-its domain functionality. The current Skills Manager registry is a
-transitional implementation; changing its persistence and management
-boundary is separate from this category migration.
+Knowledge administration uses Control Panel API as a client of the owning
+service. Skills Manager owns its registry and private management API; neither
+MCP reads nor registry persistence requires a running Control Panel. See the
+[registry migration procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover)
+before replacing the transitional Control Panel-owned deployment.
 
 ## Briareus MCP-specific failure prevention
 

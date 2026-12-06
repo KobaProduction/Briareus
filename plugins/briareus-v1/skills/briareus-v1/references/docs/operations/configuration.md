@@ -9,7 +9,8 @@ This is an **ownership map**, not a copy of real Coolify variable values.
 | Gateway only | `MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL` | Project Shared Variable for the common API application JSON key; runtime-only references; independent of public client and provisioning |
 | Gateway only | `OIDC_PROVISIONING_TOKEN` | Project-scoped protected service-account token when shared by both nodes; preserve node-specific credentials when genuinely distinct |
 | Internal services | `BRIAREUS_SERVICE_TOKEN` | Separate shared private credential; recreate consumers after rotation |
-| Dependencies + API | PostgreSQL connection settings and protected password | Production database; do not silently switch or reset |
+| Dependencies + API | PostgreSQL connection settings and protected password | Control Panel database; do not silently switch or reset |
+| Skills Manager | `SKILLS_POSTGRES_DATABASE`, `SKILLS_POSTGRES_USERNAME`, `SKILLS_POSTGRES_PASSWORD` | Dedicated registry database and non-superuser role; runtime-only credential, never the panel database password |
 | Dependencies + consumers | Valkey ACL credentials and private URLs | Cache/discovery, not user authority |
 | Dependencies | `CHROMIUM_MEMORY_LIMIT`, `CHROMIUM_SHM_SIZE` (default `4g`) and configured swap policy | Container cgroup memory limit and shared-memory tmpfs capacity; live changes require separate verification |
 | Serena | `SERENA_MAX_PROCESSES` (default `0` = unlimited), `SERENA_MEMORY_LIMIT`, idle cleanup | Optional project-session cap and container memory budget |

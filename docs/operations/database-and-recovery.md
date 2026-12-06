@@ -4,6 +4,13 @@
 
 Control Panel API owns account/configuration/audit application data. Its default production backend is **PostgreSQL** with SQLx and the native schema baseline. An explicit `CONTROL_PANEL_DATABASE_BACKEND=sqlite` with `CONTROL_PANEL_SQLITE_PATH` provides a supported lightweight **local/test** database through the same repository and migration layer. No implicit fallback occurs when PostgreSQL fails.
 
+Skills Manager owns an independent logical PostgreSQL database and dedicated
+role. Its legacy Control Panel registry tables remain a recovery source
+until a verified transfer and retirement; do not drop them during the
+cutover. Follow the [Hand-owned migration procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
+The existing PostgreSQL backing service is reused; no additional database
+container is introduced.
+
 SQLite contract tests do not prove PostgreSQL advisory locking, concurrency or migration acceptance. Consult [API test backends](../../services/control-panel/api/tests/README.md) and [validation](testing.md) for exact test modes.
 
 ## Schema updates and rollback

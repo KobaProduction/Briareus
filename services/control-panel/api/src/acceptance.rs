@@ -179,6 +179,7 @@ struct Fixture {
     http: Client,
     active: Arc<Mutex<BTreeSet<String>>>,
     provider: ProviderFixture,
+    skills_store: briareus_skills_registry::SkillStore,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 impl Fixture {
@@ -235,12 +236,24 @@ impl Fixture {
         })
         .unwrap();
         let events = Events::local();
+        let skills_db = briareus_skills_registry::database::Database::connect(
+            briareus_skills_registry::database::DatabaseSettings::Sqlite(
+                root.path().join("skills.sqlite"),
+            ),
+        )
+        .await
+        .unwrap();
+        skills_db.initialize_empty().await.unwrap();
+        let skills_store = briareus_skills_registry::SkillStore::new(skills_db);
+        let (skills_origin, t4) =
+            serve(briareus_skills_registry::routes::router(skills_store.clone(), SERVICE).unwrap())
+                .await;
         let admin = AdminState::new(
             InternalState {
                 accounts,
                 policies,
                 audit,
-                skills: crate::skills::SkillStore::new(db.clone()),
+                skills: crate::skills::SkillsClient::at(&token, &skills_origin).unwrap(),
                 token,
                 events,
             },
@@ -260,7 +273,8 @@ impl Fixture {
             http: Client::builder().no_proxy().build().unwrap(),
             active,
             provider,
-            tasks: vec![t1, t2, t3],
+            skills_store,
+            tasks: vec![t1, t2, t3, t4],
         }
     }
     fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -1277,7 +1291,7 @@ mod fanout;
 
 #[tokio::test]
 async fn skills_admin_and_private_reader_boundary() {
-    use crate::skills::{SourceSpec, import_files};
+    use briareus_skills_registry::{SourceSpec, import_files};
     use std::collections::BTreeMap;
     let f = Fixture::start().await;
     let create = json!({"id":"fixture","repository":"example/workflows","marketplace_root":""});
@@ -1306,9 +1320,7 @@ async fn skills_admin_and_private_reader_boundary() {
     ].into_iter().map(|(k,v)|(k.to_owned(),v.as_bytes().to_vec())).collect();
     let snapshot = import_files(spec, "b".repeat(40), files).unwrap();
     let digest = snapshot.digest().unwrap();
-    f.admin
-        .core
-        .skills
+    f.skills_store
         .stage_snapshot("fixture", 0, snapshot)
         .await
         .unwrap();

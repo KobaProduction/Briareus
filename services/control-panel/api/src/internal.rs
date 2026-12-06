@@ -23,7 +23,7 @@ pub struct InternalState {
     pub accounts: Accounts,
     pub policies: Policies,
     pub audit: Audit,
-    pub skills: crate::skills::SkillStore,
+    pub skills: crate::skills::SkillsClient,
     pub token: ServiceToken,
     pub events: crate::events::Events,
 }

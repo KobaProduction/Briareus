@@ -160,6 +160,9 @@ def ensure_dependency_environment(runtime: Path) -> None:
         ("POSTGRES_USERNAME", "postgres"),
         ("POSTGRES_DATABASE", "briareus"),
         ("POSTGRES_PASSWORD", secrets.token_urlsafe(48)),
+        ("SKILLS_POSTGRES_DATABASE", "briareus_skills"),
+        ("SKILLS_POSTGRES_USERNAME", "briareus_skills"),
+        ("SKILLS_POSTGRES_PASSWORD", secrets.token_urlsafe(48)),
         ("VALKEY_USERNAME", "default"),
         ("VALKEY_PASSWORD", secrets.token_urlsafe(48)),
     )

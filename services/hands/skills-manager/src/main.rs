@@ -1,7 +1,6 @@
 //! Skills Manager composition root; Gateway remains the public authorization owner.
 mod config;
 mod mcp;
-mod panel;
 
 use std::{sync::Arc, time::Duration};
 
@@ -11,16 +10,43 @@ use briareus_mcp_runtime::private_mcp_router;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::{config::Config, mcp::SkillsManager, panel::Panel};
+use crate::{config::Config, mcp::SkillsManager};
+use briareus_skills_registry::{
+    SkillStore,
+    database::{Database, DatabaseSettings},
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let db = Database::connect(DatabaseSettings::from_env("SKILLS_")?).await?;
+    match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [arg] if arg == "--init-empty" => {
+            db.initialize_empty().await?;
+            db.close().await;
+            println!("Initialized empty Skills Manager registry");
+            return Ok(());
+        }
+        [arg] if arg == "--migrate-legacy" => {
+            let legacy = Database::connect(DatabaseSettings::from_env("SKILLS_LEGACY_")?).await?;
+            let counts = SkillStore::copy_legacy(&legacy, &db).await?;
+            legacy.close().await;
+            db.close().await;
+            println!(
+                "Transferred {} sources and {} revisions",
+                counts.0, counts.1
+            );
+            return Ok(());
+        }
+        [] => {}
+        _ => anyhow::bail!("unknown Skills Manager command"),
+    }
+    db.require_ready().await?;
     let config = Config::from_env()?;
-    let panel = Panel::new(&config.panel_url, &config.service_token)?;
+    let store = SkillStore::new(db.clone());
     let audit = AuditReporter::start(&config.panel_url, &config.service_token, config.audit)?;
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(config.telemetry)).await??;
-    let handler = SkillsManager::new(panel, audit.clone(), telemetry.clone());
+    let handler = SkillsManager::new(store.clone(), audit.clone(), telemetry.clone());
     let audit_status = audit.clone();
     let otel_enabled = telemetry.enabled();
     let app = private_mcp_router(
@@ -29,6 +55,10 @@ async fn main() -> anyhow::Result<()> {
         config.discovery.environment.clone(),
         config.private_http,
     )
+    .merge(briareus_skills_registry::routes::router(
+        store,
+        &config.service_token,
+    )?)
     .route(
         "/health/observability",
         get(move || {
@@ -65,6 +95,7 @@ async fn main() -> anyhow::Result<()> {
         eprintln!("Skills Manager audit shutdown flush incomplete");
     }
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
+    db.close().await;
     result?;
     Ok(())
 }

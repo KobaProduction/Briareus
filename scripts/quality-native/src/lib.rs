@@ -405,6 +405,8 @@ pub fn full_tests(root: &Path, backend: Backend) -> Result<()> {
     cargo(root, "run", compose, &["--", "--validate"])?;
     native_runtime_contracts(root)?;
     api_database_checks(root, backend)?;
+    native_checks(root, "shared/skills-registry/Cargo.toml")?;
+    native_checks(root, "services/hands/skills-manager/Cargo.toml")?;
     let ui = root.join("services/control-panel/ui");
     run(&ui, "bun", &["install", "--frozen-lockfile", "--no-save"])?;
     run(&ui, "bun", &["run", "--smol", "build"])?;

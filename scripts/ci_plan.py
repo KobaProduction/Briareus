@@ -231,7 +231,7 @@ def plan(changed_paths: list[str], *, force_full: bool = False) -> dict[str, obj
         return full_plan()
     deployment = any(deployment_changed(path) for path in paths)
     return {
-        "postgres": "control-panel-api" in areas
+        "postgres": bool({"control-panel-api", "skills-manager"}.intersection(areas))
         or any(path.startswith("services/control-panel/api/tests/") for path in paths),
         "full": False,
         "compose": deployment,
