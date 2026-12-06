@@ -253,6 +253,11 @@ impl Account {
         ))
     }
 
+    fn requires_replacement_credential(&self, prior: &Self) -> bool {
+        self.auth_type != prior.auth_type
+            || (self.auth_type == AuthType::GithubApp && self.external_id != prior.external_id)
+    }
+
     fn public(&self) -> AccountPublic {
         fn ts(value: NaiveDateTime) -> String {
             let time = value.and_utc();
@@ -499,6 +504,11 @@ impl Accounts {
             let existing = existing.ok_or(AccountError::Invalid(
                 "credential is required for a new account",
             ))?;
+            if account.requires_replacement_credential(&existing.account) {
+                return Err(AccountError::Invalid(
+                    "new credential required when authentication changes",
+                ));
+            }
             self.cipher
                 .decrypt(&existing.encrypted)
                 .map_err(|_| AccountError::Credential)?
@@ -573,8 +583,17 @@ impl Accounts {
             return Err(AccountError::Conflict);
         }
         let updated = now().max(prior.account.updated_at + chrono::Duration::microseconds(1));
-        let (a, secret) =
-            Account::normalize(payload, prior.account.id, prior.account.created_at, updated)?;
+        let (a, secret) = Account::normalize(
+            payload,
+            prior.account.id.clone(),
+            prior.account.created_at,
+            updated,
+        )?;
+        if secret.trim().is_empty() && a.requires_replacement_credential(&prior.account) {
+            return Err(AccountError::Invalid(
+                "new credential required when authentication changes",
+            ));
+        }
         let encrypted = (!secret.trim().is_empty()).then(|| self.cipher.encrypt(secret.trim()));
         // Use the exact database text representation as the compare-and-swap
         // token. This preserves legacy SQLite timestamps with trailing zeros.
