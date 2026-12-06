@@ -66,6 +66,8 @@ pub struct ProjectAnalysisJob {
     pub firmware_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firmware_existing_folder: Option<String>,
+    #[serde(default, skip_serializing_if = "disabled")]
+    pub repair_compact_pe_mappings: bool,
 }
 
 fn disabled(value: &bool) -> bool {
@@ -100,6 +102,7 @@ impl ProjectAnalysisJob {
             _ => false,
         };
         if !firmware
+            || (self.repair_compact_pe_mappings && self.firmware_existing_folder.is_none())
             || !valid_path(&self.folder)
             || !(1..=MAX_PROGRAMS).contains(&self.max_programs)
             || !(1..=1800).contains(&self.timeout_seconds)
@@ -230,6 +233,8 @@ pub(crate) struct Progress {
     pub(crate) firmware_provenance_changed: usize,
     #[serde(default)]
     pub(crate) firmware_mapping_unavailable: usize,
+    #[serde(default)]
+    pub(crate) firmware_mapping_repaired: usize,
     #[serde(default)]
     pub(crate) export_complete: usize,
     #[serde(default)]
@@ -1064,6 +1069,11 @@ pub(crate) async fn run(
             continue;
         }
         let before = status(lease, &name).await?;
+        if before.analyzed && imported.get(&file.path).is_some_and(|i| i.mapping_repaired) {
+            return Err(EngineError::Rejected(
+                "Repaired mapping retained stale analyzed state; open program preserved".into(),
+            ));
+        }
         let ran = spec.reanalyze || !before.analyzed;
         if ran {
             let value = match request(

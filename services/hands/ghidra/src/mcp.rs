@@ -168,6 +168,7 @@ impl Ghidra {
                             "propagate_uefi_tables",
                             "link_guid_candidates",
                             "link_service_evidence",
+                            "repair_compact_pe_mappings",
                         ] {
                             if args.get(field).and_then(Value::as_bool) == Some(true)
                                 && !self.catalog.get("start_project_analysis_job").is_some_and(

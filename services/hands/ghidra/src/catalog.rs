@@ -278,6 +278,17 @@ fn local_entry(
     }
 }
 
+fn compact_pe_repair_parameter(tool: &NativeTool) -> bool {
+    tool.path == "/bind_firmware_existing_section"
+        && tool.params.iter().any(|p| {
+            p.name == "repair_compact_pe_mappings"
+                && p.kind == "boolean"
+                && p.source == "body"
+                && !p.required
+                && typed_default(p) == Some(Value::Bool(false))
+        })
+}
+
 // A local transfer is published only when its required native contract exists.
 // These endpoints are not exposed as direct public tools.
 fn transfer_contract(schema: &NativeSchema) -> BTreeMap<String, NativeTool> {
@@ -390,7 +401,7 @@ fn transfer_contract(schema: &NativeSchema) -> BTreeMap<String, NativeTool> {
             .collect();
         if let [tool] = matching.as_slice()
             && tool.method == "POST"
-            && tool.params.len() == params.len()
+            && tool.params.len() == params.len() + usize::from(compact_pe_repair_parameter(tool))
             && params.iter().all(|(name, kind)| {
                 tool.params.iter().any(|param| {
                     param.name == *name && param.kind == *kind && param.source == "body"
@@ -898,6 +909,12 @@ impl Catalog {
                     && contract.contains_key("/bind_firmware_existing_section")
                 {
                     fields.push(("firmware_existing_folder", "string", false));
+                    if contract
+                        .get("/bind_firmware_existing_section")
+                        .is_some_and(compact_pe_repair_parameter)
+                    {
+                        fields.push(("repair_compact_pe_mappings", "boolean", false));
+                    }
                 }
             }
             if crate::project_analysis::uefi_typing_available(schema) {
@@ -924,7 +941,7 @@ impl Catalog {
             additions.push(local_entry(
                 LocalTool::StartProjectAnalysisJob,
                 "start_project_analysis_job",
-                "Submit a tracked native analysis sweep of saved programs in a project folder. Requires an open project with no open program handles. Analyzes programs whose native analyzed flag is false, saves and reopens for verification; Optional export_c writes native C artifacts to the Server workspace; resume_from reuses confirmed matching exports from a prior job. Optional apply_uefi_types applies and verifies phase-specific entry signatures from native firmware provenance, without replacing protected signatures; unresolved modules are reported. Optional propagate_uefi_tables uses bounded native SSA from verified entry types. Optional discover_uefi_guids requires apply_uefi_types and identifies referenced known GUID bytes without replacing existing data or inferring calls. Optional recover_direct_calls uses decoded direct calls; recover_functions additionally uses typed pointers, native computed-call references and registered entries when supported. Optional link_guid_candidates persists matching defined EFI_GUID evidence and explicit native import bindings before export, never inferred calls. Optional link_service_evidence also persists verified typed static producer-consumer dependencies; no runtime or ABI proof. program_paths selects exact paths; reanalyze explicitly reruns native analysis. When advertised, firmware_workspace_path and firmware_sha256 together stage and import verified native executable sections before the scoped sweep; optional firmware_existing_folder instead binds an exact existing folder without new imports, after a complete original-byte preflight. No complete corpus claim. This is not complete firmware recovery. Identical UUID retries return the existing job. Cancellation is cooperative between programs.",
+                "Submit a tracked native analysis sweep of saved programs in a project folder. Requires an open project with no open program handles. Analyzes programs whose native analyzed flag is false, saves and reopens for verification; Optional export_c writes native C artifacts to the Server workspace; resume_from reuses confirmed matching exports from a prior job. Optional apply_uefi_types applies and verifies phase-specific entry signatures from native firmware provenance, without replacing protected signatures; unresolved modules are reported. Optional propagate_uefi_tables uses bounded native SSA from verified entry types. Optional discover_uefi_guids requires apply_uefi_types and identifies referenced known GUID bytes without replacing existing data or inferring calls. Optional recover_direct_calls uses decoded direct calls; recover_functions additionally uses typed pointers, native computed-call references and registered entries when supported. Optional link_guid_candidates persists matching defined EFI_GUID evidence and explicit native import bindings before export, never inferred calls. Optional link_service_evidence also persists verified typed static producer-consumer dependencies; no runtime or ABI proof. program_paths selects exact paths; reanalyze explicitly reruns native analysis. When advertised, firmware_workspace_path and firmware_sha256 together stage and import verified native executable sections before the scoped sweep; optional firmware_existing_folder instead binds an exact existing folder without new imports, after a complete original-byte preflight. Optional repair_compact_pe_mappings explicitly requests native recovery of eligible missing compact PE32 mappings in existing programs; no replacement imports. No complete corpus claim. This is not complete firmware recovery. Identical UUID retries return the existing job. Cancellation is cooperative between programs.",
                 &fields,
             ));
         }
@@ -1101,5 +1118,43 @@ impl Catalog {
             })
             .collect();
         json!({"results":results,"summary":format!("{count}/{} callable",names.len())})
+    }
+}
+
+#[cfg(test)]
+mod compact_mapping_contract_tests {
+    use super::*;
+
+    #[test]
+    fn binding_remains_compatible_but_repair_requires_exact_optional_descriptor() {
+        let params: Vec<_> = [
+            "file_path",
+            "sha256",
+            "section_path",
+            "section_sha256",
+            "program_path",
+            "domain_file_id",
+        ]
+        .iter()
+        .map(|name| json!({"name":name,"type":"string","source":"body","required":true}))
+        .collect();
+        let tool: NativeTool = serde_json::from_value(
+            json!({"path":"/bind_firmware_existing_section","method":"POST","params":params}),
+        )
+        .unwrap();
+        let schema = NativeSchema {
+            tools: vec![tool.clone()],
+        };
+        let old = transfer_contract(&schema);
+        assert!(old.contains_key(&tool.path));
+        assert!(!compact_pe_repair_parameter(&old[&tool.path]));
+        let mut new = tool;
+        new.params.push(serde_json::from_value(json!({"name":"repair_compact_pe_mappings","type":"boolean","source":"body","required":false,"default":"false"})).unwrap());
+        let exact = transfer_contract(&NativeSchema {
+            tools: vec![new.clone()],
+        });
+        assert!(compact_pe_repair_parameter(&exact[&new.path]));
+        new.params.last_mut().unwrap().required = true;
+        assert!(transfer_contract(&NativeSchema { tools: vec![new] }).is_empty());
     }
 }

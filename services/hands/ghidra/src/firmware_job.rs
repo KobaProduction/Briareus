@@ -197,6 +197,7 @@ pub(crate) struct ModuleIdentity {
     pub(crate) domain_file_id: String,
     pub(crate) language: String,
     pub(crate) native_mapping_verified: bool,
+    pub(crate) mapping_repaired: bool,
 }
 
 impl ModuleIdentity {
@@ -291,8 +292,11 @@ pub(crate) async fn import(
             let path=binding.map(|m|m.path.clone()).unwrap_or_else(||program_path(&digest,&section));
             checkpoint(progress,json!({"event":"firmware_section_started","path":path,"section_sha256":sha,"existing_binding":binding.is_some()}))?;
             let result = if let Some(m)=binding {
-                post(lease,"/bind_firmware_existing_section",json!({"file_path":native_path,"sha256":digest,"section_path":section,
-                    "section_sha256":sha,"program_path":path,"domain_file_id":m.file_id}),180).await
+                let mut args=json!({"file_path":native_path,"sha256":digest,"section_path":section,
+                    "section_sha256":sha,"program_path":path,"domain_file_id":m.file_id});
+                // Omit the new field for old native backends/default binding.
+                if spec.repair_compact_pe_mappings {args["repair_compact_pe_mappings"]=true.into();}
+                post(lease,"/bind_firmware_existing_section",args,180).await
             } else {
                 post(lease,"/import_firmware_section",json!({"file_path":native_path,"sha256":digest,"section_path":section,"section_sha256":sha}),180).await
             };
@@ -315,27 +319,42 @@ pub(crate) async fn import(
                 || !project_analysis::no_open_programs(lease).await? {
                 return Err(EngineError::InvalidResponse);
             }
+            let mut mapped=true;
+            let mut repaired=false;
             if let Some(m)=binding {
+                mapped=response["native_mapping_verified"].as_bool().ok_or(EngineError::InvalidResponse)?;
+                repaired=match response.get("mapping_repaired") {
+                    Some(v)=>v.as_bool().ok_or(EngineError::InvalidResponse)?,
+                    None if !spec.repair_compact_pe_mappings=>false,
+                    None=>return Err(EngineError::InvalidResponse),
+                };
+                if (repaired && (!spec.repair_compact_pe_mappings || m.native_mapping_verified || !mapped))
+                    || (!repaired && mapped!=m.native_mapping_verified)
+                    || (spec.repair_compact_pe_mappings && !mapped && response["mapping_repair_reason"].as_str().is_none_or(|s|s.is_empty() || s.len()>1024)) {
+                    return Err(EngineError::InvalidResponse);
+                }
                 if response["existing_binding"]!=true || response["reused"]!=true ||
                     response["domain_file_id"]!=m.file_id || response["language"]!=m.language ||
-                    response["provenance_changed"].as_bool().is_none() ||
-                    response["native_mapping_verified"]!=m.native_mapping_verified {
+                    response["provenance_changed"].as_bool().is_none() {
                     return Err(EngineError::InvalidResponse);
                 }
                 progress.firmware_bound_existing+=1;
                 if response["provenance_changed"]==true {progress.firmware_provenance_changed+=1;}
+                if repaired {progress.firmware_mapping_repaired+=1;}
             }
             progress.firmware_imported += 1;
             if response["reused"] == true { progress.firmware_reused += 1; }
             checkpoint(progress,json!({"event":"firmware_section_verified","path":path,"section_sha256":sha,
                 "domain_file_id":response["domain_file_id"],"language":response["language"],"reused":response["reused"],
                 "native_inventory_reused":response["native_inventory_reused"],"existing_binding":binding.is_some(),
-                "provenance_changed":response["provenance_changed"],"native_mapping_verified":binding.is_none_or(|m|m.native_mapping_verified)}))?;
+                "provenance_changed":response["provenance_changed"],"native_mapping_verified":mapped,
+                "mapping_repaired":repaired,"mapping_repair_reason":response["mapping_repair_reason"]}))?;
             imported.insert(path, ModuleIdentity {
                 section_sha256:sha,
                 domain_file_id:response["domain_file_id"].as_str().expect("verified string").to_owned(),
                 language:response["language"].as_str().expect("verified string").to_owned(),
-                native_mapping_verified:binding.is_none_or(|m|m.native_mapping_verified),
+                native_mapping_verified:mapped,
+                mapping_repaired:repaired,
             });
         }
         Ok(imported)

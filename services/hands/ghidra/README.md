@@ -379,6 +379,21 @@ memory can still have verified source provenance. The job reports it as
 and skipped counters, and continues independent programs without claiming
 complete native analysis. This does not establish that the source is data-only.
 
+When the native binding descriptor advertises `repair_compact_pe_mappings`,
+explicitly set it to `true` together with `firmware_existing_folder` to
+request recovery of eligible missing compact PE32 mappings. Default binding
+remains provenance-only. The engine requires an exact single-section IA32
+PE at its preferred base, verified original FileBytes, bounded compact raw
+offset and matching existing uninitialized native block. Data directories,
+relocations, modified source bytes or protected code/data are rejected. The
+existing block is initialized in place with a verified copy of source bytes;
+this does not claim a file-backed sub-block. A saved repair record and block
+bytes are verified after reopen; the old analyzed flag is invalidated so the
+managed sweep analyzes the repaired program. No new import or program rename.
+`firmware_mapping_repaired` counts verified repairs separately from missing
+mappings, which remain incomplete with a diagnostic reason. Repeated jobs
+with a fresh preflight do not repeat a repair.
+
 A successful job only verifies the selected native scope, not full
 firmware coverage. Nested/compressed corpus acceptance, complete dispatch
 closure, other entry phases, arbitrary dynamic interface resolution and

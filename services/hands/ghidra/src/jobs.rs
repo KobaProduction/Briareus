@@ -811,6 +811,7 @@ impl Jobs {
                             && s.folder == args.folder
                             && s.firmware_sha256 == args.firmware_sha256
                             && s.firmware_existing_folder == args.firmware_existing_folder
+                            && s.repair_compact_pe_mappings == args.repair_compact_pe_mappings
                     })
                 {
                     return Err(EngineError::Invalid(

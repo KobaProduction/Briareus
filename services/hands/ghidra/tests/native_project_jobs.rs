@@ -50,6 +50,9 @@ struct Model {
     firmware_bound: BTreeMap<String, bool>,
     firmware_bad_match: bool,
     firmware_missing_mapping: bool,
+    firmware_repair_supported: bool,
+    firmware_false_repair: bool,
+    firmware_repair_stale_analysis: bool,
     firmware_stage: Value,
     firmware_content: Vec<u8>,
     firmware_files: BTreeMap<String, String>,
@@ -163,7 +166,7 @@ async fn setup(
             Json(json!({"success":true,"filesystem_type":"fv","container_sha256":args["sha256"],
                 "native_traversal_complete":true,"corpus_complete":false,"section_count":3,"sections":[
                 {"path":"/ffs/a.pe","sha256":"a".repeat(64),"size_bytes":10,"kind":"native_executable_section_candidate","section_type":"PE32 Image Section"},
-                {"path":"/ffs/b.te","sha256":"b".repeat(64),"size_bytes":10,"kind":"native_executable_section_candidate","section_type":"TE Image Section"},
+                {"path":"/ffs/b.te","sha256":"b".repeat(64),"size_bytes":10,"kind":"native_executable_section_candidate","section_type":if m.firmware_repair_supported {"PE32 Image Section"}else{"TE Image Section"}},
                 {"path":"/ffs/depex","sha256":"c".repeat(64),"size_bytes":2,"kind":"dispatch_expression","section_type":"DXE Dependency Section"}
             ]}))
         }))
@@ -187,10 +190,18 @@ async fn setup(
             assert_eq!(args["domain_file_id"],path);
             assert_eq!(m.firmware_files.get(&path).unwrap(),args["section_sha256"].as_str().unwrap());
             let changed=m.firmware_bound.insert(path.clone(),true).is_none();
+            let mut repaired=false;
+            if path=="/legacy/b.elf" && m.firmware_missing_mapping && args["repair_compact_pe_mappings"]==true && m.firmware_repair_supported {
+                m.firmware_missing_mapping=false;
+                if !m.firmware_repair_stale_analysis {m.saved.insert(path.clone(),false);}
+                repaired=true;
+            }
             Json(json!({"success":true,"verified":true,"corpus_complete":false,"path":path,
                 "source_sha256":args["section_sha256"],"domain_file_id":path,"language":"x86:LE:64:default",
                 "reused":true,"existing_binding":true,"provenance_changed":changed,"native_inventory_reused":true,
-                "native_mapping_verified":!m.firmware_missing_mapping || path=="/legacy/a.elf"}))
+                "native_mapping_verified":!m.firmware_missing_mapping || path=="/legacy/a.elf",
+                "mapping_repaired":repaired || m.firmware_false_repair,
+                "mapping_repair_reason":if m.firmware_missing_mapping && path=="/legacy/b.elf" && args["repair_compact_pe_mappings"]==true {Some("unsupported compact layout")}else{None}}))
         }))
         .route("/import_firmware_section",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move{
             let mut m=s.model.lock().await;
@@ -484,6 +495,7 @@ fn spec(id: &str, project: &str) -> ProjectAnalysisJob {
         firmware_workspace_path: None,
         firmware_sha256: None,
         firmware_existing_folder: None,
+        repair_compact_pe_mappings: false,
     }
 }
 async fn terminal(jobs: &Jobs, id: &str) -> Value {
@@ -1739,4 +1751,98 @@ async fn existing_firmware_missing_mapping_is_accounted_without_claiming_analysi
     let m = fixture.model.lock().await;
     assert_eq!(m.firmware_import_calls, 0);
     assert!(m.analyze_calls.is_empty());
+}
+
+#[tokio::test]
+async fn existing_firmware_repair_is_explicit_and_runs_analysis_after_verified_mapping() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        firmware_missing_mapping: true,
+        firmware_repair_supported: true,
+        ..existing_firmware_model(false)
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let (mut args, transfer) = firmware_spec(&dir, &Uuid::new_v4().to_string(), &project);
+    args.firmware_existing_folder = Some("/legacy".into());
+    args.repair_compact_pe_mappings = true;
+    for repeat in [false, true] {
+        jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfer.clone()))
+            .await
+            .unwrap();
+        let result = terminal(&jobs, &args.job_id).await;
+        assert_eq!(result["state"], "succeeded", "{result}");
+        assert_eq!(
+            result["project_progress"]["firmware_mapping_repaired"],
+            if repeat { 0 } else { 1 }
+        );
+        assert_eq!(
+            result["project_progress"]["firmware_mapping_unavailable"],
+            0
+        );
+        assert_eq!(result["project_progress"]["verified"], 2);
+        assert_eq!(
+            events(&jobs, &args.job_id)
+                .iter()
+                .filter(
+                    |e| e["event"] == "firmware_section_verified" && e["mapping_repaired"] == true
+                )
+                .count(),
+            if repeat { 0 } else { 1 }
+        );
+        args.job_id = Uuid::new_v4().to_string();
+    }
+    let m = fixture.model.lock().await;
+    assert_eq!(m.firmware_import_calls, 0);
+    assert_eq!(m.analyze_calls, vec!["/legacy/b.elf"]);
+}
+
+#[tokio::test]
+async fn existing_firmware_repair_rejects_unrequested_or_false_repair_claims() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        firmware_missing_mapping: true,
+        firmware_false_repair: true,
+        ..existing_firmware_model(false)
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let (mut args, transfer) = firmware_spec(&dir, &Uuid::new_v4().to_string(), &project);
+    args.firmware_existing_folder = Some("/legacy".into());
+    jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfer))
+        .await
+        .unwrap();
+    let result = terminal(&jobs, &args.job_id).await;
+    assert_ne!(result["state"], "succeeded");
+    let m = fixture.model.lock().await;
+    assert_eq!(m.firmware_import_calls, 0);
+    assert!(m.analyze_calls.is_empty());
+}
+
+#[tokio::test]
+async fn compact_mapping_repair_requires_existing_firmware_scope() {
+    let (dir, _fixture, pool, project, _task) = setup(Model::default()).await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let mut args = spec(&Uuid::new_v4().to_string(), &project);
+    args.repair_compact_pe_mappings = true;
+    assert!(jobs.start_project_analysis(&pool, args).await.is_err());
+}
+
+#[tokio::test]
+async fn existing_firmware_repair_refuses_stale_analyzed_claim() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        firmware_missing_mapping: true,
+        firmware_repair_supported: true,
+        firmware_repair_stale_analysis: true,
+        ..existing_firmware_model(false)
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let (mut args, transfer) = firmware_spec(&dir, &Uuid::new_v4().to_string(), &project);
+    args.firmware_existing_folder = Some("/legacy".into());
+    args.repair_compact_pe_mappings = true;
+    jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfer))
+        .await
+        .unwrap();
+    let result = terminal(&jobs, &args.job_id).await;
+    assert_ne!(result["state"], "succeeded");
+    assert!(fixture.model.lock().await.analyze_calls.is_empty());
 }
