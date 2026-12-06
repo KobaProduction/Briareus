@@ -641,6 +641,114 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn capabilities_distinguish_app_ceiling_from_installation_permissions() {
+        use rsa::{
+            RsaPrivateKey,
+            pkcs8::{EncodePrivateKey, LineEnding},
+        };
+        struct Directory(ResolvedAccount);
+        impl AccountDirectory for Directory {
+            fn provider(&self) -> &str {
+                "github"
+            }
+            async fn sources(&self) -> Result<Value, HandError> {
+                Ok(json!({"sources":[]}))
+            }
+            async fn resolve(&self, selector: &str) -> Result<ResolvedAccount, HandError> {
+                assert_eq!(selector, "fixture");
+                Ok(self.0.clone())
+            }
+        }
+        let pem = RsaPrivateKey::new(&mut rand::thread_rng(), 2048)
+            .unwrap()
+            .to_pkcs8_pem(LineEnding::LF)
+            .unwrap();
+        let directory = Directory(
+            serde_json::from_value(json!({
+                "id":"fixture", "alias":"fixture", "provider":"github", "auth_type":"github_app",
+                "external_id":"123", "base_url":"https://api.github.com", "credential":pem.as_str()
+            }))
+            .unwrap(),
+        );
+        let router = Router::new()
+            .route("/app", get(|| async { Json(json!({"slug":"fixture","permissions":{"repository_creation":"write","administration":"write"}})) }))
+            .route("/repos/team/one/installation", get(|| async { Json(json!({"id":42})) }))
+            .route("/repos/team/two/installation", get(|| async { Json(json!({"id":43})) }))
+            .route("/repos/team/three/installation", get(|| async { Json(json!({"id":44})) }))
+            .route("/app/installations/42/access_tokens", post(|| async { Json(json!({"token":"fixture-install-token-one","expires_at":"2030-01-01T00:00:00Z","permissions":{"contents":"write","repository_creation":"read","unrelated":"secret-marker"}})) }))
+            .route("/app/installations/43/access_tokens", post(|| async { Json(json!({"token":"fixture-install-token-two","expires_at":"2030-01-01T00:00:00Z","permissions":{"contents":"read","repository_creation":"write","administration":"unexpected-sensitive-value"}})) }))
+            .route("/app/installations/44/access_tokens", post(|| async { Json(json!({"token":"fixture-install-token-three","expires_at":"2030-01-01T00:00:00Z","permissions":{"contents":"write","administration":"write"}})) }))
+            .route("/repos/team/{name}", get(|headers: HeaderMap| async move {
+                assert!(headers["authorization"].to_str().unwrap().starts_with("Bearer fixture-install-token-"));
+                Json(json!({"private":true,"default_branch":"main"}))
+            }))
+            .route("/repos/public/repo", get(|headers: HeaderMap| async move {
+                assert!(!headers.contains_key("authorization"));
+                Json(json!({"private":false,"default_branch":"main"}))
+            }))
+            .route("/users/{login}", get(|axum::extract::Path(login): axum::extract::Path<String>| async move {
+                assert_eq!(login, "fixture[bot]");
+                Json(json!({"id":123,"type":"Bot"}))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let provider = GitHub {
+            origin,
+            ..GitHub::default()
+        };
+        for (repo, creation, administration, contents) in [
+            ("team/one", "read", "unknown", "write"),
+            ("team/two", "write", "unknown", "read"),
+            ("team/three", "unknown", "write", "write"),
+        ] {
+            let operation = AccountOperation::parse(
+                Provider::GitHub,
+                "account_capabilities",
+                json!({"account_id":"fixture","repository":repo}),
+            )
+            .unwrap();
+            let result = provider.account(&directory, operation).await.unwrap();
+            assert_eq!(
+                result["provider_permissions"]["repository_creation"],
+                "write"
+            );
+            assert_eq!(result["provider_permissions"]["administration"], "write");
+            let permissions = &result["repository"]["permissions"];
+            assert_eq!(permissions["repository_creation"], creation);
+            assert_eq!(permissions["administration"], administration);
+            assert_eq!(permissions["contents"], contents);
+            let encoded = result.to_string();
+            assert!(!encoded.contains("fixture-install-token"));
+            assert!(!encoded.contains("secret-marker"));
+            assert!(!encoded.contains("unexpected-sensitive-value"));
+        }
+        let fallback = AccountOperation::parse(
+            Provider::GitHub,
+            "account_capabilities",
+            json!({"account_id":"fixture","repository":"public/repo"}),
+        )
+        .unwrap();
+        let result = provider.account(&directory, fallback).await.unwrap();
+        assert_eq!(
+            result["provider_permissions"]["repository_creation"],
+            "write"
+        );
+        assert_eq!(result["repository"]["access_mode"], "public_read_fallback");
+        assert!(
+            result["repository"]["permissions"]
+                .get("repository_creation")
+                .is_none()
+        );
+        assert!(
+            result["repository"]["permissions"]
+                .get("administration")
+                .is_none()
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn user_token_fork_uses_real_bounded_http_and_exact_destination() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let requests = seen.clone();

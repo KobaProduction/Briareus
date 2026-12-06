@@ -96,6 +96,17 @@ struct RepoAccess {
 fn string(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
+fn provisioning_permission(
+    permissions: &serde_json::Map<String, Value>,
+    name: &str,
+) -> &'static str {
+    match permissions.get(name).and_then(Value::as_str) {
+        Some("write") => "write",
+        Some("read") => "read",
+        Some("none") => "none",
+        _ => "unknown",
+    }
+}
 fn required_repo(repository: &str) -> Result<(&str, &str), HandError> {
     repository
         .split_once('/')
@@ -304,6 +315,11 @@ impl GitHub {
                             .and_then(Value::as_str)
                             .unwrap_or("none")
                     );
+                }
+                // These are installation-token observations, not the App's
+                // configured ceiling. Missing or unexpected values are unknown.
+                for name in ["repository_creation", "administration"] {
+                    p[name] = json!(provisioning_permission(&access.permissions, name));
                 }
                 p
             };
