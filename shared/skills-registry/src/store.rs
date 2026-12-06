@@ -89,12 +89,133 @@ enum Change {
     RemoveRevision(String),
     RemoveSource,
 }
+type MigrationRow = (String, String, String, String);
+fn validate_transfer(id: &str, info: SourceInfo, rows: &[MigrationRow]) -> Result<()> {
+    let mut snapshots = BTreeMap::new();
+    for (key, source, digest, body) in rows {
+        if source != id || !digest_key(digest) || key != &format!("{id}:{digest}") {
+            return Err(SkillError::Integrity);
+        }
+        let snapshot = parse_snapshot(body)?;
+        if snapshot.source != info.source || snapshot.digest()? != *digest {
+            return Err(SkillError::Integrity);
+        }
+        for package in snapshot.packages.values() {
+            for skill in package.skills.values() {
+                for (path, blob) in &skill.files {
+                    relative_path(path)?;
+                    blob.verified_bytes()?;
+                }
+            }
+        }
+        if snapshots.insert(digest.clone(), snapshot).is_some() {
+            return Err(SkillError::Integrity);
+        }
+    }
+    SourceState::restore(info, snapshots, false)?;
+    Ok(())
+}
 impl SkillStore {
+    /// PostgreSQL uses the existing node database and credential, with a
+    /// fixed owner search_path. Startup initializes or transfers atomically.
+    /// Once the owner schema exists, no legacy table is read by this method.
+    pub async fn prepare_postgres(db: &Database) -> Result<()> {
+        let Database::Postgres(pool) = db else {
+            return Err(SkillError::InvalidSource);
+        };
+        let mut tx = pool.begin().await.map_err(storage)?;
+        let search_path: String = sqlx::query_scalar("SHOW search_path")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(storage)?;
+        if search_path != "skills_manager" {
+            return Err(SkillError::InvalidSource);
+        }
+        sqlx::query("SELECT pg_advisory_xact_lock(1831647271, 736001)")
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+        let exists: bool =
+            sqlx::query_scalar("SELECT to_regnamespace('skills_manager') IS NOT NULL")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(storage)?;
+        if exists {
+            tx.commit().await.map_err(storage)?;
+            db.require_ready()
+                .await
+                .map_err(|_| SkillError::Integrity)?;
+            return Ok(());
+        }
+        let (sources_exist, revisions_exist, panel_exists): (bool,bool,bool) = sqlx::query_as(
+            "SELECT to_regclass('public.skill_sources') IS NOT NULL, to_regclass('public.skill_revisions') IS NOT NULL, to_regclass('public.control_panel_schema') IS NOT NULL"
+        ).fetch_one(&mut *tx).await.map_err(storage)?;
+        if sources_exist != revisions_exist || (panel_exists && !sources_exist) {
+            return Err(SkillError::Integrity);
+        }
+        if sources_exist {
+            // Serialize with the previous registry writer. Old readers may
+            // finish; old writes cannot race the copy or resume after it.
+            sqlx::raw_sql("LOCK TABLE public.skill_sources, public.skill_revisions IN SHARE ROW EXCLUSIVE MODE")
+                .execute(&mut *tx).await.map_err(storage)?;
+        }
+        sqlx::raw_sql("CREATE SCHEMA skills_manager; SET LOCAL search_path TO skills_manager")
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+        if sources_exist {
+            let sources = sqlx::query_as::<_, (String, i64, String, String)>(
+                "SELECT id,generation,active_revision,metadata_json FROM public.skill_sources ORDER BY id LIMIT 33"
+            ).fetch_all(&mut *tx).await.map_err(storage)?;
+            if sources.len() > MAX_SOURCES as usize {
+                return Err(SkillError::Limit);
+            }
+            let mut copied = 0usize;
+            for (id, g, a, j) in &sources {
+                let info = metadata((*g, a.clone(), j.clone()), id)?;
+                let rows=sqlx::query_as::<_, MigrationRow>(
+                    "SELECT id,source_id,digest,snapshot_json FROM public.skill_revisions WHERE source_id=$1 ORDER BY id LIMIT 5"
+                ).bind(id).fetch_all(&mut *tx).await.map_err(storage)?;
+                if rows.len() != info.revisions.len() {
+                    return Err(SkillError::Integrity);
+                }
+                validate_transfer(id, info, &rows)?;
+                sqlx::query("INSERT INTO skill_sources(id,generation,active_revision,metadata_json) VALUES($1,$2,$3,$4)")
+                    .bind(id).bind(g).bind(a).bind(j).execute(&mut *tx).await.map_err(storage)?;
+                for (key, source, digest, body) in &rows {
+                    sqlx::query("INSERT INTO skill_revisions(id,source_id,digest,snapshot_json) VALUES($1,$2,$3,$4)")
+                        .bind(key).bind(source).bind(digest).bind(body).execute(&mut *tx).await.map_err(storage)?;
+                    copied += 1;
+                }
+            }
+            let expected: i64 = sqlx::query_scalar("SELECT count(*) FROM public.skill_revisions")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(storage)?;
+            if expected != copied as i64 {
+                return Err(SkillError::Integrity);
+            }
+            sqlx::raw_sql(include_str!("legacy-fence.sql"))
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+        }
+        tx.commit().await.map_err(storage)?;
+        db.require_ready()
+            .await
+            .map_err(|_| SkillError::Integrity)?;
+        Ok(())
+    }
+
     /// One-time transfer from the legacy Control Panel registry. The operator
     /// must quiesce legacy writers before starting this operation. The source
     /// is never modified; the destination is committed only after all
     /// metadata, revisions and file bytes have passed integrity validation.
-    /// Both databases must be independently provisioned with the same backend.
+    /// Explicit local SQLite transfer; PostgreSQL uses prepare_postgres.
     pub async fn copy_legacy(legacy: &Database, destination: &Database) -> Result<(usize, usize)> {
         macro_rules! copy { ($src:expr, $dst:expr, $readonly:expr, $empty:expr) => {{
             let mut from = $src.begin().await.map_err(storage)?;
@@ -117,26 +238,7 @@ impl SkillStore {
                     "SELECT id,source_id,digest,snapshot_json FROM skill_revisions WHERE source_id=$1 ORDER BY id LIMIT 5"
                 ).bind(id).fetch_all(&mut *from).await.map_err(storage)?;
                 if rows.len() != info.revisions.len() { return Err(SkillError::Integrity); }
-                let mut snapshots = BTreeMap::new();
-                for (key, source, digest, body) in &rows {
-                    if source != id || !digest_key(digest) || key != &format!("{id}:{digest}") {
-                        return Err(SkillError::Integrity);
-                    }
-                    let snapshot = parse_snapshot(body)?;
-                    if snapshot.source != info.source || snapshot.digest()? != *digest {
-                        return Err(SkillError::Integrity);
-                    }
-                    for package in snapshot.packages.values() {
-                        for skill in package.skills.values() {
-                            for (path, blob) in &skill.files {
-                                relative_path(path)?;
-                                blob.verified_bytes()?;
-                            }
-                        }
-                    }
-                    if snapshots.insert(digest.clone(), snapshot).is_some() { return Err(SkillError::Integrity); }
-                }
-                SourceState::restore(info, snapshots, false)?;
+                validate_transfer(id, info, &rows)?;
                 sqlx::query("INSERT INTO skill_sources(id,generation,active_revision,metadata_json) VALUES($1,$2,$3,$4)")
                     .bind(id).bind(g).bind(a).bind(j).execute(&mut *to).await.map_err(storage)?;
                 for (key,source,digest,body) in &rows {
@@ -153,12 +255,6 @@ impl SkillStore {
             Ok((sources.len(), copied))
         }}; }
         match (legacy, destination) {
-            (Database::Postgres(src), Database::Postgres(dst)) => copy!(
-                src,
-                dst,
-                Some("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"),
-                "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname=current_schema()"
-            ),
             (Database::Sqlite(src), Database::Sqlite(dst)) => copy!(
                 src,
                 dst,

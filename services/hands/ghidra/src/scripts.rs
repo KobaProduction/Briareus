@@ -5,7 +5,7 @@ use cap_std::fs::Dir;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::Read;
+use std::io::{Read, Write};
 
 pub(crate) const MAX_SOURCE: usize = 256 * 1024;
 const MAX_ENTRIES: usize = 256;
@@ -158,4 +158,91 @@ pub(crate) fn list(root: &Dir, id: &str, filter: &str) -> Result<Value, EngineEr
     Ok(
         json!({"project_id":id,"workspace_directory":format!("analysis-scripts/{id}"),"scripts":entries,"count":entries.len(),"skipped_entries":skipped}),
     )
+}
+
+// Copy a reviewed source snapshot only. This is not script execution and
+// cannot read a different project's installed or staged script directory.
+fn ensure_child(dir: &Dir, name: &str) -> Result<Dir, EngineError> {
+    match dir.create_dir(name) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return Err(unavailable()),
+    }
+    child(dir, name)?.ok_or_else(unavailable)
+}
+
+fn installed(
+    dir: &Dir,
+    id: &str,
+    name: &str,
+    expected: &str,
+    changed: bool,
+) -> Result<Value, EngineError> {
+    let source = read_source(dir, name)?;
+    if source.identity.source_sha256 != expected {
+        return Err(EngineError::Rejected(
+            "Existing project script differs; no overwrite".into(),
+        ));
+    }
+    Ok(json!({
+        "project_id": id,
+        "script_name": name,
+        "source_sha256": expected,
+        "size_bytes": source.code.len(),
+        "workspace_path": format!("analysis-scripts/{id}/{name}"),
+        "changed": changed,
+        "executed": false
+    }))
+}
+
+pub(crate) fn install(
+    root: &Dir,
+    id: &str,
+    name: &str,
+    expected: &str,
+) -> Result<Value, EngineError> {
+    validate_project(id)?;
+    validate_name(name)?;
+    let imports = child(root, "analysis-script-imports")?.ok_or_else(unavailable)?;
+    let staging = child(&imports, id)?.ok_or_else(unavailable)?;
+    let source = read_source(&staging, name)?;
+    if source.identity.source_sha256 != expected {
+        return Err(EngineError::Rejected(
+            "Reviewed source SHA-256 mismatch".into(),
+        ));
+    }
+    let scripts = ensure_child(root, "analysis-scripts")?;
+    let destination = ensure_child(&scripts, id)?;
+    match destination.symlink_metadata(name) {
+        Ok(_) => return installed(&destination, id, name, expected, false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(unavailable()),
+    }
+    let temp = format!(".install-{}.part", uuid::Uuid::new_v4());
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = destination
+        .open_with(&temp, &options)
+        .map_err(|_| unavailable())?;
+    let result = (|| {
+        file.write_all(source.code.as_bytes())
+            .map_err(|_| unavailable())?;
+        file.sync_all().map_err(|_| unavailable())?;
+        // Directory-relative hard-link publication is atomic and never
+        // replaces an existing script, including a concurrent publication.
+        let changed = match destination.hard_link(&temp, &destination, name) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(_) => return Err(unavailable()),
+        };
+        installed(&destination, id, name, expected, changed)
+    })();
+    drop(file);
+    destination.remove_file(&temp).map_err(|_| unavailable())?;
+    result
 }

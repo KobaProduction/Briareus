@@ -26,10 +26,10 @@ revision; it does not write back to Git. Disabled skills suspend their rules
 without deleting them.
 
 Skills Manager is the first Hand in the [Knowledge family](README.md#knowledge-family).
-The independent registry uses a dedicated PostgreSQL database and login on
-the existing node PostgreSQL service. The Hand serves MCP reads locally and
-the panel uses its private management API. The legacy registry can be
-transferred once, with exact source and snapshot preservation, according to
+The independent registry owns the `skills_manager` schema in the existing
+node PostgreSQL database, using the common connection settings. The Hand serves MCP reads locally and
+the panel uses its private management API. The legacy registry is transferred transactionally on first PostgreSQL
+startup, with exact source and snapshot preservation, according to
 the [owner cutover procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
 This source contract alone does not certify that a deployed node has migrated.
 

@@ -258,6 +258,23 @@ impl ProjectLease<'_> {
 }
 
 impl ProjectPool {
+    /// Read descriptor metadata from every configured worker. No project
+    /// lease or native mutation; publish a catalog only after all agree.
+    pub(crate) async fn probe_schemas(
+        &self,
+    ) -> Result<Vec<crate::engine::NativeSchema>, EngineError> {
+        let mut probes = tokio::task::JoinSet::new();
+        for worker in self.workers.iter() {
+            let engine = worker.engine.clone();
+            probes.spawn(async move { engine.probe_schema().await });
+        }
+        let mut schemas = Vec::with_capacity(self.workers.len());
+        while let Some(result) = probes.join_next().await {
+            schemas.push(result.map_err(|_| EngineError::InvalidResponse)??);
+        }
+        Ok(schemas)
+    }
+
     pub async fn connect(engines: Vec<Engine>) -> Result<Self, EngineError> {
         Self::connect_with_storage(engines, None).await
     }

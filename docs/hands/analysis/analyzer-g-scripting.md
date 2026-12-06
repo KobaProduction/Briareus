@@ -32,7 +32,7 @@ also supports stored Java sources under the existing Server workspace
 `list_scripts(project_id)`, review the exact source with
 `read_analysis_script(project_id, script_name)`, and submit
 `start_stored_script_job` with that source SHA-256 and a retained UUID.
-Use Server file operations to place reviewed source there; do not infer
+Use Server file operations or the owner contract's reviewed source install; do not infer
 that the native engine's old global script directory is already migrated.
 This scopes source selection, not the privileges of Java execution.
 Older deployed versions expose synchronous `run_analysis_script_inline` and

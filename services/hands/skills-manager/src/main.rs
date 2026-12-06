@@ -27,7 +27,12 @@ async fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         [arg] if arg == "--migrate-legacy" => {
-            let legacy = Database::connect(DatabaseSettings::from_env("SKILLS_LEGACY_")?).await?;
+            let Database::Sqlite(_) = &db else {
+                anyhow::bail!("PostgreSQL transfers during normal owner startup");
+            };
+            let path = std::env::var("SKILLS_LEGACY_SQLITE_PATH")?;
+            anyhow::ensure!(!path.is_empty(), "legacy SQLite path required");
+            let legacy = Database::connect(DatabaseSettings::Sqlite(path.into())).await?;
             let counts = SkillStore::copy_legacy(&legacy, &db).await?;
             legacy.close().await;
             db.close().await;
@@ -40,8 +45,11 @@ async fn main() -> anyhow::Result<()> {
         [] => {}
         _ => anyhow::bail!("unknown Skills Manager command"),
     }
-    db.require_ready().await?;
     let config = Config::from_env()?;
+    if matches!(&db, Database::Postgres(_)) {
+        SkillStore::prepare_postgres(&db).await?;
+    }
+    db.require_ready().await?;
     let store = SkillStore::new(db.clone());
     let audit = AuditReporter::start(&config.panel_url, &config.service_token, config.audit)?;
     let telemetry =

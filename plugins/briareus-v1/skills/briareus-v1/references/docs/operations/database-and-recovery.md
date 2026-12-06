@@ -4,10 +4,10 @@
 
 Control Panel API owns account/configuration/audit application data. Its default production backend is **PostgreSQL** with SQLx and the native schema baseline. An explicit `CONTROL_PANEL_DATABASE_BACKEND=sqlite` with `CONTROL_PANEL_SQLITE_PATH` provides a supported lightweight **local/test** database through the same repository and migration layer. No implicit fallback occurs when PostgreSQL fails.
 
-Skills Manager owns an independent logical PostgreSQL database and dedicated
-role. Its legacy Control Panel registry tables remain a recovery source
-until a verified transfer and retirement; do not drop them during the
-cutover. Follow the [Hand-owned migration procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
+Skills Manager owns the `skills_manager` schema in the existing PostgreSQL
+database, using the common node credential. Its legacy Control Panel tables
+remain a read-only recovery source after the atomic transfer; do not drop
+them or reopen legacy writes during the cutover. Follow the [Hand-owned migration procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
 The existing PostgreSQL backing service is reused; no additional database
 container is introduced.
 

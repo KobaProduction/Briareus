@@ -35,11 +35,13 @@ impl DatabaseSettings {
                 Ok(Self::Sqlite(path.into()))
             }
             "postgresql" => {
-                let host = value("POSTGRES_HOST", "postgres");
-                let username = value("POSTGRES_USERNAME", "");
-                let database = value("POSTGRES_DATABASE", "");
-                let password = Zeroizing::new(value("POSTGRES_PASSWORD", ""));
-                let port: u16 = value("POSTGRES_PORT", "5432")
+                let common =
+                    |name: &str, default: &str| env::var(name).unwrap_or_else(|_| default.into());
+                let host = common("POSTGRES_HOST", "postgres");
+                let username = common("POSTGRES_USERNAME", "postgres");
+                let database = common("POSTGRES_DATABASE", "briareus");
+                let password = Zeroizing::new(common("POSTGRES_PASSWORD", ""));
+                let port: u16 = common("POSTGRES_PORT", "5432")
                     .parse()
                     .map_err(|_| anyhow!("invalid POSTGRES_PORT"))?;
                 ensure!(port != 0, "invalid POSTGRES_PORT");
@@ -84,7 +86,8 @@ impl Database {
                     .port(port)
                     .username(&username)
                     .password(&password)
-                    .database(&database);
+                    .database(&database)
+                    .options([("search_path", "skills_manager")]);
                 Ok(Self::Postgres(
                     PgPoolOptions::new()
                         .max_connections(10)
@@ -132,10 +135,7 @@ impl Database {
             }};
         }
         match self {
-            Self::Postgres(p) => init!(
-                p,
-                "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname=current_schema()"
-            ),
+            Self::Postgres(_) => anyhow::bail!("PostgreSQL registry is prepared by owner startup"),
             Self::Sqlite(p) => init!(
                 p,
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"

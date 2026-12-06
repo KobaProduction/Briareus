@@ -29,6 +29,7 @@ struct Fixture {
     active: Mutex<Option<String>>,
     opened: AtomicUsize,
     called: AtomicUsize,
+    schema_revision: AtomicUsize,
     started: Notify,
     release: Notify,
 }
@@ -36,11 +37,19 @@ struct Fixture {
 async fn fixture() -> (Arc<Fixture>, Engine, JoinHandle<()>) {
     let state = Arc::new(Fixture::default());
     let app = Router::new()
-        .route("/mcp/schema", get(|| async {
-            Json(json!({"tools":[{
+        .route("/mcp/schema", get(|State(state):State<Arc<Fixture>>| async move {
+            let mut tools = vec![json!({
                 "path":"/list_functions","method":"GET","category":"listing","description":"List functions",
                 "params":[{"name":"program","type":"string","source":"query","required":false,"default":""}]
-            }]}))
+            })];
+            if state.schema_revision.load(Ordering::SeqCst) != 0 {
+                tools.push(json!({
+                    "path":"/get_fixture_relation","method":"GET","category":"analysis",
+                    "description":"Fixture relation",
+                    "params":[{"name":"program","type":"string","source":"query","required":false,"default":""}]
+                }));
+            }
+            Json(json!({"tools":tools}))
         }))
         .route("/list_projects", get(|| async {
             Json(json!([{"name":"alpha","path":"/projects/alpha.gpr","active":false},
@@ -389,7 +398,10 @@ async fn native_mcp_roundtrip_preserves_project_and_tool_contract() {
     let catalog = Catalog::from_schema(engine.schema().await.unwrap()).unwrap();
     let pool = ProjectPool::connect(vec![engine]).await.unwrap();
     let handler = Ghidra {
-        catalog,
+        catalog: briareus_ghidra::catalog::LiveCatalog::new(
+            catalog,
+            briareus_ghidra::catalog::CatalogRuntime::default(),
+        ),
         projects: pool,
         transfers: None,
         supervisor: None,
@@ -434,6 +446,29 @@ async fn native_mcp_roundtrip_preserves_project_and_tool_contract() {
     let call = |name: &'static str, args: Value| {
         CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone())
     };
+    // A long-lived MCP client discovers additions and removals without
+    // reconnecting or executing native project operations.
+    a.schema_revision.store(1, Ordering::SeqCst);
+    assert!(
+        client
+            .peer()
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == "get_fixture_relation")
+    );
+    a.schema_revision.store(0, Ordering::SeqCst);
+    assert!(
+        !client
+            .peer()
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == "get_fixture_relation")
+    );
+    assert_eq!(a.called.load(Ordering::SeqCst), 0);
     let result = client
         .peer()
         .call_tool(call("list_projects", json!({})))
@@ -504,4 +539,60 @@ fn same_public_shape_does_not_hide_native_source_difference() {
     );
     assert!(!a.same_contract(&b));
     assert!(a.same_contract(&a.clone()));
+}
+
+#[tokio::test]
+async fn live_catalog_requires_common_worker_schema() {
+    use briareus_ghidra::catalog::{CatalogRuntime, LiveCatalog};
+
+    let (a, engine_a, task_a) = fixture().await;
+    let (b, engine_b, task_b) = fixture().await;
+    let runtime = CatalogRuntime::default();
+    let initial = runtime.build(engine_a.schema().await.unwrap()).unwrap();
+    let pool = ProjectPool::connect(vec![engine_a, engine_b])
+        .await
+        .unwrap();
+    let catalog = LiveCatalog::new(initial, runtime);
+
+    a.schema_revision.store(1, Ordering::SeqCst);
+    assert!(catalog.refresh(&pool).await.is_err());
+    assert!(
+        catalog
+            .snapshot()
+            .await
+            .get("get_fixture_relation")
+            .is_none()
+    );
+    b.schema_revision.store(1, Ordering::SeqCst);
+    assert!(
+        catalog
+            .refresh(&pool)
+            .await
+            .unwrap()
+            .get("get_fixture_relation")
+            .is_some()
+    );
+
+    a.schema_revision.store(0, Ordering::SeqCst);
+    assert!(catalog.refresh(&pool).await.is_err());
+    assert!(
+        catalog
+            .snapshot()
+            .await
+            .get("get_fixture_relation")
+            .is_some()
+    );
+    b.schema_revision.store(0, Ordering::SeqCst);
+    assert!(
+        catalog
+            .refresh(&pool)
+            .await
+            .unwrap()
+            .get("get_fixture_relation")
+            .is_none()
+    );
+    assert_eq!(a.called.load(Ordering::SeqCst), 0);
+    assert_eq!(b.called.load(Ordering::SeqCst), 0);
+    task_a.abort();
+    task_b.abort();
 }

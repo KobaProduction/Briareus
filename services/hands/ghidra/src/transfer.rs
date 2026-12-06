@@ -234,6 +234,15 @@ impl Transfers {
         crate::scripts::list(&self.root, id, filter)
     }
 
+    pub fn install_script(
+        &self,
+        id: &str,
+        name: &str,
+        expected: &str,
+    ) -> Result<Value, EngineError> {
+        crate::scripts::install(&self.root, id, name, expected)
+    }
+
     pub fn read_script(
         &self,
         id: &str,

@@ -46,9 +46,18 @@ deployment also requires `BRIAREUS_SERVICE_TOKEN` and explicit
 distributed lock. The retired Python bridge and the native router must never route
 the same workers concurrently. Startup requires an idle worker pool.
 
+Explicit tool discovery (including MCP `tools/list`) refreshes the native
+descriptor catalog across configured workers. A new snapshot is published
+only when every worker agrees and the Hand's configured capability gates
+are satisfied. An unavailable or inconsistent worker makes discovery fail
+closed, retaining the last agreed dispatch snapshot. Schema probes are
+read-only: they do not lease projects, clear uncertain-operation fences,
+or replay native operations.
+
 `SERVER_MOUNT_PATH` enables transfers. `FILE_UPLOAD_MAX_BYTES` defaults to 8 GiB.
-Uploads use native REST staging; the old raw-upload endpoint belonged to the
-Python bridge and is not required by the Rust process. The existing external
+Uploads use bounded base64 chunks over private native REST staging, without
+putting file contents in model context. The former Python raw-upload endpoint
+is retired; the operator accepted this single transport in #373. The existing external
 project volume (`GHIDRA_PROJECTS_VOLUME`) is mounted read-only at `/projects`
 and verified against the engine's declared project root. The existing data
 volume's `bridge` subdirectory (`GHIDRA_DATA_VOLUME`) is mounted at
@@ -435,6 +444,46 @@ corpus-scale acceptance are not established by this bounded workflow. The native
 per module, so improved enumeration reuse is not proof of scalability.
 
 
+## Manual cross-program navigation and semantic relations
+
+The Java owner exposes the native external library association and reference
+managers. With matching engine descriptors, the existing Ghidra Hand and
+Analyzer-G project routing forward these operations without a second database:
+
+- `get_external_library_bindings` reads associations.
+  `set_external_library_binding` selects two exact open program paths;
+  `expected_path` protects a prior association (omit for unbound).
+  `clear=true` removes only the selected association.
+- `add_external_reference` creates a USER_DEFINED native external reference
+  to a mapped target address in the selected associated program. Existing
+  operand references are not replaced. `get_external_references` exposes
+  the native external-space address, target program/address and provenance;
+  `remove_external_reference` deletes the exact user reference/operand.
+  Explicit links are not runtime observations.
+- `get_semantic_relations`, `set_semantic_relation` and
+  `remove_semantic_relation` manage manual relation records in the source
+  Program's native property map, separately from generated evidence.
+  Select an exact target path, stable `relation_id`, native source and
+  target addresses; use the current `relation_sha256` for updates/removal.
+  Omit the expected digest only for creation. Manual labels and notes
+  neither alter instructions nor manufacture a CALL XREF.
+- `remove_firmware_relation` removes exactly one saved automatic observation
+  using the current pair digest and zero-based indices into the read
+  response's `records` and its `relations` array. The automatic evidence
+  remains unchanged; a subsequent native recomputation may restore the
+  observation. Historical job checkpoints are not rewritten.
+
+Save and reopen the affected source program to verify persistence. The
+automatic relation digest and explicit manual provenance are distinct.
+Historical manual records provide navigation identity but do not claim
+current target verification.
+
+Native `analysis_status` distinguishes running, native-analyzed,
+not-marked-analyzed and unknown; an unavailable native flag is not false.
+It does not claim semantic completeness or infer unobserved analyzer
+passes. Partial, interrupted and resumed managed work is accounted for
+by the durable job and per-program checkpoints.
+
 ## Stored scripts and job retention
 
 Ghidra Hand reads stored Java source from the existing Server workspace:
@@ -442,7 +491,13 @@ Ghidra Hand reads stored Java source from the existing Server workspace:
 files through the existing Server file tools. `list_scripts(project_id)`
 lists candidates in that project's directory; `read_analysis_script`
 returns the source and SHA-256 for review. Directory and file symlinks are
-rejected. `start_stored_script_job` requires the reviewed SHA-256 and
+rejected. To migrate a reviewed source explicitly, stage the exact file under
+`analysis-script-imports/<project_id>/<script_name>.java`, then call
+`install_analysis_script(project_id, script_name, source_sha256)`. This
+copies the bytes with hash verification, no overwrite, idempotent readback
+and no execution. It does not accept a path into another project's source
+directory. Existing source-only workspace copies remain supported.
+`start_stored_script_job` requires the reviewed SHA-256 and
 executes that exact source snapshot through the managed inline executor.
 An identical UUID retry returns the prior record even if the source has
 changed. A new job with the old hash is rejected. This is source scoping,

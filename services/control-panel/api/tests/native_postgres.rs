@@ -88,7 +88,6 @@ impl Postgres {
             "briareus_native_test_fresh" => "CREATE DATABASE briareus_native_test_fresh",
             "briareus_native_test_adopt" => "CREATE DATABASE briareus_native_test_adopt",
             "briareus_native_test_upgrade" => "CREATE DATABASE briareus_native_test_upgrade",
-            "briareus_native_test_skills" => "CREATE DATABASE briareus_native_test_skills",
             _ => panic!("unexpected fixture database"),
         };
         sqlx::query(create).execute(&admin).await.unwrap();
@@ -173,9 +172,30 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
     let legacy = briareus_skills_registry::database::Database::Postgres(pool.clone());
     skills_contract::exercise(legacy.clone()).await;
     let target = briareus_skills_registry::database::Database::Postgres(
-        postgres.database("briareus_native_test_skills").await,
+        PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(
+                (*pool.connect_options())
+                    .clone()
+                    .options([("search_path", "skills_manager")]),
+            )
+            .await
+            .unwrap(),
     );
     skills_contract::migration(legacy, target.clone()).await;
+    assert!(
+        sqlx::query("UPDATE public.skill_sources SET generation=generation")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlx::query("TRUNCATE public.skill_revisions")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    db.migrate().await.unwrap();
     target.close().await;
     db.close().await;
 

@@ -22,9 +22,9 @@ The shared Valkey holds discovery leases and bounded caches, **not user authoriz
 ## Persistence and failure isolation
 
 Control Panel API owns account, audit and configuration data and their native
-schema updates. Skills Manager owns its domain data and schema in a separate
-database and role on the existing PostgreSQL dependency; the panel is its
-management client. Production defaults to PostgreSQL; **SQLite is an explicit lightweight local/test backend**, never an implicit production fallback or migration mechanism. See [API database tests](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/tests/README.md). Server and authorized consumers share the configured persistent workspace; Chromium's browser profile and transfer storage are separately owned. Ghidra native project data is external and does not become a shared Files directory.
+schema updates. Skills Manager owns its domain data in the `skills_manager`
+schema of the existing PostgreSQL database, using the common node connection
+settings; the panel is its management client. Production defaults to PostgreSQL; **SQLite is an explicit lightweight local/test backend**, never an implicit production fallback or migration mechanism. See [API database tests](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/tests/README.md). Server and authorized consumers share the configured persistent workspace; Chromium's browser profile and transfer storage are separately owned. Ghidra native project data is external and does not become a shared Files directory.
 
 Deployments have independent builds, locks, Watch Paths and image lifecycles. Rebuilding a Hand should not select the Dependencies application. Coolify's live network, persistent volumes, variables, saved Watch Paths and rollout state remain separate from source declarations.
 

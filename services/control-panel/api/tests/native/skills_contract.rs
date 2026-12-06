@@ -284,10 +284,13 @@ pub async fn migration(legacy: Database, target: Database) {
         .clone();
     let before = store.sources().await.unwrap();
     assert!(target.require_ready().await.is_err());
-    assert_eq!(
-        SkillStore::copy_legacy(&legacy, &target).await.unwrap(),
-        (1, 2)
-    );
+    match &target {
+        Database::Postgres(_) => SkillStore::prepare_postgres(&target).await.unwrap(),
+        Database::Sqlite(_) => assert_eq!(
+            SkillStore::copy_legacy(&legacy, &target).await.unwrap(),
+            (1, 2)
+        ),
+    }
     target.require_ready().await.unwrap();
     let transferred = SkillStore::new(target.clone());
     assert_eq!(transferred.sources().await.unwrap(), before);
@@ -319,7 +322,10 @@ pub async fn migration(legacy: Database, target: Database) {
             .await,
         Err(SkillError::Conflict)
     );
-    assert!(SkillStore::copy_legacy(&legacy, &target).await.is_err());
+    match &target {
+        Database::Postgres(_) => SkillStore::prepare_postgres(&target).await.unwrap(),
+        Database::Sqlite(_) => assert!(SkillStore::copy_legacy(&legacy, &target).await.is_err()),
+    }
     assert_eq!(store.sources().await.unwrap(), before);
     // New mutations cannot write back into the legacy registry.
     transferred

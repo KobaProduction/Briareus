@@ -9,9 +9,10 @@ The [Skills Manager Hand](../../hands/skills-manager/README.md) owns staged
 GitHub imports, revision approval, configuration and persisted snapshots.
 Control Panel forwards admitted administrative requests to the fixed
 private Hand origin with the node service token. It neither owns the skill
-domain nor accesses the Hand's database. Compatibility internal reader
+domain nor queries the Hand-owned schema. Compatibility internal reader
 routes only forward reads; the Hand does not use them. Legacy migration
-0006 tables remain untouched for controlled transfer and recovery. The
+0006 tables retain their original rows for recovery; the Hand freezes legacy
+writes when it commits the schema transfer. The
 browser administration route and schema are preserved.
 
 Gateway is the sole OIDC authority. API has no OIDC configuration, verifier,

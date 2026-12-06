@@ -6,7 +6,7 @@ uses the library as a dev-dependency for an independent HTTP fixture and
 legacy database transfer tests, never for runtime storage or domain operations.
 
 The immutable snapshot format and revision identifiers remain compatible
-with Control Panel migration 0006. The owner provisions its own database,
-initializes or transfers explicitly, and authenticates its private management
-router. See the [owner cutover procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
+with Control Panel migration 0006. The owner uses the existing PostgreSQL connection settings with a fixed
+`skills_manager` schema and an atomic first-start transfer. It authenticates
+its private management router independently of the panel. See the [owner cutover procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
 The separate Cargo lock supports reproducible native domain tests.
