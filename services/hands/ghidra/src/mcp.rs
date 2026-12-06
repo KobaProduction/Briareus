@@ -14,7 +14,7 @@ use rmcp::{
 use serde_json::Value;
 
 use crate::{
-    catalog::{Catalog, LocalTool, Target},
+    catalog::{Catalog, LiveCatalog, LocalTool, Target},
     engine::{Arguments, EngineError},
     projects::ProjectPool,
     transfer::{
@@ -25,7 +25,7 @@ use crate::{
 
 #[derive(Clone)]
 pub struct Ghidra {
-    pub catalog: Catalog,
+    pub catalog: LiveCatalog,
     pub projects: ProjectPool,
     pub audit: AuditReporter,
     pub telemetry: Telemetry,
@@ -67,7 +67,12 @@ fn worker_index(args: &Arguments) -> Result<usize, EngineError> {
 }
 
 impl Ghidra {
-    async fn local(&self, kind: LocalTool, args: Arguments) -> Result<Value, EngineError> {
+    async fn local(
+        &self,
+        kind: LocalTool,
+        args: Arguments,
+        catalog: &Catalog,
+    ) -> Result<Value, EngineError> {
         match kind {
             LocalTool::ListScripts
             | LocalTool::ReadScript
@@ -213,16 +218,16 @@ impl Ghidra {
                             "repair_compact_pe_mappings",
                         ] {
                             if args.get(field).and_then(Value::as_bool) == Some(true)
-                                && !self.catalog.get("start_project_analysis_job").is_some_and(
-                                    |entry| {
+                                && !catalog
+                                    .get("start_project_analysis_job")
+                                    .is_some_and(|entry| {
                                         entry
                                             .tool
                                             .input_schema
                                             .get("properties")
                                             .and_then(Value::as_object)
                                             .is_some_and(|p| p.contains_key(field))
-                                    },
-                                )
+                                    })
                             {
                                 return Err(EngineError::Invalid(
                                     "Requested native analysis capability is unavailable",
@@ -231,26 +236,23 @@ impl Ghidra {
                         }
                         if (args.contains_key("firmware_workspace_path")
                             || args.contains_key("firmware_sha256"))
-                            && self
-                                .catalog
-                                .get("import_workspace_firmware_section")
-                                .is_none()
+                            && catalog.get("import_workspace_firmware_section").is_none()
                         {
                             return Err(EngineError::Invalid(
                                 "Managed firmware import is unavailable",
                             ));
                         }
                         if args.contains_key("firmware_existing_folder")
-                            && !self.catalog.get("start_project_analysis_job").is_some_and(
-                                |entry| {
+                            && !catalog
+                                .get("start_project_analysis_job")
+                                .is_some_and(|entry| {
                                     entry
                                         .tool
                                         .input_schema
                                         .get("properties")
                                         .and_then(Value::as_object)
                                         .is_some_and(|p| p.contains_key("firmware_existing_folder"))
-                                },
-                            )
+                                })
                         {
                             return Err(EngineError::Invalid(
                                 "Managed existing firmware binding is unavailable",
@@ -426,11 +428,11 @@ impl Ghidra {
             }
             LocalTool::ListToolGroups => {
                 local_args(&args, &[])?;
-                Ok(self.catalog.groups())
+                Ok(catalog.groups())
             }
             LocalTool::LoadToolGroup => {
                 local_args(&args, &["group"])?;
-                self.catalog.load_group(string_arg(&args, "group", true)?)
+                catalog.load_group(string_arg(&args, "group", true)?)
             }
             LocalTool::SessionSettings | LocalTool::SetIdleTimeout => {
                 let settings = self
@@ -532,20 +534,25 @@ impl Ghidra {
                         .ok_or(EngineError::Invalid("limit"))?
                         .clamp(1, 100) as usize,
                 };
-                Ok(self
-                    .catalog
-                    .search(string_arg(&args, "query", false)?, limit))
+                Ok(catalog.search(string_arg(&args, "query", false)?, limit))
             }
             LocalTool::CheckTools => {
                 local_args(&args, &["tools"])?;
-                Ok(self.catalog.check(string_arg(&args, "tools", true)?))
+                Ok(catalog.check(string_arg(&args, "tools", true)?))
             }
         }
     }
 
     async fn invoke(&self, name: &str, args: Arguments) -> Result<Value, EngineError> {
-        let entry = self
-            .catalog
+        let catalog = if matches!(
+            name,
+            "search_tools" | "check_tools" | "list_tool_groups" | "load_tool_group"
+        ) {
+            self.catalog.refresh(&self.projects).await?
+        } else {
+            self.catalog.snapshot().await
+        };
+        let entry = catalog
             .get(name)
             .ok_or(EngineError::Invalid("unknown tool"))?;
         if let Some(jobs) = &self.jobs
@@ -570,7 +577,7 @@ impl Ghidra {
             jobs.ensure_project_available(id)?;
         }
         match &entry.target {
-            Target::Local(kind) => self.local(*kind, args).await,
+            Target::Local(kind) => self.local(*kind, args, &catalog).await,
             Target::Native(native) => {
                 let id = string_arg(&args, "project_id", true)?.to_owned();
                 if matches!(
@@ -742,7 +749,11 @@ impl ServerHandler for Ghidra {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.catalog.tools()))
+        let catalog =
+            self.catalog.refresh(&self.projects).await.map_err(|_| {
+                ErrorData::internal_error("Native catalog refresh unavailable", None)
+            })?;
+        Ok(ListToolsResult::with_all_items(catalog.tools()))
     }
 
     async fn call_tool(
@@ -752,7 +763,7 @@ impl ServerHandler for Ghidra {
     ) -> Result<CallToolResponse, ErrorData> {
         let started = Instant::now();
         let name = request.name.as_ref();
-        let metric = if self.catalog.get(name).is_some() {
+        let metric = if self.catalog.snapshot().await.get(name).is_some() {
             name
         } else {
             "unknown_tool"

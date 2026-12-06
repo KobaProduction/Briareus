@@ -341,6 +341,21 @@ impl Engine {
         Ok(value)
     }
 
+    /// Metadata-only probe. The fixed schema endpoint cannot mutate a
+    /// program. Discovery must not occupy or clear a durable operation fence.
+    pub(crate) async fn probe_schema(&self) -> Result<NativeSchema, EngineError> {
+        let response = self
+            .request_unfenced(
+                Method::GET,
+                "/mcp/schema",
+                &BTreeMap::new(),
+                None,
+                Duration::from_secs(5),
+            )
+            .await?;
+        serde_json::from_value(response).map_err(|_| EngineError::InvalidResponse)
+    }
+
     pub async fn schema(&self) -> Result<NativeSchema, EngineError> {
         let response = self
             .request(

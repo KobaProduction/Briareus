@@ -5,7 +5,12 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::ensure;
 use axum::routing::get;
-use briareus_ghidra::{catalog::Catalog, engine::Engine, mcp::Ghidra, projects::ProjectPool};
+use briareus_ghidra::{
+    catalog::{CatalogRuntime, LiveCatalog},
+    engine::Engine,
+    mcp::Ghidra,
+    projects::ProjectPool,
+};
 use briareus_hand_core::{AuditReporter, DiscoveryRegistry, Telemetry};
 use briareus_mcp_runtime::private_mcp_router;
 use tokio::sync::watch;
@@ -133,32 +138,22 @@ async fn main() -> anyhow::Result<()> {
     if let Some(jobs) = &jobs {
         jobs.reconcile_restart()?;
     }
-    let schema = engines[0].schema().await?;
-    let catalog = Catalog::with_supervisor(
-        schema.clone(),
-        transfers.is_some(),
-        storage.is_some(),
-        true,
-        supervisor.is_some(),
-    )?
-    .with_session_settings(session_settings.is_some())
-    .with_jobs(&schema, jobs.is_some(), config.allow_scripts)?
-    .with_stored_scripts(jobs.is_some() && transfers.is_some() && config.allow_scripts)?;
-    // Match advertised descriptor contracts across all workers before routing.
+    let runtime = CatalogRuntime {
+        transfers: transfers.is_some(),
+        storage: storage.is_some(),
+        management: true,
+        supervisor: supervisor.is_some(),
+        session_settings: session_settings.is_some(),
+        jobs: jobs.is_some(),
+        scripts: config.allow_scripts,
+    };
+    let catalog = runtime.build(engines[0].schema().await?)?;
+    // Require one agreed contract before initial publication.
     for engine in &engines[1..] {
-        let other_schema = engine.schema().await?;
-        let other = Catalog::with_supervisor(
-            other_schema.clone(),
-            transfers.is_some(),
-            storage.is_some(),
-            true,
-            supervisor.is_some(),
-        )?
-        .with_session_settings(session_settings.is_some())
-        .with_jobs(&other_schema, jobs.is_some(), config.allow_scripts)?
-        .with_stored_scripts(jobs.is_some() && transfers.is_some() && config.allow_scripts)?;
+        let other = runtime.build(engine.schema().await?)?;
         ensure!(catalog.same_contract(&other), "Worker catalogs differ");
     }
+    let catalog = LiveCatalog::new(catalog, runtime);
     let projects = ProjectPool::connect_with_storage(engines, storage).await?;
     let audit = AuditReporter::start(&config.panel_url, &config.service_token, config.audit)?;
     let telemetry =

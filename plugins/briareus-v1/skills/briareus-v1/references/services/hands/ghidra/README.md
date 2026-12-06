@@ -46,6 +46,14 @@ deployment also requires `BRIAREUS_SERVICE_TOKEN` and explicit
 distributed lock. The retired Python bridge and the native router must never route
 the same workers concurrently. Startup requires an idle worker pool.
 
+Explicit tool discovery (including MCP `tools/list`) refreshes the native
+descriptor catalog across configured workers. A new snapshot is published
+only when every worker agrees and the Hand's configured capability gates
+are satisfied. An unavailable or inconsistent worker makes discovery fail
+closed, retaining the last agreed dispatch snapshot. Schema probes are
+read-only: they do not lease projects, clear uncertain-operation fences,
+or replay native operations.
+
 `SERVER_MOUNT_PATH` enables transfers. `FILE_UPLOAD_MAX_BYTES` defaults to 8 GiB.
 Uploads use bounded base64 chunks over private native REST staging, without
 putting file contents in model context. The former Python raw-upload endpoint

@@ -74,6 +74,77 @@ pub struct Catalog(
     Arc<BTreeMap<String, NativeTool>>,
 );
 
+/// Runtime-owned capability gates are fixed by the Hand's configuration,
+/// not by newly discovered Java descriptors.
+#[derive(Clone, Copy, Default)]
+pub struct CatalogRuntime {
+    pub transfers: bool,
+    pub storage: bool,
+    pub management: bool,
+    pub supervisor: bool,
+    pub session_settings: bool,
+    pub jobs: bool,
+    pub scripts: bool,
+}
+
+impl CatalogRuntime {
+    pub fn build(self, schema: NativeSchema) -> Result<Catalog, EngineError> {
+        Catalog::with_supervisor(
+            schema.clone(),
+            self.transfers,
+            self.storage,
+            self.management,
+            self.supervisor,
+        )?
+        .with_session_settings(self.session_settings)
+        .with_jobs(&schema, self.jobs, self.scripts)?
+        .with_stored_scripts(self.jobs && self.transfers && self.scripts)
+    }
+}
+
+/// Atomic agreed snapshots shared by all MCP sessions. Explicit discovery
+/// refreshes; ordinary native calls retain one immutable dispatch contract.
+#[derive(Clone)]
+pub struct LiveCatalog {
+    snapshot: Arc<tokio::sync::RwLock<Catalog>>,
+    refresh: Arc<tokio::sync::Mutex<()>>,
+    runtime: CatalogRuntime,
+}
+
+impl LiveCatalog {
+    pub fn new(catalog: Catalog, runtime: CatalogRuntime) -> Self {
+        Self {
+            snapshot: Arc::new(tokio::sync::RwLock::new(catalog)),
+            refresh: Arc::new(tokio::sync::Mutex::new(())),
+            runtime,
+        }
+    }
+
+    pub async fn snapshot(&self) -> Catalog {
+        self.snapshot.read().await.clone()
+    }
+
+    pub async fn refresh(
+        &self,
+        projects: &crate::projects::ProjectPool,
+    ) -> Result<Catalog, EngineError> {
+        let _guard = self.refresh.lock().await;
+        let mut schemas = projects.probe_schemas().await?.into_iter();
+        let next = self
+            .runtime
+            .build(schemas.next().ok_or(EngineError::InvalidResponse)?)?;
+        for schema in schemas {
+            if !next.same_contract(&self.runtime.build(schema)?) {
+                return Err(EngineError::Rejected(
+                    "Native worker catalogs differ during refresh".into(),
+                ));
+            }
+        }
+        *self.snapshot.write().await = next.clone();
+        Ok(next)
+    }
+}
+
 // Program-scoped native operations use the existing descriptor contract.
 // Operations that affect the worker/project identity or another service need
 // explicit orchestration and must never fall through this route.
