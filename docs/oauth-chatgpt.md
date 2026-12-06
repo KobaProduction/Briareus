@@ -30,19 +30,10 @@ independently of which optional provider services are currently connected.
 
 ## Connect providers separately
 
-Use the node HTTPS origin followed by the provider path:
-
-| Provider | MCP path |
-| --- | --- |
-| GitHub | `/svc/github/mcp` |
-| GitLab | `/svc/gitlab/mcp` |
-| Playwright | `/web/playwright/mcp` |
-| Server (files and terminal) | `/infrastructure/server/mcp` |
-| Analyzer-R | `/analysis/analysis-r/mcp` |
-| Analyzer-G | `/analysis/analysis-g/mcp` |
-| Ghidra adapter | `/analysis/ghidra/mcp` |
-| SigNoz | `/observability/signoz/mcp` |
-| Coolify | `/infrastructure/coolify/mcp` |
+Use the node HTTPS origin followed by the provider path. The complete
+[connection catalog](mcp-connections.md)
+owns all current provider paths, copy-ready English descriptions and PNG logos.
+Check Control Panel's Connections page for actual availability.
 
 There is no root `/mcp` connector or aggregate Web/Observability MCP. Playwright's
 internal and external connections are modes of that one provider, not separate

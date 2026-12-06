@@ -279,6 +279,7 @@ pub fn router(s: AdminState) -> Router {
         .route("/admin/api/files/download", get(file_download))
         .merge(crate::admin_settings::routes())
         .merge(crate::admin_hands::routes())
+        .merge(crate::skills::routes::admin_routes())
         .route(
             "/admin/api/telemetry",
             post(crate::frontend_telemetry::ingest).layer(DefaultBodyLimit::max(128 * 1024)),
@@ -406,17 +407,85 @@ struct Candidate {
     account_id: String,
     draft_revision: String,
 }
+// Provider authentication failures are not Control Panel session failures.
+// Keep upstream HTTP status as evidence inside the structured error; returning
+// a bare 401 would incorrectly invalidate the browser's authenticated session.
+#[derive(Debug)]
+enum VerificationFailure {
+    Admin(ApiError),
+    Provider(provider_verify::VerifyError),
+}
+impl From<ApiError> for VerificationFailure {
+    fn from(error: ApiError) -> Self {
+        Self::Admin(error)
+    }
+}
+impl From<AccountError> for VerificationFailure {
+    fn from(error: AccountError) -> Self {
+        Self::Admin(error.into())
+    }
+}
+impl From<provider_verify::VerifyError> for VerificationFailure {
+    fn from(error: provider_verify::VerifyError) -> Self {
+        Self::Provider(error)
+    }
+}
+impl IntoResponse for VerificationFailure {
+    fn into_response(self) -> Response {
+        use provider_verify::VerifyErrorKind as Kind;
+        match self {
+            Self::Admin(error) => error.into_response(),
+            Self::Provider(error) => {
+                let status = match error.kind {
+                    Kind::Timeout => StatusCode::GATEWAY_TIMEOUT,
+                    Kind::InvalidCa
+                    | Kind::InvalidAppId
+                    | Kind::InvalidPrivateKey
+                    | Kind::ClientConfiguration => StatusCode::UNPROCESSABLE_ENTITY,
+                    _ => StatusCode::BAD_GATEWAY,
+                };
+                let mut detail = json!({"version":1,"code":error.kind.code(),"message":error.to_string(),"status":status.as_u16()});
+                if let Some(upstream) = error.provider_status {
+                    detail["provider_status"] = json!(upstream);
+                }
+                (status, Json(json!({"error":detail}))).into_response()
+            }
+        }
+    }
+}
+async fn bounded_account_verification(
+    s: &AdminState,
+    account: &crate::accounts::ResolvedAccount,
+) -> Result<Value, VerificationFailure> {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let _slot = s
+            .verify_slots
+            .acquire()
+            .await
+            .map_err(|_| ApiError::unavailable())?;
+        let verified = provider_verify::verify(account).await?;
+        if verified["ok"] != true {
+            return Err(provider_verify::VerifyError::from(
+                provider_verify::VerifyErrorKind::InvalidResponse,
+            )
+            .into());
+        }
+        Ok(verified)
+    })
+    .await
+    .map_err(|_| provider_verify::VerifyError::from(provider_verify::VerifyErrorKind::Timeout))?
+}
 async fn verify_candidate(
     State(s): State<AdminState>,
     Extension(p): Extension<Principal>,
     Input(input): Input<Candidate>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, VerificationFailure> {
     if input.draft_revision.is_empty()
         || input.draft_revision.len() > 128
         || input.account_id.len() > 36
         || input.account.credential.len() > 131072
     {
-        return Err(ApiError::bad("invalid candidate request"));
+        return Err(ApiError::bad("invalid candidate request").into());
     }
     {
         let now = Instant::now();
@@ -429,7 +498,8 @@ async fn verify_candidate(
             return Err(ApiError(
                 StatusCode::TOO_MANY_REQUESTS,
                 "candidate verification rate limit exceeded".into(),
-            ));
+            )
+            .into());
         }
         let bucket = map.entry(p.subject.clone()).or_default();
         while bucket
@@ -442,7 +512,8 @@ async fn verify_candidate(
             return Err(ApiError(
                 StatusCode::TOO_MANY_REQUESTS,
                 "candidate verification rate limit exceeded".into(),
-            ));
+            )
+            .into());
         }
         bucket.push_back(now);
     }
@@ -452,38 +523,19 @@ async fn verify_candidate(
         .accounts
         .candidate(input.account, &input.account_id)
         .await?;
-    let verification = tokio::time::timeout(Duration::from_secs(20), async {
-        let _slot = s
-            .verify_slots
-            .acquire()
-            .await
-            .map_err(|_| ApiError::unavailable())?;
-        provider_verify::verify(&candidate)
-            .await
-            .map_err(|_| ApiError::provider())
-    })
-    .await
-    .map_err(|_| {
-        ApiError(
-            StatusCode::GATEWAY_TIMEOUT,
-            "candidate verification timed out".into(),
-        )
-    })??;
-    if verification["ok"] != true {
-        return Err(ApiError::provider());
+    let verification = bounded_account_verification(&s, &candidate).await?;
+    let mut result = json!({"ok":true,"provider":provider,"draft_revision":input.draft_revision});
+    if provider.supports_commit_identity() {
+        result["default_commit_identity"] = verification["default_commit_identity"].clone();
     }
-    Ok(Json(
-        json!({"ok":true,"provider":provider,"draft_revision":input.draft_revision}),
-    ))
+    Ok(Json(result))
 }
 async fn verify_account(
     State(s): State<AdminState>,
     Path((provider, id)): Path<(Provider, String)>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, VerificationFailure> {
     let a = s.core.accounts.resolve(provider, &id).await?;
-    let result = provider_verify::verify(&a)
-        .await
-        .map_err(|_| ApiError::provider())?;
+    let result = bounded_account_verification(&s, &a).await?;
     s.publish(
         "management.events",
         "account.verified",

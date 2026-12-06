@@ -90,6 +90,22 @@ raw import URLs/errors, including nested fork-parent metadata.
 PR/MR creation and merge return advisory cleanup guidance; no implicit branch
 deletion is performed by that guidance. Check actual merged state before cleanup.
 
+## Local Git identity
+
+Local Git identity is derived from the authenticated `/user` result. The
+provider commit email takes precedence, then primary or public email when
+no commit email is supplied. Missing or unusable email is an explicit
+authorization error; no GitLab.com noreply address is guessed for self-managed
+instances or private email selections.
+`authorize_local_git` configures and verifies the default author and committer
+in the existing checkout, and returns `git_identity`. The selected account's name
+and email in Control Panel → Version Control → Accounts → Edit account override
+these metadata defaults when both are configured. Empty fields use the
+identity resolved from that account. Authorize before creating commits, and reauthorize existing checkouts
+after a policy change; credentials and provider permissions remain independent. See the
+[common Git authorization contract](https://github.com/KobaProduction/Briareus/blob/v1/shared/git/README.md#local-git-transport)
+for linked-worktree conflict checks and credential scope.
+
 ## Native runtime and tests
 
 The owner Dockerfile builds the Rust executable from the frozen `Cargo.lock`

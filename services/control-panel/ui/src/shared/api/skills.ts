@@ -1,0 +1,89 @@
+import { jsonBody, request } from "./transport"
+
+export type SourceKind = "github" | "local"
+export interface SourceSpec {
+  id: string
+  kind: SourceKind
+  repository: string
+  marketplace_root: string
+}
+export interface SkillKey { package: string; name: string }
+export type Applicability = { kind: "all" } | { kind: "service"; id: string }
+export interface MandatoryRule { skill: SkillKey; scope: Applicability; priority: number }
+export interface SkillSettings {
+  enabled: boolean
+  disabled_packages: string[]
+  disabled_skills: string[]
+  public_skills: string[]
+  mandatory: MandatoryRule[]
+}
+export interface RevisionInfo {
+  digest: string
+  commit: string | null
+  parent_revision: string | null
+  approved: boolean
+  packages: number
+  skills: number
+}
+export interface SourceInfo {
+  source: SourceSpec
+  generation: number
+  active: string | null
+  settings: SkillSettings
+  revisions: RevisionInfo[]
+}
+export interface SkillSummary extends SkillKey {
+  source: string
+  package_version: string
+  description: string
+  revision: string
+  commit: string | null
+  parent_revision: string | null
+  public: boolean
+}
+export interface SkillFileInfo { path: string; size: number; sha256: string }
+export interface SkillReadChunk {
+  revision: string
+  path: string
+  sha256: string
+  total_bytes: number
+  offset: number
+  next_offset: number | null
+  encoding: "utf8" | "base64"
+  data: string
+}
+export type DraftEdit =
+  | { operation: "create_skill"; package: string; name: string; description: string; body: string }
+  | { operation: "put_text"; skill: SkillKey; path: string; text: string }
+  | { operation: "remove_file"; skill: SkillKey; path: string }
+  | { operation: "remove_skill"; skill: SkillKey }
+
+const root = "/api/skills/sources"
+const sourcePath = (source: string): string => root + "/" + encodeURIComponent(source)
+function query(values: Record<string, string | number>): string {
+  return new URLSearchParams(Object.entries(values).map(([k, v]) => [k, String(v)])).toString()
+}
+const quiet = { notifyErrors: false }
+export const skillsApi = {
+  list: () => request<SourceInfo[]>(root, {}, quiet),
+  create: (source: SourceSpec) => request<SourceInfo>(root, { method: "POST", body: jsonBody(source) }, quiet),
+  stage: (source: SourceInfo, commit: string) => request<SourceInfo>(sourcePath(source.source.id) + "/stage", {
+    method: "POST", body: jsonBody({ generation: source.generation, commit }),
+  }, quiet),
+  draft: (source: SourceInfo, parent: string | null, edit: DraftEdit) => request<SourceInfo>(sourcePath(source.source.id) + "/draft", {
+    method: "POST", body: jsonBody({ generation: source.generation, parent, edit }),
+  }, quiet),
+  activate: (source: SourceInfo, revision: string) => request<SourceInfo>(sourcePath(source.source.id) + "/activate", {
+    method: "POST", body: jsonBody({ generation: source.generation, revision }),
+  }, quiet),
+  settings: (source: SourceInfo, settings: SkillSettings) => request<SourceInfo>(sourcePath(source.source.id) + "/settings", {
+    method: "PUT", body: jsonBody({ generation: source.generation, settings }),
+  }, quiet),
+  removeRevision: (source: SourceInfo, revision: string) => request<SourceInfo>(sourcePath(source.source.id) + "/revision?" + query({ generation: source.generation, revision }), { method: "DELETE" }, quiet),
+  removeSource: (source: SourceInfo) => request<{ removed: boolean }>(sourcePath(source.source.id) + "?" + query({ generation: source.generation }), { method: "DELETE" }, quiet),
+  review: (source: string, revision: string) => request<SkillSummary[]>(sourcePath(source) + "/review?" + query({ revision }), {}, quiet),
+  files: (source: string, revision: string, skill: SkillKey) => request<SkillFileInfo[]>(sourcePath(source) + "/review/files?" + query({ revision, package: skill.package, name: skill.name }), {}, quiet),
+  read: (source: string, revision: string, skill: SkillKey, path: string, offset: number, limit: number) => request<SkillReadChunk>(
+    sourcePath(source) + "/review/read?" + query({ revision, package: skill.package, name: skill.name, path, offset, limit }), {}, quiet,
+  ),
+}

@@ -240,6 +240,7 @@ impl Fixture {
                 accounts,
                 policies,
                 audit,
+                skills: crate::skills::SkillStore::new(db.clone()),
                 token,
                 events,
             },
@@ -475,6 +476,92 @@ async fn audit_mutations_reach_each_calls_subscriber() {
 }
 
 #[tokio::test]
+async fn account_verification_preserves_provider_evidence_and_panel_identity() {
+    let mut f = Fixture::start().await;
+    let (origin, task) = serve(Router::new()
+        .route("/api/v4/user",get(|headers: HeaderMap| async move {
+            match headers.get("private-token").and_then(|h| h.to_str().ok()) {
+                Some("expired-fixture-token") => (StatusCode::UNAUTHORIZED,Json(json!({"error":"invalid_token","error_description":"Token is expired. You can either do re-authorization or token refresh.","detail":"fixture-body-marker"}))),
+                Some("revoked-fixture-token") => (StatusCode::UNAUTHORIZED,Json(json!({"error":"revoked_token"}))),
+                Some("denied-fixture-token") => (StatusCode::FORBIDDEN,Json(json!({"message":"fixture-body-marker"}))),
+                Some("valid-fixture-token") => (StatusCode::OK,Json(json!({"id":42,"username":"fixture","name":"Fixture","email":"fixture@example.test"}))),
+                _ => (StatusCode::UNAUTHORIZED,Json(json!({"message":"401 Unauthorized"}))),
+            }
+        }))).await;
+    f.tasks.push(task);
+    let mut payload = json!({"provider":"gitlab","auth_type":"private_token","alias":"verification-fixture","base_url":origin,"credential":"unknown-fixture-token"});
+    let account = f
+        .mutate(
+            reqwest::Method::POST,
+            "/accounts",
+            payload.clone(),
+            StatusCode::CREATED,
+        )
+        .await;
+    let path = format!(
+        "/accounts/gitlab/{}/verify",
+        account["id"].as_str().unwrap()
+    );
+    let error = f
+        .mutate(
+            reqwest::Method::POST,
+            &path,
+            json!({}),
+            StatusCode::BAD_GATEWAY,
+        )
+        .await;
+    assert_eq!(error["error"]["code"], "provider_token_rejected");
+    assert_eq!(error["error"]["provider_status"], 401);
+    assert_eq!(error["error"]["status"], 502);
+    payload["account_id"] = account["id"].clone();
+    payload["draft_revision"] = json!("fixture:1");
+    for (token, code, status) in [
+        ("expired-fixture-token", "provider_token_expired", 401),
+        ("revoked-fixture-token", "provider_token_revoked", 401),
+        ("denied-fixture-token", "provider_permission_denied", 403),
+    ] {
+        payload["credential"] = json!(token);
+        let error = f
+            .mutate(
+                reqwest::Method::POST,
+                "/accounts/verify-candidate",
+                payload.clone(),
+                StatusCode::BAD_GATEWAY,
+            )
+            .await;
+        assert_eq!(error["error"]["code"], code);
+        assert_eq!(error["error"]["provider_status"], status);
+        assert!(!error.to_string().contains(token));
+        assert!(!error.to_string().contains("fixture-body-marker"));
+    }
+    payload["credential"] = json!("valid-fixture-token");
+    let result = f
+        .mutate(
+            reqwest::Method::POST,
+            "/accounts/verify-candidate",
+            payload,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(
+        result["default_commit_identity"],
+        json!({"name":"Fixture","email":"fixture@example.test"})
+    );
+    assert_eq!(f.get("/identity").await["authenticated"], true);
+    let again = f
+        .mutate(
+            reqwest::Method::POST,
+            &path,
+            json!({}),
+            StatusCode::BAD_GATEWAY,
+        )
+        .await;
+    assert_eq!(again["error"]["code"], "provider_token_rejected");
+    assert_eq!(f.get("/accounts").await["count"], 1);
+    f.db.close().await;
+}
+
+#[tokio::test]
 async fn admin_accounts_settings_audit_and_identity() {
     let (delete, get, post, put) = (
         reqwest::Method::DELETE,
@@ -534,12 +621,15 @@ async fn admin_accounts_settings_audit_and_identity() {
     let mut update = payload.clone();
     update["alias"] = json!("renamed");
     update["credential"] = json!("");
+    let commit_identity = json!({"name":"Fixture User","email":"commit@example.test"});
+    update["commit_identity"] = commit_identity.clone();
     update["expected_updated_at"] = account["updated_at"].clone();
     let path = format!("/accounts/github/{id}");
     let saved = f
         .mutate(put.clone(), &path, update.clone(), StatusCode::OK)
         .await;
     assert_eq!(saved["alias"], "renamed");
+    assert_eq!(saved["commit_identity"], commit_identity);
     f.mutate(put.clone(), &path, update, StatusCode::CONFLICT)
         .await;
     let r = f
@@ -552,9 +642,25 @@ async fn admin_accounts_settings_audit_and_identity() {
         .send()
         .await
         .unwrap();
+    let resolved = r.json::<Value>().await.unwrap();
+    assert_eq!(resolved["credential"], "fixture-secret");
+    assert_eq!(resolved["commit_identity"], commit_identity);
+    let scoped: Value = f
+        .http
+        .get(format!(
+            "{}/internal/runtime-settings/github?include_commit_identity=true&account_id=renamed",
+            f.base
+        ))
+        .bearer_auth(SERVICE)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(
-        r.json::<Value>().await.unwrap()["credential"],
-        "fixture-secret"
+        scoped["commit_identity"],
+        json!({"name":"Fixture User","email":"commit@example.test","account_id":id})
     );
     f.mutate(delete.clone(), &path, json!({}), StatusCode::OK)
         .await;
@@ -576,11 +682,25 @@ async fn admin_accounts_settings_audit_and_identity() {
     )
     .await;
     let settings = f.get("/settings").await;
-    let payload = json!({"expected_revision":settings["revision"],"reverse_idle_timeout_seconds":300.0,"browser_external_enabled":true,"browser_external_mcp_url":"https://example.test/mcp","browser_extension_token":"fixture-browser-token","browser_auto_disconnect_enabled":true,"browser_idle_timeout_seconds":720,"browser_profile_dir_name":"Profile A"});
+    assert_eq!(
+        settings["github"]["commit_identity"],
+        json!({"name":"","email":""})
+    );
+    assert_eq!(
+        settings["gitlab"]["commit_identity"],
+        json!({"name":"","email":""})
+    );
+    let configured = json!({"name":"Fixture Agent","email":"agent@example.test"});
+    let payload = json!({"expected_revision":settings["revision"],"reverse_idle_timeout_seconds":300.0,"browser_external_enabled":true,"browser_external_mcp_url":"https://example.test/mcp","browser_extension_token":"fixture-browser-token","browser_auto_disconnect_enabled":true,"browser_idle_timeout_seconds":720,"browser_profile_dir_name":"Profile A","github_commit_identity":configured});
     let updated = f
         .mutate(put.clone(), "/settings", payload.clone(), StatusCode::OK)
         .await;
     assert_eq!(updated["browser"]["extension_token_configured"], true);
+    assert_eq!(updated["github"]["commit_identity"], configured);
+    assert_eq!(
+        updated["gitlab"]["commit_identity"],
+        settings["gitlab"]["commit_identity"]
+    );
     f.mutate(put.clone(), "/settings", payload, StatusCode::CONFLICT)
         .await;
     let partial=f.mutate(put.clone(),"/settings",json!({"expected_revision":updated["revision"],"reverse_idle_timeout_seconds":300.0,"browser_external_enabled":false}),StatusCode::OK).await;
@@ -588,6 +708,14 @@ async fn admin_accounts_settings_audit_and_identity() {
     assert_eq!(partial["browser"]["auto_disconnect_enabled"], true);
     assert_eq!(partial["browser"]["idle_timeout_seconds"], 720);
     assert_eq!(partial["browser"]["profile_dir_name"], "Profile A");
+    assert_eq!(partial["github"]["commit_identity"], configured);
+    f.mutate(put.clone(), "/settings", json!({"expected_revision":partial["revision"],"reverse_idle_timeout_seconds":300.0,"github_commit_identity":{"name":"Invalid","email":""}}), StatusCode::BAD_REQUEST).await;
+    assert_eq!(f.get("/settings").await["revision"], partial["revision"]);
+    let reset = f.mutate(put.clone(), "/settings", json!({"expected_revision":partial["revision"],"reverse_idle_timeout_seconds":300.0,"github_commit_identity":{"name":"","email":""}}), StatusCode::OK).await;
+    assert_eq!(
+        reset["github"]["commit_identity"],
+        json!({"name":"","email":""})
+    );
     let event = json!({"module":"fixture","tool":"test","status":"success","duration_ms":42,"arguments_json":"{\"token\":\"secret-marker\"}"});
     for _ in 0..3 {
         let r = f
@@ -1079,3 +1207,262 @@ async fn server_panel_wire() {
 }
 
 mod fanout;
+
+#[tokio::test]
+async fn skills_admin_and_private_reader_boundary() {
+    use crate::skills::{SourceSpec, import_files};
+    use std::collections::BTreeMap;
+    let f = Fixture::start().await;
+    let create = json!({"id":"fixture","repository":"example/workflows","marketplace_root":""});
+    let unauth = f
+        .http
+        .post(format!("{}{API}/skills/sources", f.base))
+        .json(&create)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    let created = f
+        .mutate(
+            reqwest::Method::POST,
+            "/skills/sources",
+            create,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(created["generation"], 0);
+    let spec: SourceSpec = serde_json::from_value(created["source"].clone()).unwrap();
+    let files:BTreeMap<_,_>=[
+        (".agents/plugins/marketplace.json",r#"{"plugins":[{"name":"fixture","source":{"source":"local","path":"plugins/fixture"}}]}"#),
+        ("plugins/fixture/plugin.json",r#"{"name":"fixture","version":"1","skills":"skills"}"#),
+        ("plugins/fixture/skills/demo/SKILL.md","---\nname: demo\ndescription: Fixture skill\n---\nApproved instructions.\n"),
+    ].into_iter().map(|(k,v)|(k.to_owned(),v.as_bytes().to_vec())).collect();
+    let snapshot = import_files(spec, "b".repeat(40), files).unwrap();
+    let digest = snapshot.digest().unwrap();
+    f.admin
+        .core
+        .skills
+        .stage_snapshot("fixture", 0, snapshot)
+        .await
+        .unwrap();
+    let private = format!("{}/internal/skills/sources", f.base);
+    let r = f
+        .http
+        .get(&private)
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = f
+        .http
+        .get(&private)
+        .bearer_auth(SERVICE)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.json::<Value>().await.unwrap(), json!([]));
+    let candidate = f
+        .get(&format!("/skills/sources/fixture/review?revision={digest}"))
+        .await;
+    assert_eq!(candidate[0]["name"], "demo");
+    f.mutate(
+        reqwest::Method::POST,
+        "/skills/sources/fixture/activate",
+        json!({"generation":1,"revision":digest}),
+        StatusCode::OK,
+    )
+    .await;
+    f.mutate(
+        reqwest::Method::PUT,
+        "/skills/sources/fixture/settings",
+        json!({"generation":2,"settings":{"enabled":true}}),
+        StatusCode::OK,
+    )
+    .await;
+    let r = f
+        .http
+        .get(&private)
+        .bearer_auth(SERVICE)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.json::<Value>().await.unwrap()[0]["source"], "fixture");
+    let url =
+        format!("{private}/fixture/read?revision={digest}&package=fixture&name=demo&path=SKILL.md");
+    let r = f.http.get(&url).bearer_auth(SERVICE).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(
+        r.json::<Value>().await.unwrap()["data"]
+            .as_str()
+            .unwrap()
+            .contains("Approved instructions.")
+    );
+    f.mutate(
+        reqwest::Method::PUT,
+        "/skills/sources/fixture/settings",
+        json!({"generation":3,"settings":{"enabled":false}}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        f.http
+            .get(url)
+            .bearer_auth(SERVICE)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn skills_local_editor_http_contract() {
+    let f = Fixture::start().await;
+    let base = "/skills/sources/local-fixture";
+    let created = f
+        .mutate(
+            reqwest::Method::POST,
+            "/skills/sources",
+            json!({"id":"local-fixture","kind":"local"}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(created["source"]["kind"], "local");
+    let payload = json!({"generation":0,"parent":null,"edit":{
+        "operation":"create_skill","package":"local","name":"demo",
+        "description":"Local workflow","body":"Original instructions."
+    }});
+    let draft_path = format!("{base}/draft");
+    let unauth = f
+        .http
+        .post(format!("{}{API}{draft_path}", f.base))
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    let first = f
+        .mutate(
+            reqwest::Method::POST,
+            &draft_path,
+            payload.clone(),
+            StatusCode::OK,
+        )
+        .await;
+    let digest = first["revisions"][0]["digest"].as_str().unwrap();
+    assert_eq!(first["active"], Value::Null);
+    assert_eq!(first["revisions"][0]["commit"], Value::Null);
+    f.mutate(
+        reqwest::Method::POST,
+        &draft_path,
+        payload,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    f.mutate(
+        reqwest::Method::POST,
+        &format!("{base}/activate"),
+        json!({"generation":1,"revision":digest}),
+        StatusCode::OK,
+    )
+    .await;
+    f.mutate(reqwest::Method::PUT,&format!("{base}/settings"),json!({"generation":2,"settings":{
+        "enabled":true,"mandatory":[{"skill":{"package":"local","name":"demo"},"scope":{"kind":"all"},"priority":5}]
+    }}),StatusCode::OK).await;
+    let original = format!(
+        "{}/internal/skills/sources/local-fixture/read?revision={digest}&package=local&name=demo&path=SKILL.md",
+        f.base
+    );
+    let second = f
+        .mutate(
+            reqwest::Method::POST,
+            &draft_path,
+            json!({"generation":3,"parent":digest,"edit":{
+                "operation":"put_text","skill":{"package":"local","name":"demo"},"path":"SKILL.md",
+                "text":"---\nname: demo\ndescription: Revised workflow\n---\nRevised instructions."
+            }}),
+            StatusCode::OK,
+        )
+        .await;
+    let new_digest = second["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["digest"] != digest)
+        .unwrap()["digest"]
+        .as_str()
+        .unwrap();
+    assert_eq!(second["active"], digest);
+    let read = f
+        .http
+        .get(&original)
+        .bearer_auth(SERVICE)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(read.status(), StatusCode::OK);
+    assert!(
+        read.json::<Value>().await.unwrap()["data"]
+            .as_str()
+            .unwrap()
+            .contains("Original instructions.")
+    );
+    let review = f.get(&format!("{base}/review?revision={new_digest}")).await;
+    assert_eq!(review[0]["description"], "Revised workflow");
+    assert_eq!(review[0]["parent_revision"], digest);
+    f.mutate(
+        reqwest::Method::POST,
+        &format!("{base}/activate"),
+        json!({"generation":4,"revision":new_digest}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        f.http
+            .get(&original)
+            .bearer_auth(SERVICE)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let disabled=f.mutate(reqwest::Method::PUT,&format!("{base}/settings"),json!({"generation":5,"settings":{
+        "enabled":true,"disabled_skills":["local/demo"],"mandatory":[{"skill":{"package":"local","name":"demo"},"scope":{"kind":"all"},"priority":5}]
+    }}),StatusCode::OK).await;
+    assert_eq!(
+        disabled["settings"]["mandatory"].as_array().unwrap().len(),
+        1
+    );
+    let url = format!("{}/internal/skills/sources/local-fixture/bootstrap", f.base);
+    let bootstrap = f
+        .http
+        .get(&url)
+        .bearer_auth(SERVICE)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(bootstrap["skills"], json!([]));
+    assert_eq!(bootstrap["mandatory"], json!([]));
+    f.mutate(reqwest::Method::PUT,&format!("{base}/settings"),json!({"generation":6,"settings":{
+        "enabled":true,"mandatory":[{"skill":{"package":"local","name":"demo"},"scope":{"kind":"all"},"priority":5}]
+    }}),StatusCode::OK).await;
+    let bootstrap = f
+        .http
+        .get(&url)
+        .bearer_auth(SERVICE)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(bootstrap["skills"][0]["revision"], new_digest);
+    assert_eq!(bootstrap["mandatory"][0]["priority"], 5);
+}

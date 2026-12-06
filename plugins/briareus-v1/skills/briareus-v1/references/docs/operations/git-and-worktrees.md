@@ -35,7 +35,7 @@ The canonical repository's `.git/info/exclude` should ignore `.worktrees/`. Ever
 
 ## Publication and cleanup
 
-Make coherent commits, run the relevant validation against the staged/outgoing revision, and push only after required checks and GitHub branch protections. GitHub App local authorization is handled by the existing provider helper; never embed credentials in commands or docs.
+Make coherent commits, run the relevant validation against the staged/outgoing revision, and push only after required checks and GitHub branch protections. For routine V1 integration, validate in the task worktree, reconcile current `v1`, then use a non-force direct push to `v1`. Do not create a PR/MR by default; only the operator's explicit request or actual provider review requirements can change this workflow. If direct publication is forbidden, report the block rather than creating a PR/MR against the operator's instruction. GitHub App local authorization is handled by the existing provider helper; never embed credentials in commands or docs.
 
 When done: verify integration of the change; inspect status and refs; `git worktree remove .worktrees/fix-example` **only if clean and no longer needed**; `git branch -d fix/example` only if merged. Never indiscriminately `git clean -fdx`, reset a colleague's work or delete a unique unmerged ref. Separate historical Git bundles are recovery assets, not active branches.
 

@@ -52,6 +52,9 @@ impl GitHub {
                 let id = r["id"].as_u64().unwrap_or_default();
                 let email = string(&r["email"]).trim();
                 let email = if email.is_empty() {
+                    if id == 0 {
+                        return Err(HandError::InvalidResponse);
+                    }
                     format!("{id}+{login}@users.noreply.github.com")
                 } else {
                     email.to_owned()

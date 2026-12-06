@@ -119,6 +119,17 @@
         500,
         500
       ]
+    },
+    "skills-manager": {
+      "source": "sources/skills-manager.svg",
+      "currentColor": true,
+      "scale": 1.25,
+      "slot": [
+        262,
+        290,
+        500,
+        500
+      ]
     }
   },
   "frontendLogo": "../../services/control-panel/ui/public/briareus.svg",

@@ -1,0 +1,29 @@
+# Skills Manager (V1)
+
+Owner: [Rust Skills Manager Hand](../../services/hands/skills-manager/README.md);
+persistent registry and administration belong to Control Panel API. The
+canonical service ID is `skills-manager`, group `development`.
+
+Agent Skills are portable directories with `SKILL.md` frontmatter and
+supporting files. Native client installation, GitHub plugin marketplace
+synchronization, MCP resources, and callable MCP tools are distinct surfaces.
+This Hand deliberately exposes callable tools so a client need not support
+native Skill installation or a special Skills protocol. The independent
+AI Agent Workflow library remains the source owner.
+
+The operator stages a pinned repository revision, reviews its contents,
+explicitly approves the snapshot digest and enables the source. Agent reads
+are limited to active approved snapshots. Imported content is data, never
+server configuration or executable code. Updates do not require rebuilding
+the Hand. See the owner contract for scope, limits, and authorization.
+
+The Control Panel management page supports local libraries and pinned
+GitHub sources, text-file editing, immutable candidate revisions, activation
+and rollback, source/package/skill switches, and mandatory policies. Editing
+a Git-imported snapshot retains the original commit and the exact parent
+revision; it does not write back to Git. Disabled skills suspend their rules
+without deleting them.
+
+This is source implementation, not a deployed service. Private repository
+adapters, native client export and ordinary ChatGPT consumer acceptance are
+follow-up work.

@@ -62,6 +62,10 @@ const data = computed<any[]>(() => props.dataSource as any[])
 const table = useTable({ features, columns: tableColumns, data } as any) as any
 const rows = computed<any[]>(() => table.getRowModel().rows as any[])
 const rowHeight = computed(() => uiPreferences.density.value === "compact" ? 32 : 40)
+// The scroll canvas must cover every grid track, not just the viewport.
+// Otherwise fixed-width columns overflow the header/row background at the
+// right edge, particularly over the action buttons.
+const canvasMinWidth = computed(() => `${props.columns.reduce((sum, column) => sum + (column.width || (column.key === "actions" ? 104 : 120)), 0)}px`)
 const columnTemplate = computed(() => props.columns.map((column) => {
   if (column.width) return `${column.width}px`
   if (column.key === "actions") return "minmax(104px,auto)"
@@ -140,7 +144,7 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
     >
       <div
         class="ts-table-head sticky top-0 z-10 grid min-w-full border-b border-border/70 bg-muted/80 backdrop-blur"
-        :style="{ gridTemplateColumns: columnTemplate }"
+        :style="{ gridTemplateColumns: columnTemplate, minWidth: canvasMinWidth }"
       >
         <button
           v-for="(column, index) in columns"
@@ -171,7 +175,7 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
       </div>
 
       <template v-else-if="virtual">
-        <div class="relative min-w-full" :style="{ height: `${totalSize}px` }">
+        <div class="relative min-w-full" :style="{ height: `${totalSize}px`, minWidth: canvasMinWidth }">
           <div
             v-for="virtualRow in virtualRows"
             :key="String(virtualRow.key)"
@@ -209,7 +213,7 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
         </div>
       </template>
 
-      <div v-else class="min-w-full">
+      <div v-else class="min-w-full" :style="{ minWidth: canvasMinWidth }">
         <div
           v-for="(row, rowIndex) in rows"
           :key="originalKey(row.original, rowIndex)"

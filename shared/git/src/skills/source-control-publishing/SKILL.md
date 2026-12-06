@@ -24,8 +24,12 @@ the selected provider's tool contracts and the operator's explicit policy.
    It is not necessarily main (Briareus V1 uses v1). Do not silently
    change it or override branch protections, required reviews or credentials.
 5. For local Git changes, use the shared Server checkout and the corresponding
-   provider's authorized local-Git credential helper. Never print or persist
-   credentials in repository files or tool results.
+   provider's `authorize_local_git` helper before creating commits, including
+   when a checkout already has credentials. Use the returned `git_identity`;
+   the selected account's configured commit name/email in Control Panel take
+   precedence over that account's provider-derived metadata. Do not invent or manually override the
+   commit identity. Reauthorize after an administrator changes this policy.
+   Never print or persist credentials in repository files or tool results.
 6. Prefer a validated non-force, fast-forward direct push when the selected
    account and branch rules permit it. Use PR/MR only when explicitly requested
    or a verified protection/review requirement requires one; if the user forbids

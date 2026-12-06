@@ -1,0 +1,86 @@
+[
+  {
+    "name": "skill_revisions",
+    "columns": [
+      {
+        "name": "digest",
+        "kind": "character varying(64)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(64)",
+        "serial": false
+      },
+      {
+        "name": "id",
+        "kind": "character varying(129)",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "varchar(129)",
+        "serial": false
+      },
+      {
+        "name": "snapshot_json",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      },
+      {
+        "name": "source_id",
+        "kind": "character varying(64)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(64)",
+        "serial": false
+      }
+    ],
+    "indexes": [
+      {
+        "name": "ix_skill_revisions_source_id",
+        "columns": [
+          "source_id"
+        ],
+        "unique": false
+      }
+    ]
+  },
+  {
+    "name": "skill_sources",
+    "columns": [
+      {
+        "name": "active_revision",
+        "kind": "character varying(64)",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "varchar(64)",
+        "serial": false
+      },
+      {
+        "name": "generation",
+        "kind": "bigint",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "bigint",
+        "serial": false
+      },
+      {
+        "name": "id",
+        "kind": "character varying(64)",
+        "nullable": false,
+        "pk": true,
+        "sqlite_kind": "varchar(64)",
+        "serial": false
+      },
+      {
+        "name": "metadata_json",
+        "kind": "text",
+        "nullable": false,
+        "pk": false,
+        "sqlite_kind": "text",
+        "serial": false
+      }
+    ],
+    "indexes": []
+  }
+]

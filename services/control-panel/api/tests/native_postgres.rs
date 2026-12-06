@@ -8,6 +8,8 @@ mod audit_contract;
 mod internal_contract;
 #[path = "native/policy_contract.rs"]
 mod policy_contract;
+#[path = "native/skills_contract.rs"]
+mod skills_contract;
 #[path = "native/snapshot_contract.rs"]
 mod snapshot_contract;
 
@@ -137,7 +139,7 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(count, 14);
+    assert_eq!(count, 16);
     // Extra CHECK constraints remain incompatible on both the legacy
     // and PostgreSQL 18 NOT NULL catalog representations.
     sqlx::query(
@@ -167,6 +169,7 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
     audit_contract::exercise(db.clone()).await;
     internal_contract::exercise(db.clone()).await;
     snapshot_contract::exercise(db.clone()).await;
+    skills_contract::exercise(db.clone()).await;
     db.close().await;
 
     let pool = postgres.database("briareus_native_test_adopt").await;

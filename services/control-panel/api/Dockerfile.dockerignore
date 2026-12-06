@@ -19,6 +19,11 @@
 !shared/services/catalog/src/lib.rs
 !shared/services/catalog/src/briareus_service_catalog/
 !shared/services/catalog/src/briareus_service_catalog/catalog.json
+!shared/contracts/
+!shared/contracts/skills/
+!shared/contracts/skills/Cargo.toml
+!shared/contracts/skills/src/
+!shared/contracts/skills/src/**
 !services/
 !services/control-panel/
 !services/control-panel/api/

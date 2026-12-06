@@ -3,8 +3,9 @@ use briareus_git::{
     domain::Provider,
     local_git::{
         Authority, CheckoutAccess, LocalGit, LocalOperation, PushResult, basic_header, clone_url,
-        credential_url,
+        credential_url, valid_identity,
     },
+    policy::CommitIdentity,
     read::selected_account,
 };
 use briareus_hand_core::{AccountDirectory, HandError, ResolvedAccount};
@@ -12,34 +13,54 @@ use reqwest::Method;
 use serde_json::{Value, json};
 use std::path::Path;
 
+// Respect the authenticated user's commit email, including a provider-issued
+// private address. GitLab Self-Managed may use a custom noreply hostname.
+// Never guess an address or silently fall back from an invalid explicit choice.
+fn git_signature(user: &Value) -> Result<(&str, &str), HandError> {
+    let username = user["username"].as_str().unwrap_or_default().trim();
+    if username.is_empty() {
+        return Err(HandError::InvalidResponse);
+    }
+    let name = user["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(username);
+    let email = ["commit_email", "email", "public_email"]
+        .iter()
+        .find_map(|k| user[*k].as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or_default();
+    if !valid_identity(name, email) {
+        return Err(HandError::Invalid("GitLab did not return a usable commit email for the selected account; configure its commit email in GitLab".into()));
+    }
+    Ok((name, email))
+}
+
 impl GitLab {
     async fn authorize_checkout(
         &self,
         local: &LocalGit<'_>,
         account: &ResolvedAccount,
         project: &str,
-        destination: &str,
-        remote: &str,
+        checkout: (&str, &str),
         url: &str,
+        identity: &CommitIdentity,
     ) -> Result<Value, HandError> {
+        let (destination, remote) = checkout;
         let http = self.client(account)?;
         let user = http.json(Method::GET, &["user"], &[], None).await?;
-        let username = user["username"].as_str().unwrap_or_default().trim();
-        let name = user["name"]
+        // The configured pair can supply a missing provider email, but never
+        // substitute for a successful authenticated /user response.
+        if user["username"]
             .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(username)
-            .trim();
-        let fallback = if username.is_empty() {
-            String::new()
-        } else {
-            format!("{username}@users.noreply.gitlab.com")
+            .is_none_or(|name| name.trim().is_empty())
+        {
+            return Err(HandError::InvalidResponse);
+        }
+        let (name, email) = match identity.configured() {
+            Some(pair) => pair,
+            None => git_signature(&user)?,
         };
-        let email = ["commit_email", "email", "public_email"]
-            .iter()
-            .find_map(|k| user[*k].as_str().filter(|s| !s.trim().is_empty()))
-            .unwrap_or(&fallback)
-            .trim();
         let credential = credential_url(
             url,
             if account.auth_type == "job_token" {
@@ -49,7 +70,7 @@ impl GitLab {
             },
             account.credential.trim(),
         )?;
-        local
+        let mut result = local
             .authorize(
                 destination,
                 remote,
@@ -63,12 +84,19 @@ impl GitLab {
                     credential: &credential,
                 },
             )
-            .await
+            .await?;
+        result["git_identity"]["source"] = json!(if identity.configured().is_some() {
+            "account_settings"
+        } else {
+            "provider_account"
+        });
+        Ok(result)
     }
     pub(super) async fn local_repository<D: AccountDirectory>(
         &self,
         directory: &D,
         op: LocalOperation,
+        identity: &CommitIdentity,
     ) -> Result<Value, HandError> {
         let project = op.repository().trim().trim_matches('/').to_owned();
         if project.is_empty() {
@@ -116,11 +144,20 @@ impl GitLab {
             }
             LocalOperation::Authorize(v) => {
                 let account = account.ok_or(HandError::Forbidden)?;
-                self.authorize_checkout(&local, &account, &project, &v.destination, &v.remote, &url)
-                    .await
+                identity.require_account(&account.id)?;
+                self.authorize_checkout(
+                    &local,
+                    &account,
+                    &project,
+                    (&v.destination, &v.remote),
+                    &url,
+                    identity,
+                )
+                .await
             }
             LocalOperation::Push(v) => {
                 let account = account.ok_or(HandError::Forbidden)?;
+                identity.require_account(&account.id)?;
                 match local.push(&v, &account.id, &project, &url, false).await? {
                     PushResult::Done(r) => Ok(r),
                     PushResult::RefreshRequired => {
@@ -128,9 +165,9 @@ impl GitLab {
                             &local,
                             &account,
                             &project,
-                            &v.destination,
-                            &v.remote,
+                            (&v.destination, &v.remote),
                             &url,
+                            identity,
                         )
                         .await?;
                         match local.push(&v, &account.id, &project, &url, true).await? {
@@ -141,5 +178,27 @@ impl GitLab {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gitlab_identity_uses_provider_commit_email_and_never_guesses() {
+        let user = json!({"username":"fixture","name":"Fixture User","commit_email":"42-fixture@private.example.test","email":"primary@example.test","public_email":"public@example.test"});
+        assert_eq!(
+            git_signature(&user).unwrap(),
+            ("Fixture User", "42-fixture@private.example.test")
+        );
+        let user = json!({"username":"fixture","name":" ","email":"primary@example.test"});
+        assert_eq!(
+            git_signature(&user).unwrap(),
+            ("fixture", "primary@example.test")
+        );
+        assert!(git_signature(&json!({"username":"fixture","name":"Fixture"})).is_err());
+        assert!(git_signature(&json!({"username":"fixture","commit_email":"_private","email":"primary@example.test"})).is_err());
+        assert!(git_signature(&json!({"name":"Fixture","email":"primary@example.test"})).is_err());
     }
 }

@@ -1,4 +1,4 @@
-import { ControlPanelApiError, unavailableServiceMessage } from "@/shared/api/error"
+import { ControlPanelApiError, providerVerificationMessage, unavailableServiceMessage } from "@/shared/api/error"
 import { IdentityError, panelFailure } from "@/shared/auth/errors"
 import { sessionRequest, invalidateIdentity } from "@/shared/auth/identity"
 import { frontendTelemetry } from "@/shared/telemetry/client"
@@ -36,8 +36,9 @@ export async function request<T>(path: string, init: RequestInit = {}, options: 
     let detail = `Control Panel API request failed: ${response.status}`
     let code = ""
     let service: unknown
+    let providerStatus: unknown
     try {
-      const body = await response.json() as { detail?: unknown; error?: { message?: unknown; code?: unknown; service?: unknown } }
+      const body = await response.json() as { detail?: unknown; error?: { message?: unknown; code?: unknown; service?: unknown; provider_status?: unknown } }
       const nested = body.detail && typeof body.detail === "object" ? body.detail as Record<string, unknown> : null
       const message = body.error?.message ?? nested?.message ?? body.detail
       if (typeof message === "string" && message) detail = message
@@ -45,8 +46,10 @@ export async function request<T>(path: string, init: RequestInit = {}, options: 
       const errorCode = body.error?.code ?? nested?.code
       if (typeof errorCode === "string") code = errorCode
       service = body.error?.service ?? nested?.service
+      providerStatus = body.error?.provider_status ?? nested?.provider_status
     } catch { /* non-JSON upstream error */ }
-    detail = unavailableServiceMessage(code, service, (key, values) => String(i18n.global.t(key, values ?? {}))) ?? detail
+    const translate = (key: string, values?: Record<string, string>) => String(i18n.global.t(key, values ?? {}))
+    detail = providerVerificationMessage(code, providerStatus, translate) ?? unavailableServiceMessage(code, service, translate) ?? detail
     const requestId = response.headers.get("x-request-id") ?? response.headers.get("x-correlation-id") ?? ""
     const error = new ControlPanelApiError(detail, "http", response.status, code, requestId)
     if (response.status === 401) {

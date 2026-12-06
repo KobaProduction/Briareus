@@ -14,9 +14,15 @@ Read any adjacent owner domain required by the change; never substitute a histor
 
 ## Version and runtime boundaries
 
-- V1 has **four core services** and **twelve optional MCP Hands** (discover owners by their own `docker-compose.yaml` under `services/`). Source presence does not mean deployed or healthy.
+- V1 has **four core services** and **optional MCP Hands** (discover owners by their own `docker-compose.yaml` under `services/`). Source presence does not mean deployed or healthy.
 - **Control Panel API** owns account administration; no independent Management service. **Server Hand** owns files, terminal and jobs; no separate Files/Terminal/Curl MCP services. `curl` is only an optional terminal utility. The external identity provider owns human sign-in/tokens.
 - V2 Node/Infrastructure/Cedar/grant architecture must not be silently mixed into V1. Live deployment details need independent Coolify/consumer verification.
+
+## Native analysis integration scope
+
+For analysis work, follow the binding [integration boundary](docs/hands/analysis.md#integration-boundary--operator-decision-2026-12-06).
+MCP capability completeness is not perfect native analysis. Keep engine
+algorithm development and board-specific recovery outside ordinary integration.
 
 ## Work, validation and publication
 

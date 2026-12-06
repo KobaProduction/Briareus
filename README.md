@@ -12,13 +12,14 @@ The active version is maintained on Git branch `v1`; **`v2` is a separate, futur
 | [Documentation index](docs/README.md) | All current owner domains |
 | [Core architecture](docs/core/README.md) | V1 boundaries, security and service ownership |
 | [Core services](docs/services/README.md) | Gateway, Control Panel UI/API and Dependencies |
-| [MCP Hands](docs/hands/README.md) | Server, Playwright, GitHub/GitLab, analyzers, SigNoz/Grafana/Coolify, Serena |
+| [MCP Hands](docs/hands/README.md) | Server, Playwright, GitHub/GitLab, analyzers, SigNoz/Grafana/Coolify, Serena, Skills Manager |
+| [Connect MCPs](docs/mcp-connections.md) | All provider names, English descriptions, connection URLs, OAuth and upload-ready PNG logos |
 | [Operations](docs/operations/README.md) | Coolify, configuration, persistence, tests and Git/worktrees |
 | [Architecture decisions](docs/decisions/README.md) | Accepted/superseded choices |
 
 ## What exists in V1
 
-The independent [service directories](services/) currently contain **16 independent resources**: 4 core services and 12 **optional** MCP Hands. Not every Hand is deployed on every node; a resource's source presence does not confirm live availability.
+The independent [service directories](services/) currently contain **17 independent resources**: 4 core services and 13 **optional** MCP Hands. Not every Hand is deployed on every node; a resource's source presence does not confirm live availability.
 
 - **Control Panel UI** — web frontend at `/admin/*`.
 - **Control Panel API** — node administration, encrypted account credentials, persistence and realtime at `/api/*`.
@@ -28,6 +29,23 @@ The independent [service directories](services/) currently contain **16 independ
 
 There is **no independent Management container, local OAuth issuer, legacy root MCP Bridge, separate Files/Terminal/Curl MCP, or aggregate Web/Observability MCP**. System `curl` can still be used as a Server terminal command. Serena is an optional semantic code-navigation and refactoring Hand; verify its live availability through the [owner contract](docs/hands/semantic.md).
 
+## MCP connections
+
+Configure each Hand independently with its public Streamable HTTP endpoint and
+OAuth. The canonical [connection catalog](docs/mcp-connections.md) contains
+copy-ready names, descriptions, complete Tambov URLs and PNG logos for all
+13 Hands. Use Control Panel's Connections page to confirm live availability.
+**Briareus V1 / Skills Manager** — Discover and read approved agent workflows,
+mandatory policies, and versioned supporting files.
+
+- MCP Server URL (Tambov): `https://briareus.tmb.koba.nexus/development/skills-manager/mcp`
+- Authentication: OAuth
+- Logo: [PNG for ChatGPT](assets/brand/services/skills-manager.png) · [SVG](assets/brand/services/skills-manager.svg)
+- [Skills Manager owner contract](docs/hands/skills.md)
+
+The Skills Manager URL is source-defined; deployment and authenticated
+consumer acceptance are separate from the source catalog.
+
 ## Source layout
 
 ```text
@@ -35,7 +53,7 @@ services/
   control-panel/{ui,api}/       # separately deployed Control Panel applications
   gateway/                 # native public routing and bearer resource boundary
   dependencies/                 # PostgreSQL / Valkey / Chromium
-  hands/                        # 12 independently built optional MCP services
+  hands/                        # 13 independently built optional MCP services
 shared/                         # focused consumer-imported capabilities
 deploy/templates/               # shared MCP Compose inputs
 docs/{core,services,hands,operations,history}/

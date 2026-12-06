@@ -57,12 +57,45 @@ impl TerminalPolicy {
     }
 }
 
+/// Empty pair selects the authenticated provider's default commit identity.
+/// A configured pair changes only local commit metadata, never credentials.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CommitIdentity {
+    pub name: String,
+    pub email: String,
+}
+impl CommitIdentity {
+    pub(crate) fn normalized(mut self) -> Result<Self, PolicyError> {
+        self.name = self.name.trim().to_owned();
+        self.email = self.email.trim().to_owned();
+        let safe =
+            |s: &str| !s.is_empty() && !s.chars().any(|c| c.is_control() || matches!(c, '<' | '>'));
+        let valid_email = !self.email.chars().any(char::is_whitespace)
+            && self.email.split_once('@').is_some_and(|(local, domain)| {
+                !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+            });
+        require(
+            (self.name.is_empty() && self.email.is_empty())
+                || (safe(&self.name)
+                    && safe(&self.email)
+                    && valid_email
+                    && self.name.len() <= 256
+                    && self.email.len() <= 320),
+            "commit identity requires both a valid name and email, or two empty fields",
+        )?;
+        Ok(self)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GitPolicy {
     pub local_first_guidance: bool,
     pub local_git_transport_enabled: bool,
     pub remote_source_mutations_enabled: bool,
+    #[serde(default)]
+    pub commit_identity: CommitIdentity,
 }
 impl Default for GitPolicy {
     fn default() -> Self {
@@ -70,6 +103,7 @@ impl Default for GitPolicy {
             local_first_guidance: true,
             local_git_transport_enabled: true,
             remote_source_mutations_enabled: false,
+            commit_identity: CommitIdentity::default(),
         }
     }
 }
@@ -326,33 +360,47 @@ impl Policies {
         exec!(&self.db, sql)?;
         let sql = git_sql!(
             provider,
-            "SELECT local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled FROM ",
+            "SELECT local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled,commit_name,commit_email FROM ",
             " WHERE id=1"
         );
-        let (local_first_guidance, local_git_transport_enabled, remote_source_mutations_enabled) =
-            fetch!(&self.db, sql)?;
+        let (
+            local_first_guidance,
+            local_git_transport_enabled,
+            remote_source_mutations_enabled,
+            name,
+            email,
+        ): (bool, bool, bool, Option<String>, Option<String>) = fetch!(&self.db, sql)?;
+        let commit_identity = CommitIdentity {
+            name: name.unwrap_or_default(),
+            email: email.unwrap_or_default(),
+        }
+        .normalized()?;
         Ok(GitPolicy {
             local_first_guidance,
             local_git_transport_enabled,
             remote_source_mutations_enabled,
+            commit_identity,
         })
     }
     pub async fn set_git(
         &self,
         provider: GitProvider,
-        p: GitPolicy,
+        mut p: GitPolicy,
     ) -> Result<GitPolicy, PolicyError> {
+        p.commit_identity = p.commit_identity.normalized()?;
         let sql = git_sql!(
             provider,
             "INSERT INTO ",
-            " (id,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled) VALUES (1,$1,$2,$3) ON CONFLICT(id) DO UPDATE SET local_first_guidance=excluded.local_first_guidance,local_git_transport_enabled=excluded.local_git_transport_enabled,remote_source_mutations_enabled=excluded.remote_source_mutations_enabled"
+            " (id,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled,commit_name,commit_email) VALUES (1,$1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET local_first_guidance=excluded.local_first_guidance,local_git_transport_enabled=excluded.local_git_transport_enabled,remote_source_mutations_enabled=excluded.remote_source_mutations_enabled,commit_name=excluded.commit_name,commit_email=excluded.commit_email"
         );
         exec!(
             &self.db,
             sql,
             p.local_first_guidance,
             p.local_git_transport_enabled,
-            p.remote_source_mutations_enabled
+            p.remote_source_mutations_enabled,
+            (!p.commit_identity.name.is_empty()).then_some(p.commit_identity.name.as_str()),
+            (!p.commit_identity.email.is_empty()).then_some(p.commit_identity.email.as_str())
         )?;
         Ok(p)
     }

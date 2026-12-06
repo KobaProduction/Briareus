@@ -9,7 +9,7 @@ The old monolithic MCP Bridge and scattered separate Files, Terminal, Curl and M
 ## Decision
 
 1. Maintain **four core resources**: Control Panel UI, Control Panel API, Gateway and Dependencies.
-2. Maintain **twelve optional MCP Hands** in their independent directories, each owning its runtime, Compose, lock, tests and build inputs. Source presence is distinct from actual deployment/availability.
+2. Maintain **optional MCP Hands** in their independent directories, each owning its runtime, Compose, lock, tests and build inputs. Source presence is distinct from actual deployment/availability.
 3. Keep account administration, encrypted credentials, audit, PostgreSQL/SQLx and selected SQLite local/test backend inside Control Panel API; no standalone Management.
 4. Combine files, terminal and jobs in Server; browser in Playwright; keep source-control, analysis and read-only telemetry Hands separate. No Curl or root aggregate MCP application.
 5. Use an external identity provider, independent Gateway MCP resource routes, shared in-process discovery and per-node access role.

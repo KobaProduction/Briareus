@@ -58,5 +58,10 @@
     "id": "ghidra",
     "name": "Ghidra",
     "group": "analysis"
+  },
+  {
+    "id": "skills-manager",
+    "name": "Skills Manager",
+    "group": "development"
   }
 ]

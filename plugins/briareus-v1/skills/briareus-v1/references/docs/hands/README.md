@@ -2,7 +2,7 @@
 
 Each Hand is an **independently packaged, optionally deployed MCP application** under `services/hands/`. All Hands share the node's Gateway, externally verified user authority, typed discovery and private Control Panel account resolution as required. Each Hand has its own build/Compose/lock and owner-focused tests.
 
-**Current catalog: 12 Hands**, grouped by responsibility:
+**Current catalog: 13 Hands**, grouped by responsibility:
 
 | Family | Catalog entries | Focused documentation |
 | --- | --- | --- |
@@ -11,6 +11,7 @@ Each Hand is an **independently packaged, optionally deployed MCP application** 
 | Source control | `github`, `gitlab` | [Source control](source-control.md) |
 | Program analysis | `analysis-r` (Analyzer-R), `analysis-g`, `ghidra`, `radare2` | [Analysis](analysis.md) |
 | Observability and controlled infrastructure | `signoz`, `grafana`, `coolify` | [Telemetry & infrastructure](telemetry.md) |
+| Agent workflows | `skills-manager` | [Skills Manager](skills.md) |
 | Semantic code tools | `serena` | [Serena](semantic.md) |
 
 ## Briareus MCP-specific failure prevention

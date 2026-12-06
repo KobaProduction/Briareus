@@ -175,6 +175,23 @@ Service logos are generated SVG exports from the repository brand owner
 the UI renders them without renaming. Discovery IDs and public paths remain
 unchanged.
 
+### Skills Manager administration
+
+The Development / Skills Manager route uses the authenticated registry API.
+Sources may be local libraries or explicitly pinned GitHub marketplace
+repositories. Source, package and skill switches apply to the active
+revision. Disabling suspends applicable mandatory rules without deleting
+them. The editor loads a complete file at its exact revision, verifies byte
+offsets and SHA-256, and preserves text separately from binary files. Saving
+creates a candidate; approval/activation is a separate confirmed action.
+Source and revision removal use the common ConfirmationHost. Mutations
+carry the expected source generation, and unconfirmed writes require a
+registry reload before another write. File content and drafts remain in
+memory and are never interpreted as HTML or executed. The Skills Manager service logo is the canonical generated Briareus SVG,
+shared with the connection guide's upload PNG.
+No private repository integration, anonymous serving, native client
+installation or live ChatGPT acceptance is implied by the page.
+
 ### Frontend telemetry contract
 
 The browser must never receive an OTLP/Bearer secret. When telemetry is enabled it sends sanitized events to the same-origin endpoint configured by `CONTROL_PANEL_UI_TELEMETRY_ENDPOINT` (default `/api/telemetry`) using the existing authenticated browser session.
@@ -221,6 +238,30 @@ mocked, so tests never verify, create, or delete production accounts. Happy DOM
 has no layout: virtual table tests use deterministic virtual positions to test
 both render branches; browser scroll/layout and native keyboard activation still
 require browser acceptance. Keep those validation levels separate.
+
+### Account commit identity
+
+Version Control → GitHub/GitLab → Accounts → Edit account (or Add account)
+contains the account-specific Git commit name/email pair. Both empty use that
+account's provider identity; a complete pair overrides default local Git
+author/committer metadata. Partial or invalid input blocks saving. A metadata-only
+edit keeps the existing credential and needs no new provider verification.
+Reauthorize existing checkouts before creating new commits. The setting does not
+switch accounts, rewrite commits or provide a verified signature. The old
+provider-level editor has been removed. Older API account snapshots omit the
+pair; existing-account editors only expose it when supported. On opening a
+saved account, the bounded candidate check resolves the actual automatic
+name/email and displays them as input placeholders, never as saved values.
+New or changed credentials receive a fresh preview on Test. The preview is
+cleared when the connection draft changes and obsolete replies are ignored.
+Missing provider metadata is shown explicitly and may be checked again. Verification
+errors use localized provider-specific categories and the upstream HTTP status;
+a failed persisted check is visible above the account table and in its action
+tooltip. Successful rechecks clear the error. Action tooltips use the shared
+portal component, and the table's scroll canvas covers all grid tracks so the
+header/row backgrounds do not end before the actions at narrow widths.
+The `--diagnostics-only` CDP fixture checks these behaviors without production
+credentials or destructive actions.
 
 ### Provider account credential editor
 

@@ -1,4 +1,4 @@
-import type { SettingsState } from "@/shared/api/settings"
+import type { CommitIdentity, SettingsState } from "@/shared/api/settings"
 
 export interface SettingsUpdatePayload {
   expected_revision: string
@@ -21,9 +21,11 @@ export interface SettingsUpdatePayload {
   github_local_first_guidance: boolean
   github_local_git_transport_enabled: boolean
   github_remote_source_mutations_enabled: boolean
+  github_commit_identity?: CommitIdentity
   gitlab_local_first_guidance: boolean
   gitlab_local_git_transport_enabled: boolean
   gitlab_remote_source_mutations_enabled: boolean
+  gitlab_commit_identity?: CommitIdentity
   reverse_idle_timeout_seconds: number
 }
 
@@ -64,9 +66,11 @@ export function settingsUpdatePayload(state: SettingsState, overrides: Partial<S
     github_local_first_guidance: githubPolicy.local_first_guidance,
     github_local_git_transport_enabled: githubPolicy.local_git_transport_enabled,
     github_remote_source_mutations_enabled: githubPolicy.remote_source_mutations_enabled,
+    ...(githubPolicy.commit_identity !== undefined ? { github_commit_identity: { ...githubPolicy.commit_identity } } : {}),
     gitlab_local_first_guidance: gitlabPolicy.local_first_guidance,
     gitlab_local_git_transport_enabled: gitlabPolicy.local_git_transport_enabled,
     gitlab_remote_source_mutations_enabled: gitlabPolicy.remote_source_mutations_enabled,
+    ...(gitlabPolicy.commit_identity !== undefined ? { gitlab_commit_identity: { ...gitlabPolicy.commit_identity } } : {}),
     reverse_idle_timeout_seconds: Number(state.analysis.idle_timeout_seconds ?? 900),
     ...overrides,
   }
@@ -81,6 +85,15 @@ export function settingsUpdatePayload(state: SettingsState, overrides: Partial<S
   ]
   if (requiredPolicyFlags.some(value => typeof value !== "boolean")) {
     throw new IncompleteSettingsSnapshotError()
+  }
+  for (const provider of ["github", "gitlab"] as const) {
+    const key = `${provider}_commit_identity` as const
+    const value = payload[key]
+    if (state[provider].commit_identity !== undefined || value !== undefined) {
+      if (!value || typeof value.name !== "string" || typeof value.email !== "string") {
+        throw new IncompleteSettingsSnapshotError()
+      }
+    }
   }
   return payload
 }

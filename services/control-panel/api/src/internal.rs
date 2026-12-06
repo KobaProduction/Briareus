@@ -23,6 +23,7 @@ pub struct InternalState {
     pub accounts: Accounts,
     pub policies: Policies,
     pub audit: Audit,
+    pub skills: crate::skills::SkillStore,
     pub token: ServiceToken,
     pub events: crate::events::Events,
 }
@@ -112,6 +113,7 @@ pub fn router(state: InternalState) -> Router {
         .route("/internal/events", post(record))
         .route("/internal/events/batch", post(record_batch))
         .route("/internal/events/recent", get(recent))
+        .merge(crate::skills::routes::internal_routes())
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
             state.token.clone(),
@@ -169,11 +171,67 @@ async fn sync_reader(
 async fn terminal(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(s.events.terminal_policy(&s.policies, None).await?))
 }
-async fn github(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(s.policies.git(GitProvider::Github).await?))
+// Keep the legacy three-flag wire shape for older Hands during rollout.
+#[derive(Deserialize)]
+struct GitPolicyQuery {
+    #[serde(default)]
+    include_commit_identity: bool,
+    #[serde(default)]
+    account_id: String,
 }
-async fn gitlab(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(s.policies.git(GitProvider::Gitlab).await?))
+async fn git_policy(
+    s: &InternalState,
+    provider: GitProvider,
+    q: GitPolicyQuery,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let p = s.policies.git(provider).await?;
+    let mut body = json!({"local_first_guidance":p.local_first_guidance,"local_git_transport_enabled":p.local_git_transport_enabled,"remote_source_mutations_enabled":p.remote_source_mutations_enabled});
+    if q.include_commit_identity {
+        if q.account_id.is_empty() {
+            // Legacy Hands retain their former provider-wide projection while
+            // rolling forward; new local operations always select an account.
+            body["commit_identity"] = json!(p.commit_identity);
+        } else {
+            if q.account_id.len() > 256 {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "invalid account selector",
+                ));
+            }
+            let account = s
+                .accounts
+                .public(
+                    match provider {
+                        GitProvider::Github => Provider::Github,
+                        GitProvider::Gitlab => Provider::Gitlab,
+                    },
+                    &q.account_id,
+                )
+                .await?;
+            if !account.enabled {
+                return Err(ApiError(StatusCode::NOT_FOUND, "account not found"));
+            }
+            let identity = account.commit_identity.ok_or(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "account commit identity unavailable",
+            ))?;
+            body["commit_identity"] =
+                json!({"name":identity.name,"email":identity.email,"account_id":account.id});
+        }
+    }
+    Ok(Json(body))
+}
+async fn github(
+    State(s): State<InternalState>,
+    Query(q): Query<GitPolicyQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    git_policy(&s, GitProvider::Github, q).await
+}
+async fn gitlab(
+    State(s): State<InternalState>,
+    Query(q): Query<GitPolicyQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    git_policy(&s, GitProvider::Gitlab, q).await
 }
 async fn grafana(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(s.policies.grafana().await?))

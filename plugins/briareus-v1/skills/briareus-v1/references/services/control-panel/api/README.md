@@ -5,6 +5,12 @@ runtime policies, invocation audit, cached snapshots and panel HTTP/realtime
 contracts. It owns PostgreSQL/SQLite persistence through SQLx and the versioned
 [native schema](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/migrations/README.md). No Python runtime is needed.
 
+The [Skills Manager registry](../../hands/skills-manager/README.md) owns staged
+GitHub imports, revision approval, operator configuration and persisted snapshots
+inside this API. The separate read-only Hand consumes authenticated internal
+reader routes. The dedicated browser administration page supports local
+libraries, versioned text editing and approval, enablement and policy management.
+
 Gateway is the sole OIDC authority. API has no OIDC configuration, verifier,
 provider token exchange or provisioning credential. It uses the authenticated
 private Gateway identity contract and checks node, role and expiry before
@@ -13,6 +19,29 @@ remains a separate provider-specific responsibility.
 Account candidate verification and persisted updates require a new credential
 when the auth type or GitHub App ID changes; an unchanged auth identity may
 retain its encrypted credential when the replacement field is blank.
+
+Each GitHub/GitLab account owns an optional `commit_identity` pair (name and
+email). Both empty means that account's provider-derived identity. A complete
+pair overrides local author/committer metadata without changing credentials.
+Account update and candidate verification preserve omitted pairs from older
+clients; explicitly empty fields reset to automatic. Internal Git policy reads
+with `include_commit_identity=true&account_id=<selector>` return the pair
+bound to the resolved immutable account ID. The former provider-wide fields
+are retained only for old Hands during rollout; revision 0005 copies any
+configured legacy pair to existing accounts once, not to new accounts. Candidate and persisted account
+verification return `default_commit_identity` for GitHub/GitLab as a complete
+provider-derived pair or null. It previews automatic local Git metadata and is
+not a persisted override. GitHub App verification resolves the authenticated
+App slug/name and looks up the exact bot user on the fixed public GitHub API
+without forwarding the JWT; user-token and GitLab previews follow the local
+Git identity selection rules. Missing preview metadata does not invalidate a
+successful credential check, and no fabricated email is returned. Account verification
+failures return a stable `provider_*` error code and observed `provider_status`
+when available. Provider 401/403 remain distinct from panel-session failures;
+expired/revoked tokens are distinguished only on explicit provider evidence.
+The verifier classifies TLS, timeout, network, redirect, rate limit, invalid
+key/CA and response failures without exposing provider bodies or credentials.
+Both saved and candidate checks use the bounded verification semaphore/deadline.
 
 External clients can supply an access bearer; Gateway converts browser session
 context into a private ticket. API WebSockets receive a verified bearer/ticket

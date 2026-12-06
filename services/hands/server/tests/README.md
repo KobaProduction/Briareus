@@ -45,6 +45,22 @@ collision refusal, missing and unregistered owners, read-only inventory,
 active lease evidence and symlink rejection.
 Real toolchain hardlink/build and container mount/group checks remain
 separate live acceptance; mock fixtures alone do not prove physical deduplication.
+The native library tests exercise age/owner boundaries, dry-run, exclusive
+Server/native locks, actual process-reference checks, symlink rejection,
+rollback before deletion and interrupted-quarantine retention. Run the
+opt-in real Server startup and CLI fixture in a Linux Server namespace
+with inspectable same-UID processes:
+
+```sh
+cargo test --locked --manifest-path services/hands/server/Cargo.toml --test native_cache_lifecycle -- --ignored --nocapture
+```
+
+This fixture ages only disposable synthetic cache files and uses an
+independent loopback Server with no production credentials. It verifies
+that dry-run retains data, apply removes only the aged orphan, and the
+automatic startup pass and orderly shutdown work. Real sccache acceptance
+must check independent native output trees, actual compiler cache hits,
+explicit overrides and release of the original workspace lease.
 Run `services/hands/server/tests/cache_mounts.sh <built-server-image>` for
 opt-in Docker acceptance. It creates a disposable volume, verifies the
 actual image entrypoint, repeated startup, same-mount hardlinks, native

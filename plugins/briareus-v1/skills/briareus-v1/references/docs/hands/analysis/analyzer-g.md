@@ -6,6 +6,10 @@ underlying external engine. Generic reverse-engineering evidence and naming
 methodology belongs exclusively to the independent AI Agent Workflow
 `reverse-analysis` Skill.
 
+Follow the [integration boundary](../analysis.md#integration-boundary--operator-decision-2026-12-06):
+accept usable native MCP capabilities, not perfect binary recovery.
+Report unresolved native analysis; do not invent recovery algorithms.
+
 ## Project and program are separate from worker state
 
 1. Discover the saved project with `list_projects`; identify its stable

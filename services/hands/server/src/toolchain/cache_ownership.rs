@@ -1,6 +1,9 @@
 //! Ownership records for native Cargo intermediate directories. Legacy roots
 //! without a record stay unclassified; a missing owner is not deletion authority.
 use anyhow::{Context, Result, ensure};
+#[path = "cache_eviction.rs"]
+mod eviction;
+pub use eviction::{RetentionPolicy, available_bytes, prune};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -89,10 +92,14 @@ fn missing(error: &anyhow::Error) -> bool {
 }
 
 fn read_record(path: &Path) -> Result<(File, Owner)> {
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
         .open(path)?;
+    decode_record(file)
+}
+
+fn decode_record(mut file: File) -> Result<(File, Owner)> {
     let meta = file.metadata()?;
     ensure!(
         meta.is_file() && meta.len() <= 16 * 1024,

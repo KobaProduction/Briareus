@@ -575,3 +575,58 @@ fn compiler_launcher_defaults_require_real_ccache_and_preserve_explicit_values()
     assert_eq!(env["CMAKE_C_COMPILER_LAUNCHER"], "custom-launcher");
     assert_eq!(env["CMAKE_CXX_COMPILER_LAUNCHER"], "");
 }
+
+#[test]
+fn rust_compiler_cache_defaults_preserve_explicit_config() {
+    let (_dir, mut runtime) = fixture();
+    assert!(
+        !runtime
+            .environment(None)
+            .unwrap()
+            .contains_key("SCCACHE_SERVER_UDS")
+    );
+    std::sync::Arc::get_mut(&mut runtime.settings)
+        .unwrap()
+        .sccache_enabled = true;
+    let env = runtime.environment(None).unwrap();
+    assert_eq!(env["BRIAREUS_SERVER_SCCACHE_MANAGED"], "1");
+    assert_eq!(env["SCCACHE_CONF"], "/dev/null");
+    assert_eq!(env["SCCACHE_CLIENT_SIDE"], "1");
+    assert_eq!(env["SCCACHE_CACHE_SIZE"], "5G");
+    assert_eq!(
+        env["SCCACHE_SERVER_UDS"],
+        runtime
+            .settings
+            .cache_root
+            .as_ref()
+            .unwrap()
+            .join(".sccache.sock")
+            .display()
+            .to_string()
+    );
+    for (key, value) in [
+        ("SCCACHE_CONF", "/custom/config"),
+        ("SCCACHE_DIR", "/custom/cache"),
+        ("SCCACHE_SERVER_PORT", "4228"),
+        ("TERMINAL_SCCACHE_ENABLED", "false"),
+    ] {
+        let env = runtime
+            .environment(Some(std::collections::BTreeMap::from([(
+                key.into(),
+                value.into(),
+            )])))
+            .unwrap();
+        assert_eq!(env[key], value);
+        assert!(!env.contains_key("BRIAREUS_SERVER_SCCACHE_MANAGED"));
+        assert!(!env.contains_key("SCCACHE_SERVER_UDS"));
+    }
+    let conf = runtime.settings.home.join(".config/sccache");
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::write(conf.join("config"), "").unwrap();
+    assert!(
+        !runtime
+            .environment(None)
+            .unwrap()
+            .contains_key("BRIAREUS_SERVER_SCCACHE_MANAGED")
+    );
+}

@@ -19,6 +19,11 @@ pub struct Settings {
     pub cleanup_interval: Duration,
     pub job_retention_hours: u64,
     pub cleanup_batch_size: usize,
+    pub build_cache_cleanup_enabled: bool,
+    pub build_cache_cleanup_interval: Duration,
+    pub build_cache_retention: crate::cache_ownership::RetentionPolicy,
+    pub sccache_enabled: bool,
+    pub sccache_cache_size_gib: u64,
 }
 
 fn read(key: &str, default: &str) -> String {
@@ -102,6 +107,16 @@ impl Settings {
             )?),
             job_retention_hours: number("TERMINAL_JOB_RETENTION_HOURS", 168, 24, 87600)?,
             cleanup_batch_size: number("TERMINAL_CLEANUP_BATCH_SIZE", 1000, 1, 10000)? as usize,
+            build_cache_cleanup_enabled: flag("TERMINAL_BUILD_CACHE_AUTO_CLEANUP_ENABLED", false)?,
+            build_cache_cleanup_interval: Duration::from_secs(number(
+                "TERMINAL_BUILD_CACHE_CLEANUP_INTERVAL_SECONDS",
+                3600,
+                60,
+                86400,
+            )?),
+            build_cache_retention: crate::cache_ownership::RetentionPolicy::from_env()?,
+            sccache_enabled: flag("TERMINAL_SCCACHE_ENABLED", false)?,
+            sccache_cache_size_gib: number("TERMINAL_SCCACHE_CACHE_SIZE_GIB", 5, 1, 64)?,
         })
     }
 }

@@ -9,6 +9,36 @@
 | radare2 (`radare2`) | Thin Rust MCP client of the independently deployed native radare2 engine | [README](../../services/hands/radare2/README.md) |
 | Ghidra (`ghidra`) | Native Rust owner of Java Ghidra workers, projects, jobs and transfers | [README](../../services/hands/ghidra/README.md) |
 
+## Integration boundary — operator decision, 2026-12-06
+
+The platform's acceptance target is **complete, usable MCP access to native
+analysis capabilities**, not perfect recovery of a particular binary or
+firmware image. Native Ghidra (and installed upstream extensions) owns decoding,
+decompilation, type inference and data-flow/function discovery. The Java
+adapter exposes native operations and preserves evidence; the Ghidra Hand
+owns scoped orchestration, jobs, durable state and navigation; Analyzer-G
+projects the public semantic vocabulary.
+
+- Prefer existing native APIs and extensions. Do not duplicate a native
+  analyzer, build a second analysis database, invent board-specific heuristics,
+  or change production engine settings to force an expected result.
+- Implement missing transport, lifecycle, persistence and evidence contracts;
+  expose safe operations for an agent to inspect and supplement unresolved
+  analysis. Distinguish manual annotations, conditional static evidence,
+  native references and actual runtime observations.
+- Accept a platform capability with representative positive, negative and
+  persistence tests through the public MCP. Real corpus runs demonstrate
+  applicability and diagnostics; exact historical function counts or complete
+  recovery of every indirect target are not MCP release gates. Unresolved
+  native analysis is a reported outcome, not automatically a platform defect.
+- If a native capability is missing or fails despite a correct contract,
+  identify its upstream owner and evidence, report the limit, and stop
+  speculative recovery. Engine algorithm development is a separate task;
+  do not silently expand the integration scope to include it.
+
+See the [Analyzer-G public contract](analysis/analyzer-g.md) and
+[Ghidra owner contract](../../services/hands/ghidra/README.md).
+
 ## Briareus-native analysis instructions
 
 For ordinary reverse-engineering **methodology** (scope, evidence states,

@@ -2,13 +2,29 @@
 
 The immutable native baseline is `0001_initial`. PostgreSQL and explicitly
 selected SQLite use dialect-specific baseline SQL and the same logical
-schema in `schema.json`. The current head is `0003_analyzer_r_identity`. Revision
+schema in `schema.json`. The current head is `0006_skills_registry`. Revision
 `0002_remove_mcp_timeout` drops only the retired `mcp_runtime_settings` table.
 Revision 0003 changes the retired invocation module ID `analysis` to
 `analysis-r` without modifying IDs, timestamps, payloads or other modules.
 Fresh databases apply all revisions within one transaction; the prior native
 head upgrades directly after exact schema validation. Incoming audit records
 from the former Hand identity are canonicalized during a rolling deployment.
+Revision 0004 adds nullable `commit_name` and `commit_email` columns to each
+provider's runtime settings. Existing rows retain all flags and default to
+account-derived identity (both columns NULL). The preceding native schema
+is validated before the additive transition, and the resulting schema is
+validated before the transaction commits. A rollback to a prior binary
+requires reviewed schema/data restoration; do not merely change the marker.
+Revision 0005 adds nullable commit name/email columns to GitHub and GitLab
+account tables and copies a previously configured provider-wide pair to existing
+accounts once. It preserves credentials, account IDs, timestamps and other
+settings. Newly created accounts default to automatic; legacy provider columns
+remain available for compatibility during the rollout. Both the exact 0004
+schema and revision 0005 are validated inside the migration transaction.
+
+Revision 0006 adds the Skills Manager source/revision tables and index,
+validates the exact 0005 schema first and preserves account commit identities.
+The additive schema extension lives in `skills-schema.json`.
 
 Existing native databases must match the exact baseline before that forward
 transition. Adoption of the deployed Python predecessor requires its sole

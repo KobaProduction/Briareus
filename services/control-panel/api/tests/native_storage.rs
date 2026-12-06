@@ -235,3 +235,46 @@ async fn sqlite_native_upgrade_retires_only_global_timeout() {
         .unwrap();
     assert_eq!(version, HEAD);
 }
+
+#[tokio::test]
+async fn sqlite_skills_upgrade_from_git_identity_preserves_existing_settings() {
+    let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    let Database::Sqlite(pool) = &db else {
+        unreachable!()
+    };
+    // Only the disposable fixture is reverted to the exact previous native head.
+    sqlx::raw_sql("DROP TABLE skill_revisions; DROP TABLE skill_sources; UPDATE control_panel_schema SET version='0005_account_commit_identity'; UPDATE grafana_runtime_settings SET revision=41 WHERE id=1; INSERT INTO github_runtime_settings(id,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled,commit_name,commit_email) VALUES (1,TRUE,TRUE,FALSE,'Fixture Author','fixture@example.invalid') ON CONFLICT(id) DO UPDATE SET commit_name=excluded.commit_name,commit_email=excluded.commit_email;").execute(pool).await.unwrap();
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+    let version: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(version, HEAD);
+    let revision: i32 =
+        sqlx::query_scalar("SELECT revision FROM grafana_runtime_settings WHERE id=1")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(revision, 41);
+    let identity: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT commit_name,commit_email FROM github_runtime_settings WHERE id=1")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        identity,
+        (
+            Some("Fixture Author".into()),
+            Some("fixture@example.invalid".into())
+        )
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM skill_sources")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
