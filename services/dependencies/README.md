@@ -5,6 +5,33 @@ Stable PostgreSQL, Valkey and persistent Chromium lifecycle. ZITADEL and the exi
 Deploy this owner with `docker-compose.yaml` or the generated
 `docker-compose.coolify.yaml`. Use the common environment Destination/network.
 
+## Valkey lifecycle (RAM-only)
+
+Valkey is a reconstructible cache/discovery service, not a durable database.
+Automatic AOF and RDB persistence are disabled (`--appendonly no --save ""`).
+The runtime directory `/run/valkey` is a private-container tmpfs (16 MiB
+scratch ceiling, not a limit on Valkey's in-memory keyspace). The existing
+`valkey-data` volume is retained at `/data` read-only for rollback, separate
+from the runtime directory, so an old dump cannot be loaded by this mode.
+Do not delete or rename that volume as part of this deployment.
+
+After a cold restart, each running Hand renews inventory and its 20-second
+lease every five seconds; Gateway requires a fresh lease and readiness
+probe. API database-backed terminal policy is refilled on demand; realtime
+Pub/Sub reconnects and local delivery remains independent of Valkey.
+Messages missed during a disconnect are not replayed. A short MCP routing
+outage is expected during registry recovery. PostgreSQL and Chromium
+storage/configuration are unchanged.
+
+Deploy only the Dependencies owner through its existing release policy.
+Coolify may recreate all three containers in that Compose resource; verify
+database/browser storage identities and consumers before/after rollout.
+Accept RAM-only using effective CONFIG GET (appendonly, save, dir),
+a fresh Valkey uptime, renewed leases and private readiness for all installed
+Hands, and actual API/MCP calls. The old volume is not the authoritative
+account store; do not restore obsolete cache state unless explicitly rolling
+back. Roll back the owner configuration without deleting existing volumes.
+
 Chromium has a configurable `/dev/shm` tmpfs capacity (`CHROMIUM_SHM_SIZE`,
 4 GiB by default). It is a ceiling, not preallocated RAM; memory used here
 counts toward the Chromium cgroup budget. The installed Debian Chromium

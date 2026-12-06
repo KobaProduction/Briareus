@@ -19,9 +19,15 @@ services:
 
       chmod 600 /tmp/briareus-valkey.acl
 
-      exec valkey-server --appendonly yes --aclfile /tmp/briareus-valkey.acl'
+      exec valkey-server --appendonly no --save "" --dir /run/valkey --aclfile /tmp/briareus-valkey.acl'
+    # Keep the previous disk volume for rollback, never load or write it.
     volumes:
-    - valkey-data:/data
+    - type: volume
+      source: valkey-data
+      target: /data
+      read_only: true
+    tmpfs:
+    - /run/valkey:rw,noexec,nosuid,nodev,size=16m,mode=1777
     networks:
     - briareus-private
     healthcheck:

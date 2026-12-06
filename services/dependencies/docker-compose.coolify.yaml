@@ -63,7 +63,7 @@ services:
     command:
       - /bin/sh
       - "-ec"
-      - "case \"$$VALKEY_USERNAME\" in ''|*[!a-zA-Z0-9_-]*) echo 'Invalid Valkey username' >&2; exit 1;; esac\npassword_hash=\"$$(printf '%s' \"$$VALKEY_PASSWORD\" | sha256sum | cut -d ' ' -f 1)\"\nif [ \"$$VALKEY_USERNAME\" != default ]; then printf 'user default reset off\\n' > /tmp/briareus-valkey.acl; else : > /tmp/briareus-valkey.acl; fi\nprintf 'user %s reset on #%s ~* &* +@all\\n' \"$$VALKEY_USERNAME\" \"$$password_hash\" >> /tmp/briareus-valkey.acl\nchmod 600 /tmp/briareus-valkey.acl\nexec valkey-server --appendonly yes --aclfile /tmp/briareus-valkey.acl"
+      - "case \"$$VALKEY_USERNAME\" in ''|*[!a-zA-Z0-9_-]*) echo 'Invalid Valkey username' >&2; exit 1;; esac\npassword_hash=\"$$(printf '%s' \"$$VALKEY_PASSWORD\" | sha256sum | cut -d ' ' -f 1)\"\nif [ \"$$VALKEY_USERNAME\" != default ]; then printf 'user default reset off\\n' > /tmp/briareus-valkey.acl; else : > /tmp/briareus-valkey.acl; fi\nprintf 'user %s reset on #%s ~* &* +@all\\n' \"$$VALKEY_USERNAME\" \"$$password_hash\" >> /tmp/briareus-valkey.acl\nchmod 600 /tmp/briareus-valkey.acl\nexec valkey-server --appendonly no --save \"\" --dir /run/valkey --aclfile /tmp/briareus-valkey.acl"
     environment:
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       VALKEY_PASSWORD: "${VALKEY_PASSWORD:?}"
@@ -79,9 +79,14 @@ services:
     networks:
       - default
     restart: unless-stopped
+    tmpfs:
+      - "/run/valkey:rw,noexec,nosuid,nodev,size=16m,mode=1777"
     user: valkey
     volumes:
-      - "valkey-data:/data"
+      - read_only: true
+        source: valkey-data
+        target: /data
+        type: volume
 volumes:
   browser-profile:
     external: true

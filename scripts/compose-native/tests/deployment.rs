@@ -245,6 +245,44 @@ fn identity_inputs_remain_owned_by_gateway() {
     }
 }
 #[test]
+fn valkey_is_ram_only_and_retains_previous_disk_volume() {
+    let root = root();
+    let path = root.join("services/dependencies/docker-compose.yaml");
+    let generic = read(&path).unwrap();
+    let models = [generic.clone(), coolify_model(generic).unwrap()];
+    for model in models {
+        let valkey = &model["services"]["valkey"];
+        let command = valkey["command"][2].as_str().unwrap();
+        assert!(command.contains(r#"exec valkey-server --appendonly no --save "" --dir /run/valkey --aclfile /tmp/briareus-valkey.acl"#));
+        assert_eq!(
+            valkey["tmpfs"],
+            json!(["/run/valkey:rw,noexec,nosuid,nodev,size=16m,mode=1777"])
+        );
+        assert_eq!(
+            mounts(valkey),
+            vec![("valkey-data".into(), "/data".into(), "volume".into(), true)]
+        );
+        assert!(
+            model["volumes"]["valkey-data"]["name"]
+                .as_str()
+                .unwrap()
+                .ends_with("-valkey")
+        );
+        assert_eq!(valkey["user"], "valkey");
+        assert!(valkey.get("ports").is_none());
+        assert_eq!(
+            model["services"]["postgres"]["volumes"],
+            json!(["postgres-data:/var/lib/postgresql/data"])
+        );
+        assert!(
+            mounts(&model["services"]["chromium"])
+                .iter()
+                .any(|m| m.0 == "browser-profile" && m.1 == "/browser")
+        );
+    }
+}
+
+#[test]
 fn rendering_does_not_mutate_generic_model() {
     let generic = read(&root().join("services/dependencies/docker-compose.yaml")).unwrap();
     let before = generic.clone();
