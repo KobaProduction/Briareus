@@ -22,7 +22,7 @@ export interface AccountPayload {
   commit_identity?: CommitIdentity
 }
 export interface AccountCandidatePayload extends AccountPayload { account_id?: string; draft_revision: string }
-export interface AccountCandidateResult { ok: true; provider: AccountRecord["provider"]; draft_revision: string }
+export interface AccountCandidateResult { ok: true; provider: AccountRecord["provider"]; draft_revision: string; default_commit_identity?: CommitIdentity | null }
 
 export const accountsApi = {
   accounts: (options: RequestOptions = {}): Promise<{ accounts: AccountRecord[]; count: number }> => request("/api/accounts", {}, options),

@@ -232,7 +232,12 @@ edit keeps the existing credential and needs no new provider verification.
 Reauthorize existing checkouts before creating new commits. The setting does not
 switch accounts, rewrite commits or provide a verified signature. The old
 provider-level editor has been removed. Older API account snapshots omit the
-pair; existing-account editors only expose it when supported.
+pair; existing-account editors only expose it when supported. On opening a
+saved account, the bounded candidate check resolves the actual automatic
+name/email and displays them as input placeholders, never as saved values.
+New or changed credentials receive a fresh preview on Test. The preview is
+cleared when the connection draft changes and obsolete replies are ignored.
+Missing provider metadata is shown explicitly and may be checked again.
 
 ### Provider account credential editor
 

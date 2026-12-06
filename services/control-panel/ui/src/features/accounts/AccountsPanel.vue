@@ -16,13 +16,14 @@ import {
 import { useI18n } from "vue-i18n"
 
 import { accountsApi, type AccountPayload, type AccountRecord } from "@/shared/api/accounts"
+import type { CommitIdentity } from "@/shared/api/settings"
 import { accountStore } from "./model/account-store"
 import { ControlPanelApiError } from "@/shared/api/error"
 import { statusLabelKey } from "@/shared/i18n/status-labels"
 import { formatDate } from "@/shared/lib/format"
 import { notifications } from "@/shared/notifications/bus"
 import { accountConnectionChanged, accountDraftDirty } from "./model/account-draft"
-import { normalizedCommitIdentity, validCommitIdentity } from "./model/commit-identity"
+import { normalizedCommitIdentity, readDefaultCommitIdentity, validCommitIdentity } from "./model/commit-identity"
 import { useAccountVerification } from "./model/use-account-verification"
 import AccountFields from "./AccountFields.vue"
 import { credentialInputError, normalizePrivateKey, providerAuthTypes, requiresReplacementCredential, usesGitHubPrivateKey } from "./model/provider-auth"
@@ -53,6 +54,9 @@ const credentialInvalid = ref(false)
 const modalVerified = ref(false)
 const modalVerifying = ref(false)
 const modalVerifyError = ref("")
+const defaultIdentity = ref<CommitIdentity | null>(null)
+const identityPreviewAttempted = ref(false)
+const identityPreviewState = computed(() => defaultIdentity.value ? "ready" : modalVerifying.value ? "loading" : identityPreviewAttempted.value ? "unavailable" : "unchecked")
 const verifiedDraftRevision = ref("")
 const draftSession = ref(0)
 const draftGeneration = ref(0)
@@ -110,6 +114,8 @@ const currentDraftVerified = computed(() => !requiresDraftVerification.value || 
 ))
 
 function clearDraftVerification(): void {
+  defaultIdentity.value = null
+  identityPreviewAttempted.value = false
   modalVerified.value = false
   modalVerifyError.value = ""
   verifiedDraftRevision.value = ""
@@ -215,6 +221,9 @@ function editAccount(record: AccountRecord): void {
   draftBaseline.value = currentPayload()
   discardConfirmOpen.value = false
   modalOpen.value = true
+  // Use the existing bounded candidate check with the saved credential.
+  // The returned default is never written into the editable override.
+  if (form.commit_identity) void verifyCurrent()
 }
 
 function resetDraft(): void {
@@ -224,6 +233,7 @@ function resetDraft(): void {
   Object.assign(form, { ...baseline, credential: "", commit_identity: baseline.commit_identity ? { ...baseline.commit_identity } : !editing.value && ["github", "gitlab"].includes(baseline.provider) ? { name: "", email: "" } : undefined })
   draftHydrating = false
   beginDraft()
+  if (editing.value && form.commit_identity) void verifyCurrent()
 }
 
 function closeEditor(): void {
@@ -299,6 +309,8 @@ async function verifyCurrent(): Promise<void> {
   const revision = draftRevision.value
   const run = ++modalVerifyRun
   modalVerifying.value = true
+  defaultIdentity.value = null
+  identityPreviewAttempted.value = Boolean(form.commit_identity)
   modalVerified.value = false
   modalVerifyError.value = ""
   verifiedDraftRevision.value = ""
@@ -309,7 +321,8 @@ async function verifyCurrent(): Promise<void> {
       draft_revision: revision,
     })
     if (run !== modalVerifyRun || !modalOpen.value || revision !== draftRevision.value) return
-    if (result.draft_revision !== revision) return
+    if (result.draft_revision !== revision || result.provider !== form.provider) return
+    defaultIdentity.value = form.commit_identity ? readDefaultCommitIdentity(result.default_commit_identity) : null
     modalVerified.value = true
     verifiedDraftRevision.value = revision
   } catch (caught) {
@@ -367,7 +380,7 @@ watch(() => accountStore.state.accounts, (accounts) => {
 })
 
 onMounted(() => { void load(); window.addEventListener("keydown", handleEditorKeydown) })
-onBeforeUnmount(() => window.removeEventListener("keydown", handleEditorKeydown))
+onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown", handleEditorKeydown) })
 </script>
 
 <template>
@@ -445,6 +458,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEditorKeydown)
     >
       <AccountFields :form="form" :providers="providers" :editing="Boolean(editing)"
         :keep-existing-credential="!replacementRequired" :credential-session="draftSession"
+        :default-identity="defaultIdentity" :identity-preview-state="identityPreviewState"
         @patch="Object.assign(form, $event)" @provider-change="defaults" @auth-change="changeAuth"
         @credential-busy="credentialReading = $event" @credential-invalid="credentialInvalid = $event" />
 
@@ -464,7 +478,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEditorKeydown)
       <template #footer>
         <Button v-if="dirty" variant="ghost" @click="resetDraft">{{ t("accounts.discardChanges") }}</Button>
         <Button v-else variant="ghost" @click="closeEditor">{{ t("common.exit") }}</Button>
-        <Button v-if="dirty && requiresDraftVerification" variant="outline" :disabled="modalVerifying || credentialReading || Boolean(inputError)" @click="verifyCurrent">
+        <Button v-if="(dirty && requiresDraftVerification) || (form.commit_identity && !requiresDraftVerification && identityPreviewState === 'unavailable')" variant="outline" :disabled="modalVerifying || credentialReading || Boolean(inputError)" @click="verifyCurrent">
           <LoaderCircle v-if="modalVerifying" class="mr-2 size-4 animate-spin" />
           <CircleCheck v-else-if="currentDraftVerified" class="mr-2 size-4 text-emerald-500" />
           <PlugZap v-else class="mr-2 size-4" />

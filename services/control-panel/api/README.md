@@ -22,7 +22,14 @@ clients; explicitly empty fields reset to automatic. Internal Git policy reads
 with `include_commit_identity=true&account_id=<selector>` return the pair
 bound to the resolved immutable account ID. The former provider-wide fields
 are retained only for old Hands during rollout; revision 0005 copies any
-configured legacy pair to existing accounts once, not to new accounts.
+configured legacy pair to existing accounts once, not to new accounts. Candidate and persisted account
+verification return `default_commit_identity` for GitHub/GitLab as a complete
+provider-derived pair or null. It previews automatic local Git metadata and is
+not a persisted override. GitHub App verification resolves the authenticated
+App slug/name and looks up the exact bot user on the fixed public GitHub API
+without forwarding the JWT; user-token and GitLab previews follow the local
+Git identity selection rules. Missing preview metadata does not invalidate a
+successful credential check, and no fabricated email is returned.
 
 External clients can supply an access bearer; Gateway converts browser session
 context into a private ticket. API WebSockets receive a verified bearer/ticket

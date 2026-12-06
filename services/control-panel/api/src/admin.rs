@@ -472,9 +472,11 @@ async fn verify_candidate(
     if verification["ok"] != true {
         return Err(ApiError::provider());
     }
-    Ok(Json(
-        json!({"ok":true,"provider":provider,"draft_revision":input.draft_revision}),
-    ))
+    let mut result = json!({"ok":true,"provider":provider,"draft_revision":input.draft_revision});
+    if provider.supports_commit_identity() {
+        result["default_commit_identity"] = verification["default_commit_identity"].clone();
+    }
+    Ok(Json(result))
 }
 async fn verify_account(
     State(s): State<AdminState>,
