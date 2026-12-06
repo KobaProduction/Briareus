@@ -30,6 +30,7 @@ import { credentialInputError, normalizePrivateKey, providerAuthTypes, requiresR
 import AppDialog from "@/shared/ui/AppDialog.vue"
 import Button from "@/shared/ui/Button.vue"
 import DataTable from "@/shared/ui/DataTable.vue"
+import Tooltip from "@/shared/ui/Tooltip.vue"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 import RefreshAction from "@/shared/ui/RefreshAction.vue"
 
@@ -296,6 +297,11 @@ function verify(record: AccountRecord): Promise<boolean> {
   return verification.verify(record)
 }
 
+const verificationFailures = computed(() => rows.value.flatMap(record => {
+  const state = verification.stateFor(record)
+  return state.status === "error" ? [{ id: `${record.provider}:${record.id}`, alias: record.alias, message: state.message }] : []
+}))
+
 function verificationLabel(record: AccountRecord): string {
   const result = verification.stateFor(record)
   if (result.status === "loading") return String(t("accounts.checking"))
@@ -394,6 +400,10 @@ onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown
 
     <p v-if="displayError" class="rounded-lg bg-destructive/10 px-4 py-3 text-sm text-destructive">{{ displayError }}</p>
 
+    <div v-if="verificationFailures.length" role="status" class="space-y-2 rounded-lg border border-destructive/25 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+      <p v-for="failure in verificationFailures" :key="failure.id" class="break-words"><span class="font-medium">{{ failure.alias }}</span> · {{ failure.message }}</p>
+    </div>
+
     <DataTable :columns="columns" :data-source="rows" :loading="loading" clickable @row-click="editAccount">
       <template #bodyCell="{ column, record, value }">
         <template v-if="column.key === 'alias'">
@@ -426,10 +436,10 @@ onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown
         <template v-else-if="column.key === 'updated_at'">{{ formatDate(record.updated_at) }}</template>
         <template v-else-if="column.key === 'actions'">
           <div class="flex w-full items-center justify-end gap-1" data-row-action @click.stop>
+            <Tooltip :label="verificationLabel(record)">
             <button
               type="button"
-              class="grid size-7 place-items-center rounded-md transition-colors hover:bg-accent active:bg-accent/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-70"
-              :title="verificationLabel(record)"
+              class="grid size-7 shrink-0 place-items-center rounded-md transition-colors hover:bg-accent active:bg-accent/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-70"
               :aria-label="verificationLabel(record)"
               :aria-busy="verification.stateFor(record).status === 'loading'"
               :disabled="verification.stateFor(record).status === 'loading'"
@@ -440,8 +450,9 @@ onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown
               <CircleX v-else-if="verification.stateFor(record).status === 'error'" class="size-4 text-destructive" />
               <PlugZap v-else class="size-4 text-muted-foreground" />
             </button>
-            <button type="button" class="grid size-7 place-items-center rounded-md hover:bg-accent" :title="String(t('common.edit'))" @click.stop="editAccount(record)"><Pencil class="size-4" /></button>
-            <button type="button" class="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive" :title="String(t('common.delete'))" @click.stop="remove(record)"><Trash2 class="size-4" /></button>
+            </Tooltip>
+            <Tooltip :label="String(t('common.edit'))"><button type="button" class="grid size-7 shrink-0 place-items-center rounded-md hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" :aria-label="String(t('common.edit'))" @click.stop="editAccount(record)"><Pencil class="size-4" /></button></Tooltip>
+            <Tooltip :label="String(t('common.delete'))"><button type="button" class="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" :aria-label="String(t('common.delete'))" @click.stop="remove(record)"><Trash2 class="size-4" /></button></Tooltip>
             <span class="sr-only" role="status">{{ verificationLabel(record) }}</span>
           </div>
         </template>

@@ -35,7 +35,13 @@ not a persisted override. GitHub App verification resolves the authenticated
 App slug/name and looks up the exact bot user on the fixed public GitHub API
 without forwarding the JWT; user-token and GitLab previews follow the local
 Git identity selection rules. Missing preview metadata does not invalidate a
-successful credential check, and no fabricated email is returned.
+successful credential check, and no fabricated email is returned. Account verification
+failures return a stable `provider_*` error code and observed `provider_status`
+when available. Provider 401/403 remain distinct from panel-session failures;
+expired/revoked tokens are distinguished only on explicit provider evidence.
+The verifier classifies TLS, timeout, network, redirect, rate limit, invalid
+key/CA and response failures without exposing provider bodies or credentials.
+Both saved and candidate checks use the bounded verification semaphore/deadline.
 
 External clients can supply an access bearer; Gateway converts browser session
 context into a private ticket. API WebSockets receive a verified bearer/ticket

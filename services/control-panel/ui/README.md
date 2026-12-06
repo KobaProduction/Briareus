@@ -254,7 +254,14 @@ saved account, the bounded candidate check resolves the actual automatic
 name/email and displays them as input placeholders, never as saved values.
 New or changed credentials receive a fresh preview on Test. The preview is
 cleared when the connection draft changes and obsolete replies are ignored.
-Missing provider metadata is shown explicitly and may be checked again.
+Missing provider metadata is shown explicitly and may be checked again. Verification
+errors use localized provider-specific categories and the upstream HTTP status;
+a failed persisted check is visible above the account table and in its action
+tooltip. Successful rechecks clear the error. Action tooltips use the shared
+portal component, and the table's scroll canvas covers all grid tracks so the
+header/row backgrounds do not end before the actions at narrow widths.
+The `--diagnostics-only` CDP fixture checks these behaviors without production
+credentials or destructive actions.
 
 ### Provider account credential editor
 
