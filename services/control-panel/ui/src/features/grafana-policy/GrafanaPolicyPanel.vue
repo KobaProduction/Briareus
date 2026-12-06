@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue"
 import { useI18n } from "vue-i18n"
-import { controlPanelApi, type GrafanaPolicySnapshot } from "@/shared/api/control-panel"
+import { settingsApi, type GrafanaPolicySnapshot } from "@/shared/api/settings"
 import { ControlPanelApiError } from "@/shared/api/error"
 import Button from "@/shared/ui/Button.vue"
 import Switch from "@/shared/ui/Switch.vue"
@@ -29,7 +29,7 @@ function toggle(category: string, enabled: boolean) {
 async function refresh() {
   busy.value = true
   error.value = ""
-  try { apply(await controlPanelApi.grafanaPolicy()) }
+  try { apply(await settingsApi.grafanaPolicy()) }
   catch (e) { error.value = e instanceof Error ? e.message : t("grafanaPolicy.loadError") }
   finally { busy.value = false }
 }
@@ -38,7 +38,7 @@ async function save() {
   busy.value = true
   error.value = ""
   try {
-    apply(await controlPanelApi.updateGrafanaPolicy({
+    apply(await settingsApi.updateGrafanaPolicy({
       enabled_categories: [...categories.value].sort(), writes_enabled: writes.value, revision: snapshot.value.revision,
     }))
   } catch (e) {

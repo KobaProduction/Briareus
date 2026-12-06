@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { navigation } from "@/shared/navigation/router"
 import { computed, defineAsyncComponent } from "vue"
 import { useI18n } from "vue-i18n"
 import { serverSectionPath, type ServerSection } from "@/shared/services/catalog"
@@ -14,7 +15,7 @@ const tabs = computed(() => [
   { id: "terminal", label: t("nav.terminal") },
 ])
 function select(value: string): void {
-  if (value === "files" || value === "terminal") location.hash = serverSectionPath(value)
+  if (value === "files" || value === "terminal") navigation.navigate(serverSectionPath(value))
 }
 </script>
 <template>

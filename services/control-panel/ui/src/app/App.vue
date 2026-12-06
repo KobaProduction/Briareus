@@ -6,15 +6,16 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  watch,
 } from "vue"
 import { LogOut, Moon, PanelLeftClose, PanelLeftOpen, Sun, UserRound } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import { TooltipProvider } from "reka-ui"
 import {
-  controlPanelApi,
+  panelApi,
   type ControlPanelBootstrap,
   type SessionState,
-} from "@/shared/api/control-panel"
+} from "@/shared/api/panel"
 import {
   identityAccount,
   initializeIdentity,
@@ -47,6 +48,8 @@ import LoadingSkeleton from "@/shared/ui/LoadingSkeleton.vue"
 import ToastHost from "@/shared/notifications/ToastHost.vue"
 import { useServiceCatalog } from "@/shared/services/store"
 import { serverSectionForRoute, serviceForRoute } from "@/shared/services/catalog"
+import { navigation } from "@/shared/navigation/router"
+import { coreRouteForPath, coreRoutes } from "@/shared/navigation/routes"
 
 const brandLogoUrl = `${import.meta.env.BASE_URL}briareus.svg`
 
@@ -115,7 +118,9 @@ const accountName = computed(
   () => account.value?.displayName.trim() || t("app.account"),
 )
 const error = computed(() => (failure.value ? t(failure.value.messageKey) : ""))
-const activePath = ref(location.hash.slice(1) || "dashboard")
+const activePath = navigation.path
+let stopNavigation: (() => void) | undefined
+let loadRun = 0
 const catalog = useServiceCatalog()
 let discoveryTimer: ReturnType<typeof setInterval> | null = null
 let unsubscribeNotifications: undefined | (() => void)
@@ -188,28 +193,22 @@ const serviceAvailable = computed(
   () => !selectedServiceId.value || selectedService.value?.connected === true,
 )
 const current = computed(() => {
-  const root = activePath.value.split("/")[0]
   if (selectedServiceId.value) {
     const id = selectedServiceId.value
     const providerPage = Object.hasOwn(providerPages, id) ? providerPages[id] : undefined
     return {
       // Internal sections belong to the same mounted provider page.
-      id: ["server", "github", "gitlab"].includes(id) ? id : activePath.value,
+      id,
       label: selectedService.value?.name ?? id,
       component: providerPage ?? ServicesPage,
       props: id === "server" ? { section: serverSectionForRoute(activePath.value) }
         : providerPage ? {} : { serviceId: id },
     }
   }
-  const pages = {
-    dashboard: { label: t("nav.dashboard"), component: DashboardPage },
-    calls: { label: t("nav.calls"), component: CallsPage },
-    settings: { label: t("nav.settings"), component: SettingsPage },
-    connections: { label: t("services.connections"), component: ConnectionsPage },
-    services: { label: t("services.connections"), component: ConnectionsPage },
-  }
-  const page = Object.hasOwn(pages, root) ? pages[root as keyof typeof pages] : pages.dashboard
-  return { id: root, label: page.label, component: page.component, props: {} }
+  const pages = { dashboard: DashboardPage, calls: CallsPage, settings: SettingsPage, connections: ConnectionsPage }
+  const id = coreRouteForPath(activePath.value) ?? "dashboard"
+  const meta = coreRoutes.find(route => route.id === id)!
+  return { id, label: t(meta.label), component: pages[id], props: {} }
 })
 function rememberSession(value: SessionState): void {
   session.value = value
@@ -222,23 +221,28 @@ function syncIdentity(): void {
   account.value = identityAccount()
   if (account.value?.locale) setLocale(account.value.locale)
 }
-function expireAuth(): void {
+function resetSession(): void {
   discardConfirmations()
+  notifications.clear()
   syncIdentity()
   rememberSession({ authenticated: false, username: null, subject: null })
   bootstrap.value = null
   catalog.clear()
   gatewayUnavailable.value = false
 }
+function expireAuth(): void {
+  loadRun += 1
+  resetSession()
+  loading.value = false
+}
 function changeAccount(): void {
   expireAuth()
   void load()
 }
-function readHash(): void {
+watch(activePath, () => {
   discardConfirmations()
-  activePath.value = location.hash.slice(1) || "dashboard"
   closeSidebar()
-}
+}, { flush: "sync" })
 async function refreshServices(): Promise<void> {
   if (session.value?.authenticated && !document.hidden) await catalog.refresh()
 }
@@ -260,31 +264,36 @@ async function logout(): Promise<void> {
   }
 }
 async function load(): Promise<void> {
+  const run = ++loadRun
   loading.value = true
   gatewayUnavailable.value = false
   failure.value = null
   try {
-    if (!runtimeConfig.preview && !(await initializeIdentity())) {
-      expireAuth()
+    const authenticated = runtimeConfig.preview || await initializeIdentity()
+    if (run !== loadRun) return
+    if (!authenticated) {
+      resetSession()
       return
     }
     syncIdentity()
-    const next = await controlPanelApi.session()
+    const next = await panelApi.session()
+    if (run !== loadRun) return
     rememberSession(next)
-    readHash()
-    bootstrap.value = next.authenticated
-      ? await controlPanelApi.bootstrap()
-      : null
+    navigation.sync()
+    const boot = next.authenticated ? await panelApi.bootstrap() : null
+    if (run !== loadRun) return
+    bootstrap.value = boot
     if (bootstrap.value) {
       catalog.accept(bootstrap.value)
       document.title = `Briareus V1 · ${bootstrap.value.node.id}`
     }
   } catch (e) {
-    expireAuth()
+    if (run !== loadRun) return
+    resetSession()
     failure.value = panelFailure(e)
     gatewayUnavailable.value = failure.value.retry
   } finally {
-    loading.value = false
+    if (run === loadRun) loading.value = false
   }
 }
 async function login(selectAccount = false): Promise<void> {
@@ -299,6 +308,7 @@ function toggleTheme() {
   theme.value = theme.value === "dark" ? "light" : "dark"
 }
 function systemNotification(event: BusEvent) {
+  if (event.type === "snapshot") return
   const data = (event.data ?? {}) as Record<string, unknown>
   const level = (
     ["info", "success", "warning", "error"].includes(String(data.level))
@@ -307,7 +317,7 @@ function systemNotification(event: BusEvent) {
   ) as NotificationLevel
   notifications.push({
     level,
-    title: String(data.title ?? "System notification"),
+    title: String(data.title ?? t("panelMessages.systemNotification")),
     description:
       typeof data.description === "string" ? data.description : undefined,
   })
@@ -316,8 +326,7 @@ onMounted(() => {
   accountStore.start()
   callStore.start()
   settingsStore.start()
-  readHash()
-  window.addEventListener("hashchange", readHash)
+  stopNavigation = navigation.start()
   window.addEventListener("briareus:auth-expired", expireAuth)
   window.addEventListener("briareus:account-changed", changeAccount)
   window.addEventListener("focus", reconcileAccount)
@@ -337,7 +346,8 @@ onBeforeUnmount(() => {
   accountStore.stop()
   callStore.stop()
   settingsStore.stop()
-  window.removeEventListener("hashchange", readHash)
+  loadRun += 1
+  stopNavigation?.()
   window.removeEventListener("briareus:auth-expired", expireAuth)
   window.removeEventListener("briareus:account-changed", changeAccount)
   window.removeEventListener("focus", reconcileAccount)

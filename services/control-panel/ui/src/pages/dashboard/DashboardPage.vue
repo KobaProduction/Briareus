@@ -1,16 +1,17 @@
 <script setup lang="ts">
+import { navigation } from "@/shared/navigation/router"
 import { useServiceCatalog } from "@/shared/services/store"
 const catalog=useServiceCatalog()
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
-import { CheckCircle2, XCircle } from "lucide-vue-next"
 
-import { controlPanelApi, type DashboardState } from "@/shared/api/control-panel"
+import { dashboardApi, type DashboardState } from "@/shared/api/dashboard"
 import { eventBus, type BusEvent } from "@/shared/events/bus"
-import { formatBytes } from "@/shared/lib/format"
+import { formatBytes, formatDuration } from "@/shared/lib/format"
 import { callStore } from "@/pages/calls/model/call-store"
 import { RelativeTime } from "@/shared/ui/relative-time"
 import { VirtualInfiniteTable, type DataTableColumn } from "@/shared/ui/table"
+import CallStatus from "@/shared/ui/CallStatus.vue"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 import RefreshAction from "@/shared/ui/RefreshAction.vue"
 import StatCard from "@/shared/ui/StatCard.vue"
@@ -22,7 +23,7 @@ const loading = ref(false)
 const error = ref("")
 let unsubscribe: undefined | (() => void)
 const synced = ref(false)
-const liveTransport = computed(() => eventBus.state.enabled && eventBus.state.status === "connected")
+const liveTransport = computed(() => eventBus.topicReady("system.metrics"))
 const recentCalls = computed(() => callStore.state.recent.slice(0, 10))
 const recentCallColumns = computed<DataTableColumn[]>(() => [
   { title: t("calls.time"), dataIndex: "occurred_at", key: "occurred_at", width: 128, sortable: false },
@@ -32,7 +33,7 @@ const recentCallColumns = computed<DataTableColumn[]>(() => [
   { title: t("calls.duration"), dataIndex: "duration_ms", key: "duration_ms", width: 105, sortable: false, align: "right" },
 ])
 
-function openCalls(): void { location.hash = "calls" }
+function openCalls(): void { navigation.navigate("calls") }
 
 const snapshotWarnings = computed(() => {
   if (!data.value) return []
@@ -56,8 +57,8 @@ let loadRun = 0
 
 function accept(event: BusEvent): void {
   if (event.type !== "snapshot") return
-  const next = event.data as DashboardState
-  if (!next.accounts || !next.calls || !next.workspace || !next.analysis) return
+  const next = event.data as DashboardState | null
+  if (!next || !next.accounts || !next.calls || !next.workspace || !next.analysis) return
   eventEpoch += 1
   data.value = next
   synced.value = liveTransport.value
@@ -70,10 +71,13 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ""
   try {
-    const snapshot = await controlPanelApi.dashboard()
+    const snapshot = await dashboardApi.dashboard()
     if (run !== loadRun) return
     // A newer remote snapshot always wins over a slower REST bootstrap/refresh.
-    if (startedAtEpoch === eventEpoch) data.value = snapshot
+    if (startedAtEpoch === eventEpoch) {
+      data.value = snapshot
+      synced.value = liveTransport.value
+    }
   } catch (caught) {
     if (run === loadRun) error.value = caught instanceof Error ? caught.message : "Unable to load dashboard"
   } finally {
@@ -81,14 +85,23 @@ async function load(): Promise<void> {
   }
 }
 
-watch(liveTransport, (live) => { if (!live) synced.value = false })
+watch(
+  () => [liveTransport.value, eventBus.state.resumeEpoch] as const,
+  ([live, epoch], [wasLive, previousEpoch]) => {
+    if (!live) synced.value = false
+    else if (!wasLive || epoch !== previousEpoch) {
+      synced.value = false
+      void load()
+    }
+  },
+)
 
 onMounted(() => {
   // Subscribe before bootstrap so a fresh remote snapshot cannot be missed.
   unsubscribe = eventBus.subscribe("system.metrics", accept)
   void load()
 })
-onBeforeUnmount(() => unsubscribe?.())
+onBeforeUnmount(() => { loadRun += 1; unsubscribe?.() })
 </script>
 
 <template>
@@ -118,7 +131,7 @@ onBeforeUnmount(() => unsubscribe?.())
           />
           <StatCard
             :label="t('dashboard.averageLatency')"
-            :value="`${data.calls.average_duration_ms} ms`"
+            :value="formatDuration(data.calls.average_duration_ms)"
             :hint="t('dashboard.averageLatencyHint')"
           />
         </div>
@@ -203,12 +216,9 @@ onBeforeUnmount(() => unsubscribe?.())
         <template #bodyCell="{ column, record, value }">
           <template v-if="column.key === 'occurred_at'"><RelativeTime :value="record.occurred_at" :interval-ms="2000" /></template>
           <template v-else-if="column.key === 'status'">
-            <span class="inline-flex items-center gap-1.5" :class="record.status === 'success' ? 'text-emerald-500' : 'text-destructive'">
-              <CheckCircle2 v-if="record.status === 'success'" class="size-3.5" /><XCircle v-else class="size-3.5" />
-              <span>{{ record.status }}</span>
-            </span>
+            <CallStatus :status="record.status" />
           </template>
-          <template v-else-if="column.key === 'duration_ms'"><span class="tabular-nums">{{ Number(record.duration_ms).toFixed(1) }} ms</span></template>
+          <template v-else-if="column.key === 'duration_ms'"><span class="tabular-nums">{{ formatDuration(record.duration_ms) }}</span></template>
           <template v-else><span class="truncate">{{ value ?? "—" }}</span></template>
         </template>
       </VirtualInfiniteTable>

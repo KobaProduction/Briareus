@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+import { computed } from "vue"
+import { navigation } from "@/shared/navigation/router"
+import { providerSection, providerSectionPath } from "@/shared/navigation/routes"
 import { useI18n } from "vue-i18n"
-import type { AccountRecord } from "@/shared/api/control-panel"
+import type { AccountRecord } from "@/shared/api/accounts"
 import AccountsPanel from "@/features/accounts/AccountsPanel.vue"
 import { VcsPolicyPanel } from "@/features/vcs-policy"
 import GrafanaPolicyPanel from "@/features/grafana-policy/GrafanaPolicyPanel.vue"
@@ -11,7 +13,6 @@ const props = defineProps<{
   name: string
 }>()
 const { t } = useI18n()
-const section = ref("accounts")
 const vcs = computed(
   () => props.provider === "github" || props.provider === "gitlab",
 )
@@ -20,22 +21,11 @@ const tabs = computed(() => [
   { id: "accounts", label: t("git.accounts") },
   ...(parameters.value ? [{ id: "parameters", label: t("git.parameters") }] : []),
 ])
-function readHash(): void {
-  section.value =
-    location.hash.split("/")[2] === "parameters" && parameters.value
-      ? "parameters"
-      : "accounts"
-}
+const section = computed(() => providerSection(navigation.path.value, parameters.value))
 function select(value: string): void {
   if (value !== "accounts" && (value !== "parameters" || !parameters.value)) return
-  section.value = value
-  location.hash = `services/${props.provider}/${value}`
+  navigation.navigate(providerSectionPath(props.provider, value))
 }
-onMounted(() => {
-  readHash()
-  window.addEventListener("hashchange", readHash)
-})
-onBeforeUnmount(() => window.removeEventListener("hashchange", readHash))
 </script>
 <template>
   <div class="space-y-5">

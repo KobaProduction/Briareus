@@ -2,7 +2,7 @@ import { defineStore } from "pinia"
 import { panelPinia } from "@/shared/state/pinia"
 import { readonly, watch, type WatchStopHandle } from "vue"
 
-import { controlPanelApi, type SettingsState } from "@/shared/api/control-panel"
+import { settingsApi, type SettingsState } from "@/shared/api/settings"
 import { eventBus, type BusEvent } from "@/shared/events/bus"
 
 const useState = defineStore("settings", { state: () => ({ data: {
@@ -23,17 +23,17 @@ let eventEpoch = 0
 let reconcileTimer = 0
 
 function liveTransport(): boolean {
-  return sessionActive && eventBus.state.enabled && (eventBus.state.status === "connected" || eventBus.state.status === "mock")
+  return sessionActive && eventBus.topicReady("management.events")
 }
 
 function setSynced(value: boolean): void {
   state.synced = value && liveTransport() && state.hydrated
 }
 
-function accept(value: SettingsState): void {
+function accept(value: SettingsState, authoritative = true): void {
   if (state.value?.revision !== value.revision) state.value = value
   state.hydrated = true
-  setSynced(true)
+  if (authoritative) setSynced(true)
 }
 
 function scheduleReconcile(delay = 25): void {
@@ -45,11 +45,12 @@ function scheduleReconcile(delay = 25): void {
 }
 
 function handle(event: BusEvent): void {
+  if (!sessionActive) return
   eventEpoch += 1
   if (event.type === "settings.updated") {
-    const data = event.data as Partial<SettingsState>
-    if (typeof data.revision === "string" && data.management && data.terminal && data.browser && data.github && data.analysis) {
-      accept(data as SettingsState)
+    const data = event.data as Partial<SettingsState> | null
+    if (data && typeof data.revision === "string" && data.management && data.terminal && data.browser && data.github && data.gitlab && data.analysis) {
+      accept(data as SettingsState, false)
       return
     }
   }
@@ -65,7 +66,7 @@ async function reconcile(notifyErrors = false): Promise<SettingsState> {
   state.loading = true
   state.error = ""
   try {
-    const value = await controlPanelApi.settings({ notifyErrors })
+    const value = await settingsApi.settings({ notifyErrors })
     if (run !== requestRun) return value
     if (startedAtEpoch !== eventEpoch) {
       scheduleReconcile(0)
@@ -105,17 +106,15 @@ function start(): void {
   started = true
   unsubscribe = eventBus.subscribe("management.events", handle)
   stopStatus = watch(
-    () => [eventBus.state.status, eventBus.state.enabled, eventBus.state.active] as const,
-    ([status], [previousStatus]) => {
-      if (!liveTransport()) {
+    () => [eventBus.topicReady("management.events"), eventBus.state.transport, eventBus.state.resumeEpoch] as const,
+    ([ready, transport, resumeEpoch], [wasReady, previousTransport, previousResumeEpoch]) => {
+      if (!ready) {
         setSynced(false)
         return
       }
-      if (status === "connected" && previousStatus !== "connected") {
+      if (!wasReady || transport !== previousTransport || resumeEpoch !== previousResumeEpoch) {
         setSynced(false)
         scheduleReconcile(0)
-      } else {
-        setSynced(true)
       }
     },
   )

@@ -10,8 +10,8 @@ async function bootstrap(): Promise<void> {
     import("@/shared/i18n"), import("@/shared/telemetry/client"), import("@/shared/notifications/bus"),
   ])
   app.use(i18n)
-  window.addEventListener("error", event => { frontendTelemetry.error("window.error", event.error ?? event.message); notifications.error("Frontend error", event.message) })
-  window.addEventListener("unhandledrejection", event => { frontendTelemetry.error("unhandledrejection", event.reason); notifications.error("Unhandled frontend error", event.reason instanceof Error ? event.reason.message : String(event.reason)) })
+  window.addEventListener("error", event => { frontendTelemetry.error("window.error", event.error ?? event.message); notifications.error(String(i18n.global.t("panelMessages.frontendError"))) })
+  window.addEventListener("unhandledrejection", event => { frontendTelemetry.error("unhandledrejection", event.reason); notifications.error(String(i18n.global.t("panelMessages.unhandledFrontendError"))) })
   frontendTelemetry.event("app.start", { language: navigator.language, user_agent_family: navigator.userAgent.includes("Chrome") ? "chromium" : "other" })
   app.mount("#app")
 }

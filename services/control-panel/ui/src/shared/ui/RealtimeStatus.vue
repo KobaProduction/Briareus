@@ -5,19 +5,15 @@ import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from "reka
 import { useI18n } from "vue-i18n"
 
 import { eventBus } from "@/shared/events/bus"
+import { statusLabelKey } from "@/shared/i18n/status-labels"
 import { formatDate } from "@/shared/lib/format"
 
 const { t } = useI18n()
-const live = computed(() => eventBus.state.status === "connected")
-const connecting = computed(() => ["connecting", "reconnecting"].includes(eventBus.state.status))
-const statusLabel = computed(() => live.value
-  ? t("common.connected")
-  : connecting.value
-    ? t("realtime.connecting")
-    : eventBus.state.enabled
-      ? t("realtime.idle")
-      : t("realtime.off"))
-
+const partial = computed(() => eventBus.state.transport === "sse"
+  || (eventBus.state.status === "connected" && !eventBus.allTopicsReady()))
+const live = computed(() => eventBus.state.status === "connected" && !partial.value)
+const connecting = computed(() => partial.value || ["connecting", "reconnecting"].includes(eventBus.state.status))
+const statusLabel = computed(() => t(statusLabelKey("connection", partial.value ? "partial" : eventBus.state.status)))
 </script>
 
 <template>

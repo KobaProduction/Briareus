@@ -1,4 +1,4 @@
-import type { DashboardSnapshotMeta } from "@/shared/api/control-panel"
+import type { DashboardSnapshotMeta } from "@/shared/api/dashboard"
 
 /** A snapshot without a successful collection timestamp is not a real zero. */
 export function hasSnapshot(meta: DashboardSnapshotMeta | undefined | null): boolean {

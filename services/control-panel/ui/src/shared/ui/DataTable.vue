@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
+import { useI18n } from "vue-i18n"
 import {
   createSortedRowModel,
   rowSortingFeature,
@@ -37,6 +38,7 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{ endReached: []; rowClick: [record: any]; scrollPosition: [atTop: boolean] }>()
+const { t } = useI18n()
 const scrollElement = ref<HTMLElement | null>(null)
 
 const features = tableFeatures({
@@ -116,6 +118,12 @@ function onRowClick(event: MouseEvent, record: any): void {
   if (!props.clickable || !isRowContentClick(event)) return
   emit("rowClick", record)
 }
+function onRowKey(event: KeyboardEvent, record: unknown): void {
+  if (!props.clickable || event.target !== event.currentTarget || event.defaultPrevented || event.repeat) return
+  if (event.key !== "Enter" && event.key !== " ") return
+  event.preventDefault()
+  emit("rowClick", record)
+}
 </script>
 
 <template>
@@ -138,6 +146,7 @@ function onRowClick(event: MouseEvent, record: any): void {
           v-for="(column, index) in columns"
           :key="column.key ?? column.dataIndex ?? index"
           type="button"
+          :disabled="!(column.sortable ?? Boolean(column.dataIndex && column.key !== 'actions'))"
           class="flex min-w-0 items-center gap-1.5 px-3 text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground"
           :class="[
             column.align === 'right' && 'justify-end text-right',
@@ -158,7 +167,7 @@ function onRowClick(event: MouseEvent, record: any): void {
 
       <LoadingSkeleton v-if="loading && !dataSource.length" :columns="Math.max(1, columns.length)" :rows="5" />
       <div v-else-if="!dataSource.length" class="grid h-28 place-items-center text-sm text-muted-foreground">
-        —
+        {{ t("panelMessages.noData") }}
       </div>
 
       <template v-else-if="virtual">
@@ -167,7 +176,9 @@ function onRowClick(event: MouseEvent, record: any): void {
             v-for="virtualRow in virtualRows"
             :key="String(virtualRow.key)"
             class="ts-table-row absolute left-0 grid w-full border-b border-border/40 text-[12px] hover:bg-accent/45"
-            :class="clickable && 'cursor-pointer'"
+            :class="clickable && 'cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2'"
+            :tabindex="clickable ? 0 : undefined"
+            @keydown="onRowKey($event, rowRecord(virtualRow.index))"
             @click="onRowClick($event, rowRecord(virtualRow.index))"
             :style="{
               gridTemplateColumns: columnTemplate,
@@ -203,7 +214,9 @@ function onRowClick(event: MouseEvent, record: any): void {
           v-for="(row, rowIndex) in rows"
           :key="originalKey(row.original, rowIndex)"
           class="ts-table-row grid border-b border-border/40 text-[12px] last:border-b-0 hover:bg-accent/45"
-          :class="clickable && 'cursor-pointer'"
+          :class="clickable && 'cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2'"
+          :tabindex="clickable ? 0 : undefined"
+          @keydown="onRowKey($event, row.original)"
           @click="onRowClick($event, row.original)"
           :style="{ gridTemplateColumns: columnTemplate, minHeight: `${rowHeight}px` }"
         >

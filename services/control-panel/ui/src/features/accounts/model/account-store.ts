@@ -2,7 +2,7 @@ import { defineStore } from "pinia"
 import { panelPinia } from "@/shared/state/pinia"
 import { readonly, watch, type WatchStopHandle } from "vue"
 
-import { controlPanelApi, type AccountRecord } from "@/shared/api/control-panel"
+import { accountsApi, isAccountRecord, type AccountRecord } from "@/shared/api/accounts"
 import { eventBus, type BusEvent } from "@/shared/events/bus"
 
 const useState = defineStore("provider-accounts", { state: () => ({ data: {
@@ -26,7 +26,7 @@ const identity = (provider: string, id: string) => `${provider}:${id}`
 const recordIdentity = (record: AccountRecord) => identity(record.provider, record.id)
 
 function liveTransport(): boolean {
-  return sessionActive && eventBus.state.enabled && (eventBus.state.status === "connected" || eventBus.state.status === "mock")
+  return sessionActive && eventBus.topicReady("management.events")
 }
 
 function setSynced(value: boolean): void {
@@ -56,6 +56,7 @@ function scheduleReconcile(delay = 25): void {
 }
 
 function handle(event: BusEvent): void {
+  if (!sessionActive) return
   eventEpoch += 1
   if (event.type === "snapshot") {
     setSynced(false)
@@ -64,12 +65,13 @@ function handle(event: BusEvent): void {
   }
   const data = event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : {}
   if (event.type === "account.created" || event.type === "account.updated") {
-    if (typeof data.id === "string" && typeof data.provider === "string") upsert(data as unknown as AccountRecord)
+    if (isAccountRecord(data)) upsert(data)
+    else { setSynced(false); scheduleReconcile(0) }
   } else if (event.type === "account.deleted") {
     if (typeof data.id === "string" && typeof data.provider === "string") remove(data.provider, data.id)
-    else if (typeof data.id === "string") state.accounts = state.accounts.filter(item => item.id !== data.id)
+    else { setSynced(false); scheduleReconcile(0) }
   }
-  setSynced(true)
+  // A delta cannot repair an earlier subscription gap.
 }
 
 async function reconcile(notifyErrors = false): Promise<void> {
@@ -78,7 +80,7 @@ async function reconcile(notifyErrors = false): Promise<void> {
   state.loading = true
   state.error = ""
   try {
-    const response = await controlPanelApi.accounts({ notifyErrors })
+    const response = await accountsApi.accounts({ notifyErrors })
     if (run !== requestRun) return
     if (startedAtEpoch !== eventEpoch) {
       scheduleReconcile(0)
@@ -118,17 +120,15 @@ function start(): void {
   started = true
   unsubscribe = eventBus.subscribe("management.events", handle)
   stopStatus = watch(
-    () => [eventBus.state.status, eventBus.state.enabled, eventBus.state.active] as const,
-    ([status], [previousStatus]) => {
-      if (!liveTransport()) {
+    () => [eventBus.topicReady("management.events"), eventBus.state.transport, eventBus.state.resumeEpoch] as const,
+    ([ready, transport, resumeEpoch], [wasReady, previousTransport, previousResumeEpoch]) => {
+      if (!ready) {
         setSynced(false)
         return
       }
-      if (status === "connected" && previousStatus !== "connected") {
+      if (!wasReady || transport !== previousTransport || resumeEpoch !== previousResumeEpoch) {
         setSynced(false)
         scheduleReconcile(0)
-      } else {
-        setSynced(true)
       }
     },
   )

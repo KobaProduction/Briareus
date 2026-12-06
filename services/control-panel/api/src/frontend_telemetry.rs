@@ -14,6 +14,8 @@ use std::{
 use tokio::sync::{Mutex, Notify};
 use zeroize::Zeroizing;
 
+mod projection;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Event {
@@ -101,17 +103,14 @@ impl Telemetry {
         }
     }
     async fn enqueue(&self, mut batch: Batch) -> Result<Value, ApiError> {
-        if batch.events.is_empty() || batch.events.len() > 500 {
+        if batch.events.is_empty() || batch.events.len() > 100 {
             return Err(ApiError::bad("invalid telemetry batch"));
         }
         for e in &mut batch.events {
             if e.attributes.values().any(|v| v.is_array() || v.is_object()) {
                 return Err(ApiError::bad("invalid telemetry attribute"));
             }
-            let mut v =
-                serde_json::to_value(&*e).map_err(|_| ApiError::bad("invalid telemetry event"))?;
-            crate::audit::redact_value(&mut v);
-            *e = serde_json::from_value(v).map_err(|_| ApiError::bad("invalid telemetry event"))?;
+            projection::sanitize(e)?;
         }
         let count = batch.events.len();
         let mut q = self.queue.lock().await;
@@ -122,7 +121,7 @@ impl Telemetry {
         q.push_back(batch.events);
         self.wake.notify_one();
         Ok(
-            json!({"accepted":count,"queued_batches":q.len(),"dropped_batches":self.dropped.load(Ordering::Relaxed)}),
+            json!({"accepted":count,"queued_batches":q.len(),"dropped_batches":self.dropped.load(Ordering::Relaxed),"forwarding_configured":!self.url.is_empty()}),
         )
     }
 }
@@ -131,4 +130,54 @@ pub async fn ingest(
     crate::admin::Input(p): crate::admin::Input<Batch>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(s.telemetry.enqueue(p).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, http::HeaderMap, routing::post};
+
+    #[tokio::test]
+    async fn collector_receives_only_projected_diagnostics() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let app = Router::new().route(
+            "/",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let tx = tx.clone();
+                async move {
+                    assert_eq!(headers["authorization"], "Bearer fixture-token");
+                    tx.send(body).await.unwrap();
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let telemetry = Telemetry::new(
+            format!("http://{address}"),
+            Zeroizing::new("fixture-token".into()),
+        )
+        .unwrap();
+        let batch = serde_json::from_value(json!({"events":[{
+            "id":"SECRET","name":"api.request","level":"info","occurredAt":"2026-01-01T00:00:00Z",
+            "route":"#git/github/SECRET","attributes":{"path":"/api/accounts/SECRET?token=SECRET",
+                "method":"GET","status":200,"error_message":"SECRET","request_id":"SECRET","api_key":"SECRET"}
+        }]})).unwrap();
+        let ack = telemetry.enqueue(batch).await.unwrap();
+        assert_eq!(ack["accepted"], 1);
+        assert_eq!(ack["forwarding_configured"], true);
+        let worker = tokio::spawn(telemetry.run());
+        let body = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!body.to_string().contains("SECRET"));
+        assert_eq!(
+            body["events"][0]["attributes"],
+            json!({"path":"/api/accounts","method":"GET","status":200})
+        );
+        assert_eq!(body["events"][0]["route"], "git");
+        worker.abort();
+        server.abort();
+    }
 }

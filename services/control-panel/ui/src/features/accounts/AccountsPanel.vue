@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
-import { Select, Switch } from "ant-design-vue"
 import {
   Check,
   CircleCheck,
@@ -16,13 +15,16 @@ import {
 } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 
-import { controlPanelApi, type AccountPayload, type AccountRecord } from "@/shared/api/control-panel"
+import { accountsApi, type AccountPayload, type AccountRecord } from "@/shared/api/accounts"
 import { accountStore } from "./model/account-store"
 import { ControlPanelApiError } from "@/shared/api/error"
+import { statusLabelKey } from "@/shared/i18n/status-labels"
 import { formatDate } from "@/shared/lib/format"
 import { notifications } from "@/shared/notifications/bus"
 import { accountConnectionChanged, accountDraftDirty } from "./model/account-draft"
 import { useAccountVerification } from "./model/use-account-verification"
+import AccountFields from "./AccountFields.vue"
+import { providerAuthTypes } from "./model/provider-auth"
 import AppDialog from "@/shared/ui/AppDialog.vue"
 import Button from "@/shared/ui/Button.vue"
 import DataTable from "@/shared/ui/DataTable.vue"
@@ -56,7 +58,7 @@ const discardConfirmOpen = ref(false)
 const accountConflict = ref("")
 let draftHydrating = false
 let modalVerifyRun = 0
-const verification = useAccountVerification(controlPanelApi.verifyAccount)
+const verification = useAccountVerification(accountsApi.verifyAccount)
 
 const initialProvider = props.defaultProvider ?? props.providers[0] ?? "github"
 const form = reactive<AccountPayload>({
@@ -126,33 +128,9 @@ watch([
   clearDraftVerification()
 }, { flush: "sync" })
 
-const providerOptions = computed(() => props.providers.map((value) => ({ label: value, value })))
-const authOptions = computed(() => ({
-  github: [
-    { label: "GitHub token", value: "github_token" },
-    { label: "GitHub App", value: "github_app" },
-  ],
-  gitlab: [
-    { label: "Private token", value: "private_token" },
-    { label: "Bearer token", value: "bearer" },
-    { label: "Job token", value: "job_token" },
-  ],
-  grafana: [{ label: "Service account token", value: "grafana_service_token" }],
-  signoz: [{ label: "API key", value: "signoz_api_key" }],
-  coolify: [{ label: "API token", value: "coolify_api_token" }],
-}[form.provider]))
+const authLabel = (value: string) => t(statusLabelKey("auth", value))
 const showProvider = computed(() => props.providers.length > 1)
-const showAuthType = computed(() => authOptions.value.length > 1)
-const authLabel = (value: string) => ({
-  github_token: "GitHub token",
-  github_app: "GitHub App",
-  private_token: "Private token",
-  bearer: "Bearer token",
-  job_token: "Job token",
-  grafana_service_token: "Service account token",
-  signoz_api_key: "API key",
-  coolify_api_token: "API token",
-}[value] ?? value)
+const showAuthType = computed(() => providerAuthTypes[form.provider].length > 1)
 
 const columns = computed(() => [
   { title: t("accounts.alias"), dataIndex: "alias", key: "alias", width: 180 },
@@ -165,15 +143,7 @@ const columns = computed(() => [
 
 function defaults(provider: AccountRecord["provider"]): void {
   form.provider = provider
-  form.auth_type = provider === "github"
-    ? "github_token"
-    : provider === "gitlab"
-      ? "private_token"
-      : provider === "signoz"
-        ? "signoz_api_key"
-        : provider === "grafana"
-          ? "grafana_service_token"
-          : "coolify_api_token"
+  form.auth_type = providerAuthTypes[provider][0]
   if (provider === "gitlab" && !form.base_url) form.base_url = "https://gitlab.com"
 }
 
@@ -235,6 +205,7 @@ function closeEditor(): void {
   modalVerifyRun += 1
   editing.value = null
   draftBaseline.value = null
+  form.credential = ""
   accountConflict.value = ""
   clearDraftVerification()
 }
@@ -305,7 +276,7 @@ async function verifyCurrent(): Promise<void> {
   modalVerifyError.value = ""
   verifiedDraftRevision.value = ""
   try {
-    const result = await controlPanelApi.verifyAccountCandidate({
+    const result = await accountsApi.verifyAccountCandidate({
       ...form,
       account_id: editing.value?.id,
       draft_revision: revision,
@@ -328,8 +299,8 @@ async function save(): Promise<void> {
   accountConflict.value = ""
   try {
     const saved = editing.value
-      ? await controlPanelApi.updateAccount(editing.value, currentPayload())
-      : await controlPanelApi.createAccount(currentPayload())
+      ? await accountsApi.updateAccount(editing.value, currentPayload())
+      : await accountsApi.createAccount(currentPayload())
     accountStore.upsert(saved)
     closeEditor()
     notifications.success(String(t("notifications.saved")))
@@ -346,7 +317,7 @@ async function save(): Promise<void> {
 
 async function remove(record: AccountRecord): Promise<void> {
   await confirmAction(String(t("accounts.deleteConfirm", { alias: record.alias })), async () => {
-    await controlPanelApi.deleteAccount(record)
+    await accountsApi.deleteAccount(record)
     accountStore.remove(record.provider, record.id)
     notifications.success(String(t("notifications.deleted")), record.alias)
   })
@@ -445,17 +416,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEditorKeydown)
       :close-label="String(t('common.close'))"
       @close="requestClose"
     >
-      <div class="grid gap-4 sm:grid-cols-2">
-        <label class="space-y-1 text-sm"><span>{{ t("accounts.alias") }}</span><input v-model="form.alias" class="field" /></label>
-        <label v-if="showProvider" class="space-y-1 text-sm"><span>{{ t("common.provider") }}</span><Select v-model:value="form.provider" class="w-full" :options="providerOptions" :disabled="Boolean(editing)" @change="defaults(form.provider)" /></label>
-        <label v-if="showAuthType" class="space-y-1 text-sm"><span>{{ t("accounts.authType") }}</span><Select v-model:value="form.auth_type" class="w-full" :options="authOptions" /></label>
-        <label class="space-y-1 text-sm" :class="!showAuthType && !showProvider ? 'sm:col-span-2' : ''"><span>{{ t("accounts.credential") }} {{ editing ? `(${t('accounts.leaveBlank')})` : "" }}</span><input v-model="form.credential" type="password" autocomplete="new-password" class="field" /></label>
-        <label v-if="form.provider !== 'github'" class="space-y-1 text-sm sm:col-span-2"><span>{{ t("accounts.baseUrl") }}</span><input v-model="form.base_url" class="field" placeholder="https://…" /></label>
-        <label v-if="form.provider === 'github' && form.auth_type === 'github_app'" class="space-y-1 text-sm sm:col-span-2"><span>{{ t("accounts.appId") }}</span><input v-model="form.external_id" class="field" /></label>
-        <label v-if="form.provider !== 'github'" class="flex items-center gap-3 text-sm"><Switch v-model:checked="form.verify_tls" /><span>{{ t("accounts.verifyTls") }}</span></label>
-        <label class="flex items-center gap-3 text-sm"><Switch v-model:checked="form.enabled" /><span>{{ t("common.enabled") }}</span></label>
-        <label v-if="form.provider !== 'github'" class="space-y-1 text-sm sm:col-span-2"><span>{{ t("accounts.customCa") }}</span><textarea v-model="form.ca_cert_pem" class="field min-h-24 font-mono text-xs" /></label>
-      </div>
+      <AccountFields :form="form" :providers="providers" :editing="Boolean(editing)"
+        @patch="Object.assign(form, $event)" @provider-change="defaults" />
 
       <div class="mt-3 min-h-5 text-sm" role="status">
         <span v-if="modalVerifying" class="text-muted-foreground">{{ t("accounts.checkingDraft") }}</span>

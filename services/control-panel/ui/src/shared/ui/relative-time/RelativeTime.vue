@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 
+import { formatDate } from "@/shared/lib/format"
 import { uiPreferences } from "@/shared/lib/preferences"
 
 const props = withDefaults(defineProps<{ value: string | Date; intervalMs?: number }>(), { intervalMs: 2000 })
@@ -10,6 +11,7 @@ let timer = 0
 const timestamp = computed(() => props.value instanceof Date ? props.value.getTime() : new Date(props.value).getTime())
 const formatter = computed(() => new Intl.RelativeTimeFormat(uiPreferences.locale.value === "ru" ? "ru-RU" : "en-US", { numeric: "auto" }))
 const label = computed(() => {
+  if (!Number.isFinite(timestamp.value)) return "—"
   const seconds = Math.round((timestamp.value - now.value) / 1000)
   const absolute = Math.abs(seconds)
   if (absolute < 60) return formatter.value.format(seconds, "second")
@@ -24,4 +26,4 @@ onMounted(() => { timer = window.setInterval(() => { now.value = Date.now() }, M
 onBeforeUnmount(() => window.clearInterval(timer))
 </script>
 
-<template><span :title="new Date(timestamp).toLocaleString()">{{ label }}</span></template>
+<template><span :title="Number.isFinite(timestamp) ? formatDate(new Date(timestamp).toISOString()) : '—'">{{ label }}</span></template>

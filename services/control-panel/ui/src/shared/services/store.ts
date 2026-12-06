@@ -1,8 +1,8 @@
 import { defineStore } from "pinia"
 import {
-  controlPanelApi,
+  panelApi,
   type ControlPanelBootstrap,
-} from "../api/control-panel"
+} from "../api/panel"
 import { panelPinia } from "../state/pinia"
 import { browserPersistence } from "../state/persistence"
 import type { McpServiceDescriptor } from "./types"
@@ -50,7 +50,7 @@ const useCatalog = defineStore("mcp-service-catalog", {
       if (this.loading) return
       this.loading = true
       try {
-        this.accept(await controlPanelApi.bootstrap({ notifyErrors: false }))
+        this.accept(await panelApi.bootstrap({ notifyErrors: false }))
       } catch {
         this.error = true
       } finally {

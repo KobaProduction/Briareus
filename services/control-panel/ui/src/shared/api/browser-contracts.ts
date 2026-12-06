@@ -1,4 +1,4 @@
-import type { BrowserTabPolicy } from "./control-panel"
+import type { BrowserTabPolicy } from "./browser"
 
 export interface BrowserPage {
   page_id: string

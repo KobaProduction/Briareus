@@ -77,7 +77,9 @@ Current frontend infrastructure includes:
 - `shared/i18n/` — RU/EN locale catalogs and persisted language preference;
 - `shared/notifications/` — application-wide toast/notification bus;
 - `shared/telemetry/` — sanitized browser telemetry facade and local diagnostic buffer;
-- `shared/events/` — one topic subscription manager with mock, compatibility and future WebSocket transports;
+- `shared/events/` — one topic subscription manager with explicit WebSocket readiness and a limited MCP Calls SSE fallback;
+- `shared/navigation/` — shared route metadata, section resolution and hash navigation;
+- `shared/api/` — domain contracts with one authenticated HTTP transport;
 - `shared/settings/` — typed helpers for preserving full backend settings while domain pages edit only owned values;
 - `shared/ui/DataTable.vue` — Ant Design Vue dense table wrapper with virtual scrolling and an end-of-scroll signal.
 
@@ -177,7 +179,7 @@ unchanged.
 
 The browser must never receive an OTLP/Bearer secret. When telemetry is enabled it sends sanitized events to the same-origin endpoint configured by `CONTROL_PANEL_UI_TELEMETRY_ENDPOINT` (default `/api/telemetry`) using the existing authenticated browser session.
 
-The Control Panel API authenticates the browser session and forwards accepted telemetry to the infrastructure telemetry endpoint using server-owned authorization. Passwords, cookies, authorization headers, account credentials, request bodies and other sensitive payload fields are filtered by the frontend telemetry facade and must also be rejected/redacted server-side.
+The Control Panel API authenticates the browser session and forwards accepted telemetry to the infrastructure telemetry endpoint using server-owned authorization. Both browser and API project exports onto known event categories, route classes, approved enums and bounded numbers. Raw URLs, account/page/request identifiers, exception messages and stacks are not forwarded; local sanitized diagnostics remain available in the browser. The UI distinguishes acceptance of a batch by the API from collector delivery. It reports whether forwarding is configured when that information is returned by the API.
 
 Runtime variables:
 
@@ -192,7 +194,7 @@ of focus and visibility. It sends a ping every 15 seconds, requires pong
 within 10 seconds, and reconnects stalled or closed sockets. A browser-frozen
 tab suspends liveness timers. Reconnect, transport changes and return to the
 foreground reconcile the calls journal against the API; no continuous REST
-polling is introduced.
+polling is introduced. Each topic is ready only after its subscription acknowledgement. Domain stores reconcile authoritative snapshots before claiming synchronization. SSE only carries call inserts and is explicitly limited; it does not establish synchronization for settings, accounts or call deletions. Delete and clear notifications trigger reconciliation across open WebSocket clients.
 
 The implementation roadmap and backend follow-ups are tracked in GitHub issue #233.
 

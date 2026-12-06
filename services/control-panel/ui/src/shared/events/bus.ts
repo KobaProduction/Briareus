@@ -18,6 +18,7 @@ const useState = defineStore("realtime", { state: () => ({ data: {
   status: "idle" as ConnectionStatus,
   transport: "none" as "none" | "websocket" | "sse" | "mock",
   subscriptions: 0,
+  readyTopics: [] as EventTopic[],
   lastEventAt: "",
   lastRemoteEventAt: "",
   enabled: true,
@@ -32,6 +33,7 @@ let socketGeneration = 0
 let reconnectTimer = 0
 let reconnectAttempt = 0
 let connecting: number | null = null
+let authorizationBlocked = false
 let livenessTimer = 0
 const PING_INTERVAL_MS = 15000
 const PONG_TIMEOUT_MS = 10000
@@ -41,7 +43,10 @@ const sse = new Map<string, AbortController>()
 function dispatch(event: BusEvent, remote = false): void {
   state.lastEventAt = event.occurredAt
   if (remote) state.lastRemoteEventAt = event.occurredAt
-  for (const handler of handlers.get(event.topic) ?? []) handler(event)
+  for (const handler of [...(handlers.get(event.topic) ?? [])]) {
+    try { handler(event) }
+    catch (caught) { frontendTelemetry.error("realtime.handler", caught, { topic: event.topic }) }
+  }
 }
 
 function normalizeRemoteEvent(input: unknown): BusEvent | null {
@@ -53,12 +58,24 @@ function normalizeRemoteEvent(input: unknown): BusEvent | null {
     ? payload.occurredAt
     : typeof payload.occurred_at === "string"
       ? payload.occurred_at
-      : new Date().toISOString()
+      : ""
+  if (!occurredAt || !Number.isFinite(Date.parse(occurredAt))) return null
   return { topic: payload.topic, type: payload.type, occurredAt, data: payload.data }
 }
 
 function canConnect(): boolean {
-  return state.enabled && state.sessionActive && handlers.size > 0
+  return state.enabled && state.sessionActive && !authorizationBlocked && handlers.size > 0
+}
+
+function topicReady(topic: EventTopic): boolean {
+  return state.sessionActive && state.enabled && state.active
+    && (state.transport === "mock" || state.readyTopics.includes(topic))
+}
+
+function setTopicReady(topic: EventTopic, ready: boolean): void {
+  state.readyTopics = ready
+    ? [...new Set([...state.readyTopics, topic])]
+    : state.readyTopics.filter(value => value !== topic)
 }
 
 function closeSse(topic: EventTopic): void {
@@ -66,7 +83,10 @@ function closeSse(topic: EventTopic): void {
   if (!source) return
   source.abort()
   sse.delete(topic)
-  if (!sse.size && state.transport === "sse") state.transport = "none"
+  if (state.transport === "sse") {
+    setTopicReady(topic, false)
+    if (!sse.size) state.transport = "none"
+  }
 }
 
 function closeAllSse(): void {
@@ -78,12 +98,15 @@ function wireSseCompat(topic: EventTopic): void {
   const source = new AbortController()
   sse.set(topic, source)
   const opened = () => {
+    if (sse.get(topic) !== source || source.signal.aborted) return
     if (!canConnect() || !state.active || state.transport === "websocket") return closeSse(topic)
     state.status = "connected"
     state.transport = "sse"
+    setTopicReady(topic, true)
     frontendTelemetry.websocket("connected", topic, "sse")
   }
   const received = (data: string) => {
+    if (sse.get(topic) !== source || source.signal.aborted || !topicReady(topic)) return
     try {
       dispatch({ topic, type: "item", occurredAt: new Date().toISOString(), data: JSON.parse(data) as unknown }, true)
     } catch (caught) {
@@ -96,6 +119,7 @@ function wireSseCompat(topic: EventTopic): void {
     if (sse.get(topic) !== source) return
     sse.delete(topic)
     if (source.signal.aborted || !canConnect() || state.transport === "websocket") return
+    setTopicReady(topic, false)
     state.transport = "none"
     state.status = "reconnecting"
     if (!socket && connecting === null && !reconnectTimer) scheduleReconnect()
@@ -115,6 +139,7 @@ function closeTransports(resetAttempt = true): void {
   if (resetAttempt) reconnectAttempt = 0
   state.retryAttempt = reconnectAttempt
   state.transport = "none"
+  state.readyTopics = []
 }
 
 function clearLiveness(): void {
@@ -131,19 +156,27 @@ function failSocket(current: WebSocket, generation: number, code = 1006): void {
   socket = null
   socketGeneration += 1
   clearLiveness()
-  if (state.transport === "websocket") state.transport = "none"
+  if (state.transport === "websocket") {
+    state.transport = "none"
+    state.readyTopics = []
+  }
   current.close()
   if (!canConnect()) {
     state.status = state.enabled ? "idle" : "disabled"
     return
   }
   if (code === 4403) {
+    authorizationBlocked = true
+    closeAllSse()
+    state.readyTopics = []
     state.status = "error"
     frontendTelemetry.websocket("forbidden", undefined, "websocket")
     return
   }
   state.status = "reconnecting"
   if (code === 4401) {
+    closeAllSse()
+    state.readyTopics = []
     frontendTelemetry.websocket("authorization_expired", undefined, "websocket")
     const retryGeneration = socketGeneration
     void invalidateIdentity().then(() => {
@@ -171,7 +204,7 @@ function heartbeat(current: WebSocket, generation: number, delay = PING_INTERVAL
 
 function sendSubscription(type: "subscribe" | "unsubscribe", topic: EventTopic): void {
   const current = socket
-  if (current?.readyState !== WebSocket.OPEN) return
+  if (current?.readyState !== WebSocket.OPEN || state.transport !== "websocket" || state.status !== "connected") return
   try { current.send(JSON.stringify({ type, topic })) }
   catch { failSocket(current, socketGeneration) }
 }
@@ -228,24 +261,40 @@ async function connectWebSocket(): Promise<void> {
     if (!isCurrent()) return
     if (!canConnect() || !state.active) return failSocket(current, generation)
     closeAllSse()
-    state.status = "connected"
     state.transport = "websocket"
-    reconnectAttempt = 0
-    state.retryAttempt = 0
-    frontendTelemetry.websocket("connected", undefined, "websocket")
-    for (const topic of handlers.keys()) sendSubscription("subscribe", topic)
-    if (isCurrent()) heartbeat(current, generation)
+    state.readyTopics = []
+    state.status = "connecting"
+    // The existing connect deadline also covers the protocol ready message.
   }
   current.onmessage = (event) => {
     if (!isCurrent()) return
     try {
       const payload: unknown = JSON.parse(event.data)
-      if (payload && typeof payload === "object" && "type" in payload && payload.type === "pong") {
-        heartbeat(current, generation)
-        return
+      if (payload && typeof payload === "object" && "type" in payload) {
+        if (payload.type === "ready" && state.status === "connecting") {
+          state.status = "connected"
+          reconnectAttempt = 0
+          state.retryAttempt = 0
+          frontendTelemetry.websocket("connected", undefined, "websocket")
+          for (const topic of handlers.keys()) sendSubscription("subscribe", topic)
+          if (isCurrent()) heartbeat(current, generation)
+          return
+        }
+        if (payload.type === "pong" && state.status === "connected") {
+          heartbeat(current, generation)
+          return
+        }
+        if (payload.type === "subscribed" || payload.type === "unsubscribed") {
+          if ("topics" in payload && Array.isArray(payload.topics)) {
+            state.readyTopics = payload.topics.filter(
+              (topic): topic is string => typeof topic === "string" && handlers.has(topic),
+            )
+          }
+          return
+        }
       }
       const normalized = normalizeRemoteEvent(payload)
-      if (normalized) dispatch(normalized, true)
+      if (normalized && topicReady(normalized.topic)) dispatch(normalized, true)
     } catch (caught) {
       frontendTelemetry.error("realtime.decode", caught)
     }
@@ -260,6 +309,7 @@ async function connectWebSocket(): Promise<void> {
 }
 
 function connectTopics(): void {
+  if (authorizationBlocked) { state.status = "error"; return }
   if (!state.enabled) {
     state.status = "disabled"
     return
@@ -291,6 +341,7 @@ function subscribe(topic: EventTopic, handler: Handler): () => void {
   state.subscriptions = [...handlers.values()].reduce((count, listeners) => count + listeners.size, 0)
 
   if (firstForTopic && canConnect() && socket?.readyState === WebSocket.OPEN) sendSubscription("subscribe", topic)
+  if (state.transport === "sse") activateCompatFallback()
   connectTopics()
 
   return () => {
@@ -298,6 +349,7 @@ function subscribe(topic: EventTopic, handler: Handler): () => void {
     current?.delete(handler)
     if (!current?.size) {
       handlers.delete(topic)
+      setTopicReady(topic, false)
       closeSse(topic)
       sendSubscription("unsubscribe", topic)
     }
@@ -316,7 +368,10 @@ function setSessionActive(active: boolean): void {
   }
   state.sessionActive = active
   if (!active) {
+    authorizationBlocked = false
     closeTransports()
+    state.lastEventAt = ""
+    state.lastRemoteEventAt = ""
     state.status = state.enabled ? "idle" : "disabled"
     return
   }
@@ -339,7 +394,14 @@ watch(
     if (resumed) state.resumeEpoch += 1
     if (!canConnect() || runtimeConfig.events.mode === "mock") return
     if (socket?.readyState === WebSocket.OPEN) {
-      if (resumed) heartbeat(socket, socketGeneration, 0)
+      if (resumed) {
+        if (state.status === "connecting") {
+          const current = socket
+          const generation = socketGeneration
+          clearLiveness()
+          livenessTimer = window.setTimeout(() => failSocket(current, generation), CONNECT_TIMEOUT_MS)
+        } else heartbeat(socket, socketGeneration, 0)
+      }
     } else if (socket?.readyState === WebSocket.CONNECTING) {
       if (resumed) {
         const current = socket
@@ -361,4 +423,6 @@ function publishMock(topic: EventTopic, type: string, data: unknown): void {
   dispatch({ topic, type, occurredAt: new Date().toISOString(), data })
 }
 
-export const eventBus = { state: readonly(state), subscribe, publishMock, setSessionActive }
+export const eventBus = { state: readonly(state), subscribe, publishMock, setSessionActive, topicReady,
+  allTopicsReady: () => state.subscriptions > 0 && [...handlers.keys()].every(topicReady),
+}

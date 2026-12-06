@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { confirmAction } from "@/shared/ui/confirmation"
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
+import { computed, onMounted, reactive, ref, watch } from "vue"
+import { navigation } from "@/shared/navigation/router"
+import { settingsSection } from "@/shared/navigation/routes"
 import { Save } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
-import { controlPanelApi, type SettingsState } from "@/shared/api/control-panel"
+import { settingsApi, type SettingsState } from "@/shared/api/settings"
 import { ControlPanelApiError } from "@/shared/api/error"
 import { notifications } from "@/shared/notifications/bus"
 import {
@@ -20,7 +22,7 @@ import PageHeader from "@/shared/ui/PageHeader.vue"
 import RefreshAction from "@/shared/ui/RefreshAction.vue"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
 const { t } = useI18n()
-const section = ref("interface"),
+const section = computed(() => settingsSection(navigation.path.value)),
   loading = ref(false),
   saving = ref(false),
   cleaning = ref(false),
@@ -73,17 +75,9 @@ function apply(value: SettingsState): void {
   state.value = value
   Object.assign(form, snapshot(value))
 }
-function readHash(): void {
-  const route = location.hash.split("/")[1] ?? "interface"
-  const child = route === "logging" ? "mcp" : route
-  section.value = sections.value.some((item) => item.id === child)
-    ? child
-    : "interface"
-}
 function select(value: string): void {
-  if (!sections.value.some((item) => item.id === value)) return
-  section.value = value
-  history.replaceState(null, "", `#settings/${value}`)
+  if (!sections.value.some(item => item.id === value)) return
+  navigation.navigate(`settings/${value}`, true)
 }
 async function load(): Promise<void> {
   loading.value = true
@@ -105,7 +99,7 @@ async function save(): Promise<void> {
   saving.value = true
   error.value = ""
   try {
-    const saved = await controlPanelApi.updateSettings(
+    const saved = await settingsApi.updateSettings(
       settingsUpdatePayload(state.value, { ...form }),
     )
     settingsStore.accept(saved)
@@ -128,7 +122,7 @@ async function cleanup(): Promise<void> {
   await confirmAction(t("confirmations.cleanupLogs"), async () => {
     cleaning.value = true
     try {
-      const result = await controlPanelApi.cleanupLogs()
+      const result = await settingsApi.cleanupLogs()
       notifications.success(t("settings.cleanupDone", { count: result.removed }))
     } finally {
       cleaning.value = false
@@ -142,8 +136,6 @@ watch(
   },
 )
 onMounted(() => {
-  readHash()
-  window.addEventListener("hashchange", readHash)
   if (settingsStore.state.value) apply(settingsStore.state.value)
   else
     void settingsStore
@@ -154,7 +146,6 @@ onMounted(() => {
           caught instanceof Error ? caught.message : t("app.unavailable")
       })
 })
-onBeforeUnmount(() => window.removeEventListener("hashchange", readHash))
 </script>
 <template>
   <div class="space-y-5">
