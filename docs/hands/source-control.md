@@ -60,6 +60,52 @@ hook composition, failure semantics and rollout order.
 
 Provider-specific behavior and tests live with each Hand. [GitHub history and branch-operation contracts](../github-history-surface.md), [GitHub Actions](../github-actions.md), and [workspace policy](../operations/git-and-worktrees.md) provide related procedures. Runtime Git authentication must not be stored in documentation or logs.
 
+## Credential types and actual authority
+
+The existing account wire values select transports, not guaranteed provider
+permissions. Do not infer identity or scopes from token prefixes. Verification
+does not grant access to all operations. No OAuth code issuance/refresh or
+administrator impersonation workflow is provided by these Hands.
+
+| Provider credential | Account auth type / transport | Verification and scope |
+| --- | --- | --- |
+| GitHub App private key | github_app; App JWT and installation token | GET /app; installation rights and repository selection, installation tokens refreshed by Hand |
+| GitHub classic PAT | github_token; Bearer | GET /user; configured scopes, owner policy and user permissions; expiry/revocation provider-owned |
+| GitHub fine-grained PAT | github_token; Bearer | GET /user; selected owner/repositories and permissions; outside-owner actions may be unavailable |
+| GitHub OAuth access token or App user access token | github_token; Bearer | GET /user if accepted; only supplied access token, no OAuth issuance/refresh; user and app limits |
+| GitHub standalone installation token, Actions GITHUB_TOKEN | Not supported as a user account | Installation-only identity is not a user; use managed App PEM where appropriate |
+| GitLab personal (including fine-grained where available), project or group access token | private_token; PRIVATE-TOKEN | GET /user; PAT self inspection if supported; project/group token has bot identity and narrower resource access, scopes/tier/version apply |
+| GitLab OAuth Bearer access token | bearer; Authorization Bearer | GET /user; supplied access token only; expiration and refresh remain external |
+| GitLab CI job token | job_token; JOB-TOKEN, Git checkout Basic gitlab-ci-token | GET /job; issuing job lifetime, triggering user, project allowlist and supported endpoints only |
+| GitLab deploy, trigger, runner, agent, session and impersonation credentials | Not offered as account types | Dedicated protocols/endpoints or administrative identity; not interchangeable with normal REST accounts |
+| Public reads | public/anonymous selector | No write authority; public data only |
+
+CI job tokens are accepted for account_status/account_capabilities, list_branches,
+list_tags, list_merge_requests/get_merge_request, merge-request list_notes,
+download_job_artifacts and checkout_repository. No generic project/member listing,
+Git commit identity, managed push, arbitrary API writes or GraphQL operations are
+offered. Some provider-supported individual endpoints (e.g. raw file or single
+commit metadata) do not satisfy the existing multi-endpoint MCP response contract
+and are deliberately not advertised for job credentials. Obtain a fresh token
+for each running job; saved account IDs and auth wire values remain compatible.
+Do not store or print CI token values in source or logs. Actual success depends
+on GitLab version, role, token allowlist and available endpoint.
+
+Named GitLab account discovery, permissions and collaboration/CI calls use the
+selected credential strictly. A 401 is not converted into anonymous success.
+Repository-scoped reads may fall back on 403/404 only, with
+access_mode=public_read_fallback; CI job tokens never fall back. Public project
+listing requires membership=false, owned=false, min_access_level=0.
+GitHub App public fallback results likewise identify access_mode for named
+accounts; public data is not evidence of selected-account access or write rights.
+
+Provider references: [GitHub credential types](https://docs.github.com/en/organizations/managing-programmatic-access-to-your-organization/github-credential-types),
+[GitHub PAT constraints](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens),
+[GitLab REST authentication](https://docs.gitlab.com/api/rest/authentication/),
+[GitLab token overview](https://docs.gitlab.com/security/tokens/),
+[CI job tokens](https://docs.gitlab.com/ci/jobs/ci_job_token/) and
+[job identity](https://docs.gitlab.com/api/jobs/#retrieve-a-job-by-job-token).
+
 ## Shared contracts and provider parity
 
 The common capability implementation lives in [`shared/git`](../../shared/git/README.md):

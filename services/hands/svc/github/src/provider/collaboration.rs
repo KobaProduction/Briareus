@@ -34,13 +34,16 @@ impl GitHub {
             .split_once('/')
             .filter(|(o, r)| !o.is_empty() && !r.is_empty() && !r.contains('/'))
             .ok_or_else(|| HandError::Invalid("repository must be owner/name".into()))?;
-        let http = if operation.is_read() {
+        let selected_public = briareus_git::read::public_selector(operation.account_id());
+        let (http, public) = if operation.is_read() {
             self.read_client(directory, operation.account_id(), owner, repo)
                 .await?
-                .0
         } else {
-            self.write_client(directory, operation.account_id(), owner, repo)
-                .await?
+            (
+                self.write_client(directory, operation.account_id(), owner, repo)
+                    .await?,
+                false,
+            )
         };
         let call = |method,
                     segments: Vec<String>,
@@ -64,7 +67,8 @@ impl GitHub {
             }
         };
         let empty = Vec::new();
-        match operation {
+        let fallback = public && !selected_public;
+        let result = match operation {
             Collaboration::GitHubListIssues(v) => {
                 if !matches!(v.state.as_str(), "open" | "closed" | "all") {
                     return Err(HandError::Invalid(
@@ -200,7 +204,12 @@ impl GitHub {
             _ => Err(HandError::Invalid(
                 "unknown GitHub collaboration operation".into(),
             )),
+        }?;
+        let mut result = result;
+        if fallback {
+            result["access_mode"] = json!("public_read_fallback");
         }
+        Ok(result)
     }
 }
 fn text(v: &Value) -> &str {

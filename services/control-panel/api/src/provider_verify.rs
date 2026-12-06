@@ -206,6 +206,11 @@ struct GitHubIdentity {
     name: Option<String>,
 }
 #[derive(Deserialize)]
+struct GitLabJobIdentity {
+    id: u64,
+    status: String,
+}
+#[derive(Deserialize)]
 struct GitLabIdentity {
     id: Option<i64>,
     username: Option<String>,
@@ -358,6 +363,7 @@ pub async fn verify(a: &ResolvedAccount) -> Result<Value, VerifyError> {
     let path = match p.provider {
         Provider::Github if p.auth_type == AuthType::GithubApp => "/app",
         Provider::Github => "/user",
+        Provider::Gitlab if p.auth_type == AuthType::JobToken => "/api/v4/job",
         Provider::Gitlab => "/api/v4/user",
         Provider::Grafana => "/api/search?limit=1",
         Provider::Signoz => "/api/v1/service_accounts/me",
@@ -401,6 +407,7 @@ pub async fn verify(a: &ResolvedAccount) -> Result<Value, VerifyError> {
     let default_commit_identity = match (p.provider, p.auth_type) {
         (Provider::Github, AuthType::GithubApp) => github_app_identity(&http, &v).await,
         (Provider::Github, _) => github_user_identity(&v),
+        (Provider::Gitlab, AuthType::JobToken) => None,
         (Provider::Gitlab, _) => gitlab_user_identity(&v),
         _ => None,
     };
@@ -420,6 +427,22 @@ pub async fn verify(a: &ResolvedAccount) -> Result<Value, VerifyError> {
                 return Err(VerifyErrorKind::InvalidResponse.into());
             }
             json!({"ok":true,"provider":"github","account":p.alias,"auth_type":p.auth_type,"app_id":p.external_id,"login":v.login,"slug":v.slug,"name":v.name})
+        }
+        Provider::Gitlab if p.auth_type == AuthType::JobToken => {
+            let job: GitLabJobIdentity =
+                serde_json::from_value(v).map_err(|_| VerifyErrorKind::InvalidResponse)?;
+            if job.id == 0
+                || job.status.is_empty()
+                || job.status.len() > 32
+                || !job
+                    .status
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c == b'_')
+            {
+                return Err(VerifyErrorKind::InvalidResponse.into());
+            }
+            json!({"ok":true,"provider":"gitlab","account":p.alias,"auth_type":p.auth_type,
+                "base_url":p.base_url,"access_mode":"ci_job_token","job_id":job.id,"job_status":job.status})
         }
         Provider::Gitlab => {
             let v: GitLabIdentity =
@@ -509,6 +532,10 @@ mod tests {
                 assert_eq!(headers.get("private-token").unwrap(), "fixture-token");
                 Json(json!({"username":"fixture-user","id":42,"name":"Fixture User","commit_email":"42-fixture@private.example.test"}))
             }))
+            .route("/api/v4/job", get(|headers: HeaderMap| async move {
+                assert_eq!(headers.get("job-token").unwrap(), "fixture-token");
+                Json(json!({"id":91,"status":"running","user":{"username":"fixture-user"},"commit":{"author_email":"not-the-job@example.test"},"token":"fixture-secret"}))
+            }))
             .route("/unavailable/api/v4/user", get(|| async { Json(json!({"username":"fixture-user","id":42})) }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -532,6 +559,12 @@ mod tests {
                 format!("{origin}/unavailable"),
                 Value::Null,
             ),
+            (
+                Provider::Gitlab,
+                AuthType::JobToken,
+                origin.clone(),
+                Value::Null,
+            ),
         ] {
             let account: AccountPublic = serde_json::from_value(json!({"id":"fixture","alias":"fixture","provider":provider,"auth_type":auth_type,"base_url":base_url,"external_id":null,"verify_tls":true,"ca_cert_pem":null,"enabled":true,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","commit_identity":{"name":"Override","email":"override@example.test"}})).unwrap();
             let result = verify(&ResolvedAccount {
@@ -542,6 +575,14 @@ mod tests {
             .unwrap();
             assert_eq!(result["ok"], true);
             assert_eq!(result["default_commit_identity"], expected);
+            if auth_type == AuthType::JobToken {
+                assert_eq!(result["access_mode"], "ci_job_token");
+                assert_eq!(result["job_id"], 91);
+                assert_eq!(result["job_status"], "running");
+                assert!(result.get("username").is_none());
+                assert!(!result.to_string().contains("fixture-secret"));
+                assert!(!result.to_string().contains("not-the-job"));
+            }
             let serialized = result.to_string();
             assert!(!serialized.contains("fixture-token"));
             assert!(!serialized.contains("override@example.test"));

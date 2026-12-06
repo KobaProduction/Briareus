@@ -95,7 +95,8 @@ impl GitHub {
         let (http, public) = self
             .read_client(directory, operation.account_id(), owner, repo)
             .await?;
-        match operation {
+        let fallback = public && !briareus_git::read::public_selector(operation.account_id());
+        let result = match operation {
             ReadOperation::File(input) => {
                 let path = input.path.trim_matches('/');
                 let mut segments = vec![Literal("contents")];
@@ -259,14 +260,19 @@ impl GitHub {
                     let protected = item["protected"].as_bool().unwrap_or(false);
                     let reserved = self.protected_branches.contains(&name.to_lowercase());
                     json!({"name":name,"sha":string(&item["commit"]["sha"]),"protected":protected,
-                        "github_protected":protected,"bridge_reserved":reserved,"mutation_allowed":!reserved,
-                        "provider_authorization":"enforced_by_github",
-                        "mutation_denial_reason":reserved.then_some("branch is reserved by bridge mutation policy")})
+                        "github_protected":protected,"bridge_reserved":reserved,"mutation_allowed":!reserved && !public,
+                        "provider_authorization":if public {"public_read_only"} else {"enforced_by_github"},
+                        "mutation_denial_reason":if public {Some("public access cannot mutate branches")} else {reserved.then_some("branch is reserved by bridge mutation policy")}})
                 }).collect();
                 Ok(json!({"repository":repository,"branches":branches}))
             }
             _ => Err(HandError::Invalid("unknown GitHub read operation".into())),
+        }?;
+        let mut result = result;
+        if fallback {
+            result["access_mode"] = json!("public_read_fallback");
         }
+        Ok(result)
     }
 }
 

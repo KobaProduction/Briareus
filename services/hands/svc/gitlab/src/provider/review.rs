@@ -101,6 +101,14 @@ impl GitLab {
     ) -> Result<Value, HandError> {
         let project = operation.repository().to_owned();
         let account = selected_account(directory, operation.account_id()).await?;
+        super::require_job_operation(
+            account.as_ref(),
+            matches!(
+                &operation,
+                ReviewOperation::GitLabListMergeRequests(_)
+                    | ReviewOperation::GitLabGetMergeRequest(_)
+            ),
+        )?;
         let api = Api {
             client: ReadClient::new(self, account.clone())?,
             project: &project,
@@ -111,7 +119,7 @@ impl GitLab {
         let profile = &api.client.account_id;
         let result =
             |data: Value| json!({"profile_id":profile,"project":project,"merge_request":data});
-        match operation {
+        let result = match operation {
             ReviewOperation::GitLabListMergeRequests(v) => {
                 let page = v.page.to_string();
                 let per = v.per_page.to_string();
@@ -495,6 +503,7 @@ impl GitLab {
                 .await
             }
             _ => Err(invalid("unknown GitLab review operation")),
-        }
+        }?;
+        Ok(api.client.annotate(result))
     }
 }

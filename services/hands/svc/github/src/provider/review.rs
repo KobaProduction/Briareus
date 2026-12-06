@@ -218,16 +218,20 @@ impl GitHub {
                 | ReviewOperation::SetReviewThreadResolved(_)
                 | ReviewOperation::GitHubMarkPullReadyForReview(_)
         );
-        let http = if operation.is_read() && !graph {
+        let selected_public = briareus_git::read::public_selector(operation.account_id());
+        let (http, public) = if operation.is_read() && !graph {
             self.read_client(directory, operation.account_id(), owner, repo)
                 .await?
-                .0
         } else {
-            self.write_client(directory, operation.account_id(), owner, repo)
-                .await?
+            (
+                self.write_client(directory, operation.account_id(), owner, repo)
+                    .await?,
+                false,
+            )
         };
         let api = Api { http, owner, repo };
-        match operation {
+        let fallback = public && !selected_public;
+        let result = match operation {
             ReviewOperation::GitHubListPullRequests(v) => {
                 if !matches!(v.state.as_str(), "open" | "closed" | "all") {
                     return Err(invalid("state must be open, closed, or all"));
@@ -617,6 +621,11 @@ impl GitHub {
                 )
             }
             _ => Err(invalid("unknown GitHub review operation")),
+        }?;
+        let mut result = result;
+        if fallback {
+            result["access_mode"] = json!("public_read_fallback");
         }
+        Ok(result)
     }
 }

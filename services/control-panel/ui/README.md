@@ -280,7 +280,9 @@ or explicitly pasted multiline text. A Client secret is not a private key;
 OAuth user authorization is a distinct flow. The UI validates the PEM envelope
 before submission; the provider verification endpoint performs actual key and
 identity verification. Loaded key text is hidden until explicitly revealed.
-Other auth types retain their token fields and existing wire values. Credentials
+Other auth types retain their token fields and existing wire values. The
+GitLab CI job-token selection explains its job lifetime and limited operations,
+and does not show the inapplicable commit identity editor. Credentials
 are held only in the current draft and sent to the existing verification/save
 API. Changing the auth type or App ID requires replacement credentials; a blank
 field may retain an existing credential only for the unchanged auth identity.

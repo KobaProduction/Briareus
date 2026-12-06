@@ -61,15 +61,7 @@ impl GitLab {
             Some(pair) => pair,
             None => git_signature(&user)?,
         };
-        let credential = credential_url(
-            url,
-            if account.auth_type == "job_token" {
-                "gitlab-ci-token"
-            } else {
-                "oauth2"
-            },
-            account.credential.trim(),
-        )?;
+        let credential = credential_url(url, "oauth2", account.credential.trim())?;
         let mut result = local
             .authorize(
                 destination,
@@ -103,6 +95,7 @@ impl GitLab {
             return Err(HandError::Invalid("project is required".into()));
         }
         let account = selected_account(directory, op.account_id()).await?;
+        super::require_job_operation(account.as_ref(), matches!(&op, LocalOperation::Checkout(_)))?;
         let base = account
             .as_ref()
             .map(|a| a.base_url.as_str())
@@ -126,6 +119,7 @@ impl GitLab {
                         _ => return Err(HandError::Forbidden),
                     },
                 };
+                let job_token = account.as_ref().is_some_and(|a| a.auth_type == "job_token");
                 let mut r = local
                     .checkout(
                         &v,
@@ -133,10 +127,18 @@ impl GitLab {
                             url: &url,
                             auth_scope: &format!("{base}/"),
                             header: &header,
-                            fallback_without_auth: true,
+                            fallback_without_auth: !job_token,
                         },
                     )
                     .await?;
+                if job_token {
+                    r["access_mode"] = json!("ci_job_token");
+                }
+                if job_token && v.mode.trim().eq_ignore_ascii_case("git") {
+                    r["local_git_hint"] = json!(
+                        "CI job token checkout is read-only in Briareus; select an authorized persistent account before local author/committer authorization or push."
+                    );
+                }
                 r["project"] = json!(project);
                 r["profile_id"] =
                     json!(account.as_ref().map(|a| a.id.as_str()).unwrap_or("public"));

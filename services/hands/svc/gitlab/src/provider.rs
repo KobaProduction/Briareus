@@ -27,6 +27,18 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub(super) fn require_job_operation(
+    account: Option<&ResolvedAccount>,
+    allowed: bool,
+) -> Result<(), HandError> {
+    if !allowed && account.is_some_and(|a| a.auth_type == "job_token") {
+        return Err(HandError::Invalid(
+            "CI job token cannot perform this operation; use a running job token only for supported CI reads/checkout, or select an authorized user/project/group token".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct GitLab {
     protected_branches: std::collections::BTreeSet<String>,

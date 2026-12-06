@@ -21,6 +21,7 @@ impl GitLab {
         let account = selected_account(directory, operation.account_id())
             .await?
             .ok_or(HandError::Forbidden)?;
+        super::require_job_operation(Some(&account), false)?;
         let api = Api {
             client: ReadClient::new(self, Some(account))?,
             project: &project,

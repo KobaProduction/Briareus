@@ -35,6 +35,10 @@ impl GitLab {
     ) -> Result<Value, HandError> {
         let project = operation.repository().to_owned();
         let account = selected_account(directory, operation.account_id()).await?;
+        super::require_job_operation(
+            account.as_ref(),
+            matches!(&operation, Collaboration::GitLabListNotes(v) if matches!(v.target, NoteTarget::MergeRequest)),
+        )?;
         let client = ReadClient::new(self, account)?;
         if !operation.is_read() && client.authenticated.is_none() {
             return Err(HandError::Forbidden);
@@ -71,7 +75,7 @@ impl GitLab {
             result[key] = r.body;
             result
         };
-        match operation {
+        let result = match operation {
             Collaboration::GitLabListIssues(v) => {
                 let mut q = vec![
                     ("page".into(), v.page.to_string()),
@@ -181,6 +185,7 @@ impl GitLab {
             _ => Err(HandError::Invalid(
                 "unknown GitLab collaboration operation".into(),
             )),
-        }
+        }?;
+        Ok(client.annotate(result))
     }
 }

@@ -73,6 +73,10 @@ impl GitLab {
     ) -> Result<Value, HandError> {
         let project = operation.repository().to_owned();
         let account = selected_account(directory, operation.account_id()).await?;
+        super::require_job_operation(
+            account.as_ref(),
+            matches!(&operation, CiOperation::DownloadJobArtifacts(_)),
+        )?;
         let api = Api {
             client: ReadClient::new(self, account)?,
             project: &project,
@@ -81,7 +85,7 @@ impl GitLab {
             return Err(HandError::Forbidden);
         }
         let profile = &api.client.account_id;
-        match operation {
+        let result = match operation {
             CiOperation::ListPipelines(v) => {
                 let page = v.page.to_string();
                 let per = v.per_page.to_string();
@@ -248,6 +252,7 @@ impl GitLab {
                 )
             }
             _ => Err(HandError::Invalid("unknown GitLab CI operation".into())),
-        }
+        }?;
+        Ok(api.client.annotate(result))
     }
 }

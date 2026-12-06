@@ -39,6 +39,8 @@ pub(super) struct ReadClient {
     pub(super) account_id: String,
     pub(super) authenticated: Option<JsonHttp>,
     anonymous: JsonHttp,
+    job_token: bool,
+    used_public_fallback: std::sync::atomic::AtomicBool,
 }
 impl ReadClient {
     pub(super) fn new(
@@ -62,6 +64,8 @@ impl ReadClient {
             account_id,
             authenticated,
             anonymous,
+            job_token: account.as_ref().is_some_and(|a| a.auth_type == "job_token"),
+            used_public_fallback: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -73,26 +77,45 @@ impl ReadClient {
         segments: &[ApiSegment<'_>],
         query: &[(&str, &str)],
     ) -> Result<JsonResponse, HandError> {
-        if let Some(http) = &self.authenticated {
-            match http.json_response(Method::GET, segments, query, None).await {
-                Err(
-                    error @ (HandError::Unauthorized
-                    | HandError::Forbidden
-                    | HandError::UpstreamStatus(404)),
-                ) => {
-                    // Existing GitLab GET/HEAD behavior: use only an anonymous public response.
-                    return self
-                        .anonymous
-                        .json_response(Method::GET, segments, query, None)
-                        .await
-                        .or(Err(error));
-                }
-                result => return result,
-            }
-        }
-        self.anonymous
+        self.raw_client()
             .json_response(Method::GET, segments, query, None)
             .await
+    }
+
+    // Only explicitly repository-scoped reads may use public fallback.
+    // Rejected credentials and job tokens must never be treated as public access.
+    async fn get_public(
+        &self,
+        segments: &[ApiSegment<'_>],
+        query: &[(&str, &str)],
+    ) -> Result<JsonResponse, HandError> {
+        match self.get(segments, query).await {
+            Err(error @ (HandError::Forbidden | HandError::UpstreamStatus(404)))
+                if self.authenticated.is_some() && !self.job_token =>
+            {
+                let response = self
+                    .anonymous
+                    .json_response(Method::GET, segments, query, None)
+                    .await
+                    .or(Err(error))?;
+                self.used_public_fallback
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok(response)
+            }
+            result => result,
+        }
+    }
+
+    pub(super) fn annotate(&self, mut result: Value) -> Value {
+        if self.job_token {
+            result["access_mode"] = json!("ci_job_token");
+        } else if self
+            .used_public_fallback
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            result["access_mode"] = json!("public_read_fallback");
+        }
+        result
     }
     async fn file(&self, v: FileInput) -> Result<Value, HandError> {
         let reference = v
@@ -121,7 +144,14 @@ impl ReadClient {
                     .as_str()
                     .filter(|v| !v.is_empty())
                     .ok_or(HandError::InvalidResponse)?;
-                let http = self.authenticated.as_ref().unwrap_or(&self.anonymous);
+                let http = if self
+                    .used_public_fallback
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    &self.anonymous
+                } else {
+                    self.raw_client()
+                };
                 let bytes = http
                     .read_bytes(
                         &[
@@ -173,7 +203,7 @@ impl ReadClient {
             Literal("repository"),
         ];
         segments.extend_from_slice(path);
-        self.get(&segments, query).await
+        self.get_public(&segments, query).await
     }
 }
 
@@ -184,8 +214,15 @@ impl GitLab {
         operation: ReadOperation,
     ) -> Result<Value, HandError> {
         let account = selected_account(directory, operation.account_id()).await?;
+        super::require_job_operation(
+            account.as_ref(),
+            matches!(
+                &operation,
+                ReadOperation::GitLabBranches(_) | ReadOperation::Tags(_)
+            ),
+        )?;
         let client = ReadClient::new(self, account)?;
-        match operation {
+        let result = match operation {
             ReadOperation::File(v) => client.file(v).await,
             ReadOperation::GitLabCompare(v) => {
                 let response = client
@@ -318,7 +355,7 @@ impl GitLab {
             }
             ReadOperation::ProjectStatus(v) => {
                 let data = client
-                    .get(&[Literal("projects"), Opaque(v.project.trim())], &[])
+                    .get_public(&[Literal("projects"), Opaque(v.project.trim())], &[])
                     .await?;
                 if !data.body.is_object() {
                     return Err(HandError::InvalidResponse);
@@ -326,6 +363,11 @@ impl GitLab {
                 Ok(json!({"account_id":client.account_id,"project":safe_project(data.body)}))
             }
             ReadOperation::Projects(v) => {
+                if client.authenticated.is_none()
+                    && (v.membership || v.owned || v.min_access_level != 0)
+                {
+                    return Err(HandError::Invalid("public project listing requires membership=false, owned=false and min_access_level=0".into()));
+                }
                 if v.page <= 0 || !(1..=100).contains(&v.per_page) {
                     return Err(HandError::Invalid(
                         "page must be > 0 and per_page must be between 1 and 100".into(),
@@ -356,7 +398,8 @@ impl GitLab {
                 )
             }
             _ => Err(HandError::Invalid("unknown GitLab read operation".into())),
-        }
+        }?;
+        Ok(client.annotate(result))
     }
 }
 
@@ -548,6 +591,201 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn credential_scope_is_fail_closed_and_job_token_uses_job_identity() {
+        use axum::{extract::Path, routing::any};
+        use briareus_git::policy::CommitIdentity;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let accounts_origin = origin.clone();
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let requests = calls.clone();
+        let router = Router::new()
+            .route("/internal/accounts/{selector}/resolve", get(move |Path(selector): Path<String>| {
+                let origin = accounts_origin.clone();
+                async move {
+                    let auth = if selector.starts_with("job") { "job_token" } else if selector == "bearer" { "bearer" } else { "private_token" };
+                    Json(json!({"id":selector,"alias":selector,"provider":"gitlab","auth_type":auth,"base_url":origin,"credential":selector,"enabled":true,"verify_tls":true}))
+                }
+            }))
+            .fallback(any(move |uri: OriginalUri, headers: HeaderMap| {
+                let requests = requests.clone();
+                async move {
+                    let path = uri.0.path();
+                    requests.lock().unwrap().push(path.to_owned());
+                    let private = headers.get("private-token").and_then(|v| v.to_str().ok());
+                    let job = headers.get("job-token").and_then(|v| v.to_str().ok());
+                    let bearer = headers.get("authorization").and_then(|v| v.to_str().ok());
+                    if private == Some("bad") {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({"message":"invalid"}))).into_response();
+                    }
+                    if job == Some("job-expired") {
+                        return (StatusCode::NOT_FOUND, Json(json!({"message":"missing"}))).into_response();
+                    }
+                    if job == Some("job") {
+                        return match path {
+                            "/api/v4/job" => Json(json!({"id":91,"status":"running","pipeline":{"id":12,"project_id":7},"token":"fixture-secret","user":{"email":"not-a-signature@example.test"}})).into_response(),
+                            "/api/v4/projects/team%2Frepo/repository/branches" => Json(json!([{"name":"main","commit":{"id":"abc"}}])).into_response(),
+                            "/api/v4/projects/team%2Frepo/repository/tags" => Json(json!([{"name":"v1","commit":{"id":"abc"}}])).into_response(),
+                            "/api/v4/projects/team%2Frepo/merge_requests" => Json(json!([])).into_response(),
+                            "/api/v4/projects/team%2Frepo/merge_requests/1" => Json(json!({"iid":1,"state":"opened"})).into_response(),
+                            "/api/v4/projects/team%2Frepo/merge_requests/1/notes" => Json(json!([])).into_response(),
+                            "/api/v4/projects/team%2Frepo/jobs/1/artifacts" => vec![1u8,2,3].into_response(),
+                            _ => panic!("unsupported job-token provider request: {path}"),
+                        };
+                    }
+                    match path {
+                        "/api/v4/projects" => Json(json!([])).into_response(),
+                        "/api/v4/user" if private == Some("pat") || bearer == Some("Bearer bearer") => Json(json!({"id":7,"username":"fixture"})).into_response(),
+                        "/api/v4/personal_access_tokens/self" => (StatusCode::NOT_FOUND, Json(json!({}))).into_response(),
+                        _ => (StatusCode::NOT_FOUND, Json(json!({}))).into_response(),
+                    }
+                }
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let app = SourceControl::new(
+            PanelAccountDirectory::new(&origin, "panel-fixture", "gitlab").unwrap(),
+            GitLab::default(),
+        )
+        .unwrap();
+        assert!(matches!(
+            app.read("list_projects", json!({"account_id":"bad"})).await,
+            Err(HandError::Unauthorized)
+        ));
+        assert!(matches!(
+            app.account("account_status", json!({"account_id":"bad"}))
+                .await,
+            Err(HandError::Unauthorized)
+        ));
+        assert!(matches!(
+            app.account("account_capabilities", json!({"account_id":"bad"}))
+                .await,
+            Err(HandError::Unauthorized)
+        ));
+        assert!(matches!(
+            app.read(
+                "project_status",
+                json!({"account_id":"bad","project":"team/repo"})
+            )
+            .await,
+            Err(HandError::Unauthorized)
+        ));
+        for account in ["pat", "bearer"] {
+            let v = app
+                .account("account_capabilities", json!({"account_id":account}))
+                .await
+                .unwrap();
+            assert_eq!(v["provider_permissions_known"], false);
+        }
+        let status = app
+            .account("account_status", json!({"account_id":"job"}))
+            .await
+            .unwrap();
+        assert_eq!(status["authenticated_job"]["id"], 91);
+        assert!(status["authenticated_user"].is_null());
+        assert!(!status.to_string().contains("fixture-secret"));
+        let caps = app
+            .account("account_capabilities", json!({"account_id":"job"}))
+            .await
+            .unwrap();
+        assert_eq!(caps["permission_scope"], "ci-job-endpoint-dependent");
+        assert!(!caps.to_string().contains("repository_write"));
+        assert!(matches!(
+            app.account("account_status", json!({"account_id":"job-expired"}))
+                .await,
+            Err(HandError::UpstreamStatus(404))
+        ));
+        let p = "team/repo";
+        assert!(
+            app.read("list_branches", json!({"account_id":"job","project":p}))
+                .await
+                .is_ok()
+        );
+        assert!(
+            app.read("list_tags", json!({"account_id":"job","repository":p}))
+                .await
+                .is_ok()
+        );
+        assert!(
+            app.review(
+                "list_merge_requests",
+                json!({"account_id":"job","project":p})
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            app.review(
+                "get_merge_request",
+                json!({"account_id":"job","project":p,"iid":1})
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            app.collaborate(
+                "list_notes",
+                json!({"account_id":"job","project":p,"target":"merge_request","iid":1})
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            app.ci(
+                "download_job_artifacts",
+                json!({"account_id":"job","project":p,"job_id":1})
+            )
+            .await
+            .is_ok()
+        );
+        let before = calls.lock().unwrap().len();
+        assert!(matches!(
+            app.read("list_projects", json!({"account_id":"job"})).await,
+            Err(HandError::Invalid(_))
+        ));
+        assert!(matches!(
+            app.read("list_projects", json!({"account_id":"public"}))
+                .await,
+            Err(HandError::Invalid(_))
+        ));
+        assert!(matches!(
+            app.read(
+                "get_commit",
+                json!({"account_id":"job","repository":p,"ref":"main"})
+            )
+            .await,
+            Err(HandError::Invalid(_))
+        ));
+        assert!(matches!(
+            app.collaborate(
+                "list_notes",
+                json!({"account_id":"job","project":p,"target":"issue","iid":1})
+            )
+            .await,
+            Err(HandError::Invalid(_))
+        ));
+        assert!(matches!(
+            app.mutate(
+                "create_branch",
+                json!({"account_id":"job","repository":p,"branch":"new","from_branch":"main"})
+            )
+            .await,
+            Err(HandError::Invalid(_))
+        ));
+        assert!(matches!(
+            app.local_git(
+                "authorize_local_git",
+                json!({"account_id":"job","repository":p,"destination":"projects/repo"}),
+                &CommitIdentity::default()
+            )
+            .await,
+            Err(HandError::Invalid(_))
+        ));
+        assert!(matches!(app.local_git("push_local_git",json!({"account_id":"job","repository":p,"destination":"projects/repo","branch":"main"}),&CommitIdentity::default()).await, Err(HandError::Invalid(_))));
+        assert_eq!(before, calls.lock().unwrap().len());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn existing_panel_identity_and_native_reads_preserve_pagination_and_public_fallback() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -637,7 +875,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             public,
-            json!({"account_id":"fixture-id","project":{"id":8,"visibility":"public"}})
+            json!({"account_id":"fixture-id","project":{"id":8,"visibility":"public"},"access_mode":"public_read_fallback"})
         );
         assert_eq!(state.anonymous_reads.load(Ordering::Relaxed), 1);
         assert_eq!(state.resolves.load(Ordering::Relaxed), 7);

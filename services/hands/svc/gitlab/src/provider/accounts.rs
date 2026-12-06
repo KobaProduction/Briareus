@@ -52,6 +52,21 @@ async fn optional_read(
         Err(e) => Err(e),
     }
 }
+async fn job_identity(client: &ReadClient) -> Result<Value, HandError> {
+    let v = client.get(&[Literal("job")], &[]).await?.body;
+    let id = v["id"]
+        .as_u64()
+        .filter(|id| *id > 0)
+        .ok_or(HandError::InvalidResponse)?;
+    let status = v["status"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(HandError::InvalidResponse)?;
+    Ok(
+        json!({"id":id,"status":status,"pipeline_id":v["pipeline"]["id"].as_u64(),"project_id":v["pipeline"]["project_id"].as_u64()}),
+    )
+}
+
 impl GitLab {
     pub(super) async fn account_operation<D: AccountDirectory>(
         &self,
@@ -63,6 +78,13 @@ impl GitLab {
             AccountOperation::GitLabStatus(v) => {
                 let account = selected_account(directory, &v.account_id).await?;
                 let client = ReadClient::new(self, account.clone())?;
+                if account.as_ref().is_some_and(|a| a.auth_type == "job_token") {
+                    let job = job_identity(&client).await?;
+                    return Ok(
+                        json!({"account":profile(account.as_ref()),"authenticated_user":null,
+                        "authenticated_job":job,"gitlab_version":{},"status":"ok","access_mode":"ci_job_token"}),
+                    );
+                }
                 let user = if account.is_some() {
                     let r = client.get(&[Literal("user")], &[]).await?.body;
                     if !r.is_object() {
@@ -94,6 +116,16 @@ impl GitLab {
                     result["provider_permissions_known"] = json!(true);
                     result["provider_permissions"] = json!({"repository":"read"});
                     result["note"] = json!("Anonymous public GitLab access; read-only.");
+                } else if auth == "job_token" {
+                    let job = job_identity(&client).await?;
+                    if !v.repository.trim().is_empty() {
+                        return Err(HandError::Invalid("CI job token cannot inspect general project membership permissions; check the supported operation and project job-token allowlist".into()));
+                    }
+                    result["authenticated_job"] = job;
+                    result["access_mode"] = json!("ci_job_token");
+                    result["note"] = json!(
+                        "Valid only while the issuing job runs; supported operations depend on GitLab version, job allowlist and triggering user. No account-global permission map."
+                    );
                 } else if auth == "private_token" {
                     let data = optional_read(
                         &client,
@@ -104,11 +136,14 @@ impl GitLab {
                         result["provider_permissions_known"] = json!(data["scopes"].is_array());
                         result["provider_permissions"] = json!({"scopes":data["scopes"].as_array().cloned().unwrap_or_default(),"active":data["active"],"expires_at":data["expires_at"]});
                     } else {
+                        // A missing PAT self endpoint is not evidence that the credential works.
+                        client.get(&[Literal("user")], &[]).await?;
                         result["note"] = json!(
                             "GitLab did not expose PAT self-inspection for this server/token; effective rights remain project/resource dependent."
                         );
                     }
                 } else {
+                    client.get(&[Literal("user")], &[]).await?;
                     result["note"] = json!(
                         "This GitLab auth type has no reliable account-global permission map; effective rights are project/resource dependent."
                     );
@@ -135,8 +170,11 @@ impl GitLab {
                 }
                 result["potential_capabilities"] =
                     json!(accounts::potential(Provider::GitLab, auth));
-                result["permission_scope"] =
-                    json!(accounts::scope(Provider::GitLab, account.is_none()));
+                result["permission_scope"] = json!(if auth == "job_token" {
+                    "ci-job-endpoint-dependent"
+                } else {
+                    accounts::scope(Provider::GitLab, account.is_none())
+                });
                 Ok(result)
             }
             _ => Err(HandError::Configuration),

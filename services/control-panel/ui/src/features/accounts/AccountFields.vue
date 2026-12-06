@@ -35,7 +35,8 @@ function authChange(event: Event): void {
     <label v-if="showAuthType" class="space-y-1 text-sm"><span>{{ t("accounts.authType") }}</span><select :value="form.auth_type" class="field" @change="authChange"><option v-for="option in authOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
     <label v-if="privateKey" class="space-y-1 text-sm sm:col-span-2"><span>{{ t("accounts.appId") }}</span><input :value="form.external_id" inputmode="numeric" autocomplete="off" class="field" @input="emit('patch', { external_id: text($event) })" /></label>
     <AccountCredential :key="`${credentialSession}:${form.provider}:${form.auth_type}`" :form="form" :keep-existing="keepExistingCredential" @change="emit('patch', { credential: $event })" @busy="emit('credential-busy', $event)" @invalid="emit('credential-invalid', $event)" />
-    <div v-if="form.commit_identity" class="min-w-0 space-y-2 sm:col-span-2 border-t border-border/60 pt-3">
+    <p v-if="form.provider === 'gitlab' && form.auth_type === 'job_token'" class="text-xs text-muted-foreground sm:col-span-2">{{ t('accounts.jobTokenHint') }}</p>
+    <div v-if="form.commit_identity && form.auth_type !== 'job_token'" class="min-w-0 space-y-2 sm:col-span-2 border-t border-border/60 pt-3">
       <div class="text-sm font-medium">{{ t('git.commitIdentity') }}</div>
       <p class="text-xs text-muted-foreground">{{ t('git.commitIdentityHint') }}</p>
       <div class="grid gap-3 sm:grid-cols-2">

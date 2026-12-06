@@ -100,6 +100,16 @@ pub fn potential(provider: Provider, auth: &str) -> Vec<&'static str> {
             v
         }
         (Provider::GitLab, "public") => vec!["project_read", "repository_read"],
+        (Provider::GitLab, "job_token") => vec![
+            "job_status",
+            "repository_branches",
+            "repository_tags",
+            "repository_checkout",
+            "merge_request_read",
+            "merge_request_notes_read",
+            "job_artifacts",
+            "job_token_scoped_access",
+        ],
         (Provider::GitLab, _) => {
             let mut v = vec![
                 "project_read",
@@ -114,7 +124,6 @@ pub fn potential(provider: Provider, auth: &str) -> Vec<&'static str> {
                 "pipelines",
             ];
             v.push(match auth {
-                "job_token" => "job_token_scoped_access",
                 "private_token" => "personal_access_token_scoped_access",
                 _ => "oauth_bearer_scoped_access",
             });
@@ -172,7 +181,11 @@ pub async fn list<D: AccountDirectory>(
             }
         }
         item["potential_capabilities"] = json!(potential(provider, auth));
-        item["permission_scope"] = json!(scope(provider, false));
+        item["permission_scope"] = json!(if provider == Provider::GitLab && auth == "job_token" {
+            "ci-job-endpoint-dependent"
+        } else {
+            scope(provider, false)
+        });
         item["preferred_selector"] = json!(alias);
         item["selector_stability"] = json!("stable_alias");
         if provider == Provider::GitHub && auth == "github_app" {

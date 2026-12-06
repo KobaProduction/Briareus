@@ -687,6 +687,13 @@ mod tests {
                 assert!(!headers.contains_key("authorization"));
                 Json(json!({"private":false,"default_branch":"main"}))
             }))
+            .route("/repos/public/repo/branches", get(|headers: HeaderMap| async move {
+                assert!(!headers.contains_key("authorization"));
+                Json(json!([{"name":"main","protected":false,"commit":{"sha":"abc"}}]))
+            }))
+            .route("/repos/public/repo/issues", get(|| async { Json(json!([])) }))
+            .route("/repos/public/repo/pulls", get(|| async { Json(json!([])) }))
+            .route("/repos/public/repo/actions/runs", get(|| async { Json(json!({"workflow_runs":[]})) }))
             .route("/users/{login}", get(|axum::extract::Path(login): axum::extract::Path<String>| async move {
                 assert_eq!(login, "fixture[bot]");
                 Json(json!({"id":123,"type":"Bot"}))
@@ -746,6 +753,41 @@ mod tests {
                 .get("administration")
                 .is_none()
         );
+        let args = json!({"account_id":"fixture","repository":"public/repo"});
+        let read = provider
+            .read(
+                &directory,
+                ReadOperation::parse(Provider::GitHub, "list_branches", args.clone()).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read["access_mode"], "public_read_fallback");
+        assert_eq!(read["branches"][0]["mutation_allowed"], false);
+        let collaboration = provider
+            .collaborate(
+                &directory,
+                Collaboration::parse(Provider::GitHub, "list_issues", args.clone()).unwrap(),
+            )
+            .await
+            .unwrap();
+        let review = provider
+            .review(
+                &directory,
+                ReviewOperation::parse(Provider::GitHub, "list_pull_requests", args.clone())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let ci = provider
+            .ci(
+                &directory,
+                CiOperation::parse(Provider::GitHub, "workflow_runs", args).unwrap(),
+            )
+            .await
+            .unwrap();
+        for result in [collaboration, review, ci] {
+            assert_eq!(result["access_mode"], "public_read_fallback");
+        }
         server.abort();
     }
 

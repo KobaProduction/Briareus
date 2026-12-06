@@ -90,6 +90,14 @@ raw import URLs/errors, including nested fork-parent metadata.
 PR/MR creation and merge return advisory cleanup guidance; no implicit branch
 deletion is performed by that guidance. Check actual merged state before cleanup.
 
+## Credential modes
+
+See the [credential matrix](../../../../docs/hands/source-control.md#credential-types-and-actual-authority).
+CI job tokens verify through GET /job and expose only a bounded job identity
+and explicitly supported reads/checkout; they cannot authorize local commits
+or managed push. Named account-level requests never silently become public reads.
+A repository fallback on 403/404 is labeled public_read_fallback; a 401 is an error.
+
 ## Local Git identity
 
 Local Git identity is derived from the authenticated `/user` result. The

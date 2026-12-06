@@ -42,6 +42,9 @@ expired/revoked tokens are distinguished only on explicit provider evidence.
 The verifier classifies TLS, timeout, network, redirect, rate limit, invalid
 key/CA and response failures without exposing provider bodies or credentials.
 Both saved and candidate checks use the bounded verification semaphore/deadline.
+GitLab CI job credentials use GET /api/v4/job and a bounded job identity, not
+/user or commit metadata; default_commit_identity is null. See the [credential
+matrix](../../../docs/hands/source-control.md#credential-types-and-actual-authority).
 
 External clients can supply an access bearer; Gateway converts browser session
 context into a private ticket. API WebSockets receive a verified bearer/ticket
