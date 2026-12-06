@@ -103,6 +103,23 @@ impl Ghidra {
                     }
                 }
             }
+            LocalTool::FirmwareDependencyClosure => {
+                local_args(&args, &["project_id", "job_id", "roots"])?;
+                let project = string_arg(&args, "project_id", true)?;
+                let job = string_arg(&args, "job_id", true)?;
+                let roots: Vec<String> = serde_json::from_value(
+                    args.get("roots")
+                        .cloned()
+                        .ok_or(EngineError::Invalid("roots required"))?,
+                )
+                .map_err(|_| {
+                    EngineError::Invalid("roots must be an array of exact program paths")
+                })?;
+                self.jobs
+                    .as_ref()
+                    .ok_or(EngineError::Invalid("managed jobs not configured"))?
+                    .firmware_dependency_closure(project, job, &roots)
+            }
             LocalTool::VerifyProjectAnalysisJob => {
                 local_args(&args, &["project_id", "job_id"])?;
                 let project = string_arg(&args, "project_id", true)?;

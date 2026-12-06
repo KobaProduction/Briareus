@@ -165,6 +165,18 @@ only after saved readback. It never invents cross-program call XREFs;
 created entries are individually verified after save/reopen. `program_paths` optionally selects an exact subset
 of the folder inventory; `reanalyze=true` explicitly reruns analysis.
 
+After a confirmed successful native relation job,
+`get_firmware_dependency_closure(project_id, job_id, roots)` traverses
+the exact directed saved pair checkpoints for selected root program paths.
+It separates explicit native import reachability from conditional typed
+producer-consumer reachability. Shared GUIDs and DEPEX/ordering candidates
+are not traversed as mandatory dependencies. The returned paths can be
+used to select the next managed job within the recorded scope. It rejects
+incomplete or discarded journals, duplicate/out-of-scope roots and
+inconsistent pair counts. This is a historical graph projection, not a
+current-state, runtime-call or complete-semantic proof; no additional
+graph database or native program mutation is involved.
+
 With `link_guid_candidates=true`, the sweep first verifies every
 selected program, indexes defined EFI_GUID values, and then persists
 scoped candidate matches in native Program property maps before C

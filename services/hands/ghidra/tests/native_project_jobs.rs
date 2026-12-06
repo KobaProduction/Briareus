@@ -1138,6 +1138,12 @@ async fn candidate_relations_are_verified_before_export_and_stale_pairs_refreshe
     assert_eq!(status["state"], "succeeded", "{status}");
     assert_eq!(status["project_progress"]["guid_candidate_pairs"], 2);
     assert_eq!(status["project_progress"]["guid_candidate_relations"], 2);
+    let closure = jobs
+        .firmware_dependency_closure(&project, &first, &["/a.elf".into()])
+        .unwrap();
+    assert_eq!(closure["dependency_paths"], json!(["/a.elf"]));
+    assert_eq!(closure["guid_candidates_excluded"], 2);
+    assert_eq!(closure["semantic_complete"], false);
     let list = events(&jobs, &first);
     let last_link = list
         .iter()
@@ -1185,6 +1191,31 @@ async fn static_service_dependencies_are_independently_verified_before_export() 
     assert_eq!(status["state"], "succeeded", "{status}");
     assert_eq!(status["project_progress"]["static_service_observations"], 2);
     assert_eq!(status["project_progress"]["static_service_dependencies"], 1);
+    let closure = jobs
+        .firmware_dependency_closure(&project, &id, &["/a.elf".into()])
+        .unwrap();
+    assert_eq!(closure["native_import_paths"], json!(["/a.elf"]));
+    assert_eq!(
+        closure["dependency_paths"],
+        json!(["/a.elf", "/nested/b.elf"])
+    );
+    assert_eq!(
+        closure["conditional_service_paths"],
+        json!(["/nested/b.elf"])
+    );
+    assert_eq!(closure["current_native_state_verified"], false);
+    let reverse = jobs
+        .firmware_dependency_closure(&project, &id, &["/nested/b.elf".into()])
+        .unwrap();
+    assert_eq!(reverse["dependency_paths"], json!(["/nested/b.elf"]));
+    assert!(
+        jobs.firmware_dependency_closure(&project, &id, &["/missing.elf".into()])
+            .is_err()
+    );
+    assert!(
+        jobs.firmware_dependency_closure("different-project", &id, &["/a.elf".into()])
+            .is_err()
+    );
     let list = events(&jobs, &id);
     assert!(
         list.iter()

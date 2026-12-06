@@ -28,6 +28,7 @@ pub enum LocalTool {
     StartProjectAnalysisJob,
     JobStatus,
     VerifyProjectAnalysisJob,
+    FirmwareDependencyClosure,
     JobRead,
     JobCancel,
     JobList,
@@ -945,6 +946,13 @@ impl Catalog {
                 "Submit a tracked native analysis sweep of saved programs in a project folder. Requires an open project with no open program handles. Analyzes programs whose native analyzed flag is false, saves and reopens for verification; Optional export_c writes native C artifacts to the Server workspace; resume_from reuses confirmed matching exports from a prior job. Optional apply_uefi_types applies and verifies phase-specific entry signatures from native firmware provenance, without replacing protected signatures; unresolved modules are reported. Optional propagate_uefi_tables uses bounded native SSA from verified entry types. Optional discover_uefi_guids requires apply_uefi_types and identifies referenced known GUID bytes without replacing existing data or inferring calls. Optional recover_direct_calls uses decoded direct calls; recover_functions additionally uses typed pointers, native computed-call references and registered entries when supported. Optional link_guid_candidates persists matching defined EFI_GUID evidence and explicit native import bindings before export, never inferred calls. Optional link_service_evidence also persists verified typed static producer-consumer dependencies; no runtime or ABI proof. program_paths selects exact paths; reanalyze explicitly reruns native analysis. When advertised, firmware_workspace_path and firmware_sha256 together stage and import verified native executable sections before the scoped sweep; optional firmware_existing_folder instead binds an exact existing folder without new imports, after a complete original-byte preflight. Optional repair_compact_pe_mappings explicitly requests native recovery of eligible missing compact PE32 mappings in existing programs; no replacement imports. No complete corpus claim. This is not complete firmware recovery. Identical UUID retries return the existing job. Cancellation is cooperative between programs.",
                 &fields,
             ));
+        }
+        if crate::project_analysis::available(schema) && crate::project_relations::available(schema)
+        {
+            additions.push(local_entry(LocalTool::FirmwareDependencyClosure,
+                "get_firmware_dependency_closure",
+                "Read directed dependency closure from a confirmed successful native relation job. Traverse explicit native imports and, when requested by the job, conditional typed producer-consumer dependencies. Excludes GUID-only and dispatch candidates. Historical scope only; no runtime or current-state claim.",
+                &[("project_id","string",true),("job_id","string",true),("roots","array",true)]));
         }
         if entries.contains_key("import_workspace_file")
             || entries.contains_key("export_program_to_workspace")

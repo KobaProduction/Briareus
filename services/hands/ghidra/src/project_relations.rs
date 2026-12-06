@@ -1,7 +1,10 @@
 //! Candidate GUID relations are native Program property maps, not call edges.
 //! Index complete scope evidence before writing anything. At most two open
 //! programs are owned at any point, with exact path and saved readback.
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -791,9 +794,242 @@ pub(crate) async fn link_scope(
     Ok(true)
 }
 
+/// Traverse only evidence-backed directed module dependencies. GUID matches
+/// and DEPEX/ordering candidates are not proof of a mandatory dependency.
+/// No second graph store: this is a transient projection of verified native
+/// pair checkpoints, not current native state or runtime call resolution.
+pub(crate) fn dependency_closure(
+    output: &str,
+    progress: &Progress,
+    roots: &[String],
+    services: bool,
+) -> Result<Value, EngineError> {
+    let invalid = || EngineError::InvalidResponse;
+    let mut inventory = None;
+    let mut summary = None;
+    let mut imports = BTreeMap::<(String, String), u64>::new();
+    let mut dependencies = BTreeMap::<(String, String), u64>::new();
+    let mut guid_count = 0u64;
+    let mut dispatch_count = 0u64;
+    let mut interfaces = 0u64;
+    for line in output.lines() {
+        let v: Value = serde_json::from_str(line).map_err(|_| invalid())?;
+        let pair = || -> Result<(String, String), EngineError> {
+            let a = v["source"].as_str().ok_or_else(invalid)?;
+            let b = v["target"].as_str().ok_or_else(invalid)?;
+            if a == b
+                || !crate::project_analysis::valid_path(a)
+                || !crate::project_analysis::valid_path(b)
+                || !digest(&v["relation_sha256"])
+            {
+                return Err(invalid());
+            }
+            Ok((a.to_owned(), b.to_owned()))
+        };
+        let count = |field: &str| -> Result<u64, EngineError> {
+            v[field].as_u64().filter(|n| *n <= 4096).ok_or_else(invalid)
+        };
+        let optional_count = |field: &str| -> Result<u64, EngineError> {
+            if v[field].is_null() {
+                Ok(0)
+            } else {
+                count(field)
+            }
+        };
+        match v["event"].as_str() {
+            Some("inventory") if inventory.is_some() => return Err(invalid()),
+            Some("inventory") => inventory = Some(v),
+            Some("guid_candidate_summary") if summary.is_some() => return Err(invalid()),
+            Some("guid_candidate_summary") => summary = Some(v),
+            Some("guid_candidate_pair_verified") => {
+                if v["kind"] != "candidate_guid_match"
+                    || imports
+                        .insert(pair()?, count("native_import_binding_count")?)
+                        .is_some()
+                {
+                    return Err(invalid());
+                }
+                guid_count += count("relation_count")?;
+                dispatch_count += count("dispatch_relation_count")?;
+            }
+            Some("service_dependency_pair_verified") => {
+                if !services
+                    || v["kind"] != "static_service_dependency"
+                    || v["resolved_calls"] != 0
+                    || dependencies
+                        .insert(pair()?, count("relation_count")?)
+                        .is_some()
+                {
+                    return Err(invalid());
+                }
+                dispatch_count += optional_count("dispatch_relation_count")?;
+                interfaces += optional_count("interface_candidate_count")?;
+            }
+            _ => {}
+        }
+    }
+    let inventory = inventory.ok_or_else(invalid)?;
+    let scope = inventory["scope_sha256"]
+        .as_str()
+        .filter(|_| digest(&inventory["scope_sha256"]))
+        .ok_or_else(invalid)?;
+    let mut paths = BTreeSet::new();
+    for row in inventory["programs"].as_array().ok_or_else(invalid)? {
+        let path = row["path"]
+            .as_str()
+            .filter(|p| crate::project_analysis::valid_path(p))
+            .ok_or_else(invalid)?;
+        if !paths.insert(path.to_owned()) {
+            return Err(invalid());
+        }
+    }
+    if paths.is_empty()
+        || paths.len() > MAX_PROGRAMS
+        || paths.len() != progress.total
+        || progress.verified != paths.len()
+        || progress.failed != 0
+        || progress.skipped != 0
+        || inventory["inventory_sha256"].as_str() != progress.inventory_sha256.as_deref()
+        || progress.guid_candidate_incomplete
+        || progress.dispatch_incomplete
+        || progress.service_evidence_incomplete
+    {
+        return Err(EngineError::Rejected(
+            "Native dependency scope incomplete".into(),
+        ));
+    }
+    let summary = summary.ok_or_else(invalid)?;
+    if summary["complete"] != true
+        || summary["resolved_calls"] != 0
+        || summary["dispatch_incomplete"] != false
+        || summary["service_evidence_incomplete"] != false
+        || imports.len() != progress.guid_candidate_pairs
+        || summary["pairs"] != json!(imports.len())
+        || imports.values().sum::<u64>() != progress.native_import_bindings
+        || dependencies.values().sum::<u64>() != progress.static_service_dependencies
+        || guid_count != progress.guid_candidate_relations
+        || dispatch_count != progress.dispatch_relations
+        || interfaces != progress.interface_method_candidates
+        || imports
+            .keys()
+            .any(|(a, b)| !paths.contains(a) || !paths.contains(b))
+        || (services
+            && (dependencies.len() != imports.len()
+                || dependencies.keys().any(|p| !imports.contains_key(p))))
+    {
+        return Err(invalid());
+    }
+    let roots: BTreeSet<_> = roots.iter().cloned().collect();
+    if roots.is_empty() || roots.len() > MAX_PROGRAMS || !roots.is_subset(&paths) {
+        return Err(EngineError::Invalid(
+            "Dependency roots must be exact paths in the verified job scope",
+        ));
+    }
+    let walk = |with_services: bool| {
+        let mut reached = roots.clone();
+        let mut pending: Vec<_> = roots.iter().cloned().collect();
+        let mut adjacency = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for ((a, b), count) in &imports {
+            if *count > 0 {
+                adjacency.entry(a).or_default().insert(b);
+            }
+        }
+        if with_services {
+            for ((a, b), count) in &dependencies {
+                if *count > 0 {
+                    adjacency.entry(a).or_default().insert(b);
+                }
+            }
+        }
+        while let Some(a) = pending.pop() {
+            if let Some(targets) = adjacency.get(a.as_str()) {
+                for b in targets {
+                    if reached.insert((*b).to_owned()) {
+                        pending.push((*b).to_owned());
+                    }
+                }
+            }
+        }
+        reached
+    };
+    let explicit = walk(false);
+    let combined = walk(services);
+    let conditional: BTreeSet<_> = combined.difference(&explicit).cloned().collect();
+    Ok(
+        json!({"scope_sha256":scope,"roots":roots,"scope_program_count":paths.len(),
+        "native_import_paths":explicit,"dependency_paths":combined,"conditional_service_paths":conditional,
+        "service_evidence_included":services,"guid_candidates_excluded":guid_count,
+        "dispatch_candidates_excluded":dispatch_count,"interface_method_candidates":interfaces,
+        "complete_for_recorded_graph":true,"current_native_state_verified":false,
+        "semantic_complete":false,"resolved_runtime_calls":0,
+        "verification":"historical saved native pair checkpoints; static producer-consumer dependencies are conditional; no GUID-only or dispatch candidate traversal"}),
+    )
+}
+
 #[cfg(test)]
 mod planner_tests {
     use super::*;
+
+    #[test]
+    fn closure_traverses_cycles_and_conditional_dependencies_but_not_guid_only() {
+        let hash = "a".repeat(64);
+        let programs: Vec<_> = ["/a", "/b", "/c", "/d"]
+            .iter()
+            .map(|p| json!({"path":p}))
+            .collect();
+        let mut rows = vec![
+            json!({"event":"inventory","inventory_sha256":hash,"scope_sha256":hash,
+            "programs":programs} ),
+        ];
+        // a imports b, b may consume c, c imports a. a/d only share GUID.
+        for (a, b, imports, services, guid, dispatch) in [
+            ("/a", "/b", 1, 0, 0, 0),
+            ("/b", "/c", 0, 1, 0, 0),
+            ("/c", "/a", 1, 0, 0, 0),
+            ("/a", "/d", 0, 0, 1, 1),
+        ] {
+            rows.push(
+                json!({"event":"guid_candidate_pair_verified","kind":"candidate_guid_match",
+                "source":a,"target":b,"native_import_binding_count":imports,"relation_count":guid,
+                "dispatch_relation_count":dispatch,"relation_sha256":hash}),
+            );
+            rows.push(json!({"event":"service_dependency_pair_verified","kind":"static_service_dependency",
+                "source":a,"target":b,"relation_count":services,"dispatch_relation_count":0,
+                "interface_candidate_count":0,"relation_sha256":hash,"resolved_calls":0}));
+        }
+        rows.push(
+            json!({"event":"guid_candidate_summary","complete":true,"pairs":4,
+            "dispatch_incomplete":false,"service_evidence_incomplete":false,"resolved_calls":0}),
+        );
+        let progress = Progress {
+            total: 4,
+            verified: 4,
+            inventory_sha256: Some(hash),
+            guid_candidate_pairs: 4,
+            native_import_bindings: 2,
+            static_service_dependencies: 1,
+            guid_candidate_relations: 1,
+            dispatch_relations: 1,
+            ..Default::default()
+        };
+        let output = rows
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let result = dependency_closure(&output, &progress, &["/a".into()], true).unwrap();
+        assert_eq!(result["native_import_paths"], json!(["/a", "/b"]));
+        assert_eq!(result["dependency_paths"], json!(["/a", "/b", "/c"]));
+        assert_eq!(result["conditional_service_paths"], json!(["/c"]));
+        assert_eq!(result["guid_candidates_excluded"], 1);
+        assert_eq!(result["dispatch_candidates_excluded"], 1);
+        let mut incomplete = progress.clone();
+        incomplete.service_evidence_incomplete = true;
+        assert!(dependency_closure(&output, &incomplete, &["/a".into()], true).is_err());
+        assert!(dependency_closure(&output, &progress, &["/absent".into()], true).is_err());
+        let duplicate = format!("{output}\n{}", rows[1]);
+        assert!(dependency_closure(&duplicate, &progress, &["/a".into()], true).is_err());
+    }
 
     #[test]
     fn shared_guid_in_33_programs_retains_all_directed_pairs() {

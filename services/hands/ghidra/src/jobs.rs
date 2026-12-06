@@ -490,6 +490,70 @@ impl Jobs {
             .ok_or(EngineError::Invalid("unknown job_id"))?;
         Ok(record.public())
     }
+    /// Compute a directed closure from a confirmed native relation job.
+    /// No worker allocation and no writes to the project or a graph database.
+    pub fn firmware_dependency_closure(
+        &self,
+        project: &str,
+        id: &str,
+        roots: &[String],
+    ) -> Result<Value, EngineError> {
+        if roots.is_empty()
+            || roots.len() > project_analysis::MAX_PROGRAMS
+            || roots.iter().any(|p| !project_analysis::valid_path(p))
+            || roots
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != roots.len()
+        {
+            return Err(EngineError::Invalid(
+                "Unique exact dependency root paths required",
+            ));
+        }
+        let record = {
+            let journal = self.journal.lock().map_err(|_| storage())?;
+            journal
+                .records
+                .get(&job_id(id)?)
+                .cloned()
+                .ok_or(EngineError::Invalid("unknown job_id"))?
+        };
+        let spec = record
+            .project_spec
+            .as_ref()
+            .filter(|s| s.link_guid_candidates)
+            .ok_or(EngineError::Invalid(
+                "A managed native relation job is required",
+            ))?;
+        if record.project_id != project
+            || spec.project_id != project
+            || record.state != State::Succeeded
+            || !record.native_termination_confirmed
+            || record.output_discarded
+            || record.output_truncated
+        {
+            return Err(EngineError::Invalid(
+                "Confirmed successful retained relation job for selected project required",
+            ));
+        }
+        if record.output.len() != record.output_bytes
+            || format!("{:x}", Sha256::digest(record.output.as_bytes())) != record.output_sha256
+        {
+            return Err(storage());
+        }
+        let mut result = crate::project_relations::dependency_closure(
+            &record.output,
+            record.project_progress.as_ref().ok_or_else(storage)?,
+            roots,
+            spec.link_service_evidence,
+        )?;
+        result["job_id"] = json!(id);
+        result["project_id"] = json!(project);
+        result["journal_sha256"] = json!(record.output_sha256);
+        Ok(result)
+    }
+
     /// Revalidate the retained checkpoint and every complete native C artifact
     /// without acquiring a worker or changing the saved project. This is proof
     /// of historical requested-scope coverage, not current native analysis or
