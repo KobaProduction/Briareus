@@ -708,6 +708,26 @@ class GatewayRuntimeContracts(unittest.TestCase):
             self.assertEqual(browser.post("/api/identity/logout", headers=stale).status_code, 409)
             self.assertEqual(browser.get("/api/identity/session").status_code, 200)
             self.assertEqual(browser.delete("/api/calls", headers=mutation).status_code, 200)
+            telemetry_batch = {"events": [{
+                "id": "fixture", "name": "app.start", "level": "info",
+                "occurredAt": "2026-01-01T00:00:00Z", "route": "dashboard",
+            }]}
+            self.assertEqual(other.post("/api/telemetry", json=telemetry_batch,
+                                        headers=mutation).status_code, 401)
+            self.assertEqual(browser.post("/api/telemetry", json=telemetry_batch,
+                                          headers={"Origin": origin}).status_code, 403)
+            self.assertEqual(browser.post("/api/telemetry", json=telemetry_batch,
+                                          headers=stale).status_code, 409)
+            self.assertEqual(
+                browser.post(
+                    "/api/telemetry", json=telemetry_batch,
+                    headers={**context, "Origin": "https://other.invalid"},
+                ).status_code,
+                403,
+            )
+            accepted = browser.post("/api/telemetry", json=telemetry_batch, headers=mutation)
+            self.assertEqual(accepted.status_code, 200)
+            self.assertEqual(accepted.json()["accepted"], 1)
             self.assertEqual(
                 browser.get(
                     "/api/identity",
@@ -765,6 +785,8 @@ class GatewayRuntimeContracts(unittest.TestCase):
                 # The Gateway must stop the SSE transport, not just wait for token expiry.
                 self.assertTrue(all(not line for line in lines))
             self.assertEqual(browser.get("/api/identity/session").status_code, 401)
+            self.assertEqual(browser.post("/api/telemetry", json=telemetry_batch,
+                                          headers=mutation).status_code, 401)
             self.assertEqual(
                 browser.get("/api/identity", headers={**cookie_header, **context}).status_code, 401
             )

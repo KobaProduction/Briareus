@@ -1,6 +1,9 @@
 //! Bounded telemetry queue. A failed collector never blocks panel operations.
 use crate::admin::{AdminState, ApiError};
 use axum::{Json, extract::State};
+use briareus_telemetry::TelemetryConfig;
+use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceResponse;
+use prost::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -12,8 +15,8 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Mutex, Notify};
-use zeroize::Zeroizing;
 
+mod otlp;
 mod projection;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -48,29 +51,19 @@ pub struct Telemetry {
     queue: Arc<Mutex<VecDeque<Vec<Event>>>>,
     wake: Arc<Notify>,
     dropped: Arc<AtomicU64>,
-    url: Arc<str>,
-    token: Arc<Zeroizing<String>>,
+    target: Option<Arc<otlp::Target>>,
     http: reqwest::Client,
+    forwarded: Arc<AtomicU64>,
 }
 impl Telemetry {
-    pub fn new(url: String, token: Zeroizing<String>) -> anyhow::Result<Self> {
-        if !url.is_empty() {
-            let u = url::Url::parse(&url)?;
-            anyhow::ensure!(
-                matches!(u.scheme(), "http" | "https")
-                    && u.host_str().is_some()
-                    && u.username().is_empty()
-                    && u.password().is_none()
-                    && u.fragment().is_none(),
-                "invalid telemetry upstream"
-            );
-        }
+    pub fn new(config: &TelemetryConfig) -> anyhow::Result<Self> {
+        config.validate()?;
         Ok(Self {
+            target: otlp::Target::from_config(config)?.map(Arc::new),
             queue: Arc::new(Mutex::new(VecDeque::new())),
             wake: Arc::new(Notify::new()),
             dropped: Arc::new(AtomicU64::new(0)),
-            url: url.into(),
-            token: Arc::new(token),
+            forwarded: Arc::new(AtomicU64::new(0)),
             http: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -78,6 +71,43 @@ impl Telemetry {
                 .build()?,
         })
     }
+
+    async fn forward(&self, batch: Vec<Event>) -> bool {
+        let Some(target) = &self.target else {
+            return false;
+        };
+        let request = target.request(batch);
+        let mut req = self
+            .http
+            .post(&target.url)
+            .header("Content-Type", "application/x-protobuf")
+            .body(request.encode_to_vec());
+        if !target.token.is_empty() {
+            req = req.bearer_auth(&*target.token);
+        }
+        let Ok(mut response) = req.send().await else {
+            return false;
+        };
+        if response.status() != reqwest::StatusCode::OK {
+            return false;
+        }
+        // Never retain an arbitrarily large or untrusted collector response.
+        let mut bytes = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) if bytes.len() + chunk.len() <= 16 * 1024 => {
+                    bytes.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                _ => return false,
+            }
+        }
+        ExportLogsServiceResponse::decode(bytes.as_slice()).is_ok_and(|ack| {
+            ack.partial_success
+                .is_none_or(|part| part.rejected_log_records == 0)
+        })
+    }
+
     pub async fn run(self) {
         loop {
             self.wake.notified().await;
@@ -85,17 +115,10 @@ impl Telemetry {
                 let Some(batch) = self.queue.lock().await.pop_front() else {
                     break;
                 };
-                if self.url.is_empty() {
-                    continue;
-                }
-                let mut req = self
-                    .http
-                    .post(self.url.as_ref())
-                    .json(&json!({"version":1,"events":batch}));
-                if !self.token.is_empty() {
-                    req = req.bearer_auth(&***self.token);
-                }
-                if !req.send().await.is_ok_and(|r| r.status().is_success()) {
+                if self.forward(batch).await {
+                    self.forwarded.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    // Partial or ambiguous outcomes are not replayed.
                     self.dropped.fetch_add(1, Ordering::Relaxed);
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
@@ -113,6 +136,12 @@ impl Telemetry {
             projection::sanitize(e)?;
         }
         let count = batch.events.len();
+        if self.target.is_none() {
+            return Ok(
+                json!({"accepted":count,"queued_batches":0,"dropped_batches":0,
+                "forwarded_batches":0,"forwarding_configured":false}),
+            );
+        }
         let mut q = self.queue.lock().await;
         if q.len() >= 128 {
             q.pop_front();
@@ -121,7 +150,7 @@ impl Telemetry {
         q.push_back(batch.events);
         self.wake.notify_one();
         Ok(
-            json!({"accepted":count,"queued_batches":q.len(),"dropped_batches":self.dropped.load(Ordering::Relaxed),"forwarding_configured":!self.url.is_empty()}),
+            json!({"accepted":count,"queued_batches":q.len(),"dropped_batches":self.dropped.load(Ordering::Relaxed),"forwarded_batches":self.forwarded.load(Ordering::Relaxed),"forwarding_configured":true}),
         )
     }
 }
@@ -133,51 +162,4 @@ pub async fn ingest(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{Router, http::HeaderMap, routing::post};
-
-    #[tokio::test]
-    async fn collector_receives_only_projected_diagnostics() {
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-        let app = Router::new().route(
-            "/",
-            post(move |headers: HeaderMap, Json(body): Json<Value>| {
-                let tx = tx.clone();
-                async move {
-                    assert_eq!(headers["authorization"], "Bearer fixture-token");
-                    tx.send(body).await.unwrap();
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let telemetry = Telemetry::new(
-            format!("http://{address}"),
-            Zeroizing::new("fixture-token".into()),
-        )
-        .unwrap();
-        let batch = serde_json::from_value(json!({"events":[{
-            "id":"SECRET","name":"api.request","level":"info","occurredAt":"2026-01-01T00:00:00Z",
-            "route":"#git/github/SECRET","attributes":{"path":"/api/accounts/SECRET?token=SECRET",
-                "method":"GET","status":200,"error_message":"SECRET","request_id":"SECRET","api_key":"SECRET"}
-        }]})).unwrap();
-        let ack = telemetry.enqueue(batch).await.unwrap();
-        assert_eq!(ack["accepted"], 1);
-        assert_eq!(ack["forwarding_configured"], true);
-        let worker = tokio::spawn(telemetry.run());
-        let body = tokio::time::timeout(Duration::from_secs(5), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(!body.to_string().contains("SECRET"));
-        assert_eq!(
-            body["events"][0]["attributes"],
-            json!({"path":"/api/accounts","method":"GET","status":200})
-        );
-        assert_eq!(body["events"][0]["route"], "git");
-        worker.abort();
-        server.abort();
-    }
-}
+mod tests;

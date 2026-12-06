@@ -179,7 +179,7 @@ unchanged.
 
 The browser must never receive an OTLP/Bearer secret. When telemetry is enabled it sends sanitized events to the same-origin endpoint configured by `CONTROL_PANEL_UI_TELEMETRY_ENDPOINT` (default `/api/telemetry`) using the existing authenticated browser session.
 
-The Control Panel API authenticates the browser session and forwards accepted telemetry to the infrastructure telemetry endpoint using server-owned authorization. Both browser and API project exports onto known event categories, route classes, approved enums and bounded numbers. Raw URLs, account/page/request identifiers, exception messages and stacks are not forwarded; local sanitized diagnostics remain available in the browser. The UI distinguishes acceptance of a batch by the API from collector delivery. It reports whether forwarding is configured when that information is returned by the API.
+Gateway enforces the authenticated browser session and CSRF context, and the Control Panel API independently verifies the principal, node access and Origin. The API forwards accepted events as OTLP/HTTP protobuf logs to the common collector using the existing server-owned OTEL configuration; see [API telemetry contract](../api/README.md). Both browser and API project exports onto known event categories, route classes, approved enums and bounded numbers. Raw URLs, account/page/request identifiers, exception messages and stacks are not forwarded; local sanitized diagnostics remain available in the browser. The UI distinguishes acceptance of a batch by the API from collector delivery. It reports whether forwarding is configured when that information is returned by the API.
 
 Runtime variables:
 

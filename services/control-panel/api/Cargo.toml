@@ -27,6 +27,8 @@ briareus-service-discovery-rs = { path = "../../../shared/service-discovery" }
 briareus-service-catalog = { path = "../../../shared/services/catalog" }
 briareus-telemetry = { path = "../../../shared/telemetry" }
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }
+opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "logs"] }
+prost = "=0.14.6"
 subtle = "2.6"
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"

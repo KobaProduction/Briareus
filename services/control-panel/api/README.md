@@ -28,10 +28,20 @@ authorized subscription obtains an authoritative persisted MCP Calls snapshot.
 Call deletion and journal clearing publish events on both the established
 management topic and the MCP Calls topic.
 
-Frontend telemetry accepts at most 100 events per batch and a 128 KiB HTTP
-body. The API independently projects accepted events onto known categories
-and bounded fields before queueing them. Acknowledgements report acceptance
-and forwarding configuration, not successful delivery to the collector.
+Frontend telemetry enters through the authenticated Gateway mutation route
+`POST /api/telemetry`. The API independently requires a verified principal,
+node access and the exact public Origin before admitting events. At most 100
+events per batch and a 128 KiB HTTP body are accepted. The API projects events
+onto known categories and bounded fields, then sends bounded OTLP/HTTP
+protobuf log batches to the shared `OTEL_ENDPOINT` (`/v1/logs`) using the
+server-owned `OTEL_BEARER_TOKEN`. No additional endpoint or credential is
+needed; the retired frontend JSON-forwarder variables are not consumed.
+Events use the `briareus.frontend` instrumentation scope and `frontend.*`
+attributes under the API resource identity. The browser never receives these
+credentials. Empty `OTEL_ENDPOINT` disables forwarding. Acknowledgements
+report admission, forwarding configuration and aggregate queue counters, not
+per-event delivery. Full collector acknowledgements increment the forwarded
+batch counter; failed, partial or ambiguous outcomes are not replayed.
 
 Valkey realtime commands and policy-cache operations reuse a bounded
 multiplexed connection with a one-second total command deadline and at most
