@@ -23,6 +23,17 @@ pub struct Analyzer {
 
 impl Analyzer {
     async fn invoke(&self, request: CallToolRequestParams) -> Result<CallToolResult, ErrorData> {
+        // Discovery is an explicit read-only refresh boundary. Analyzer-G
+        // can start before a newer Ghidra Hand during a rolling deployment;
+        // a client holding an existing tools/list snapshot must still be
+        // able to discover additions and removals without restarting either
+        // owner. Never replay a native operation to refresh the catalog.
+        if matches!(
+            request.name.as_ref(),
+            "search_tools" | "check_tools" | "list_tool_groups" | "load_tool_group"
+        ) {
+            self.backend.refresh_catalog().await?;
+        }
         let connection = self.backend.connection().await?;
         let catalog = connection.catalog().await;
         let entry = catalog
@@ -147,6 +158,7 @@ mod tests {
         calls: Arc<AtomicUsize>,
         in_flight: Arc<AtomicUsize>,
         max_in_flight: Arc<AtomicUsize>,
+        catalog_generation: Arc<AtomicUsize>,
     }
     impl ServerHandler for Native {
         async fn list_tools(
@@ -161,7 +173,43 @@ mod tests {
                 json!(["project_id", "program"]),
             );
             let job=Tool::new("job_status","Durable job state",json!({"type":"object","properties":{"job_id":{"type":"string"}},"required":["job_id"]}).as_object().unwrap().clone());
-            Ok(ListToolsResult::with_all_items(vec![list, job]))
+            let mut tools = vec![list, job];
+            for (name, properties, required) in [
+                (
+                    "search_tools",
+                    json!({"query":{"type":"string"},"limit":{"type":"integer"}}),
+                    json!(["query"]),
+                ),
+                (
+                    "check_tools",
+                    json!({"tools":{"type":"string"}}),
+                    json!(["tools"]),
+                ),
+                ("list_tool_groups", json!({}), json!([])),
+                (
+                    "load_tool_group",
+                    json!({"group":{"type":"string"}}),
+                    json!(["group"]),
+                ),
+            ] {
+                tools.push(Tool::new(
+                    name,
+                    "Read-only catalog discovery",
+                    json!({"type":"object","properties":properties,"required":required})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ));
+            }
+            if self.catalog_generation.load(Ordering::SeqCst) != 0 {
+                tools.push(native_tool(
+                    "get_firmware_guid_relations",
+                    "analysis",
+                    json!({"project_id":{"type":"string"},"program":{"type":"string"}}),
+                    json!(["project_id", "program"]),
+                ));
+            }
+            Ok(ListToolsResult::with_all_items(tools))
         }
         async fn call_tool(
             &self,
@@ -199,6 +247,7 @@ mod tests {
             calls: Arc::new(AtomicUsize::new(0)),
             in_flight: Arc::new(AtomicUsize::new(0)),
             max_in_flight: Arc::new(AtomicUsize::new(0)),
+            catalog_generation: Arc::new(AtomicUsize::new(0)),
         };
         let identity = |id: &str| {
             briareus_service_catalog::builtin_services()
@@ -251,6 +300,76 @@ mod tests {
         let call = |name: &'static str, args: Value| {
             CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone())
         };
+        // The MCP client does not issue another tools/list. A later
+        // discovery request must nevertheless see the changed upstream.
+        let missing = client
+            .peer()
+            .call_tool(call(
+                "check_tools",
+                json!({"tools":"get_firmware_guid_relations"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            missing.structured_content.unwrap()["results"]["get_firmware_guid_relations"]["status"],
+            "not_found"
+        );
+        native.catalog_generation.store(1, Ordering::SeqCst);
+        let found = client
+            .peer()
+            .call_tool(call(
+                "search_tools",
+                json!({"query":"firmware_guid_relations"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            found.structured_content.unwrap()["matches"][0]["name"],
+            "get_firmware_guid_relations"
+        );
+        let groups = client
+            .peer()
+            .call_tool(call("list_tool_groups", json!({})))
+            .await
+            .unwrap();
+        assert!(
+            groups.structured_content.unwrap()["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t == "get_firmware_guid_relations"))
+        );
+        let group = client
+            .peer()
+            .call_tool(call("load_tool_group", json!({"group":"analysis"})))
+            .await
+            .unwrap();
+        assert!(
+            group.structured_content.unwrap()["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t == "get_firmware_guid_relations")
+        );
+        native.catalog_generation.store(0, Ordering::SeqCst);
+        let removed = client
+            .peer()
+            .call_tool(call(
+                "check_tools",
+                json!({"tools":"get_firmware_guid_relations"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            removed.structured_content.unwrap()["results"]["get_firmware_guid_relations"]["status"],
+            "not_found"
+        );
+        // No native tool dispatch for discovery, even across a catalog change.
+        assert_eq!(native.calls.load(Ordering::SeqCst), 0);
         let (a, b) = tokio::join!(
             client.peer().call_tool(call(
                 "list_actions",

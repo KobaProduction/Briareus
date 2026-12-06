@@ -22,7 +22,11 @@ Analyzer-G maps those names, for example `list_functions` to
 `list_actions`, without exposing an additional native MCP endpoint.
 Project lifecycle, transfer, supervisor and job APIs are forwarded to
 the sole Ghidra owner. Catalog search and terminology are presentation
-operations over the projected public catalog.
+operations over the projected public catalog. MCP `tools/list` and explicit
+catalog discovery (`search_tools`, `check_tools`, `list_tool_groups`,
+`load_tool_group`) refresh it from the current Ghidra Hand. A rolling
+deployment may update Analyzer-G before its upstream; discovery must not
+retain an earlier schema or replay native operations.
 
 Build and test each owner independently with frozen Cargo locks and Rust 1.95.0:
 
