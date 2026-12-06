@@ -476,6 +476,92 @@ async fn audit_mutations_reach_each_calls_subscriber() {
 }
 
 #[tokio::test]
+async fn account_verification_preserves_provider_evidence_and_panel_identity() {
+    let mut f = Fixture::start().await;
+    let (origin, task) = serve(Router::new()
+        .route("/api/v4/user",get(|headers: HeaderMap| async move {
+            match headers.get("private-token").and_then(|h| h.to_str().ok()) {
+                Some("expired-fixture-token") => (StatusCode::UNAUTHORIZED,Json(json!({"error":"invalid_token","error_description":"Token is expired. You can either do re-authorization or token refresh.","detail":"fixture-body-marker"}))),
+                Some("revoked-fixture-token") => (StatusCode::UNAUTHORIZED,Json(json!({"error":"revoked_token"}))),
+                Some("denied-fixture-token") => (StatusCode::FORBIDDEN,Json(json!({"message":"fixture-body-marker"}))),
+                Some("valid-fixture-token") => (StatusCode::OK,Json(json!({"id":42,"username":"fixture","name":"Fixture","email":"fixture@example.test"}))),
+                _ => (StatusCode::UNAUTHORIZED,Json(json!({"message":"401 Unauthorized"}))),
+            }
+        }))).await;
+    f.tasks.push(task);
+    let mut payload = json!({"provider":"gitlab","auth_type":"private_token","alias":"verification-fixture","base_url":origin,"credential":"unknown-fixture-token"});
+    let account = f
+        .mutate(
+            reqwest::Method::POST,
+            "/accounts",
+            payload.clone(),
+            StatusCode::CREATED,
+        )
+        .await;
+    let path = format!(
+        "/accounts/gitlab/{}/verify",
+        account["id"].as_str().unwrap()
+    );
+    let error = f
+        .mutate(
+            reqwest::Method::POST,
+            &path,
+            json!({}),
+            StatusCode::BAD_GATEWAY,
+        )
+        .await;
+    assert_eq!(error["error"]["code"], "provider_token_rejected");
+    assert_eq!(error["error"]["provider_status"], 401);
+    assert_eq!(error["error"]["status"], 502);
+    payload["account_id"] = account["id"].clone();
+    payload["draft_revision"] = json!("fixture:1");
+    for (token, code, status) in [
+        ("expired-fixture-token", "provider_token_expired", 401),
+        ("revoked-fixture-token", "provider_token_revoked", 401),
+        ("denied-fixture-token", "provider_permission_denied", 403),
+    ] {
+        payload["credential"] = json!(token);
+        let error = f
+            .mutate(
+                reqwest::Method::POST,
+                "/accounts/verify-candidate",
+                payload.clone(),
+                StatusCode::BAD_GATEWAY,
+            )
+            .await;
+        assert_eq!(error["error"]["code"], code);
+        assert_eq!(error["error"]["provider_status"], status);
+        assert!(!error.to_string().contains(token));
+        assert!(!error.to_string().contains("fixture-body-marker"));
+    }
+    payload["credential"] = json!("valid-fixture-token");
+    let result = f
+        .mutate(
+            reqwest::Method::POST,
+            "/accounts/verify-candidate",
+            payload,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(
+        result["default_commit_identity"],
+        json!({"name":"Fixture","email":"fixture@example.test"})
+    );
+    assert_eq!(f.get("/identity").await["authenticated"], true);
+    let again = f
+        .mutate(
+            reqwest::Method::POST,
+            &path,
+            json!({}),
+            StatusCode::BAD_GATEWAY,
+        )
+        .await;
+    assert_eq!(again["error"]["code"], "provider_token_rejected");
+    assert_eq!(f.get("/accounts").await["count"], 1);
+    f.db.close().await;
+}
+
+#[tokio::test]
 async fn admin_accounts_settings_audit_and_identity() {
     let (delete, get, post, put) = (
         reqwest::Method::DELETE,

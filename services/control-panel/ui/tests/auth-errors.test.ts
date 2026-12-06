@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { computed } from "vue"
 import { createI18n } from "vue-i18n"
-import { ControlPanelApiError, unavailableServiceMessage } from "../src/shared/api/error"
+import { ControlPanelApiError, providerVerificationMessage, unavailableServiceMessage } from "../src/shared/api/error"
 import { IdentityCallbackError, IdentityError, panelFailure } from "../src/shared/auth/errors"
 import en from "../src/shared/i18n/locales/en"
 import ru from "../src/shared/i18n/locales/ru"
@@ -74,4 +74,15 @@ test("provider disconnect errors are localized without raw protocol details and 
   }
   expect(unavailableServiceMessage('different_error','playwright',translate)).toBeNull()
   expect(panelFailure(new ControlPanelApiError('private detail','http',503,'service_unavailable'))).toEqual({messageKey:'apiErrors.serviceUnavailable',retry:true,requestId:''})
+})
+
+
+test("provider errors retain upstream status without confusing the panel session", () => {
+  const translate = (key: string) => key
+  expect(providerVerificationMessage("provider_token_expired", 401, translate)).toBe("providerErrors.tokenExpired (HTTP 401)")
+  expect(providerVerificationMessage("provider_token_rejected", 401, translate)).toBe("providerErrors.tokenRejected (HTTP 401)")
+  expect(providerVerificationMessage("provider_permission_denied", 403, translate)).toBe("providerErrors.permissionDenied (HTTP 403)")
+  expect(providerVerificationMessage("provider_tls_error", null, translate)).toBe("providerErrors.tlsError")
+  expect(providerVerificationMessage("provider_token_revoked", "invalid", translate)).toBe("providerErrors.tokenRevoked")
+  expect(providerVerificationMessage("unauthorized", 401, translate)).toBeNull()
 })

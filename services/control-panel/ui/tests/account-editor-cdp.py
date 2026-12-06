@@ -191,6 +191,68 @@ def identity_checks(d: Driver, initial_count: int) -> None:
     print("PASS identity defaults: preview, save, reopen, isolation, credential retention")
 
 
+def diagnostics_checks(d: Driver) -> None:
+    # Exercise the real table at a width smaller than its column minima.
+    d.call(
+        "Emulation.setDeviceMetricsOverride",
+        {"width": 570, "height": 680, "deviceScaleFactor": 1, "mobile": False},
+    )
+    d.js("accountEditorFixture.verificationFails = true")
+    table = query(".ts-table")
+    scroller = query(".ts-table > div")
+    head = query(".ts-table-head")
+    rows = "Array.from(document.querySelectorAll('.ts-table-row'))"
+    until(
+        lambda: d.js(f"{scroller}?.scrollWidth > {scroller}?.clientWidth"), "fixture must overflow"
+    )
+    assert d.js(f"{head}.offsetWidth === {scroller}.scrollWidth"), "header stops before last column"
+    assert d.js(f"{rows}.every(row => row.offsetWidth === {head}.offsetWidth)"), (
+        "row canvas mismatch"
+    )
+    d.js(f"{scroller}.scrollLeft = {scroller}.scrollWidth")
+    for action in ("Edit", "Delete"):
+        selector = f'button[aria-label="{action}"]'
+        control = f"{rows}[1].querySelector({json.dumps(selector)})"
+        coords = cast(
+            list[float],
+            d.js(f"""(() => {{
+            const r=({control}).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]
+        }})()"""),
+        )
+        d.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": coords[0], "y": coords[1]})
+        tooltip = query('[role="tooltip"]')
+        expression = f"{tooltip}?.textContent === {json.dumps(action)}"
+        until(lambda check=expression: d.js(check), "action tooltip missing")
+        assert d.js(f"!{table}.contains({tooltip})"), "tooltip clipped by table"
+        assert d.js(f"!({control}).hasAttribute('title')"), "native tooltip still present"
+        d.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 5, "y": 5})
+        until(lambda expression=f"!{tooltip}": d.js(expression), "tooltip not dismissed")
+    verify = f"{rows}[1].querySelector('button[aria-label]')"
+    d.click(verify)
+    until(
+        lambda: d.js("document.body.innerText.includes('HTTP 401')"),
+        "visible provider failure missing",
+    )
+    assert d.js("document.body.innerText.includes('existing-gitlab')"), "account label missing"
+    assert d.js("!document.body.innerText.includes('provider request failed')")
+    edit = 'button[aria-label="Edit"]'
+    d.click(f"{rows}[1].querySelector({json.dumps(edit)})")
+    until(
+        lambda: d.js(f"{query(DIALOG)}?.innerText.includes('HTTP 401')"),
+        "editor diagnostic missing",
+    )
+    assert d.js(f"{query(DIALOG)}?.innerText.includes('rejected the token')")
+    d.click(button("Exit", True))
+    until(lambda: d.js(f"!{query(DIALOG)}"), "editor not closed")
+    d.js("accountEditorFixture.verificationFails = false")
+    d.click(verify)
+    until(
+        lambda: d.js("!document.body.innerText.includes('HTTP 401')"),
+        "successful recheck did not clear error",
+    )
+    print("PASS narrow table canvas, portal tooltips, visible account diagnostic and retry")
+
+
 def main() -> None:
     d = Driver()
     try:
@@ -199,6 +261,10 @@ def main() -> None:
             {"width": 1024, "height": 768, "deviceScaleFactor": 1, "mobile": False},
         )
         until(lambda: d.js(f"!!({button('Add account')})"), "account panel missing")
+        if "--diagnostics-only" in sys.argv[1:]:
+            diagnostics_checks(d)
+            print("ALL ACCOUNT DIAGNOSTIC CHECKS PASSED")
+            return
         if "--identity-only" in sys.argv[1:]:
             identity_checks(d, 0)
             print("ALL ACCOUNT IDENTITY CHECKS PASSED")
