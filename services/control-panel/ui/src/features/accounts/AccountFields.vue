@@ -6,6 +6,7 @@ import type { AccountPayload, AccountRecord } from "@/shared/api/accounts"
 import { providerAuthTypes, usesGitHubPrivateKey } from "./model/provider-auth"
 import Switch from "@/shared/ui/Switch.vue"
 import AccountCredential from "./AccountCredential.vue"
+import { validCommitIdentity } from "./model/commit-identity"
 
 const props = defineProps<{ form: AccountPayload; providers: AccountRecord["provider"][]; editing: boolean; keepExistingCredential: boolean; credentialSession: number }>()
 const emit = defineEmits<{ patch: [Partial<AccountPayload>]; "provider-change": [AccountRecord["provider"]]; "auth-change": [string]; "credential-busy": [boolean]; "credential-invalid": [boolean] }>()
@@ -31,6 +32,14 @@ function authChange(event: Event): void {
     <label v-if="showAuthType" class="space-y-1 text-sm"><span>{{ t("accounts.authType") }}</span><select :value="form.auth_type" class="field" @change="authChange"><option v-for="option in authOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
     <label v-if="privateKey" class="space-y-1 text-sm sm:col-span-2"><span>{{ t("accounts.appId") }}</span><input :value="form.external_id" inputmode="numeric" autocomplete="off" class="field" @input="emit('patch', { external_id: text($event) })" /></label>
     <AccountCredential :key="`${credentialSession}:${form.provider}:${form.auth_type}`" :form="form" :keep-existing="keepExistingCredential" @change="emit('patch', { credential: $event })" @busy="emit('credential-busy', $event)" @invalid="emit('credential-invalid', $event)" />
+    <div v-if="form.commit_identity" class="min-w-0 space-y-2 sm:col-span-2 border-t border-border/60 pt-3">
+      <div class="text-sm font-medium">{{ t('git.commitIdentity') }}</div>
+      <p class="text-xs text-muted-foreground">{{ t('git.commitIdentityHint') }}</p>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="min-w-0 space-y-1 text-sm"><span>{{ t('git.commitName') }}</span><input :value="form.commit_identity.name" class="field" maxlength="256" autocomplete="off" :placeholder="t('git.commitIdentityAuto')" :aria-invalid="!validCommitIdentity(form.commit_identity)" @input="emit('patch', { commit_identity: { name: text($event), email: form.commit_identity?.email ?? '' } })" /></label>
+        <label class="min-w-0 space-y-1 text-sm"><span>{{ t('git.commitEmail') }}</span><input :value="form.commit_identity.email" class="field" maxlength="320" inputmode="email" autocomplete="off" spellcheck="false" :placeholder="t('git.commitIdentityAuto')" :aria-invalid="!validCommitIdentity(form.commit_identity)" @input="emit('patch', { commit_identity: { name: form.commit_identity?.name ?? '', email: text($event) } })" /></label>
+      </div>
+    </div>
     <label v-if="form.provider !== 'github'" class="space-y-1 text-sm sm:col-span-2"><span>{{ t("accounts.baseUrl") }}</span><input :value="form.base_url" class="field" placeholder="https://…" @input="emit('patch', { base_url: text($event) })" /></label>
     <label v-if="form.provider !== 'github'" class="flex items-center gap-3 text-sm"><Switch :model-value="Boolean(form.verify_tls)" :aria-label="t('accounts.verifyTls')" @update:model-value="emit('patch', { verify_tls: $event })" /><span>{{ t("accounts.verifyTls") }}</span></label>
     <label class="flex items-center gap-3 text-sm"><Switch :model-value="Boolean(form.enabled)" :aria-label="t('common.enabled')" @update:model-value="emit('patch', { enabled: $event })" /><span>{{ t("common.enabled") }}</span></label>

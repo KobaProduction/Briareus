@@ -176,6 +176,8 @@ async fn terminal(State(s): State<InternalState>) -> Result<impl IntoResponse, A
 struct GitPolicyQuery {
     #[serde(default)]
     include_commit_identity: bool,
+    #[serde(default)]
+    account_id: String,
 }
 async fn git_policy(
     s: &InternalState,
@@ -185,7 +187,37 @@ async fn git_policy(
     let p = s.policies.git(provider).await?;
     let mut body = json!({"local_first_guidance":p.local_first_guidance,"local_git_transport_enabled":p.local_git_transport_enabled,"remote_source_mutations_enabled":p.remote_source_mutations_enabled});
     if q.include_commit_identity {
-        body["commit_identity"] = json!(p.commit_identity);
+        if q.account_id.is_empty() {
+            // Legacy Hands retain their former provider-wide projection while
+            // rolling forward; new local operations always select an account.
+            body["commit_identity"] = json!(p.commit_identity);
+        } else {
+            if q.account_id.len() > 256 {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "invalid account selector",
+                ));
+            }
+            let account = s
+                .accounts
+                .public(
+                    match provider {
+                        GitProvider::Github => Provider::Github,
+                        GitProvider::Gitlab => Provider::Gitlab,
+                    },
+                    &q.account_id,
+                )
+                .await?;
+            if !account.enabled {
+                return Err(ApiError(StatusCode::NOT_FOUND, "account not found"));
+            }
+            let identity = account.commit_identity.ok_or(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "account commit identity unavailable",
+            ))?;
+            body["commit_identity"] =
+                json!({"name":identity.name,"email":identity.email,"account_id":account.id});
+        }
     }
     Ok(Json(body))
 }

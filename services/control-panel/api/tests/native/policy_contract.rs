@@ -46,6 +46,10 @@ pub async fn exercise(db: Database) {
             for sql in [
                 "DROP TABLE skill_revisions",
                 "DROP TABLE skill_sources",
+                "ALTER TABLE github_accounts DROP COLUMN commit_name",
+                "ALTER TABLE github_accounts DROP COLUMN commit_email",
+                "ALTER TABLE gitlab_accounts DROP COLUMN commit_name",
+                "ALTER TABLE gitlab_accounts DROP COLUMN commit_email",
                 "ALTER TABLE github_runtime_settings DROP COLUMN commit_name",
                 "ALTER TABLE github_runtime_settings DROP COLUMN commit_email",
                 "ALTER TABLE gitlab_runtime_settings DROP COLUMN commit_name",

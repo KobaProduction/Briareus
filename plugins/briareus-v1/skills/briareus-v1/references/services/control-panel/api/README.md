@@ -20,13 +20,15 @@ Account candidate verification and persisted updates require a new credential
 when the auth type or GitHub App ID changes; an unchanged auth identity may
 retain its encrypted credential when the replacement field is blank.
 
-GitHub/GitLab settings own an optional provider-wide `commit_identity` pair
-(name and email). Both empty means account-derived metadata; a complete valid
-pair overrides local author/committer defaults without selecting an account
-or granting access. The revisioned settings update preserves omitted pairs
-from older clients. Internal provider policy reads keep the legacy three
-flags unless `include_commit_identity=true` is requested. The settings pair
-is persisted by native revision 0004; it does not rewrite commit history.
+Each GitHub/GitLab account owns an optional `commit_identity` pair (name and
+email). Both empty means that account's provider-derived identity. A complete
+pair overrides local author/committer metadata without changing credentials.
+Account update and candidate verification preserve omitted pairs from older
+clients; explicitly empty fields reset to automatic. Internal Git policy reads
+with `include_commit_identity=true&account_id=<selector>` return the pair
+bound to the resolved immutable account ID. The former provider-wide fields
+are retained only for old Hands during rollout; revision 0005 copies any
+configured legacy pair to existing accounts once, not to new accounts.
 
 External clients can supply an access bearer; Gateway converts browser session
 context into a private ticket. API WebSockets receive a verified bearer/ticket

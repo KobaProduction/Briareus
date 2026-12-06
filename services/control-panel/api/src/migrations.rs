@@ -10,9 +10,12 @@ use crate::database::Database;
 const BASELINE: &str = "0001_initial";
 const NO_MCP_TIMEOUT: &str = "0002_remove_mcp_timeout";
 const ANALYZER_R: &str = "0003_analyzer_r_identity";
-const GIT_IDENTITY: &str = "0004_git_commit_identity";
-pub const HEAD: &str = "0005_skills_registry";
-const CREATE_SKILLS: &str = include_str!("../migrations/0005_skills_registry.sql");
+const PROVIDER_COMMIT_IDENTITY: &str = "0004_git_commit_identity";
+const ACCOUNT_IDENTITY: &str = "0005_account_commit_identity";
+pub const HEAD: &str = "0006_skills_registry";
+const CREATE_SKILLS: &str = include_str!("../migrations/0006_skills_registry.sql");
+const ADD_ACCOUNT_COMMIT_IDENTITY: &str =
+    include_str!("../migrations/0005_account_commit_identity.sql");
 const ADD_COMMIT_IDENTITY: &str = include_str!("../migrations/0004_git_commit_identity.sql");
 const RENAME_ANALYZER_R: &str = include_str!("../migrations/0003_analyzer_r_identity.sql");
 const REMOVE_MCP_TIMEOUT: &str = include_str!("../migrations/0002_remove_mcp_timeout.sql");
@@ -288,9 +291,9 @@ pub async fn run(db: &Database) -> Result<()> {
     let baseline = expected_with(marker(MARKER, "version"))?;
     let mut native = expected_with(marker(MARKER, "version"))?;
     native.retain(|table| table.name != "mcp_runtime_settings");
-    let mut git_identity = expected_with(marker(MARKER, "version"))?;
-    git_identity.retain(|table| table.name != "mcp_runtime_settings");
-    for table in &mut git_identity {
+    let mut provider_identity = expected_with(marker(MARKER, "version"))?;
+    provider_identity.retain(|table| table.name != "mcp_runtime_settings");
+    for table in &mut provider_identity {
         if matches!(
             table.name.as_str(),
             "github_runtime_settings" | "gitlab_runtime_settings"
@@ -308,7 +311,30 @@ pub async fn run(db: &Database) -> Result<()> {
             table.columns.sort_by(|a, b| a.name.cmp(&b.name));
         }
     }
-    let mut current = git_identity.clone();
+    let mut account_identity = expected_with(marker(MARKER, "version"))?;
+    account_identity.retain(|table| table.name != "mcp_runtime_settings");
+    for table in &mut account_identity {
+        if matches!(
+            table.name.as_str(),
+            "github_runtime_settings"
+                | "gitlab_runtime_settings"
+                | "github_accounts"
+                | "gitlab_accounts"
+        ) {
+            for name in ["commit_name", "commit_email"] {
+                table.columns.push(Column {
+                    name: name.into(),
+                    kind: "text".into(),
+                    sqlite_kind: "text".into(),
+                    nullable: true,
+                    pk: false,
+                    serial: false,
+                });
+            }
+            table.columns.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+    }
+    let mut current = account_identity.clone();
     current.extend(serde_json::from_str::<Vec<Table>>(include_str!(
         "../migrations/skills-schema.json"
     ))?);
@@ -322,71 +348,80 @@ pub async fn run(db: &Database) -> Result<()> {
                 .execute(&mut *tx)
                 .await?;
             let tables: Vec<String> = sqlx::query_scalar(PG_TABLES).fetch_all(&mut *tx).await?;
-            let (from_baseline, rename_analyzer, add_git_identity) = match classify(&tables)? {
-                Start::Existing => {
-                    let versions: Vec<String> =
-                        sqlx::query_scalar("SELECT version FROM control_panel_schema")
-                            .fetch_all(&mut *tx)
+            let (from_baseline, rename_analyzer, add_provider_identity, add_account_identity) =
+                match classify(&tables)? {
+                    Start::Existing => {
+                        let versions: Vec<String> =
+                            sqlx::query_scalar("SELECT version FROM control_panel_schema")
+                                .fetch_all(&mut *tx)
+                                .await?;
+                        if versions.as_slice() == [HEAD] {
+                            pg_validate(&mut tx, &current).await?;
+                            tx.commit().await?;
+                            return Ok(());
+                        }
+                        if versions.as_slice() == [ACCOUNT_IDENTITY] {
+                            (false, false, false, false)
+                        } else if versions.as_slice() == [PROVIDER_COMMIT_IDENTITY] {
+                            (false, false, false, true)
+                        } else if versions.as_slice() == [ANALYZER_R] {
+                            (false, false, true, true)
+                        } else if versions.as_slice() == [NO_MCP_TIMEOUT] {
+                            (false, true, true, true)
+                        } else {
+                            require_version(versions, BASELINE)?;
+                            (true, true, true, true)
+                        }
+                    }
+                    Start::Fresh => {
+                        sqlx::raw_sql(PG_SQL).execute(&mut *tx).await?;
+                        sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
+                        sqlx::query("INSERT INTO control_panel_schema (version) VALUES ($1)")
+                            .bind(BASELINE)
+                            .execute(&mut *tx)
                             .await?;
-                    if versions.as_slice() == [HEAD] {
-                        pg_validate(&mut tx, &current).await?;
-                        tx.commit().await?;
-                        return Ok(());
+                        (true, true, true, true)
                     }
-                    if versions.as_slice() == [GIT_IDENTITY] {
-                        (false, false, false)
-                    } else if versions.as_slice() == [ANALYZER_R] {
-                        (false, false, true)
-                    } else if versions.as_slice() == [NO_MCP_TIMEOUT] {
-                        (false, true, true)
-                    } else {
-                        require_version(versions, BASELINE)?;
-                        (true, true, true)
+                    Start::Adopt => {
+                        // This is a one-time metadata conversion, not a replay of
+                        // the retired revisions. Verify everything before writing.
+                        pg_validate(&mut tx, &predecessor).await?;
+                        require_version(
+                            sqlx::query_scalar("SELECT version_num FROM alembic_version")
+                                .fetch_all(&mut *tx)
+                                .await?,
+                            PREVIOUS_HEAD,
+                        )?;
+                        sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
+                        sqlx::query("INSERT INTO control_panel_schema (version) VALUES ($1)")
+                            .bind(BASELINE)
+                            .execute(&mut *tx)
+                            .await?;
+                        sqlx::query("DROP TABLE alembic_version")
+                            .execute(&mut *tx)
+                            .await?;
+                        (true, true, true, true)
                     }
-                }
-                Start::Fresh => {
-                    sqlx::raw_sql(PG_SQL).execute(&mut *tx).await?;
-                    sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
-                    sqlx::query("INSERT INTO control_panel_schema (version) VALUES ($1)")
-                        .bind(BASELINE)
-                        .execute(&mut *tx)
-                        .await?;
-                    (true, true, true)
-                }
-                Start::Adopt => {
-                    // This is a one-time metadata conversion, not a replay of
-                    // the retired revisions. Verify everything before writing.
-                    pg_validate(&mut tx, &predecessor).await?;
-                    require_version(
-                        sqlx::query_scalar("SELECT version_num FROM alembic_version")
-                            .fetch_all(&mut *tx)
-                            .await?,
-                        PREVIOUS_HEAD,
-                    )?;
-                    sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
-                    sqlx::query("INSERT INTO control_panel_schema (version) VALUES ($1)")
-                        .bind(BASELINE)
-                        .execute(&mut *tx)
-                        .await?;
-                    sqlx::query("DROP TABLE alembic_version")
-                        .execute(&mut *tx)
-                        .await?;
-                    (true, true, true)
-                }
-            };
+                };
             // Validate the exact source revision before applying the forward migration.
             if from_baseline {
                 pg_validate(&mut tx, &baseline).await?;
                 sqlx::raw_sql(REMOVE_MCP_TIMEOUT).execute(&mut *tx).await?;
             }
-            if add_git_identity {
+            if add_provider_identity {
                 pg_validate(&mut tx, &native).await?;
                 if rename_analyzer {
                     sqlx::raw_sql(RENAME_ANALYZER_R).execute(&mut *tx).await?;
                 }
                 sqlx::raw_sql(ADD_COMMIT_IDENTITY).execute(&mut *tx).await?;
             }
-            pg_validate(&mut tx, &git_identity).await?;
+            if add_account_identity {
+                pg_validate(&mut tx, &provider_identity).await?;
+                sqlx::raw_sql(ADD_ACCOUNT_COMMIT_IDENTITY)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            pg_validate(&mut tx, &account_identity).await?;
             sqlx::raw_sql(CREATE_SKILLS).execute(&mut *tx).await?;
             sqlx::query("UPDATE control_panel_schema SET version=$1")
                 .bind(HEAD)
@@ -400,69 +435,78 @@ pub async fn run(db: &Database) -> Result<()> {
             let tables: Vec<String> = sqlx::query_scalar(SQLITE_TABLES)
                 .fetch_all(&mut *tx)
                 .await?;
-            let (from_baseline, rename_analyzer, add_git_identity) = match classify(&tables)? {
-                Start::Existing => {
-                    let versions: Vec<String> =
-                        sqlx::query_scalar("SELECT version FROM control_panel_schema")
-                            .fetch_all(&mut *tx)
+            let (from_baseline, rename_analyzer, add_provider_identity, add_account_identity) =
+                match classify(&tables)? {
+                    Start::Existing => {
+                        let versions: Vec<String> =
+                            sqlx::query_scalar("SELECT version FROM control_panel_schema")
+                                .fetch_all(&mut *tx)
+                                .await?;
+                        if versions.as_slice() == [HEAD] {
+                            sqlite_validate(&mut tx, &current).await?;
+                            tx.commit().await?;
+                            return Ok(());
+                        }
+                        if versions.as_slice() == [ACCOUNT_IDENTITY] {
+                            (false, false, false, false)
+                        } else if versions.as_slice() == [PROVIDER_COMMIT_IDENTITY] {
+                            (false, false, false, true)
+                        } else if versions.as_slice() == [ANALYZER_R] {
+                            (false, false, true, true)
+                        } else if versions.as_slice() == [NO_MCP_TIMEOUT] {
+                            (false, true, true, true)
+                        } else {
+                            require_version(versions, BASELINE)?;
+                            (true, true, true, true)
+                        }
+                    }
+                    Start::Fresh => {
+                        sqlx::raw_sql(SQLITE_SQL).execute(&mut *tx).await?;
+                        sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
+                        sqlx::query("INSERT INTO control_panel_schema (version) VALUES (?)")
+                            .bind(BASELINE)
+                            .execute(&mut *tx)
                             .await?;
-                    if versions.as_slice() == [HEAD] {
-                        sqlite_validate(&mut tx, &current).await?;
-                        tx.commit().await?;
-                        return Ok(());
+                        (true, true, true, true)
                     }
-                    if versions.as_slice() == [GIT_IDENTITY] {
-                        (false, false, false)
-                    } else if versions.as_slice() == [ANALYZER_R] {
-                        (false, false, true)
-                    } else if versions.as_slice() == [NO_MCP_TIMEOUT] {
-                        (false, true, true)
-                    } else {
-                        require_version(versions, BASELINE)?;
-                        (true, true, true)
+                    Start::Adopt => {
+                        sqlite_validate(&mut tx, &predecessor).await?;
+                        require_version(
+                            sqlx::query_scalar("SELECT version_num FROM alembic_version")
+                                .fetch_all(&mut *tx)
+                                .await?,
+                            PREVIOUS_HEAD,
+                        )?;
+                        sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
+                        sqlx::query("INSERT INTO control_panel_schema (version) VALUES (?)")
+                            .bind(BASELINE)
+                            .execute(&mut *tx)
+                            .await?;
+                        sqlx::query("DROP TABLE alembic_version")
+                            .execute(&mut *tx)
+                            .await?;
+                        (true, true, true, true)
                     }
-                }
-                Start::Fresh => {
-                    sqlx::raw_sql(SQLITE_SQL).execute(&mut *tx).await?;
-                    sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
-                    sqlx::query("INSERT INTO control_panel_schema (version) VALUES (?)")
-                        .bind(BASELINE)
-                        .execute(&mut *tx)
-                        .await?;
-                    (true, true, true)
-                }
-                Start::Adopt => {
-                    sqlite_validate(&mut tx, &predecessor).await?;
-                    require_version(
-                        sqlx::query_scalar("SELECT version_num FROM alembic_version")
-                            .fetch_all(&mut *tx)
-                            .await?,
-                        PREVIOUS_HEAD,
-                    )?;
-                    sqlx::query(CREATE_MARKER).execute(&mut *tx).await?;
-                    sqlx::query("INSERT INTO control_panel_schema (version) VALUES (?)")
-                        .bind(BASELINE)
-                        .execute(&mut *tx)
-                        .await?;
-                    sqlx::query("DROP TABLE alembic_version")
-                        .execute(&mut *tx)
-                        .await?;
-                    (true, true, true)
-                }
-            };
+                };
             // Validate the exact source revision before applying the forward migration.
             if from_baseline {
                 sqlite_validate(&mut tx, &baseline).await?;
                 sqlx::raw_sql(REMOVE_MCP_TIMEOUT).execute(&mut *tx).await?;
             }
-            if add_git_identity {
+            if add_provider_identity {
                 sqlite_validate(&mut tx, &native).await?;
                 if rename_analyzer {
                     sqlx::raw_sql(RENAME_ANALYZER_R).execute(&mut *tx).await?;
                 }
                 sqlx::raw_sql(ADD_COMMIT_IDENTITY).execute(&mut *tx).await?;
             }
-            sqlite_validate(&mut tx, &git_identity).await?;
+            if add_account_identity {
+                sqlite_validate(&mut tx, &provider_identity).await?;
+                sqlx::raw_sql(ADD_ACCOUNT_COMMIT_IDENTITY)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            sqlite_validate(&mut tx, &account_identity).await?;
             sqlx::raw_sql(CREATE_SKILLS).execute(&mut *tx).await?;
             sqlx::query("UPDATE control_panel_schema SET version=?")
                 .bind(HEAD)

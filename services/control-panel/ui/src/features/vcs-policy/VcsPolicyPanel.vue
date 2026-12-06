@@ -12,7 +12,6 @@ import { settingsUpdatePayload, type SettingsUpdatePayload } from "@/shared/sett
 import { settingsStore } from "@/shared/settings/store"
 import Button from "@/shared/ui/Button.vue"
 import RefreshAction from "@/shared/ui/RefreshAction.vue"
-import { normalizedCommitIdentity, validCommitIdentity } from "./commit-identity"
 
 type Provider = "github" | "gitlab"
 const props = defineProps<{ provider: Provider }>()
@@ -22,30 +21,24 @@ const saving = ref(false)
 const loading = ref(false)
 const error = ref("")
 const baseline = ref("")
-const draft = reactive<Required<VcsPolicyState>>({
+const draft = reactive<VcsPolicyState>({
   local_first_guidance: true,
   local_git_transport_enabled: false,
   remote_source_mutations_enabled: false,
-  commit_identity: { name: "", email: "" },
 })
 
 const serverPolicy = computed(() => settingsStore.state.value?.[props.provider] ?? null)
-const identitySupported = computed(() => serverPolicy.value?.commit_identity !== undefined)
-const identityValid = computed(() => validCommitIdentity(draft.commit_identity))
-function completePolicy(policy: VcsPolicyState): Required<VcsPolicyState> {
-  return { local_first_guidance: policy.local_first_guidance, local_git_transport_enabled: policy.local_git_transport_enabled, remote_source_mutations_enabled: policy.remote_source_mutations_enabled, commit_identity: { ...(policy.commit_identity ?? { name: "", email: "" }) } }
-}
 const encodedDraft = computed(() => JSON.stringify(draft))
 const dirty = computed(() => Boolean(baseline.value) && encodedDraft.value !== baseline.value)
 const serverChanged = computed(() => {
   if (!dirty.value || !serverPolicy.value || !baseline.value) return false
-  return JSON.stringify(completePolicy(serverPolicy.value)) !== baseline.value
+  return JSON.stringify(serverPolicy.value) !== baseline.value
 })
 const providerLabel = computed(() => props.provider === "github" ? "GitHub" : "GitLab")
 
 function applyPolicy(policy: VcsPolicyState): void {
-  Object.assign(draft, completePolicy(policy))
-  baseline.value = JSON.stringify(draft)
+  Object.assign(draft, policy)
+  baseline.value = JSON.stringify(policy)
   error.value = ""
 }
 
@@ -54,13 +47,11 @@ function policyOverrides(): Partial<SettingsUpdatePayload> {
     github_local_first_guidance: draft.local_first_guidance,
     github_local_git_transport_enabled: draft.local_git_transport_enabled,
     github_remote_source_mutations_enabled: draft.remote_source_mutations_enabled,
-    ...(identitySupported.value ? { github_commit_identity: normalizedCommitIdentity(draft.commit_identity) } : {}),
   }
   return {
     gitlab_local_first_guidance: draft.local_first_guidance,
     gitlab_local_git_transport_enabled: draft.local_git_transport_enabled,
     gitlab_remote_source_mutations_enabled: draft.remote_source_mutations_enabled,
-    ...(identitySupported.value ? { gitlab_commit_identity: normalizedCommitIdentity(draft.commit_identity) } : {}),
   }
 }
 
@@ -79,7 +70,7 @@ async function refresh(): Promise<void> {
 
 async function save(): Promise<void> {
   const snapshot = settingsStore.state.value
-  if (!snapshot || !dirty.value || saving.value || serverChanged.value || !identityValid.value) return
+  if (!snapshot || !dirty.value || saving.value || serverChanged.value) return
   saving.value = true
   error.value = ""
   try {
@@ -125,7 +116,7 @@ watch(() => props.provider, () => {
         <Button v-if="dirty" variant="outline" size="sm" @click="serverPolicy && applyPolicy(serverPolicy)">
           <RotateCcw class="mr-2 size-4" />{{ t("git.resetPolicy") }}
         </Button>
-        <Button size="sm" :disabled="!dirty || saving || serverChanged || !identityValid || !settingsStore.state.value" @click="save">
+        <Button size="sm" :disabled="!dirty || saving || serverChanged || !settingsStore.state.value" @click="save">
           <Save class="mr-2 size-4" />{{ t("common.save") }}
         </Button>
       </div>
@@ -158,23 +149,6 @@ watch(() => props.provider, () => {
         </span>
         <Switch v-model="draft.local_git_transport_enabled" />
       </label>
-      <div v-if="identitySupported" class="space-y-3 border-b border-border/60 px-4 py-4">
-        <div class="flex min-w-0 items-start gap-3">
-          <GitCommitHorizontal class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-          <div class="min-w-0 text-sm">
-            <b>{{ t("git.commitIdentity") }}</b>
-            <p class="mt-1 text-xs text-muted-foreground">{{ t("git.commitIdentityHint") }}</p>
-          </div>
-        </div>
-        <div class="grid gap-3 sm:grid-cols-2">
-          <label class="min-w-0 space-y-1 text-sm"><span>{{ t("git.commitName") }}</span><input v-model="draft.commit_identity.name" class="field" maxlength="256" autocomplete="off" :placeholder="t('git.commitIdentityAuto')" :aria-invalid="!identityValid" /></label>
-          <label class="min-w-0 space-y-1 text-sm"><span>{{ t("git.commitEmail") }}</span><input v-model="draft.commit_identity.email" class="field" maxlength="320" inputmode="email" autocomplete="off" spellcheck="false" :placeholder="t('git.commitIdentityAuto')" :aria-invalid="!identityValid" /></label>
-        </div>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <small :class="identityValid ? 'text-muted-foreground' : 'text-destructive'" :role="identityValid ? undefined : 'alert'">{{ t(!identityValid ? "git.commitIdentityInvalid" : !draft.commit_identity.name.trim() && !draft.commit_identity.email.trim() ? "git.commitIdentityAuto" : "git.commitIdentityCustom") }}</small>
-          <Button v-if="draft.commit_identity.name || draft.commit_identity.email" size="sm" variant="outline" @click="draft.commit_identity = { name: '', email: '' }">{{ t("git.commitIdentityReset") }}</Button>
-        </div>
-      </div>
       <label class="setting-row px-4 py-4">
         <span class="flex min-w-0 gap-3">
           <AlertTriangle class="mt-0.5 size-4 shrink-0" :class="draft.remote_source_mutations_enabled ? 'text-amber-500' : 'text-muted-foreground'" />

@@ -535,12 +535,15 @@ async fn admin_accounts_settings_audit_and_identity() {
     let mut update = payload.clone();
     update["alias"] = json!("renamed");
     update["credential"] = json!("");
+    let commit_identity = json!({"name":"Fixture User","email":"commit@example.test"});
+    update["commit_identity"] = commit_identity.clone();
     update["expected_updated_at"] = account["updated_at"].clone();
     let path = format!("/accounts/github/{id}");
     let saved = f
         .mutate(put.clone(), &path, update.clone(), StatusCode::OK)
         .await;
     assert_eq!(saved["alias"], "renamed");
+    assert_eq!(saved["commit_identity"], commit_identity);
     f.mutate(put.clone(), &path, update, StatusCode::CONFLICT)
         .await;
     let r = f
@@ -553,9 +556,25 @@ async fn admin_accounts_settings_audit_and_identity() {
         .send()
         .await
         .unwrap();
+    let resolved = r.json::<Value>().await.unwrap();
+    assert_eq!(resolved["credential"], "fixture-secret");
+    assert_eq!(resolved["commit_identity"], commit_identity);
+    let scoped: Value = f
+        .http
+        .get(format!(
+            "{}/internal/runtime-settings/github?include_commit_identity=true&account_id=renamed",
+            f.base
+        ))
+        .bearer_auth(SERVICE)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(
-        r.json::<Value>().await.unwrap()["credential"],
-        "fixture-secret"
+        scoped["commit_identity"],
+        json!({"name":"Fixture User","email":"commit@example.test","account_id":id})
     );
     f.mutate(delete.clone(), &path, json!({}), StatusCode::OK)
         .await;

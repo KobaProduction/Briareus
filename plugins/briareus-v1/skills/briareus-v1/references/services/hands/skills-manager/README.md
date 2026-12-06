@@ -52,7 +52,7 @@ supporting files outside an individual skill directory are not implicitly
 included.
 
 Registry data lives in Control Panel PostgreSQL/SQLx (or selected SQLite for
-local tests); migration `0005_skills_registry` adds source and immutable
+local tests); migration `0006_skills_registry` adds source and immutable
 revision tables. Source updates do not overwrite approved snapshots.
 Limits: 32 sources, four revisions per source, 128 packages, 512 skills,
 8192 archive entries, 16 MiB compressed archive, 64 MiB uncompressed archive,

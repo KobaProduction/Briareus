@@ -100,10 +100,10 @@ user ID; user-token signatures use the authenticated user and the returned
 email (or the ID-based GitHub noreply address). A missing user ID cannot
 produce a guessed noreply signature.
 `authorize_local_git` configures and verifies the default author and committer
-in the existing checkout, and returns `git_identity`. The provider-wide name
-and email in Control Panel → Version Control → Settings override these
-metadata defaults when both are configured. Empty fields use the authenticated
-account. Authorize before creating commits, and reauthorize existing checkouts
+in the existing checkout, and returns `git_identity`. The selected account's name
+and email in Control Panel → Version Control → Accounts → Edit account override
+these metadata defaults when both are configured. Empty fields use the
+identity resolved from that account. Authorize before creating commits, and reauthorize existing checkouts
 after a policy change; credentials and provider permissions remain independent. See the
 [common Git authorization contract](../../../../shared/git/README.md#local-git-transport)
 for linked-worktree conflict checks and credential scope.

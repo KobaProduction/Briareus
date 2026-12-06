@@ -79,9 +79,13 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
         self.policy = Some(policy);
         self
     }
-    async fn current_policy(&self) -> Result<RuntimePolicy, HandError> {
+    async fn current_policy(&self, account_id: Option<&str>) -> Result<RuntimePolicy, HandError> {
         match &self.policy {
-            Some(client) => client.current(self.application.provider()).await,
+            Some(client) => {
+                client
+                    .current(self.application.provider(), account_id)
+                    .await
+            }
             None => Ok(RuntimePolicy::default()),
         }
     }
@@ -214,7 +218,7 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let provider = self.application.provider();
-        let policy = self.current_policy().await.unwrap_or_default();
+        let policy = self.current_policy(None).await.unwrap_or_default();
         let mut tools: Vec<Tool> = catalog(provider)
             .into_iter()
             .filter(|tool| {
@@ -280,7 +284,8 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
             .and_then(Value::as_str)
             .unwrap_or_default();
         let provider = self.application.provider();
-        let policy_result = self.current_policy().await;
+        let local = matches!(name, "authorize_local_git" | "push_local_git");
+        let policy_result = self.current_policy(local.then_some(account_id)).await;
         let policy_unavailable = policy_result.is_err();
         let policy = policy_result.unwrap_or_default();
         let scope = provider.id();

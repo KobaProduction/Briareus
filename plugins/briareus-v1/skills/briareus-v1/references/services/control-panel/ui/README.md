@@ -239,16 +239,17 @@ has no layout: virtual table tests use deterministic virtual positions to test
 both render branches; browser scroll/layout and native keyboard activation still
 require browser acceptance. Keep those validation levels separate.
 
-### Provider commit identity
+### Account commit identity
 
-Version Control → GitHub/GitLab → Settings exposes an optional provider-wide
-commit name/email pair. Both fields empty select the account-derived identity;
-a complete pair overrides default local Git author/committer metadata. Partial
-or invalid input blocks saving. The revisioned settings payload preserves both
-providers' values on unrelated edits. Reauthorize existing checkouts before
-creating new commits; the setting does not switch accounts, rewrite commits,
-or provide a verified signature. Older API snapshots omit the new fields and
-do not expose the new editor until the API supports them.
+Version Control → GitHub/GitLab → Accounts → Edit account (or Add account)
+contains the account-specific Git commit name/email pair. Both empty use that
+account's provider identity; a complete pair overrides default local Git
+author/committer metadata. Partial or invalid input blocks saving. A metadata-only
+edit keeps the existing credential and needs no new provider verification.
+Reauthorize existing checkouts before creating new commits. The setting does not
+switch accounts, rewrite commits or provide a verified signature. The old
+provider-level editor has been removed. Older API account snapshots omit the
+pair; existing-account editors only expose it when supported.
 
 ### Provider account credential editor
 

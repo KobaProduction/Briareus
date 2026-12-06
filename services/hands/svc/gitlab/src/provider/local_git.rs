@@ -86,7 +86,7 @@ impl GitLab {
             )
             .await?;
         result["git_identity"]["source"] = json!(if identity.configured().is_some() {
-            "admin_policy"
+            "account_settings"
         } else {
             "provider_account"
         });
@@ -144,6 +144,7 @@ impl GitLab {
             }
             LocalOperation::Authorize(v) => {
                 let account = account.ok_or(HandError::Forbidden)?;
+                identity.require_account(&account.id)?;
                 self.authorize_checkout(
                     &local,
                     &account,
@@ -156,6 +157,7 @@ impl GitLab {
             }
             LocalOperation::Push(v) => {
                 let account = account.ok_or(HandError::Forbidden)?;
+                identity.require_account(&account.id)?;
                 match local.push(&v, &account.id, &project, &url, false).await? {
                     PushResult::Done(r) => Ok(r),
                     PushResult::RefreshRequired => {
