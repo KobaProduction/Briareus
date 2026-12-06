@@ -103,7 +103,7 @@ const providerPages: Record<string, ReturnType<typeof defineAsyncComponent>> = {
     () => import("@/pages/services/development/serena/SerenaPage.vue"),
   ),
   "skills-manager": defineAsyncComponent(
-    () => import("@/pages/services/development/skills-manager/SkillsManagerPage.vue"),
+    () => import("@/pages/services/knowledge/skills-manager/SkillsManagerPage.vue"),
   ),
   ghidra: defineAsyncComponent(
     () => import("@/pages/services/analysis/ghidra/GhidraPage.vue"),

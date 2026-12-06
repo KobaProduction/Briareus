@@ -11,4 +11,8 @@ so a persistent old discovery entry cannot recreate the old MCP endpoint.
 
 Gateway, Control Panel API and native Hand consumers depend on this owner; Python catalog consumers support development tooling and compatibility tests. Runtime
 leases and private readiness probes still determine which Hands are available.
+Built-in identities take precedence over stale inventory in Gateway and
+Control Panel; runtime inventory extends the catalog with unknown providers.
+Skills Manager owns the independent `knowledge` group and
+`/knowledge/skills-manager/mcp` route.
 Catalog inclusion never grants authorization or implies a deployment.

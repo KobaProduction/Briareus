@@ -349,7 +349,7 @@ mod tests {
         .unwrap();
         let app = private_mcp_router(
             SkillsManager::new(panel, audit, telemetry),
-            ServiceIdentity::new("skills-manager", "Skills Manager", "development").unwrap(),
+            ServiceIdentity::new("skills-manager", "Skills Manager", "knowledge").unwrap(),
             "test".into(),
             PrivateMcpSettings::from_csv(None, None),
         );

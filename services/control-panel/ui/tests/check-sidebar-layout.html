@@ -110,7 +110,7 @@ function assertRail() {
   assert(!nav.querySelector("img"), "Collapsed rail contains a service brand")
   assert(!nav.querySelector(".nav-reveal"), "Collapsed rail contains the availability filter")
   const groups = [...nav.querySelectorAll("[data-nav-group]")].map(row => row.dataset.navGroup)
-  assert(JSON.stringify(groups) === JSON.stringify(["svc", "web", "development", "infrastructure", "observability", "analysis"]), "Wrong top-level rail groups: " + groups.join(","))
+  assert(JSON.stringify(groups) === JSON.stringify(["svc", "web", "development", "knowledge", "infrastructure", "observability", "analysis"]), "Wrong top-level rail groups: " + groups.join(","))
 }
 async function checkHierarchy() {
   assertRail()
@@ -124,6 +124,7 @@ async function checkHierarchy() {
   const groupOf = id => nav.querySelector(`[data-nav-service="${id}"]`)?.closest(".nav-group-items")?.previousElementSibling?.dataset.navGroup
   assert(groupOf("server") === "infrastructure", "Server is not under Infrastructure")
   assert(groupOf("serena") === "development", "Serena is not under Development")
+  assert(groupOf("skills-manager") === "knowledge", "Skills Manager must have its own section")
   assert(groupOf("playwright") === "web", "Playwright is not under Web")
   assert(groupOf("github") === "svc", "GitHub is not under Version control")
   assert(!nav.querySelector('[aria-label="Files"], [aria-label="Terminal"]'), "Server internals leaked into sidebar")

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import { CollapsibleRoot, CollapsibleTrigger, CollapsibleContent } from "reka-ui"
-import { Activity, Blocks, Boxes, Cable, ChevronRight, Code2, Eye, EyeOff, GitBranch, Globe, LayoutDashboard, ScanSearch, Settings } from "lucide-vue-next"
+import { Activity, Blocks, Boxes, Cable, ChevronRight, Code2, Eye, EyeOff, GitBranch, Globe, LayoutDashboard, LibraryBig, ScanSearch, Settings } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import { useServiceCatalog } from "@/shared/services/store"
 import { serviceForRoute, servicePath } from "@/shared/services/catalog"
@@ -19,7 +19,7 @@ const groups = computed(() => catalog.groups)
 const coreIcons = { dashboard: LayoutDashboard, connections: Cable, calls: Blocks, settings: Settings }
 const core = computed(() => coreRoutes.map(route => ({ ...route, label: t(route.label), icon: coreIcons[route.id] })))
 const groupIcons: Record<string, typeof Cable> = {
-  svc: GitBranch, web: Globe, development: Code2, observability: Activity,
+  svc: GitBranch, web: Globe, development: Code2, knowledge: LibraryBig, observability: Activity,
   infrastructure: Boxes, analysis: ScanSearch,
 }
 const activeGroup = computed(() => groups.value.find(group =>

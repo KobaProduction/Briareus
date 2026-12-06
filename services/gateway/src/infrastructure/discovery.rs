@@ -204,7 +204,8 @@ impl GatewayDirectory {
                     if briareus_service_catalog::is_retired_service_id(&service.id) {
                         continue;
                     }
-                    candidates.insert(service.id.clone(), service);
+                    // Match Control Panel: stale inventory must not override a canonical route.
+                    candidates.entry(service.id.clone()).or_insert(service);
                 }
                 (active, true)
             } else {

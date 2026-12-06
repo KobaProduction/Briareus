@@ -44,6 +44,8 @@ GITHUB = ServiceDefinition(id="github", name="GitHub", group="svc")
 SERVER = ServiceDefinition(id="server", name="Server", group="infrastructure")
 CUSTOM = ServiceDefinition(id="custom-provider", name="Custom Provider", group="plugins")
 RETIRED = ServiceDefinition(id="analysis", name="Analyzer-R", group="analysis")
+STALE_SKILLS = ServiceDefinition(id="skills-manager", name="Skills Manager", group="development")
+KNOWLEDGE = ServiceDefinition(id="skills-manager", name="Skills Manager", group="knowledge")
 
 
 def free_port() -> int:
@@ -80,6 +82,7 @@ async def redis_connection(reader: asyncio.StreamReader, writer: asyncio.StreamW
                         "briareus:v1:services:test:lease:server:0123456789abcdef",
                         "briareus:v1:services:test:lease:custom-provider:abcdef0123456789",
                         "briareus:v1:services:test:lease:analysis:abcdef0123456789",
+                        "briareus:v1:services:test:lease:skills-manager:abcdef0123456789",
                     ]
                 else:
                     keys = [
@@ -87,6 +90,7 @@ async def redis_connection(reader: asyncio.StreamReader, writer: asyncio.StreamW
                         "briareus:v1:services:test:inventory:server",
                         "briareus:v1:services:test:inventory:custom-provider",
                         "briareus:v1:services:test:inventory:analysis",
+                        "briareus:v1:services:test:inventory:skills-manager",
                     ]
                 answer = b"*2\r\n$1\r\n0\r\n" + f"*{len(keys)}\r\n".encode()
                 for key in keys:
@@ -94,7 +98,8 @@ async def redis_connection(reader: asyncio.StreamReader, writer: asyncio.StreamW
             elif args[0] == "GET":
                 requested = args[1].rsplit(":", 1)[-1]
                 source = {
-                    service.id: service for service in (GITHUB, SERVER, CUSTOM, RETIRED)
+                    service.id: service
+                    for service in (GITHUB, SERVER, CUSTOM, RETIRED, STALE_SKILLS)
                 }[requested]
                 data = source.model_dump_json().encode()
                 answer = f"${len(data)}\r\n".encode() + data + b"\r\n"
@@ -191,6 +196,7 @@ class GatewayDiscoveryContracts(unittest.IsolatedAsyncioTestCase):
             async with (
                 provider_fixture(GITHUB, environment="test", probes=probes) as github,
                 provider_fixture(SERVER, environment="test", probes=probes) as server,
+                provider_fixture(KNOWLEDGE, environment="test", probes=probes) as knowledge,
                 provider_fixture(
                     CUSTOM, environment="different", delay=0.5, probes=probes
                 ) as custom,
@@ -216,6 +222,7 @@ class GatewayDiscoveryContracts(unittest.IsolatedAsyncioTestCase):
                             "github": github,
                             "server": server,
                             "custom-provider": custom,
+                            "skills-manager": knowledge,
                         }
                     ),
                 }
@@ -264,6 +271,9 @@ class GatewayDiscoveryContracts(unittest.IsolatedAsyncioTestCase):
                             ("/infrastructure/server/mcp", 401),
                             ("/server/mcp", 404),
                             ("/analysis/mcp", 404),
+                            ("/development/skills-manager/mcp", 404),
+                            ("/skills/skills-manager/mcp", 404),
+                            ("/knowledge/skills-manager/mcp", 401),
                             ("/observability/signoz/mcp", 503),
                             ("/plugins/custom-provider/mcp", 503),
                             ("/svc/nonexistent/mcp", 404),
