@@ -24,7 +24,10 @@ const records: AccountRecord[] = [{ id: "fixture-existing", alias: "existing-app
 accountsApi.accounts = async () => ({ accounts: [...records], count: records.length })
 accountsApi.verifyAccountCandidate = async payload => {
   fixture.verified++; fixture.verifiedPEM = payload.credential === pem; fixture.lastAuth = payload.auth_type
-  return { ok: true, provider: payload.provider, draft_revision: payload.draft_revision }
+  const defaults = payload.provider === "github"
+    ? { name: "Fixture App", email: "456+fixture-app[bot]@users.noreply.github.com" }
+    : { name: "Fixture GitLab User", email: "private@example.test" }
+  return { ok: true, provider: payload.provider, draft_revision: payload.draft_revision, default_commit_identity: defaults }
 }
 function record(payload: AccountPayload, id: string): AccountRecord {
   fixture.saved++; fixture.savedPEM = payload.credential === pem; fixture.savedEnabled = Boolean(payload.enabled); fixture.lastAuth = payload.auth_type

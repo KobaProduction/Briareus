@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { normalizedCommitIdentity, validCommitIdentity } from "../src/features/accounts/model/commit-identity"
+import { normalizedCommitIdentity, readDefaultCommitIdentity, validCommitIdentity } from "../src/features/accounts/model/commit-identity"
 import { settingsUpdatePayload } from "../src/shared/settings/payload"
 import type { SettingsState } from "../src/shared/api/settings"
 
@@ -43,4 +43,9 @@ test("account identity edits are dirty but do not require new credentials", () =
   expect(accountConnectionChanged(edited, baseline)).toBe(false)
   expect(accountDraftDirty(baseline, edited)).toBe(true)
   expect(accountConnectionChanged(baseline, edited)).toBe(false)
+})
+
+test("provider preview accepts only an actual complete identity", () => {
+  expect(readDefaultCommitIdentity(custom)).toEqual(custom)
+  for (const value of [undefined, null, {}, empty, { name: "Agent", email: "" }, { name: 123, email: "agent@example.test" }, { name: "Agent", email: "_private" }]) expect(readDefaultCommitIdentity(value)).toBeNull()
 })

@@ -138,14 +138,25 @@ def identity_checks(d: Driver, initial_count: int) -> None:
             "account identity editor missing",
         )
 
-    name = DIALOG + ' input[placeholder="From this account"]:not([inputmode])'
-    email = DIALOG + ' input[placeholder="From this account"][inputmode="email"]'
+    name = DIALOG + ' input[aria-label="Git commit name"]'
+    email = DIALOG + ' input[aria-label="Git commit email"]'
     for alias, author, addr, count in [
         ("existing-app", "GitHub Fixture", "github@example.test", initial_count + 1),
         ("existing-gitlab", "GitLab Fixture", "gitlab@example.test", initial_count + 2),
     ]:
         edit_account(alias)
+        default_name, default_email = (
+            ("Fixture App", "456+fixture-app[bot]@users.noreply.github.com")
+            if alias == "existing-app"
+            else ("Fixture GitLab User", "private@example.test")
+        )
+        placeholder = (
+            f"{query(name)}?.placeholder === {json.dumps(default_name)} "
+            f"&& {query(email)}?.placeholder === {json.dumps(default_email)}"
+        )
+        until(lambda expression=placeholder: d.js(expression), "verified placeholders missing")
         assert d.js(f"{query(name)}?.value === '' && {query(email)}?.value === ''")
+        assert not d.js(f"!!({button('Save', True)})"), "preview modified the draft"
         d.enter(name, author)
         until(
             lambda: d.js(f"({button('Save', True)})?.disabled === true"),
@@ -170,13 +181,14 @@ def identity_checks(d: Driver, initial_count: int) -> None:
         until(lambda expression=saved: d.js(expression), "identity save payload mismatch")
         until(lambda: d.js(f"!{query(DIALOG)}"), "identity editor did not close")
         edit_account(alias)
+        until(lambda expression=placeholder: d.js(expression), "reopened placeholders missing")
         assert d.js(
             f"{query(name)}?.value === {json.dumps(author)} "
             f"&& {query(email)}?.value === {json.dumps(addr)}"
         ), "saved identity missing on reopen"
         d.click(button("Exit", True))
         until(lambda: d.js(f"!{query(DIALOG)}"), "reopened editor did not close")
-    print("PASS account identity: save, reopen, isolation, credential retention")
+    print("PASS identity defaults: preview, save, reopen, isolation, credential retention")
 
 
 def main() -> None:
@@ -225,6 +237,9 @@ def main() -> None:
         )
         assert d.js(f"!{query(DIALOG + ' textarea')}"), "loaded key shown without explicit reveal"
         d.click(button("Test", True))
+        default_name = query(DIALOG + ' input[aria-label="Git commit name"]')
+        until(lambda: d.js(f"{default_name}?.placeholder === 'Fixture App'"), "new default missing")
+        assert d.js(f"{default_name}?.value === ''"), "preview saved as explicit override"
         until(
             lambda: d.js("accountEditorFixture.verified === 1 && accountEditorFixture.verifiedPEM"),
             "PEM verification payload mismatch",

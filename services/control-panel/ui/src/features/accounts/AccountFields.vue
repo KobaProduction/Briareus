@@ -3,18 +3,21 @@ import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import { statusLabelKey } from "@/shared/i18n/status-labels"
 import type { AccountPayload, AccountRecord } from "@/shared/api/accounts"
+import type { CommitIdentity } from "@/shared/api/settings"
 import { providerAuthTypes, usesGitHubPrivateKey } from "./model/provider-auth"
 import Switch from "@/shared/ui/Switch.vue"
 import AccountCredential from "./AccountCredential.vue"
 import { validCommitIdentity } from "./model/commit-identity"
 
-const props = defineProps<{ form: AccountPayload; providers: AccountRecord["provider"][]; editing: boolean; keepExistingCredential: boolean; credentialSession: number }>()
+const props = defineProps<{ form: AccountPayload; providers: AccountRecord["provider"][]; editing: boolean; keepExistingCredential: boolean; credentialSession: number; defaultIdentity: CommitIdentity | null; identityPreviewState: "ready" | "loading" | "unavailable" | "unchecked" }>()
 const emit = defineEmits<{ patch: [Partial<AccountPayload>]; "provider-change": [AccountRecord["provider"]]; "auth-change": [string]; "credential-busy": [boolean]; "credential-invalid": [boolean] }>()
 const { t } = useI18n()
 const authOptions = computed(() => providerAuthTypes[props.form.provider].map(value => ({ label: t(statusLabelKey("auth", value)), value })))
 const showProvider = computed(() => props.providers.length > 1)
 const showAuthType = computed(() => authOptions.value.length > 1)
 const privateKey = computed(() => usesGitHubPrivateKey(props.form))
+const identityFallback = computed(() => t(props.identityPreviewState === "loading" ? "git.commitIdentityLoading" : props.identityPreviewState === "unavailable" ? "git.commitIdentityUnavailable" : "git.commitIdentityUnchecked"))
+
 function text(event: Event): string { return (event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).value }
 function providerChange(event: Event): void {
   const provider = props.providers.find(value => value === text(event))
@@ -36,8 +39,8 @@ function authChange(event: Event): void {
       <div class="text-sm font-medium">{{ t('git.commitIdentity') }}</div>
       <p class="text-xs text-muted-foreground">{{ t('git.commitIdentityHint') }}</p>
       <div class="grid gap-3 sm:grid-cols-2">
-        <label class="min-w-0 space-y-1 text-sm"><span>{{ t('git.commitName') }}</span><input :value="form.commit_identity.name" class="field" maxlength="256" autocomplete="off" :placeholder="t('git.commitIdentityAuto')" :aria-invalid="!validCommitIdentity(form.commit_identity)" @input="emit('patch', { commit_identity: { name: text($event), email: form.commit_identity?.email ?? '' } })" /></label>
-        <label class="min-w-0 space-y-1 text-sm"><span>{{ t('git.commitEmail') }}</span><input :value="form.commit_identity.email" class="field" maxlength="320" inputmode="email" autocomplete="off" spellcheck="false" :placeholder="t('git.commitIdentityAuto')" :aria-invalid="!validCommitIdentity(form.commit_identity)" @input="emit('patch', { commit_identity: { name: form.commit_identity?.name ?? '', email: text($event) } })" /></label>
+        <label class="min-w-0 space-y-1 text-sm"><span>{{ t('git.commitName') }}</span><input :value="form.commit_identity.name" class="field" maxlength="256" :aria-label="t('git.commitName')" autocomplete="off" :placeholder="defaultIdentity?.name ?? identityFallback" :title="defaultIdentity?.name" :aria-invalid="!validCommitIdentity(form.commit_identity)" @input="emit('patch', { commit_identity: { name: text($event), email: form.commit_identity?.email ?? '' } })" /></label>
+        <label class="min-w-0 space-y-1 text-sm"><span>{{ t('git.commitEmail') }}</span><input :value="form.commit_identity.email" class="field" maxlength="320" :aria-label="t('git.commitEmail')" inputmode="email" autocomplete="off" spellcheck="false" :placeholder="defaultIdentity?.email ?? identityFallback" :title="defaultIdentity?.email" :aria-invalid="!validCommitIdentity(form.commit_identity)" @input="emit('patch', { commit_identity: { name: form.commit_identity?.name ?? '', email: text($event) } })" /></label>
       </div>
     </div>
     <label v-if="form.provider !== 'github'" class="space-y-1 text-sm sm:col-span-2"><span>{{ t("accounts.baseUrl") }}</span><input :value="form.base_url" class="field" placeholder="https://…" @input="emit('patch', { base_url: text($event) })" /></label>
