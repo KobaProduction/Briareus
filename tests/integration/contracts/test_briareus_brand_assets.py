@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import struct
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -21,6 +24,41 @@ SYMBOL = f'''<svg xmlns="{brand.SVG}" id="badge" viewBox="10 20 200 100">
 class BrandAssetTests(unittest.TestCase):
     def test_frontend_service_exports_match_canonical_brand(self) -> None:
         brand.sync_frontend_services(brand.BRAND / "build.json", check=True)
+
+    def test_service_brand_inventory_and_skills_manager_upload(self) -> None:
+        config = json.loads((brand.BRAND / "build.json").read_text())
+        catalog = json.loads(
+            (brand.ROOT / "shared/services/catalog/src/briareus_service_catalog/catalog.json")
+            .read_text()
+        )
+        self.assertEqual(set(config["services"]), {entry["id"] for entry in catalog})
+        output = brand.BRAND / config["output"]
+        self.assertEqual(
+            {p.stem for p in output.glob("*.png")}, set(config["services"])
+        )
+        self.assertEqual(
+            {p.stem for p in output.glob("*.svg")}, set(config["services"])
+        )
+        for path in output.glob("*.png"):
+            with self.subTest(path=path.name):
+                data = path.read_bytes()
+                self.assertLessEqual(len(data), config["png"]["maxBytes"])
+                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+                width, height = struct.unpack(">II", data[16:24])
+                self.assertEqual(width, height)
+                self.assertIn(width, config["png"]["sizes"])
+        service = config["services"]["skills-manager"]
+        source = brand.BRAND / service["source"]
+        provenance = json.loads((brand.BRAND / "provenance.json").read_text())
+        self.assertEqual(
+            provenance[source.name]["sha256"], hashlib.sha256(source.read_bytes()).hexdigest()
+        )
+        svg = brand.read_svg(output / "skills-manager.svg")
+        symbol = svg.find("s:svg", NS)
+        assert symbol is not None
+        self.assertEqual(symbol.get("color"), config["themes"]["bronze"]["symbolColor"])
+        self.assertEqual(symbol.get("viewBox"), "0 0 64 64")
+        self.assertEqual(symbol.get("preserveAspectRatio"), "xMidYMid meet")
 
     def test_composition_preserves_provider_and_scopes_references(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

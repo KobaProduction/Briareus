@@ -187,8 +187,8 @@ creates a candidate; approval/activation is a separate confirmed action.
 Source and revision removal use the common ConfirmationHost. Mutations
 carry the expected source generation, and unconfirmed writes require a
 registry reload before another write. File content and drafts remain in
-memory and are never interpreted as HTML or executed. The existing library
-icon is used until a separately approved branded asset is available.
+memory and are never interpreted as HTML or executed. The Skills Manager service logo is the canonical generated Briareus SVG,
+shared with the connection guide's upload PNG.
 No private repository integration, anonymous serving, native client
 installation or live ChatGPT acceptance is implied by the page.
 

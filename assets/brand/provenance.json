@@ -70,5 +70,11 @@
     "sha256": "50806d5a65779e79f746398570e0fc322d5de55e19f0be87a275963f0947bb5e",
     "file": "sources/grafana.svg",
     "build_adjustments": "Frame the unchanged original Grafana emblem; scale 1.08 and shift the slot 9 units upward for optical alignment with the other service logos. Use solely to identify the Grafana integration."
+  },
+  "skills-manager.svg": {
+    "source": "Repository-authored Skills Manager emblem: open instruction book and branching workflow",
+    "file": "sources/skills-manager.svg",
+    "sha256": "a08c3dc80320addc8a163dfb359e5065a60d1310d4955c6fcc27860ff39fd640",
+    "composition": "Original vector geometry in the approved copper Briareus frame; inherit the cream symbol color."
   }
 }

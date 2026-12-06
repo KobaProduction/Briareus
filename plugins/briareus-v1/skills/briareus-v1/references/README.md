@@ -12,7 +12,8 @@ The active version is maintained on Git branch `v1`; **`v2` is a separate, futur
 | [Documentation index](docs/README.md) | All current owner domains |
 | [Core architecture](docs/core/README.md) | V1 boundaries, security and service ownership |
 | [Core services](docs/services/README.md) | Gateway, Control Panel UI/API and Dependencies |
-| [MCP Hands](docs/hands/README.md) | Server, Playwright, GitHub/GitLab, analyzers, SigNoz/Grafana/Coolify, Serena |
+| [MCP Hands](docs/hands/README.md) | Server, Playwright, GitHub/GitLab, analyzers, SigNoz/Grafana/Coolify, Serena, Skills Manager |
+| [Connect MCPs](docs/mcp-connections.md) | All provider names, English descriptions, connection URLs, OAuth and upload-ready PNG logos |
 | [Operations](docs/operations/README.md) | Coolify, configuration, persistence, tests and Git/worktrees |
 | [Architecture decisions](docs/decisions/README.md) | Accepted/superseded choices |
 
@@ -27,6 +28,23 @@ The independent [service directories](https://github.com/KobaProduction/Briareus
 - **Hands** — separately deployed file/terminal/jobs, Playwright, provider source control, program analysis, SigNoz/Grafana observation and authorized Coolify operations and optional semantic tools.
 
 There is **no independent Management container, local OAuth issuer, legacy root MCP Bridge, separate Files/Terminal/Curl MCP, or aggregate Web/Observability MCP**. System `curl` can still be used as a Server terminal command. Serena is an optional semantic code-navigation and refactoring Hand; verify its live availability through the [owner contract](docs/hands/semantic.md).
+
+## MCP connections
+
+Configure each Hand independently with its public Streamable HTTP endpoint and
+OAuth. The canonical [connection catalog](docs/mcp-connections.md) contains
+copy-ready names, descriptions, complete Tambov URLs and PNG logos for all
+13 Hands. Use Control Panel's Connections page to confirm live availability.
+**Briareus V1 / Skills Manager** — Discover and read approved agent workflows,
+mandatory policies, and versioned supporting files.
+
+- MCP Server URL (Tambov): `https://briareus.tmb.koba.nexus/development/skills-manager/mcp`
+- Authentication: OAuth
+- Logo: [PNG for ChatGPT](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/skills-manager.png) · [SVG](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/skills-manager.svg)
+- [Skills Manager owner contract](docs/hands/skills.md)
+
+The Skills Manager URL is source-defined; deployment and authenticated
+consumer acceptance are separate from the source catalog.
 
 ## Source layout
 

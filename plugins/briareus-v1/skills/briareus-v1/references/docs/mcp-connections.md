@@ -29,23 +29,28 @@ PNG в поле логотипа при добавлении MCP. Не испо�
 `sources/`: PNG уже содержит нужную рамку, прозрачность и укладывается в 10 000 байт.
 SVG рядом с PNG предназначен для использования там, где поддерживается вектор.
 
-## Названия, описания и логотипы
+## Названия, описания, адреса и логотипы
 
-| Название | Description (English) | Картинка PNG |
-| --- | --- | --- |
-| Briareus V1 / Playwright | Automate browser interactions, navigate pages, inspect content, and capture screenshots with Playwright. | [playwright.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/playwright.png) |
-| Briareus V1 / Server | Work with workspace files, execute terminal commands, and manage background jobs. | [server.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/server.png) |
-| Briareus V1 / GitHub | Work with GitHub repositories, branches, commits, issues, and pull requests. | [github.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/github.png) |
-| Briareus V1 / GitLab | Work with GitLab projects, repositories, merge requests, and pipelines. | [gitlab.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/gitlab.png) |
-| Briareus V1 / SigNoz | Inspect application logs, traces, and metrics through SigNoz. | [signoz.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/signoz.png) |
-| Briareus V1 / Grafana | Inspect Grafana dashboards, datasources, metrics, logs, traces and alert rules, and perform authorized configuration changes. | [grafana.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/grafana.png) |
-| Briareus V1 / Coolify | Inspect Coolify applications and redacted runtime logs, confirm scoped variable reads, and request authorized deployment or restart actions. | [coolify.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/coolify.png) |
-| Briareus V1 / Skills Manager | Discover and read approved agent workflows, mandatory policies, and versioned supporting files. | Existing library icon in Control Panel |
-| Briareus V1 / Serena | Navigate and refactor code with semantic tools across projects in the shared Server workspace. | [serena.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/serena.png) |
-| Briareus V1 / radare2 | Inspect executable files, machine instructions, and program structure with radare2 tools in the shared Server workspace. | [radare2.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/radare2.png) |
-| Briareus V1 / Analyzer-R | Inspect program modules, machine instructions, control flow, and dependencies through a unified analysis interface. | [analysis-r.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/analysis-r.png) |
-| Briareus V1 / Ghidra | Inspect programs, generate C pseudocode, and manage program analysis projects with Ghidra. | [ghidra.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/ghidra.png) |
-| Briareus V1 / Analyzer-G | Inspect program modules, generate C pseudocode, and recover behavior contracts through a unified analysis interface. | [analysis-g.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/analysis-g.png) |
+| Название | Description (English) | MCP Server URL (Tambov) | Картинка PNG |
+| --- | --- | --- | --- |
+| Briareus V1 / Playwright | Automate browser interactions, navigate pages, inspect content, and capture screenshots with Playwright. | `https://briareus.tmb.koba.nexus/web/playwright/mcp` | [playwright.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/playwright.png) |
+| Briareus V1 / Server | Work with workspace files, execute terminal commands, and manage background jobs. | `https://briareus.tmb.koba.nexus/infrastructure/server/mcp` | [server.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/server.png) |
+| Briareus V1 / GitHub | Work with GitHub repositories, branches, commits, issues, and pull requests. | `https://briareus.tmb.koba.nexus/svc/github/mcp` | [github.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/github.png) |
+| Briareus V1 / GitLab | Work with GitLab projects, repositories, merge requests, and pipelines. | `https://briareus.tmb.koba.nexus/svc/gitlab/mcp` | [gitlab.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/gitlab.png) |
+| Briareus V1 / SigNoz | Inspect application logs, traces, and metrics through SigNoz. | `https://briareus.tmb.koba.nexus/observability/signoz/mcp` | [signoz.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/signoz.png) |
+| Briareus V1 / Grafana | Inspect Grafana dashboards, datasources, metrics, logs, traces and alert rules, and perform authorized configuration changes. | `https://briareus.tmb.koba.nexus/observability/grafana/mcp` | [grafana.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/grafana.png) |
+| Briareus V1 / Coolify | Inspect Coolify applications and redacted runtime logs, confirm scoped variable reads, and request authorized deployment or restart actions. | `https://briareus.tmb.koba.nexus/infrastructure/coolify/mcp` | [coolify.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/coolify.png) |
+| Briareus V1 / Skills Manager | Discover and read approved agent workflows, mandatory policies, and versioned supporting files. | `https://briareus.tmb.koba.nexus/development/skills-manager/mcp` | [skills-manager.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/skills-manager.png) |
+| Briareus V1 / Serena | Navigate and refactor code with semantic tools across projects in the shared Server workspace. | `https://briareus.tmb.koba.nexus/server/serena/mcp` | [serena.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/serena.png) |
+| Briareus V1 / radare2 | Inspect executable files, machine instructions, and program structure with radare2 tools in the shared Server workspace. | `https://briareus.tmb.koba.nexus/analysis/radare2/mcp` | [radare2.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/radare2.png) |
+| Briareus V1 / Analyzer-R | Inspect program modules, machine instructions, control flow, and dependencies through a unified analysis interface. | `https://briareus.tmb.koba.nexus/analysis/analysis-r/mcp` | [analysis-r.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/analysis-r.png) |
+| Briareus V1 / Ghidra | Inspect programs, generate C pseudocode, and manage program analysis projects with Ghidra. | `https://briareus.tmb.koba.nexus/analysis/ghidra/mcp` | [ghidra.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/ghidra.png) |
+| Briareus V1 / Analyzer-G | Inspect program modules, generate C pseudocode, and recover behavior contracts through a unified analysis interface. | `https://briareus.tmb.koba.nexus/analysis/analysis-g/mcp` | [analysis-g.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/analysis-g.png) |
+
+В таблице приведены канонические URL ноды Tambov. Для другой ноды заменяйте
+только HTTPS-origin, проверив адрес в разделе подключения Control Panel.
+Наличие строки в каталоге не гарантирует, что Hand развёрнут и доступен.
+Все подключения используют OAuth; для Tambov issuer — `https://auth.koba.nexus`.
 
 В описаниях анализаторов используются однозначные технические термины:
 program analysis, machine instructions, C pseudocode, behavior contracts.
@@ -61,8 +66,7 @@ program analysis, machine instructions, C pseudocode, behavior contracts.
 1. Войдите в свою панель Briareus и откройте раздел **«Подключение»**.
 2. Найдите нужный доступный MCP и скопируйте его адрес из панели. Используйте
    полный адрес выбранного MCP, а не адрес главной страницы панели. Адрес
-   индивидуален для вашей ноды; для Grafana на Tambov см. проверенный адрес
-   в следующем разделе.
+   индивидуален для вашей ноды; таблица выше содержит адреса Tambov.
 3. В своём MCP-клиенте добавьте удалённое подключение. Укажите название и
    английское описание из таблицы, загрузите соответствующий PNG и вставьте
    скопированный адрес. Если клиент предлагает выбор авторизации, используйте OAuth.
