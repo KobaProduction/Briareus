@@ -1,6 +1,6 @@
 # Briareus V1 / SigNoz
 
-The native SigNoz Hand provides eight read-only telemetry tools on
+The native SigNoz Hand provides 19 tools for telemetry and account-scoped alert management on
 `/observability/signoz/mcp` through Gateway. Its canonical private service is
 `signoz-mcp-hand`. The Hand resolves the selected provider account through
 Control Panel for every call; it owns neither credentials nor a database.
@@ -9,7 +9,7 @@ Control Panel for every call; it owns neither credentials nor a database.
 
 - `shared/hand-core` owns account resolution, bounded HTTP/TLS transport,
   credential-safe errors, invocation audit and telemetry.
-- The MCP interface exposes two object tools and six JSON-value tools.
+- The MCP interface exposes two object tools and 17 JSON-value tools.
   JSON-value tools retain the wrapped `structuredContent.result` and raw JSON
   text fallback. Provider envelopes are not silently flattened.
 - The process-local provider HTTP pool is bounded by
@@ -31,6 +31,34 @@ Control Panel for every call; it owns neither credentials nor a database.
   service leases. `RUST_MCP_DISCOVERY_ENABLED=true` requires protected
   `VALKEY_PASSWORD` and `DEPLOYMENT_ENVIRONMENT`. Readiness must not be claimed
   before registration. The private health route is `/health/discovery`.
+
+## Alert management
+
+The alert tools use the SigNoz v0.143 rule API (v2 rules and timeline, v1 active
+alerts and v2 notification channels). Rule-list reads can fall back to v3 when
+v2 is unavailable. Read rules, active alerts, history, safe channel metadata
+and query preview without granting write permission. Preview evaluates a
+query over a selected time range; it does not dispatch notifications.
+
+Control Panel → SigNoz → Parameters grants rule changes and, separately,
+test notification delivery per account. Both are denied by default. Every
+mutation requires explicit confirmation and a fresh authenticated policy
+read bound to the immutable account ID and current account revision.
+An account edit revokes its old grant. Create disabled rules first, then
+explicitly enable them. Existing-rule mutations require the observed update
+revision; the upstream API has no atomic compare-and-swap, so concurrent
+external edits still require coordination. No mutation is automatically retried.
+
+A delivery test sends an actual notification, not a dry run. It requires a
+selected channel, separate permission and a unique request ID. The test
+supports v2alpha1 basic threshold rules, uses a distinct test rule name and
+routes all thresholds to the selected channel without policy routing.
+Process-local deduplication retains recent request IDs for ten minutes;
+it is not durable across restarts. A provider acknowledgement is not proof
+of delivery. Do not retry an uncertain delivery, and do not test against
+production notification channels without explicit authorization. Channel
+configuration and credentials are excluded from results; never put secrets
+in rule text, labels or query expressions.
 
 ## Deployment
 

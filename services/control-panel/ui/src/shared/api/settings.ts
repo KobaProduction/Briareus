@@ -12,6 +12,16 @@ export interface GrafanaPolicySnapshot extends GrafanaPolicy {
   core_categories: string[]
 }
 
+export interface SignozGrant {
+  account_id: string
+  account_revision: string
+  test_notifications_enabled: boolean
+}
+export interface SignozPolicy {
+  grants: SignozGrant[]
+  revision: number
+}
+
 export interface CommitIdentity {
   name: string
   email: string
@@ -37,6 +47,8 @@ export interface SettingsState {
 }
 
 export const settingsApi = {
+  signozPolicy: (): Promise<SignozPolicy> => request("/api/settings/signoz"),
+  updateSignozPolicy: (payload: SignozPolicy): Promise<SignozPolicy> => request("/api/settings/signoz", { method: "PUT", body: jsonBody(payload) }),
   grafanaPolicy: (): Promise<GrafanaPolicySnapshot> => request("/api/settings/grafana"),
   updateGrafanaPolicy: (payload: GrafanaPolicy): Promise<GrafanaPolicySnapshot> => request("/api/settings/grafana", { method: "PUT", body: jsonBody(payload) }),
   settings: (options: RequestOptions = {}): Promise<SettingsState> => request("/api/settings", {}, options),

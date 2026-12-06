@@ -192,6 +192,14 @@ shared with the connection guide's upload PNG.
 No private repository integration, anonymous serving, native client
 installation or live ChatGPT acceptance is implied by the page.
 
+### SigNoz alert permissions
+
+The SigNoz Parameters tab edits the persisted per-account rule-write and
+notification-test grants. Both start disabled. An account edit invalidates
+its previous grant. Saving requires the loaded policy revision, and a
+conflict requires reloading the current policy and account metadata.
+No provider credential is held by this editor.
+
 ### Frontend telemetry contract
 
 The browser must never receive an OTLP/Bearer secret. When telemetry is enabled it sends sanitized events to the same-origin endpoint configured by `CONTROL_PANEL_UI_TELEMETRY_ENDPOINT` (default `/api/telemetry`) using the existing authenticated browser session.

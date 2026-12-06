@@ -1,13 +1,19 @@
 //! Native SigNoz query implementation, deliberately independent of the MCP transport.
 //! Request shapes implement the SigNoz provider contract.
-use briareus_hand_core::{AccountDirectory, HandError, ProviderHttpCache};
+use briareus_hand_core::{AccountDirectory, HandError, JsonHttp, ProviderHttpCache};
 use chrono::DateTime;
 use reqwest::Method;
 use serde_json::{Value, json};
 
+#[path = "alerts.rs"]
+mod alerts;
+
 pub struct SigNozApi<D> {
     directory: D,
     http_clients: ProviderHttpCache,
+    policy: Option<JsonHttp>,
+    test_attempts:
+        std::sync::Mutex<std::collections::BTreeMap<(String, String), std::time::Instant>>,
 }
 
 impl<D: AccountDirectory> SigNozApi<D> {
@@ -15,7 +21,20 @@ impl<D: AccountDirectory> SigNozApi<D> {
         Self {
             directory,
             http_clients: ProviderHttpCache::new(capacity),
+            policy: None,
+            test_attempts: Default::default(),
         }
+    }
+
+    pub fn with_policy(mut self, panel_url: &str, token: &str) -> Result<Self, HandError> {
+        self.policy = Some(JsonHttp::new(
+            panel_url,
+            "Authorization",
+            &format!("Bearer {token}"),
+            true,
+            None,
+        )?);
+        Ok(self)
     }
 
     pub async fn sources(&self) -> Result<Value, HandError> {

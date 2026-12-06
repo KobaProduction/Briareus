@@ -4,6 +4,41 @@ pub async fn exercise(db: Database) {
         db.clone(),
         CredentialCipher::new(&fernet::Fernet::generate_key()).unwrap(),
     );
+    let initial_signoz = store.signoz().await.unwrap();
+    assert!(initial_signoz.grants.is_empty());
+    let grant = SignozGrant {
+        account_id: "fixture-signoz".into(),
+        account_revision: "fixture-revision".into(),
+        test_notifications_enabled: false,
+    };
+    let allowed = store
+        .set_signoz(SignozPolicy {
+            grants: vec![grant.clone()],
+            revision: initial_signoz.revision,
+        })
+        .await
+        .unwrap();
+    assert_eq!(store.signoz().await.unwrap(), allowed);
+    assert!(store.set_signoz(initial_signoz.clone()).await.is_err());
+    let revoked = store
+        .set_signoz(SignozPolicy {
+            grants: vec![],
+            revision: allowed.revision,
+        })
+        .await
+        .unwrap();
+    assert!(revoked.grants.is_empty());
+    // An actual exact prior-head migration, including both existing skills tables.
+    match &db {
+        Database::Postgres(pool) => {
+            sqlx::raw_sql("DROP TABLE signoz_runtime_settings; UPDATE control_panel_schema SET version='0006_skills_registry';").execute(pool).await.unwrap();
+        }
+        Database::Sqlite(pool) => {
+            sqlx::raw_sql("DROP TABLE signoz_runtime_settings; UPDATE control_panel_schema SET version='0006_skills_registry';").execute(pool).await.unwrap();
+        }
+    }
+    db.migrate().await.unwrap();
+    assert_eq!(store.signoz().await.unwrap(), initial_signoz);
     assert_eq!(store.terminal().await.unwrap(), TerminalPolicy::default());
     let custom = TerminalPolicy {
         max_concurrent_processes: 7,
@@ -44,6 +79,7 @@ pub async fn exercise(db: Database) {
     macro_rules! previous_head {
         ($pool:expr) => {{
             for sql in [
+                "DROP TABLE signoz_runtime_settings",
                 "DROP TABLE skill_revisions",
                 "DROP TABLE skill_sources",
                 "ALTER TABLE github_accounts DROP COLUMN commit_name",

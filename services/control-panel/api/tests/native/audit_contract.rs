@@ -172,7 +172,7 @@ pub async fn exercise(db: Database) {
                 .execute($pool)
                 .await
                 .unwrap();
-            sqlx::raw_sql("DROP TABLE skill_revisions; DROP TABLE skill_sources;")
+            sqlx::raw_sql("DROP TABLE signoz_runtime_settings; DROP TABLE skill_revisions; DROP TABLE skill_sources;")
                 .execute($pool)
                 .await
                 .unwrap();

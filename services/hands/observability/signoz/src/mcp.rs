@@ -116,6 +116,84 @@ struct FieldValues {
     metric_name: String,
 }
 
+fn alert_limit() -> i64 {
+    50
+}
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AlertList {
+    account_id: String,
+    #[serde(default = "alert_limit")]
+    limit: i64,
+    #[serde(default)]
+    offset: i64,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AlertId {
+    account_id: String,
+    rule_id: String,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AlertHistory {
+    account_id: String,
+    rule_id: String,
+    start_ms: i64,
+    end_ms: i64,
+    #[serde(default = "alert_limit")]
+    limit: i64,
+    #[serde(default)]
+    cursor: String,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AlertPreview {
+    account_id: String,
+    rule: Value,
+    start_ms: i64,
+    end_ms: i64,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AlertCreate {
+    account_id: String,
+    rule: Value,
+    #[serde(default)]
+    confirm: bool,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AlertPatch {
+    account_id: String,
+    rule_id: String,
+    expected_updated_at: String,
+    patch: Value,
+    #[serde(default)]
+    confirm: bool,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AlertEnable {
+    account_id: String,
+    rule_id: String,
+    expected_updated_at: String,
+    enabled: bool,
+    #[serde(default)]
+    confirm: bool,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AlertDelete {
+    account_id: String,
+    rule_id: String,
+    expected_updated_at: String,
+    #[serde(default)]
+    confirm: bool,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AlertTest {
+    account_id: String,
+    rule_id: String,
+    expected_updated_at: String,
+    channel: String,
+    request_id: String,
+    #[serde(default)]
+    confirm: bool,
+}
+
 fn output(result: Result<Value, HandError>) -> Result<Json<Value>, String> {
     result.map(Json).map_err(|error| error.to_string())
 }
@@ -177,6 +255,17 @@ impl SigNozHand {
             "signoz_list_services",
             "signoz_field_keys",
             "signoz_field_values",
+            "signoz_list_alert_rules",
+            "signoz_get_alert_rule",
+            "signoz_list_triggered_alerts",
+            "signoz_get_alert_history",
+            "signoz_list_notification_channels",
+            "signoz_preview_alert",
+            "signoz_create_alert",
+            "signoz_update_alert",
+            "signoz_set_alert_enabled",
+            "signoz_delete_alert",
+            "signoz_test_alert_notification",
         ] {
             tool_router
                 .map
@@ -357,6 +446,263 @@ impl SigNozHand {
         self.audit_outcome("signoz_field_values", &p.account_id, started, &result);
         provider_output(result)
     }
+    #[tool(
+        name = "signoz_list_alert_rules",
+        description = "List configured SigNoz alert rules with bounded pagination; obtain exact rule IDs.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn list_alert_rules(
+        &self,
+        Parameters(p): Parameters<AlertList>,
+    ) -> Result<CallToolResult, String> {
+        let started = Instant::now();
+        let result = self
+            .api
+            .list_alert_rules(&p.account_id, p.limit, p.offset)
+            .await;
+        self.audit_outcome("signoz_list_alert_rules", &p.account_id, started, &result);
+        provider_output(result)
+    }
+
+    #[tool(
+        name = "signoz_get_alert_rule",
+        description = "Get one rule definition, condition and evaluation settings.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn get_alert_rule(
+        &self,
+        Parameters(p): Parameters<AlertId>,
+    ) -> Result<CallToolResult, String> {
+        let started = Instant::now();
+        let result = self.api.get_alert_rule(&p.account_id, &p.rule_id).await;
+        self.audit_outcome("signoz_get_alert_rule", &p.account_id, started, &result);
+        provider_output(result)
+    }
+
+    #[tool(
+        name = "signoz_list_triggered_alerts",
+        description = "List currently triggered alert instances, not historical notification deliveries.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn list_triggered_alerts(
+        &self,
+        Parameters(p): Parameters<AccountSelector>,
+    ) -> Result<CallToolResult, String> {
+        let started = Instant::now();
+        let result = self.api.triggered_alerts(&p.account_id).await;
+        self.audit_outcome(
+            "signoz_list_triggered_alerts",
+            &p.account_id,
+            started,
+            &result,
+        );
+        provider_output(result)
+    }
+
+    #[tool(
+        name = "signoz_get_alert_history",
+        description = "Read alert state transitions over a bounded time window; repeat filters with the returned cursor. Not delivery history.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn get_alert_history(
+        &self,
+        Parameters(p): Parameters<AlertHistory>,
+    ) -> Result<CallToolResult, String> {
+        let started = Instant::now();
+        let result = self
+            .api
+            .alert_history(
+                &p.account_id,
+                &p.rule_id,
+                p.start_ms,
+                p.end_ms,
+                p.limit,
+                &p.cursor,
+            )
+            .await;
+        self.audit_outcome("signoz_get_alert_history", &p.account_id, started, &result);
+        provider_output(result)
+    }
+
+    #[tool(
+        name = "signoz_list_notification_channels",
+        description = "List safe notification channel metadata; never returns channel credentials or configuration.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn list_notification_channels(
+        &self,
+        Parameters(p): Parameters<AlertList>,
+    ) -> Result<CallToolResult, String> {
+        let started = Instant::now();
+        let result = self
+            .api
+            .notification_channels(&p.account_id, p.limit, p.offset)
+            .await;
+        self.audit_outcome(
+            "signoz_list_notification_channels",
+            &p.account_id,
+            started,
+            &result,
+        );
+        provider_output(result)
+    }
+
+    #[tool(
+        name = "signoz_preview_alert",
+        description = "Read-only query preview for alert expressions. Does not create rules, evaluate threshold state or send notifications.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn preview_alert(
+        &self,
+        Parameters(p): Parameters<AlertPreview>,
+    ) -> Result<CallToolResult, String> {
+        let started = Instant::now();
+        let result = self
+            .api
+            .preview_alert(&p.account_id, &p.rule, p.start_ms, p.end_ms)
+            .await;
+        self.audit_outcome("signoz_preview_alert", &p.account_id, started, &result);
+        provider_output(result)
+    }
+
+    #[tool(
+        name = "signoz_create_alert",
+        description = "Create a disabled rule only, with explicit confirmation and Control Panel account write permission. Enable separately after preview.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn create_alert(
+        &self,
+        Parameters(p): Parameters<AlertCreate>,
+    ) -> Result<CallToolResult, String> {
+        let started = Instant::now();
+        let result = self
+            .api
+            .create_alert(&p.account_id, &p.rule, p.confirm)
+            .await;
+        self.audit_outcome("signoz_create_alert", &p.account_id, started, &result);
+        provider_output(result)
+    }
+
+    #[tool(
+        name = "signoz_update_alert",
+        description = "Patch selected rule fields with expected updatedAt/updateAt from a fresh read. Requires confirm and write permission. No automatic replay.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn update_alert(
+        &self,
+        Parameters(p): Parameters<AlertPatch>,
+    ) -> Result<CallToolResult, String> {
+        let started = Instant::now();
+        let result = self
+            .api
+            .patch_alert(
+                &p.account_id,
+                &p.rule_id,
+                &p.expected_updated_at,
+                &p.patch,
+                p.confirm,
+            )
+            .await;
+        self.audit_outcome("signoz_update_alert", &p.account_id, started, &result);
+        provider_output(result)
+    }
+
+    #[tool(
+        name = "signoz_set_alert_enabled",
+        description = "Enable or disable exactly one rule with expected revision, explicit confirmation and account write permission.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn set_alert_enabled(
+        &self,
+        Parameters(p): Parameters<AlertEnable>,
+    ) -> Result<CallToolResult, String> {
+        let started = Instant::now();
+        let result = self
+            .api
+            .set_alert_enabled(
+                &p.account_id,
+                &p.rule_id,
+                &p.expected_updated_at,
+                p.enabled,
+                p.confirm,
+            )
+            .await;
+        self.audit_outcome("signoz_set_alert_enabled", &p.account_id, started, &result);
+        provider_output(result)
+    }
+
+    #[tool(
+        name = "signoz_delete_alert",
+        description = "Permanently delete the explicitly selected rule. Requires fresh revision, confirmation and account write permission.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn delete_alert(
+        &self,
+        Parameters(p): Parameters<AlertDelete>,
+    ) -> Result<CallToolResult, String> {
+        let started = Instant::now();
+        let result = self
+            .api
+            .delete_alert(&p.account_id, &p.rule_id, &p.expected_updated_at, p.confirm)
+            .await;
+        self.audit_outcome("signoz_delete_alert", &p.account_id, started, &result);
+        provider_output(result)
+    }
+
+    #[tool(
+        name = "signoz_test_alert_notification",
+        description = "Send an actual test notification to one exact channel display name. Requires separate delivery permission, confirmation, fresh rule revision and one-use UUIDv4 request ID. Not a dry-run.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn test_alert_notification(
+        &self,
+        Parameters(p): Parameters<AlertTest>,
+    ) -> Result<CallToolResult, String> {
+        let started = Instant::now();
+        let result = self
+            .api
+            .test_alert_notification(
+                &p.account_id,
+                &p.rule_id,
+                &p.expected_updated_at,
+                &p.channel,
+                &p.request_id,
+                p.confirm,
+            )
+            .await;
+        self.audit_outcome(
+            "signoz_test_alert_notification",
+            &p.account_id,
+            started,
+            &result,
+        );
+        provider_output(result)
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -364,7 +710,7 @@ impl ServerHandler for SigNozHand {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("signoz", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Read-only SigNoz Hand; use an explicit account_id.")
+            .with_instructions("SigNoz Hand; select an explicit account_id. Alert mutations require Control Panel policy and confirmation; delivery tests send real notifications.")
     }
 }
 
@@ -404,7 +750,8 @@ pub async fn run() -> anyhow::Result<()> {
     // zero disables pooling. Bounded to avoid uncontrolled per-account memory.
     let configured_capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
     let cache_entries = configured_http_cache_capacity(configured_capacity.as_deref())?;
-    let api = SigNozApi::with_http_cache_capacity(directory, cache_entries);
+    let api = SigNozApi::with_http_cache_capacity(directory, cache_entries)
+        .with_policy(&panel_url, &token)?;
     let audit_enabled = env::var("RUST_MCP_AUDIT_ENABLED").ok();
     let audit_capacity = env::var("RUST_MCP_AUDIT_QUEUE_ENTRIES").ok();
     let config = audit_config(audit_enabled.as_deref(), audit_capacity.as_deref())?;
@@ -537,7 +884,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn streamable_http_exposes_eight_read_only_tools() {
+    async fn streamable_http_preserves_telemetry_and_exposes_alert_tools() {
         let directory =
             PanelAccountDirectory::new("http://127.0.0.1:1", "fake-service-token", "signoz")
                 .unwrap();
@@ -621,7 +968,7 @@ mod tests {
         assert!(tools.status().is_success());
         let listing = sse_json(&tools.text().await.unwrap());
         let names = listing["result"]["tools"].as_array().unwrap();
-        assert_eq!(names.len(), 8);
+        assert_eq!(names.len(), 19);
         for name in [
             "signoz_sources",
             "signoz_connection",
@@ -631,6 +978,17 @@ mod tests {
             "signoz_list_services",
             "signoz_field_keys",
             "signoz_field_values",
+            "signoz_list_alert_rules",
+            "signoz_get_alert_rule",
+            "signoz_list_triggered_alerts",
+            "signoz_get_alert_history",
+            "signoz_list_notification_channels",
+            "signoz_preview_alert",
+            "signoz_create_alert",
+            "signoz_update_alert",
+            "signoz_set_alert_enabled",
+            "signoz_delete_alert",
+            "signoz_test_alert_notification",
         ] {
             assert!(names.iter().any(|tool| tool["name"] == name), "{name}");
         }

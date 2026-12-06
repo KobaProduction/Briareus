@@ -54,6 +54,12 @@ on the common node network. Preserve the existing PostgreSQL data and
 encryption key. Review the baseline adoption and rollback procedure before
 switching the existing service. See [validation](tests/README.md).
 
+SigNoz alert mutations use a database-owned, revision-checked per-account
+policy. The private service-token route binds grants to the current account
+revision; missing or changed accounts cannot retain a previous grant.
+Rule writes and test notification delivery are separately authorized and
+initially disabled.
+
 Realtime fanout is bounded. If a WebSocket receiver falls behind its event
 queue, close it with 1013 rather than silently dropping events. A fresh
 authorized subscription obtains an authoritative persisted MCP Calls snapshot.

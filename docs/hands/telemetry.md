@@ -2,7 +2,7 @@
 
 **Catalog:** `signoz`, `grafana`, `coolify`. **Sources:** [SigNoz](../../services/hands/observability/signoz/README.md), [Grafana](../../services/hands/observability/grafana/README.md) and [Coolify](../../services/hands/infrastructure/coolify/README.md).
 
-SigNoz remains a read-only telemetry provider at `/observability/signoz/mcp`.
+SigNoz provides telemetry and account-scoped alert management at `/observability/signoz/mcp`. Alert mutations and test notifications require separate, default-deny Control Panel grants and explicit confirmation.
 Coolify is a separate infrastructure Hand at `/infrastructure/coolify/mcp`,
 providing metadata, deployment/build journals, application runtime logs,
 variable status and deliberately authorized restart/deploy actions. There is

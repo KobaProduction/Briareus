@@ -1,0 +1,32 @@
+[
+  {
+    "name": "signoz_runtime_settings",
+    "columns": [
+      {
+        "name": "grants_json",
+        "kind": "text",
+        "sqlite_kind": "text",
+        "nullable": false,
+        "pk": false,
+        "serial": false
+      },
+      {
+        "name": "id",
+        "kind": "integer",
+        "sqlite_kind": "integer",
+        "nullable": false,
+        "pk": true,
+        "serial": false
+      },
+      {
+        "name": "revision",
+        "kind": "integer",
+        "sqlite_kind": "integer",
+        "nullable": false,
+        "pk": false,
+        "serial": false
+      }
+    ],
+    "indexes": []
+  }
+]

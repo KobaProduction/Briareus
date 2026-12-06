@@ -53,11 +53,11 @@ constrained node without checking resource scope.
 
 ## SigNoz logs versus delivered alerts
 
-Issue #554's ERROR/WARN totals are **log events**. The read-only SigNoz
-MCP does not prove actual alert deliveries or current alert rules.
-Inspect rule definitions, evaluation windows and notification policies
-through an authorized management view before making noise-reduction
-claims. Preserve true ERROR for crashes and prolonged registration loss.
+Issue #554's ERROR/WARN totals are **log events**, not delivery counts.
+Use the SigNoz alert rule, active alert, history and channel metadata tools
+to inspect the current configuration when the deployed Hand supports them.
+A query preview or accepted test request does not prove actual notification
+delivery; confirm delivery independently before making noise-reduction claims. Preserve true ERROR for crashes and prolonged registration loss.
 
 **Completion:** selected MCP remains reachable through Gateway,
 evidence distinguishes caller error from crash, discovery recovers,

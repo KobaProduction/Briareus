@@ -32,6 +32,18 @@ pub async fn exercise(db: Database) {
         )
         .await
         .unwrap();
+    let signoz = accounts
+        .create(
+            serde_json::from_value(json!({
+                "alias":"signoz-policy-fixture","provider":"signoz",
+                "auth_type":"signoz_api_key","base_url":"https://signoz.example.test",
+                "credential":"synthetic-fixture-key"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let policy_owner = policies.clone();
     let app = router(InternalState {
         accounts,
         policies,
@@ -70,6 +82,75 @@ pub async fn exercise(db: Database) {
         http.get(format!("{base}{path}"))
             .bearer_auth("fixture-service-token")
     };
+    let policy_url = |revision: &str| {
+        let mut url =
+            reqwest::Url::parse(&format!("{base}/internal/runtime-settings/signoz")).unwrap();
+        url.query_pairs_mut()
+            .append_pair("account_id", &signoz.id)
+            .append_pair("account_revision", revision);
+        url
+    };
+    let signoz_get = |revision: &str| {
+        http.get(policy_url(revision))
+            .bearer_auth("fixture-service-token")
+    };
+    let response = http
+        .get(policy_url(&signoz.updated_at))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let initial: Value = signoz_get(&signoz.updated_at)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(initial["writes_enabled"], false);
+    assert_eq!(initial["test_notifications_enabled"], false);
+    assert_eq!(initial["account_id"], signoz.id);
+    let mut policy = policy_owner.signoz().await.unwrap();
+    policy
+        .grants
+        .push(briareus_control_panel_api::policies::SignozGrant {
+            account_id: signoz.id.clone(),
+            account_revision: signoz.updated_at.clone(),
+            test_notifications_enabled: false,
+        });
+    let mut saved = policy_owner.set_signoz(policy).await.unwrap();
+    let granted: Value = signoz_get(&signoz.updated_at)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(granted["writes_enabled"], true);
+    assert_eq!(granted["test_notifications_enabled"], false);
+    let stale = signoz_get("obsolete").send().await.unwrap();
+    assert_eq!(stale.status(), StatusCode::FORBIDDEN);
+    saved.grants[0].test_notifications_enabled = true;
+    saved = policy_owner.set_signoz(saved).await.unwrap();
+    let delivery: Value = signoz_get(&signoz.updated_at)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(delivery["test_notifications_enabled"], true);
+    saved.grants.clear();
+    policy_owner.set_signoz(saved).await.unwrap();
+    let revoked: Value = signoz_get(&signoz.updated_at)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(revoked["writes_enabled"], false);
+    assert_eq!(revoked["test_notifications_enabled"], false);
     let response = http
         .put(format!(
             "{base}/internal/accounts/github/authenticated-reader"

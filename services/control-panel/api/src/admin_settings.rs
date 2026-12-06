@@ -2,7 +2,7 @@ use crate::{
     admin::{AdminState, ApiError},
     policies::{
         AuditPolicy, BrowserPolicy, CommitIdentity, GRAFANA_CATEGORIES, GitPolicy, GitProvider,
-        GrafanaPolicy, TerminalPolicy,
+        GrafanaPolicy, SignozPolicy, TerminalPolicy,
     },
 };
 use axum::{
@@ -169,6 +169,7 @@ pub fn routes() -> Router<AdminState> {
             "/admin/api/settings/grafana",
             get(grafana).put(grafana_update),
         )
+        .route("/admin/api/settings/signoz", get(signoz).put(signoz_update))
         .route("/admin/api/settings/cleanup-logs", post(cleanup))
 }
 async fn settings(State(s): State<AdminState>) -> Result<Json<Settings>, ApiError> {
@@ -329,6 +330,31 @@ async fn grafana_update(
     Ok(Json(grafana_snapshot(
         s.core.policies.set_grafana(p).await?,
     )))
+}
+async fn signoz(State(s): State<AdminState>) -> Result<Json<SignozPolicy>, ApiError> {
+    Ok(Json(s.core.policies.signoz().await?))
+}
+async fn signoz_update(
+    State(s): State<AdminState>,
+    crate::admin::Input(p): crate::admin::Input<SignozPolicy>,
+) -> Result<Json<SignozPolicy>, ApiError> {
+    let p = p.normalized()?;
+    let accounts = s
+        .core
+        .accounts
+        .list(Some(crate::accounts::Provider::Signoz))
+        .await?;
+    if p.grants.iter().any(|g| {
+        !accounts
+            .accounts
+            .iter()
+            .any(|a| a.enabled && a.id == g.account_id && a.updated_at == g.account_revision)
+    }) {
+        return Err(ApiError::conflict(
+            "SigNoz account changed or disabled; reload before saving",
+        ));
+    }
+    Ok(Json(s.core.policies.set_signoz(p).await?))
 }
 async fn cleanup(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
     let removed = s.core.audit.cleanup().await?;

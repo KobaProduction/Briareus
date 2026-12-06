@@ -27,6 +27,15 @@ Hand fails closed if policy cannot be retrieved; no provider-specific
 environment variable or additional database is required. See the
 [Grafana Hand](../../services/hands/observability/grafana/README.md).
 
+## SigNoz alert policy
+
+SigNoz Parameters grants rule changes and separate test notification delivery
+per account. The persisted policy starts with no grants. Updates are
+revision-checked; the private authenticated
+`/internal/runtime-settings/signoz` route binds authorization to the exact
+account ID and revision. The Hand reads it before mutations and fails closed
+if it is unavailable. Telemetry and alert reads remain available.
+
 ## Core typing boundary
 
 Gateway and both Control Panel applications are authoritative core services:

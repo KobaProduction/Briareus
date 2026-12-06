@@ -2,7 +2,7 @@
 
 The immutable native baseline is `0001_initial`. PostgreSQL and explicitly
 selected SQLite use dialect-specific baseline SQL and the same logical
-schema in `schema.json`. The current head is `0006_skills_registry`. Revision
+schema in `schema.json`. The current head is `0007_signoz_alert_policy`. Revision
 `0002_remove_mcp_timeout` drops only the retired `mcp_runtime_settings` table.
 Revision 0003 changes the retired invocation module ID `analysis` to
 `analysis-r` without modifying IDs, timestamps, payloads or other modules.
@@ -25,6 +25,11 @@ schema and revision 0005 are validated inside the migration transaction.
 Revision 0006 adds the Skills Manager source/revision tables and index,
 validates the exact 0005 schema first and preserves account commit identities.
 The additive schema extension lives in `skills-schema.json`.
+
+Revision 0007 validates the exact 0006 schema and adds the singleton
+SigNoz runtime-policy table with an empty grant set and revision 1.
+The schema extension lives in `signoz-policy-schema.json`. Existing
+accounts, skills, credentials and invocation history are preserved.
 
 Existing native databases must match the exact baseline before that forward
 transition. Adoption of the deployed Python predecessor requires its sole

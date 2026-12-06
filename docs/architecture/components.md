@@ -12,7 +12,7 @@ This is a documentation view, not a deployment registry. Deployable resources ar
 | Playwright | Internal Chromium and external browser mode | [Hand](../hands/browser.md) |
 | GitHub and GitLab | Source control with provider-scoped accounts | [Hand](../hands/source-control.md) |
 | Analyzer-R, Analyzer-G, radare2, Ghidra | Separate program-analysis providers and adapters | [Hands](../hands/analysis.md) |
-| SigNoz, Grafana and Coolify | Read-only SigNoz, Grafana editing (runtime policy pending) and scoped Coolify observation/operations | [Hands](../hands/telemetry.md) |
+| SigNoz, Grafana and Coolify | Account-scoped SigNoz alert management, Grafana editing and scoped Coolify observation/operations | [Hands](../hands/telemetry.md) |
 | Skills Manager | Approved, version-pinned skill discovery and reading; administration in Control Panel API | [Hand](../hands/skills.md) |
 | Serena | Optional semantic tooling; not currently running | [Hand](../hands/semantic.md) |
 

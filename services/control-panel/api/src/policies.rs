@@ -10,7 +10,7 @@ pub enum PolicyError {
     Invalid(&'static str),
     #[error("runtime policy unavailable")]
     Storage,
-    #[error("Grafana policy revision changed")]
+    #[error("runtime policy revision changed")]
     Conflict,
 }
 fn storage(_: sqlx::Error) -> PolicyError {
@@ -174,6 +174,44 @@ impl GrafanaPolicy {
         require(
             !self.enabled_categories.windows(2).any(|v| v[0] == v[1]),
             "duplicate Grafana categories",
+        )?;
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SignozGrant {
+    pub account_id: String,
+    pub account_revision: String,
+    pub test_notifications_enabled: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SignozPolicy {
+    pub grants: Vec<SignozGrant>,
+    pub revision: i32,
+}
+impl SignozPolicy {
+    pub(crate) fn normalized(mut self) -> Result<Self, PolicyError> {
+        require(self.revision >= 1 && self.revision < i32::MAX, "revision")?;
+        require(self.grants.len() <= 256, "too many SigNoz grants")?;
+        require(
+            self.grants.iter().all(|g| {
+                !g.account_id.is_empty()
+                    && g.account_id.len() <= 256
+                    && !g.account_revision.is_empty()
+                    && g.account_revision.len() <= 128
+            }),
+            "invalid SigNoz grant",
+        )?;
+        self.grants.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+        require(
+            !self
+                .grants
+                .windows(2)
+                .any(|w| w[0].account_id == w[1].account_id),
+            "duplicate SigNoz account",
         )?;
         Ok(self)
     }
@@ -426,6 +464,32 @@ impl Policies {
             "UPDATE grafana_runtime_settings SET enabled_categories_json=$1,writes_enabled=$2,revision=revision+1 WHERE id=1 AND revision=$3",
             &json,
             p.writes_enabled,
+            p.revision
+        )?;
+        if changed != 1 {
+            return Err(PolicyError::Conflict);
+        }
+        p.revision += 1;
+        Ok(p)
+    }
+    pub async fn signoz(&self) -> Result<SignozPolicy, PolicyError> {
+        let (grants, revision): (String, i32) = fetch!(
+            &self.db,
+            "SELECT grants_json,revision FROM signoz_runtime_settings WHERE id=1"
+        )?;
+        SignozPolicy {
+            grants: serde_json::from_str(&grants).map_err(|_| PolicyError::Storage)?,
+            revision,
+        }
+        .normalized()
+    }
+    pub async fn set_signoz(&self, p: SignozPolicy) -> Result<SignozPolicy, PolicyError> {
+        let mut p = p.normalized()?;
+        let grants = serde_json::to_string(&p.grants).map_err(|_| PolicyError::Storage)?;
+        let changed = exec!(
+            &self.db,
+            "UPDATE signoz_runtime_settings SET grants_json=$1,revision=revision+1 WHERE id=1 AND revision=$2",
+            &grants,
             p.revision
         )?;
         if changed != 1 {

@@ -12,7 +12,9 @@ const NO_MCP_TIMEOUT: &str = "0002_remove_mcp_timeout";
 const ANALYZER_R: &str = "0003_analyzer_r_identity";
 const PROVIDER_COMMIT_IDENTITY: &str = "0004_git_commit_identity";
 const ACCOUNT_IDENTITY: &str = "0005_account_commit_identity";
-pub const HEAD: &str = "0006_skills_registry";
+const SKILLS_REGISTRY: &str = "0006_skills_registry";
+pub const HEAD: &str = "0007_signoz_alert_policy";
+const CREATE_SIGNOZ_POLICY: &str = include_str!("../migrations/0007_signoz_alert_policy.sql");
 const CREATE_SKILLS: &str = include_str!("../migrations/0006_skills_registry.sql");
 const ADD_ACCOUNT_COMMIT_IDENTITY: &str =
     include_str!("../migrations/0005_account_commit_identity.sql");
@@ -339,6 +341,11 @@ pub async fn run(db: &Database) -> Result<()> {
         "../migrations/skills-schema.json"
     ))?);
     current.sort_by(|a, b| a.name.cmp(&b.name));
+    let skills = current.clone();
+    current.extend(serde_json::from_str::<Vec<Table>>(include_str!(
+        "../migrations/signoz-policy-schema.json"
+    ))?);
+    current.sort_by(|a, b| a.name.cmp(&b.name));
     let predecessor = expected_with(marker(PREVIOUS_MARKER, "version_num"))?;
     match db {
         Database::Postgres(pool) => {
@@ -356,6 +363,19 @@ pub async fn run(db: &Database) -> Result<()> {
                                 .fetch_all(&mut *tx)
                                 .await?;
                         if versions.as_slice() == [HEAD] {
+                            pg_validate(&mut tx, &current).await?;
+                            tx.commit().await?;
+                            return Ok(());
+                        }
+                        if versions.as_slice() == [SKILLS_REGISTRY] {
+                            pg_validate(&mut tx, &skills).await?;
+                            sqlx::raw_sql(CREATE_SIGNOZ_POLICY)
+                                .execute(&mut *tx)
+                                .await?;
+                            sqlx::query("UPDATE control_panel_schema SET version=$1")
+                                .bind(HEAD)
+                                .execute(&mut *tx)
+                                .await?;
                             pg_validate(&mut tx, &current).await?;
                             tx.commit().await?;
                             return Ok(());
@@ -423,6 +443,9 @@ pub async fn run(db: &Database) -> Result<()> {
             }
             pg_validate(&mut tx, &account_identity).await?;
             sqlx::raw_sql(CREATE_SKILLS).execute(&mut *tx).await?;
+            sqlx::raw_sql(CREATE_SIGNOZ_POLICY)
+                .execute(&mut *tx)
+                .await?;
             sqlx::query("UPDATE control_panel_schema SET version=$1")
                 .bind(HEAD)
                 .execute(&mut *tx)
@@ -443,6 +466,19 @@ pub async fn run(db: &Database) -> Result<()> {
                                 .fetch_all(&mut *tx)
                                 .await?;
                         if versions.as_slice() == [HEAD] {
+                            sqlite_validate(&mut tx, &current).await?;
+                            tx.commit().await?;
+                            return Ok(());
+                        }
+                        if versions.as_slice() == [SKILLS_REGISTRY] {
+                            sqlite_validate(&mut tx, &skills).await?;
+                            sqlx::raw_sql(CREATE_SIGNOZ_POLICY)
+                                .execute(&mut *tx)
+                                .await?;
+                            sqlx::query("UPDATE control_panel_schema SET version=?")
+                                .bind(HEAD)
+                                .execute(&mut *tx)
+                                .await?;
                             sqlite_validate(&mut tx, &current).await?;
                             tx.commit().await?;
                             return Ok(());
@@ -508,6 +544,9 @@ pub async fn run(db: &Database) -> Result<()> {
             }
             sqlite_validate(&mut tx, &account_identity).await?;
             sqlx::raw_sql(CREATE_SKILLS).execute(&mut *tx).await?;
+            sqlx::raw_sql(CREATE_SIGNOZ_POLICY)
+                .execute(&mut *tx)
+                .await?;
             sqlx::query("UPDATE control_panel_schema SET version=?")
                 .bind(HEAD)
                 .execute(&mut *tx)

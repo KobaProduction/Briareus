@@ -138,7 +138,7 @@ impl From<PolicyError> for ApiError {
     fn from(e: PolicyError) -> Self {
         match e {
             PolicyError::Invalid(m) => Self::bad(m),
-            PolicyError::Conflict => Self::conflict("Grafana policy changed; reload"),
+            PolicyError::Conflict => Self::conflict("runtime policy changed; reload"),
             _ => Self::unavailable(),
         }
     }

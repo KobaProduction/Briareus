@@ -105,6 +105,7 @@ pub fn router(state: InternalState) -> Router {
         .route("/internal/runtime-settings/github", get(github))
         .route("/internal/runtime-settings/gitlab", get(gitlab))
         .route("/internal/runtime-settings/grafana", get(grafana))
+        .route("/internal/runtime-settings/signoz", get(signoz))
         .route("/internal/runtime-settings/browser", get(browser))
         .route(
             "/internal/runtime-settings/browser-launcher",
@@ -235,6 +236,34 @@ async fn gitlab(
 }
 async fn grafana(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(s.policies.grafana().await?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignozPolicyQuery {
+    account_id: String,
+    account_revision: String,
+}
+async fn signoz(
+    State(s): State<InternalState>,
+    Query(q): Query<SignozPolicyQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let a = s.accounts.public(Provider::Signoz, &q.account_id).await?;
+    if !a.enabled || a.id != q.account_id || a.updated_at != q.account_revision {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "SigNoz account revision unavailable",
+        ));
+    }
+    let p = s.policies.signoz().await?;
+    let grant = p
+        .grants
+        .iter()
+        .find(|g| g.account_id == a.id && g.account_revision == a.updated_at);
+    Ok(Json(
+        json!({"account_id":a.id,"account_revision":a.updated_at,
+        "writes_enabled":grant.is_some(),
+        "test_notifications_enabled":grant.is_some_and(|g|g.test_notifications_enabled)}),
+    ))
 }
 async fn browser(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(s.policies.browser().await?))

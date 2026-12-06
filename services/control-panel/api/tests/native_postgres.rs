@@ -139,7 +139,7 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(count, 16);
+    assert_eq!(count, 17);
     // Extra CHECK constraints remain incompatible on both the legacy
     // and PostgreSQL 18 NOT NULL catalog representations.
     sqlx::query(

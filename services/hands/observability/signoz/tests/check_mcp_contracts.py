@@ -27,6 +27,7 @@ from tests.run_briareus_contracts import source_roots  # noqa: E402
 sys.path[0:0] = [str(p) for p in source_roots()]
 import httpx  # noqa: E402
 from fastmcp import Client  # noqa: E402
+from fastmcp.client.client import CallToolResult  # noqa: E402
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (  # noqa: E402
     ExportLogsServiceRequest,
 )
@@ -38,16 +39,87 @@ BINARY = Path(
 )
 PANEL_TOKEN = "synthetic-panel-token"
 SIGNOZ_KEY = "synthetic-signoz-api-key"
+RULE_ID = "018f0000-0000-7000-8000-000000000001"
+RULE_REVISION = "2026-12-06T00:00:00Z"
+RULE = {
+    "id": RULE_ID,
+    "updateAt": RULE_REVISION,
+    "alert": "fixture",
+    "alertType": "logs_based_alert",
+    "ruleType": "threshold_rule",
+    "schemaVersion": "v2alpha1",
+    "disabled": True,
+    "condition": {
+        "compositeQuery": {
+            "queries": [{"type": "builder_query", "spec": {"name": "A", "signal": "logs"}}]
+        },
+        "thresholds": {
+            "kind": "basic",
+            "spec": [
+                {
+                    "name": "warning",
+                    "channels": ["old"],
+                    "target": 1,
+                    "op": "above",
+                    "matchType": "atleast_once",
+                }
+            ],
+        },
+    },
+    "evaluation": {"kind": "rolling", "spec": {"evalWindow": "5m", "frequency": "1m"}},
+    "notificationSettings": {"usePolicy": True},
+}
+WRITES = {
+    "signoz_create_alert",
+    "signoz_update_alert",
+    "signoz_set_alert_enabled",
+    "signoz_delete_alert",
+    "signoz_test_alert_notification",
+}
+ALERT_READS = {
+    "signoz_list_alert_rules",
+    "signoz_get_alert_rule",
+    "signoz_list_triggered_alerts",
+    "signoz_get_alert_history",
+    "signoz_list_notification_channels",
+    "signoz_preview_alert",
+}
 
 
 class Recorder:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.requests: list[tuple[str, str, object]] = []
+        self.writes = False
+        self.delivery = False
+        self.logical_failure = False
 
     def add(self, method: str, path: str, value: object) -> None:
         with self.lock:
             self.requests.append((method, path, value))
+
+
+def alert_get_payload(path: str) -> object | None:
+    data = {
+        "/api/v2/rules": [RULE],
+        f"/api/v2/rules/{RULE_ID}": RULE,
+        f"/api/v2/rules/{RULE_ID}/history/timeline": {"items": [], "total": 0},
+        "/api/v1/alerts": [],
+        "/api/v2/notification_channels": {
+            "channels": [
+                {
+                    "id": "fixture",
+                    "displayName": "fixture-channel",
+                    "kind": "telegram",
+                    "config": {"token": "must-not-leak"},
+                }
+            ],
+            "total": 1,
+        },
+    }
+    if path in data:
+        return {"status": "success", "data": data[path]}
+    return None
 
 
 def make_server(role: str, recorder: Recorder, signoz_url: str = "") -> ThreadingHTTPServer:
@@ -62,6 +134,14 @@ def make_server(role: str, recorder: Recorder, signoz_url: str = "") -> Threadin
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def respond_mutation(self, payload: object, status: int = 200) -> None:
+            if recorder.logical_failure:
+                self.respond(
+                    {"status": "error", "error": {"message": "must-not-leak-logical-error"}}
+                )
+            else:
+                self.respond({"status": "success", "data": payload}, status)
 
         def authorized(self) -> bool:
             if role == "panel":
@@ -90,6 +170,17 @@ def make_server(role: str, recorder: Recorder, signoz_url: str = "") -> Threadin
                 self.respond({"accounts": [account], "count": 1})
             elif role == "panel" and path == "/internal/accounts/test-id/resolve":
                 self.respond(account)
+            elif role == "panel" and path == "/internal/runtime-settings/signoz":
+                self.respond(
+                    {
+                        "account_id": "test-id",
+                        "account_revision": "updated",
+                        "writes_enabled": recorder.writes,
+                        "test_notifications_enabled": recorder.delivery,
+                    }
+                )
+            elif role == "signoz" and (result := alert_get_payload(path)) is not None:
+                self.respond(result)
             elif role == "signoz" and path.startswith("/api/v1/fields/"):
                 self.respond({"data": {"path": self.path}})
             else:
@@ -111,8 +202,34 @@ def make_server(role: str, recorder: Recorder, signoz_url: str = "") -> Threadin
                 "/api/v1/services",
             ):
                 self.respond({"data": {"request": payload}})
+            elif role == "signoz" and self.path == "/api/v2/rules":
+                self.respond_mutation(RULE, 201)
+            elif role == "signoz" and self.path == "/api/v2/rules/test":
+                self.respond(
+                    {"status": "success", "data": {"alertCount": 1, "message": "notification sent"}}
+                )
             else:
                 self.respond({}, 404)
+
+        def do_PATCH(self) -> None:
+            if not self.authorized():
+                self.respond({}, 401)
+                return
+            payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+            recorder.add("PATCH", self.path, payload)
+            self.respond_mutation({**RULE, **payload})
+
+        def do_DELETE(self) -> None:
+            if not self.authorized():
+                self.respond({}, 401)
+                return
+            recorder.add("DELETE", self.path, None)
+            if recorder.logical_failure:
+                self.respond_mutation(None)
+                return
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
     return ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 
@@ -270,6 +387,7 @@ class SigNozContracts(unittest.TestCase):
                 "signoz_field_keys",
                 "signoz_field_values",
             }
+            expected |= WRITES | ALERT_READS
             self.assertEqual(names, expected)
             tools_by_name = {t.name: t for t in tools}
             for name in expected - {"signoz_sources"}:
@@ -413,13 +531,118 @@ class SigNozContracts(unittest.TestCase):
         await self.check_otel_export()
 
         self.assertTrue(
-            all(t.annotations and t.annotations.read_only_hint for t in tools),
-            "MCP tools must advertise read-only metadata",
+            all(
+                t.annotations and bool(t.annotations.read_only_hint) == (t.name not in WRITES)
+                for t in tools
+            ),
+            "MCP tools must advertise accurate mutation metadata",
         )
 
+        await self.check_alerts()
+        await self.check_mutation_acknowledgements()
         status = await asyncio.to_thread(Path(f"/proc/{self.process.pid}/status").read_text)
         rss = next((x.split()[1] for x in status.splitlines() if x.startswith("VmRSS:")), "unknown")
-        print(f"SigNoz MCP: 8/8 tools, query contracts; VmRSS_kib={rss}")
+        print(f"SigNoz MCP: 19/19 tools, query contracts; VmRSS_kib={rss}")
+
+    async def check_alerts(self) -> None:
+        a = {"account_id": "test-id"}
+        rule = {**a, "rule_id": RULE_ID, "expected_updated_at": RULE_REVISION, "confirm": True}
+        async with Client(f"http://127.0.0.1:{self.port}/mcp", timeout=8) as mcp:
+
+            async def call(
+                name: str, args: dict[str, object], success: bool = True
+            ) -> CallToolResult:
+                result = await mcp.call_tool(name, args, raise_on_error=False)
+                self.assertEqual(not result.is_error, success, str(result))
+                return result
+
+            def mutations() -> list[tuple[str, str, object]]:
+                with self.recorder.lock:
+                    return [
+                        x
+                        for x in self.recorder.requests
+                        if x[0] in ("PATCH", "DELETE", "POST") and x[1].startswith("/api/v2/rules")
+                    ]
+
+            before = len(mutations())
+            listing = await call("signoz_list_alert_rules", a)
+            self.assertEqual(listing.structured_content["result"]["data"]["total"], 1)
+            await call("signoz_get_alert_rule", {**a, "rule_id": RULE_ID})
+            channels = await call("signoz_list_notification_channels", a)
+            self.assertNotIn("must-not-leak", str(channels))
+            await call("signoz_list_triggered_alerts", a)
+            await call(
+                "signoz_get_alert_history", {**a, "rule_id": RULE_ID, "start_ms": 1, "end_ms": 2}
+            )
+            payload = {k: v for k, v in RULE.items() if k not in ("id", "updateAt")}
+            await call("signoz_preview_alert", {**a, "rule": payload, "start_ms": 1, "end_ms": 2})
+            await call("signoz_set_alert_enabled", {**rule, "enabled": True}, False)
+            await call("signoz_create_alert", {**a, "rule": payload, "confirm": True}, False)
+            self.assertEqual(len(mutations()), before)
+            self.recorder.writes = True
+            try:
+                await call(
+                    "signoz_set_alert_enabled",
+                    {**rule, "expected_updated_at": "stale", "enabled": True},
+                    False,
+                )
+                await call(
+                    "signoz_set_alert_enabled", {**rule, "confirm": False, "enabled": True}, False
+                )
+                self.assertEqual(len(mutations()), before)
+                await call("signoz_create_alert", {**a, "rule": payload, "confirm": True})
+                await call(
+                    "signoz_update_alert", {**rule, "patch": {"description": "fixture update"}}
+                )
+                await call("signoz_set_alert_enabled", {**rule, "enabled": True})
+                test = {
+                    **rule,
+                    "channel": "fixture-channel",
+                    "request_id": "18f00000-0000-4000-8000-000000000001",
+                }
+                await call("signoz_test_alert_notification", test, False)
+                self.assertEqual(len(mutations()), before + 3)
+                self.recorder.delivery = True
+                await call("signoz_test_alert_notification", test)
+                await call("signoz_test_alert_notification", test, False)
+                sent = mutations()[-1]
+                self.assertEqual(sent[1], "/api/v2/rules/test")
+                self.assertNotEqual(sent[2]["alert"], RULE["alert"])
+                self.assertFalse(sent[2]["notificationSettings"]["usePolicy"])
+                self.assertEqual(
+                    sent[2]["condition"]["thresholds"]["spec"][0]["channels"], ["fixture-channel"]
+                )
+                await call("signoz_delete_alert", rule)
+                self.assertEqual(len(mutations()), before + 5)
+            finally:
+                self.recorder.writes = False
+                self.recorder.delivery = False
+            await call("signoz_set_alert_enabled", {**rule, "enabled": True}, False)
+            self.assertEqual(len(mutations()), before + 5)
+
+
+    async def check_mutation_acknowledgements(self) -> None:
+        account = {"account_id": "test-id"}
+        rule = {
+            **account, "rule_id": RULE_ID, "expected_updated_at": RULE_REVISION, "confirm": True
+        }
+        payload = {k: v for k, v in RULE.items() if k not in ("id", "updateAt")}
+        self.recorder.writes = True
+        self.recorder.logical_failure = True
+        try:
+            async with Client(f"http://127.0.0.1:{self.port}/mcp", timeout=8) as mcp:
+                for tool, args in (
+                    ("signoz_create_alert", {**account, "rule": payload, "confirm": True}),
+                    ("signoz_update_alert", {**rule, "patch": {"description": "fixture"}}),
+                    ("signoz_set_alert_enabled", {**rule, "enabled": True}),
+                    ("signoz_delete_alert", rule),
+                ):
+                    result = await mcp.call_tool(tool, args, raise_on_error=False)
+                    self.assertTrue(result.is_error, tool)
+                    self.assertNotIn("must-not-leak-logical-error", str(result))
+        finally:
+            self.recorder.logical_failure = False
+            self.recorder.writes = False
 
 
 if __name__ == "__main__":

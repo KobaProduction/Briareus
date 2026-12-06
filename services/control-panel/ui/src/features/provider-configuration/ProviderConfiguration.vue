@@ -7,6 +7,7 @@ import type { AccountRecord } from "@/shared/api/accounts"
 import AccountsPanel from "@/features/accounts/AccountsPanel.vue"
 import { VcsPolicyPanel } from "@/features/vcs-policy"
 import GrafanaPolicyPanel from "@/features/grafana-policy/GrafanaPolicyPanel.vue"
+import SignozPolicyPanel from "@/features/signoz-policy/SignozPolicyPanel.vue"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
 const props = defineProps<{
   provider: AccountRecord["provider"]
@@ -16,7 +17,7 @@ const { t } = useI18n()
 const vcs = computed(
   () => props.provider === "github" || props.provider === "gitlab",
 )
-const parameters = computed(() => vcs.value || props.provider === "grafana")
+const parameters = computed(() => vcs.value || props.provider === "grafana" || props.provider === "signoz")
 const tabs = computed(() => [
   { id: "accounts", label: t("git.accounts") },
   ...(parameters.value ? [{ id: "parameters", label: t("git.parameters") }] : []),
@@ -44,5 +45,6 @@ function select(value: string): void {
       v-else-if="provider === 'github' || provider === 'gitlab'"
       :provider="provider"
     /><GrafanaPolicyPanel v-else-if="provider === 'grafana'" />
+    <SignozPolicyPanel v-else-if="provider === 'signoz'" />
   </div>
 </template>

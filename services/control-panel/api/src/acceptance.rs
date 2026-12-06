@@ -562,6 +562,73 @@ async fn account_verification_preserves_provider_evidence_and_panel_identity() {
 }
 
 #[tokio::test]
+async fn admin_signoz_policy_is_account_scoped_and_revision_checked() {
+    let f = Fixture::start().await;
+    let a = f
+        .admin
+        .core
+        .accounts
+        .create(
+            serde_json::from_value(json!({
+                "alias":"signoz-fixture","provider":"signoz","auth_type":"signoz_api_key",
+                "base_url":"https://signoz.example.test","credential":"synthetic-fixture-key"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let policy = f.get("/settings/signoz").await;
+    assert_eq!(policy["grants"], json!([]));
+    let grant = json!({"account_id":a.id,"account_revision":a.updated_at,"test_notifications_enabled":false});
+    let enabled = json!({"grants":[grant],"revision":policy["revision"]});
+    let saved = f
+        .mutate(
+            reqwest::Method::PUT,
+            "/settings/signoz",
+            enabled.clone(),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(saved["grants"][0]["account_id"], a.id);
+    assert_eq!(saved["grants"][0]["test_notifications_enabled"], false);
+    f.mutate(
+        reqwest::Method::PUT,
+        "/settings/signoz",
+        enabled,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let stale = json!({"grants":[{"account_id":a.id,"account_revision":"obsolete","test_notifications_enabled":true}],"revision":saved["revision"]});
+    f.mutate(
+        reqwest::Method::PUT,
+        "/settings/signoz",
+        stale,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let delivery = json!({"grants":[{"account_id":a.id,"account_revision":a.updated_at,"test_notifications_enabled":true}],"revision":saved["revision"]});
+    let saved = f
+        .mutate(
+            reqwest::Method::PUT,
+            "/settings/signoz",
+            delivery,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(saved["grants"][0]["test_notifications_enabled"], true);
+    let revoked = f
+        .mutate(
+            reqwest::Method::PUT,
+            "/settings/signoz",
+            json!({"grants":[],"revision":saved["revision"]}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(revoked["grants"], json!([]));
+    assert_eq!(f.get("/settings/signoz").await, revoked);
+}
+
+#[tokio::test]
 async fn admin_accounts_settings_audit_and_identity() {
     let (delete, get, post, put) = (
         reqwest::Method::DELETE,
