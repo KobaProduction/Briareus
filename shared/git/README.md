@@ -67,6 +67,18 @@ compositions and unsafe paths fail closed. Safe project-owned custom hooksPath
 directories are retained unchanged when no additional reserved-branch policy
 is required; otherwise explicit integration is necessary. Linked worktrees
 reuse their checked common Git directory and shared credential binding.
+`authorize_local_git` pins `user.name`/`user.email` and the explicit author
+and committer defaults to the identity resolved from the selected provider
+account, enables `user.useConfigOnly`, and checks both `git var` identities
+before reporting `authorized=true`. The result includes `git_identity` with
+name, email, verified author/committer flags and common-directory scope.
+It does not alter global Git configuration or existing commits. Explicit Git
+command/environment overrides remain the caller's responsibility. Different
+account identities cannot silently replace an existing binding while linked
+worktrees exist; coordinate the switch. Worktree-specific identity/credential
+overrides are rejected rather than overwritten. Concurrent authorizations in
+one Hand are serialized; separate arbitrary Git configuration edits are not
+part of this transaction.
 
 Failures distinguish authentication, project hook rejection, remote-ref
 rejection, execution timeout, spawn failure and uncertain remote state.

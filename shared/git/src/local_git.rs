@@ -355,6 +355,22 @@ pub struct CheckoutAccess<'a> {
     pub header: &'a str,
     pub fallback_without_auth: bool,
 }
+/// Git rejects or rewrites unsafe identity characters; reject before any
+/// credential or configuration mutation instead of silently sanitizing them.
+pub fn valid_identity(name: &str, email: &str) -> bool {
+    let clean = |s: &str| {
+        !s.is_empty()
+            && s.trim() == s
+            && !s.chars().any(|c| c.is_control() || matches!(c, '<' | '>'))
+    };
+    clean(name)
+        && clean(email)
+        && !email.chars().any(char::is_whitespace)
+        && email.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+        })
+}
+
 pub struct Authority<'a> {
     pub repository: &'a str,
     pub account_id: &'a str,
@@ -528,6 +544,11 @@ impl ServerPush {
         })
     }
 }
+
+// Account selection and config updates must not interleave within one Hand.
+// Each node has its own workspace and provider Hand; explicit Git commands
+// remain under the user's control, outside this authorization transaction.
+static AUTHORIZE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub struct LocalGit<'a> {
     root: PathBuf,
@@ -946,7 +967,67 @@ cat > "$input"
         Ok(())
     }
     async fn config(target: &Path, key: &str, value: &str) -> Result<(), HandError> {
-        git(target, &["config", "--local", key, value]).await?;
+        git(target, &["config", "--local", "--replace-all", key, value]).await?;
+        Ok(())
+    }
+    // Linked worktrees intentionally share the provider credential binding.
+    // Do not change the selected identity underneath other worktrees, or claim
+    // success when a worktree-specific configuration shadows that binding.
+    async fn identity_preflight(&self, target: &Path, a: &Authority<'_>) -> Result<(), HandError> {
+        let prefix = self.prefix();
+        let prior = optional(
+            target,
+            &["config", "--local", "--get", &format!("{prefix}accountId")],
+        )
+        .await?;
+        if !prior.is_empty() && prior != a.account_id {
+            let name = optional(target, &["config", "--local", "--get", "user.name"]).await?;
+            let email = optional(target, &["config", "--local", "--get", "user.email"]).await?;
+            let trees = git(target, &["worktree", "list", "--porcelain"]).await?;
+            if (name != a.name || email != a.email)
+                && trees
+                    .lines()
+                    .filter(|line| line.starts_with("worktree "))
+                    .count()
+                    > 1
+            {
+                return Err(invalid(
+                    "linked worktrees share Git authorization; coordinate an account switch before changing their identity",
+                ));
+            }
+        }
+        if optional(
+            target,
+            &[
+                "config",
+                "--local",
+                "--bool",
+                "--get",
+                "extensions.worktreeConfig",
+            ],
+        )
+        .await?
+            == "true"
+        {
+            let overrides = optional(target, &["config", "--worktree", "--name-only", "--get-regexp", r"^(user\.(name|email|useconfigonly)|author\.(name|email)|committer\.(name|email)|credential\.(helper|usehttppath)|koba\.(github|gitlab)\.)"]).await?;
+            if !overrides.is_empty() {
+                return Err(invalid(
+                    "worktree-specific Git identity or credential overrides conflict with shared authorization; reconcile those settings before authorizing",
+                ));
+            }
+        }
+        Ok(())
+    }
+    async fn verify_identity(target: &Path, name: &str, email: &str) -> Result<(), HandError> {
+        let prefix = format!("{name} <{email}> ");
+        for kind in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+            let ident = git(target, &["var", kind]).await?;
+            if !ident.starts_with(&prefix) {
+                return Err(invalid(
+                    "effective Git author or committer differs from the selected provider identity",
+                ));
+            }
+        }
         Ok(())
     }
     pub async fn authorize(
@@ -959,6 +1040,8 @@ cat > "$input"
         let remote = remote_name(remote)?;
         self.check_remote(&target, remote, &a.accepted).await?;
         let common = self.common_git_dir(&target).await?;
+        let _authorization = AUTHORIZE_LOCK.lock().await;
+        self.check_remote(&target, remote, &a.accepted).await?;
         let (hook, managed) = self.hook(&target, &common).await?;
         let push_url = optional(
             &target,
@@ -970,9 +1053,12 @@ cat > "$input"
                 "explicit pushurl must match selected provider HTTPS repository",
             ));
         }
-        if a.name.is_empty() || a.email.is_empty() || a.credential.is_empty() {
-            return Err(HandError::InvalidResponse);
+        if !valid_identity(a.name, a.email) || a.credential.is_empty() {
+            return Err(invalid(
+                "provider did not return a usable Git commit name and email",
+            ));
         }
+        self.identity_preflight(&target, &a).await?;
         let prefix = self.prefix();
         let credential = common.join(self.credential_file());
         fs::create_dir_all(hook.parent().ok_or(HandError::Configuration)?).map_err(io_error)?;
@@ -988,6 +1074,11 @@ cat > "$input"
         for (k, v) in [
             ("user.name".into(), a.name),
             ("user.email".into(), a.email),
+            ("author.name".into(), a.name),
+            ("author.email".into(), a.email),
+            ("committer.name".into(), a.name),
+            ("committer.email".into(), a.email),
+            ("user.useConfigOnly".into(), "true"),
             (format!("remote.{remote}.url"), a.url),
             ("credential.helper".into(), helper.as_str()),
             ("credential.useHttpPath".into(), "true"),
@@ -998,10 +1089,12 @@ cat > "$input"
         }
         self.check_remote(&target, remote, &[a.url.to_owned()])
             .await?;
+        Self::verify_identity(&target, a.name, a.email).await?;
         Self::config(&target, &format!("{prefix}transportAuthorized"), "true").await?;
         let branch = git(&target, &["branch", "--show-current"]).await?;
         let mut result = json!({"authorized":true,"workspace":self.relative(&target)?,"remote":remote,"remote_url":a.url,"branch":branch,"account_id":a.account_id,"credential_storage":"git_credential_store","credential_file":format!(".git/{}",self.credential_file()),"push_mode":"ordinary_git"});
         result[self.resource_key()] = json!(a.repository);
+        result["git_identity"] = json!({"name":a.name,"email":a.email,"author_verified":true,"committer_verified":true,"scope":"common_git_directory"});
         Ok(result)
     }
     pub async fn push(
@@ -1186,6 +1279,26 @@ mod tests {
         ServerPush::new("fixture-token".into(), endpoint, mode).unwrap()
     }
 
+    #[test]
+    fn identity_rejects_missing_or_unsafe_values() {
+        assert!(valid_identity(
+            "Arthur Koba",
+            "123+bot[bot]@users.noreply.github.com"
+        ));
+        assert!(valid_identity("Автор", "commit@example.test"));
+        for (name, email) in [
+            ("", "valid@example.test"),
+            ("Wrong <Name>", "valid@example.test"),
+            ("Bad\nName", "valid@example.test"),
+            ("Valid", "_private"),
+            ("Valid", "@example.test"),
+            ("Valid", "a@b@c"),
+            ("Valid", "a b@example.test"),
+        ] {
+            assert!(!valid_identity(name, email));
+        }
+    }
+
     #[tokio::test]
     async fn executor_selection_is_read_only_and_respects_optional_server() {
         use axum::{
@@ -1366,11 +1479,56 @@ test ! -f "$common/deny-project"
             fs::write(&outside, "unchanged").unwrap();
             let credential_path = target.join(".git").join(local.credential_file());
             symlink(&outside, &credential_path).unwrap();
+            // Stale explicit author/committer keys override user.* in Git.
+            // Authorization must replace them rather than let Git guess.
+            for (key, value) in [
+                ("user.name", "Old identity"),
+                ("user.email", "old@example.test"),
+                ("author.name", "Stale author"),
+                ("author.email", "stale-author@example.test"),
+                ("committer.name", "Stale committer"),
+                ("committer.email", "stale-committer@example.test"),
+            ] {
+                git(&target, &["config", "--local", "--add", key, value])
+                    .await
+                    .unwrap();
+            }
+            git(
+                &target,
+                &[
+                    "config",
+                    "--local",
+                    "--add",
+                    "author.name",
+                    "Duplicate author",
+                ],
+            )
+            .await
+            .unwrap();
             let auth = local
                 .authorize(&input.destination, "origin", authority())
                 .await
                 .unwrap();
             assert_eq!(auth["authorized"], true);
+            assert_eq!(
+                auth["git_identity"],
+                json!({"name":"Fixture","email":"fixture@example.test","author_verified":true,"committer_verified":true,"scope":"common_git_directory"})
+            );
+            assert_eq!(
+                git(&target, &["config", "--local", "--get-all", "author.name"])
+                    .await
+                    .unwrap(),
+                "Fixture"
+            );
+            assert_eq!(
+                git(
+                    &target,
+                    &["config", "--local", "--get", "user.useConfigOnly"]
+                )
+                .await
+                .unwrap(),
+                "true"
+            );
             assert!(!auth.to_string().contains("fixture-secret"));
             assert_eq!(fs::read_to_string(&outside).unwrap(), "unchanged");
             assert_eq!(
@@ -1406,6 +1564,12 @@ test ! -f "$common/deny-project"
             git(&target, &["commit", "-m", "fixture change"])
                 .await
                 .unwrap();
+            assert_eq!(
+                git(&target, &["show", "-s", "--format=%an|%ae|%cn|%ce", "HEAD"])
+                    .await
+                    .unwrap(),
+                "Fixture|fixture@example.test|Fixture|fixture@example.test"
+            );
             let push = |branch: &str, expected: &str| Push {
                 account_id: "fixture".into(),
                 repository: "team/repo".into(),
@@ -1580,6 +1744,56 @@ test ! -f "$common/deny-project"
             .unwrap();
             let mut linked_push = push(&linked, "");
             linked_push.destination = format!("{}/.worktrees/{linked}", input.destination);
+            unreserved
+                .authorize(&linked_push.destination, "origin", authority())
+                .await
+                .unwrap();
+            let other = Authority {
+                account_id: "another-account",
+                name: "Other User",
+                email: "other@example.test",
+                credential: "https://oauth2:another-fixture-secret@example.test/team/repo.git",
+                ..authority()
+            };
+            let prior_credential = fs::read(&credential_path).unwrap();
+            assert!(
+                unreserved
+                    .authorize(&linked_push.destination, "origin", other)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(fs::read(&credential_path).unwrap(), prior_credential);
+            LocalGit::verify_identity(&target, "Fixture", "fixture@example.test")
+                .await
+                .unwrap();
+            LocalGit::verify_identity(&linked_path, "Fixture", "fixture@example.test")
+                .await
+                .unwrap();
+            git(
+                &target,
+                &["config", "--local", "extensions.worktreeConfig", "true"],
+            )
+            .await
+            .unwrap();
+            git(
+                &linked_path,
+                &["config", "--worktree", "author.name", "Worktree Override"],
+            )
+            .await
+            .unwrap();
+            assert!(
+                unreserved
+                    .authorize(&linked_push.destination, "origin", authority())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(fs::read(&credential_path).unwrap(), prior_credential);
+            git(
+                &linked_path,
+                &["config", "--worktree", "--unset", "author.name"],
+            )
+            .await
+            .unwrap();
             unreserved
                 .authorize(&linked_push.destination, "origin", authority())
                 .await

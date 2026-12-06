@@ -93,6 +93,17 @@ SHA and, when configured, the reviewed head.
 PR/MR creation and merge return advisory cleanup guidance; no implicit branch
 deletion is performed by that guidance. Check actual merged state before cleanup.
 
+## Local Git identity
+
+GitHub App signatures use the current App bot identity and its provider
+user ID; user-token signatures use the authenticated user and the returned
+email (or the ID-based GitHub noreply address). A missing user ID cannot
+produce a guessed noreply signature.
+`authorize_local_git` configures and verifies the default author and committer
+in the existing checkout, and returns `git_identity`. See the
+[common Git authorization contract](https://github.com/KobaProduction/Briareus/blob/v1/shared/git/README.md#local-git-transport)
+for linked-worktree conflict checks and credential scope.
+
 ## Native runtime and tests
 
 The owner Dockerfile builds the Rust executable from the frozen `Cargo.lock`
