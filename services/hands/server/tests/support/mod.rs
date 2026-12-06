@@ -20,6 +20,11 @@ pub fn fixture() -> (tempfile::TempDir, ProcessRuntime) {
         cleanup_interval: Duration::from_secs(10),
         job_retention_hours: 168,
         cleanup_batch_size: 1000,
+        build_cache_cleanup_enabled: false,
+        build_cache_cleanup_interval: Duration::from_secs(3600),
+        build_cache_retention: Default::default(),
+        sccache_enabled: false,
+        sccache_cache_size_gib: 5,
     };
     let workspace = Workspace::new(&root).unwrap();
     workspace.mkdir("projects/fixture", true).unwrap();

@@ -154,6 +154,7 @@ async fn main() -> Result<()> {
     .parse()?;
     let listener = tokio::net::TcpListener::bind(listen).await?;
     let (stop, receiver) = watch::channel(false);
+    let mut cache_stop = receiver.clone();
     let registration = if let Some(discovery) = discovery {
         discovery.announce().await?;
         Some(Arc::new(discovery).launch(receiver))
@@ -181,6 +182,40 @@ async fn main() -> Result<()> {
             }
         })
     });
+    let build_cache_retention = if runtime.settings.build_cache_cleanup_enabled {
+        runtime.settings.cache_root.clone().map(|cache| {
+            let projects = runtime.workspace.root().join("projects");
+            let policy = runtime.settings.build_cache_retention;
+            let interval = runtime.settings.build_cache_cleanup_interval;
+            tokio::spawn(async move {
+                // A separate maintenance pass never consumes a terminal job
+                // slot or requires a new MCP tool. Do not interrupt a deletion
+                // in progress during an orderly shutdown.
+                loop {
+                    if *cache_stop.borrow() { break; }
+                    let (cache, projects) = (cache.clone(), projects.clone());
+                    match tokio::task::spawn_blocking(move ||
+                        briareus_server::cache_ownership::prune(&cache, &projects, policy, true)
+                    ).await {
+                        Ok(Ok(report)) => {
+                            if report.removed > 0 || report.errors > 0 || !report.recovery_directories.is_empty() || report.below_soft_budget {
+                                eprintln!("Server build-cache cleanup: removed={} allocated_bytes={} available_bytes={} below_soft_budget={} recovery={} errors={}",
+                                    report.removed, report.allocated_bytes, report.available_bytes_after,
+                                    report.below_soft_budget, report.recovery_directories.len(), report.errors);
+                            }
+                        }
+                        _ => eprintln!("Server build-cache cleanup skipped: safety check failed"),
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(interval) => {},
+                        _ = cache_stop.changed() => break,
+                    }
+                }
+            })
+        })
+    } else {
+        None
+    };
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await;
@@ -194,6 +229,9 @@ async fn main() -> Result<()> {
         }
     }
     let _ = stop.send(true);
+    if let Some(task) = build_cache_retention {
+        let _ = task.await;
+    }
     if let Some(registration) = registration {
         let _ = registration.await;
     }

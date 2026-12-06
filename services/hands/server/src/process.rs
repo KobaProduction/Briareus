@@ -100,6 +100,34 @@ impl ProcessRuntime {
                 "BRIAREUS_SERVER_CACHE_ROOT".into(),
                 root.to_string_lossy().into_owned(),
             );
+            env.insert(
+                "TERMINAL_BUILD_CACHE_RETENTION_HOURS".into(),
+                self.settings.build_cache_retention.hours.to_string(),
+            );
+            env.insert(
+                "TERMINAL_BUILD_CACHE_CLEANUP_BATCH_SIZE".into(),
+                self.settings.build_cache_retention.batch.to_string(),
+            );
+            env.insert(
+                "TERMINAL_BUILD_CACHE_SOFT_FREE_GIB".into(),
+                self.settings
+                    .build_cache_retention
+                    .soft_free_gib
+                    .to_string(),
+            );
+            env.insert(
+                "TERMINAL_SCCACHE_ENABLED".into(),
+                if self.settings.sccache_enabled {
+                    "true"
+                } else {
+                    "false"
+                }
+                .into(),
+            );
+            env.insert(
+                "TERMINAL_SCCACHE_CACHE_SIZE_GIB".into(),
+                self.settings.sccache_cache_size_gib.to_string(),
+            );
             for (key, name) in [
                 ("UV_CACHE_DIR", "uv"),
                 ("PIP_CACHE_DIR", "pip"),
@@ -134,6 +162,36 @@ impl ProcessRuntime {
             );
             ensure!(!value.contains('\0'), "invalid environment value for {key}");
             env.insert(key, value);
+        }
+        if let Some(cache) = &self.settings.cache_root {
+            let config_root = env.get("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| {
+                env.get("HOME")
+                    .map(|home| PathBuf::from(home).join(".config"))
+            });
+            let custom = env.keys().any(|key| {
+                key.starts_with("SCCACHE_")
+                    && !matches!(key.as_str(), "SCCACHE_DIR" | "SCCACHE_CACHE_SIZE")
+            }) || config_root.is_some_and(|path| path.join("sccache/config").exists());
+            if env
+                .get("TERMINAL_SCCACHE_ENABLED")
+                .is_some_and(|v| v == "true")
+                && env
+                    .get("SCCACHE_DIR")
+                    .is_some_and(|v| Path::new(v) == cache.join("sccache"))
+                && !custom
+            {
+                env.insert("BRIAREUS_SERVER_SCCACHE_MANAGED".into(), "1".into());
+                env.insert(
+                    "SCCACHE_SERVER_UDS".into(),
+                    cache.join(".sccache.sock").to_string_lossy().into_owned(),
+                );
+                env.insert("SCCACHE_CONF".into(), "/dev/null".into());
+                env.insert("SCCACHE_CLIENT_SIDE".into(), "1".into());
+                env.insert("SCCACHE_ALLOW_INCREMENTAL".into(), "1".into());
+                env.insert("SCCACHE_IGNORE_SERVER_IO_ERROR".into(), "1".into());
+                env.entry("SCCACHE_CACHE_SIZE".into())
+                    .or_insert_with(|| format!("{}G", self.settings.sccache_cache_size_gib));
+            }
         }
         if self.settings.cache_root.is_some() {
             // Gradle Wrapper bypasses PATH. Native environment defaults

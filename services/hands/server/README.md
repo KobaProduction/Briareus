@@ -123,13 +123,60 @@ its canonical workspace owner and last-use timestamp under the private
 cache `.owners/cargo` directory. A conflicting or malformed ownership
 record is rejected instead of silently reassigning the cache to another
 project. Read-only metadata queries do not create an owner record.
-For operator diagnostics only, the existing internal executable
+For operator diagnostics, the internal executable
 `briareus-toolchain cache-status` returns JSON with managed Cargo roots,
-allocated bytes, owner state and current advisory lease evidence. It
-does not delete data, and ordinary build commands do not require it.
-Previously created roots without records remain unregistered; neither
-missing owners nor guessed depfile references constitute deletion
-authority. Per-root allocated sizes may overlap through hardlinks.
+allocated bytes, owner state and advisory lease evidence. It does not delete
+data. Ordinary build commands do not require a separate CLI.
+
+The Server-owned build-cache retention pass runs at startup and once per
+configured interval. V1 Compose enables it; a standalone binary defaults
+to disabled. Only registered intermediate directories whose canonical
+workspace no longer exists and whose owner record and entire tree have
+been inactive for at least 24 hours are eligible. Existing projects,
+unregistered legacy roots, shared package stores, ordinary target/release
+outputs, installed toolchains and other persisted data are never swept.
+Each removal requires the exclusive Server lease, existing native
+`.cargo-lock` locks, Cargo cache marker, verified directory identity and
+visible same-UID process reference checks (cwd/exe/root/fds/maps).
+Pinned Linux directory descriptors and openat2 prevent traversal through
+symlinks or nested mounts. Incomplete evidence blocks deletion. The tree
+is atomically isolated under a unique `.evicting-*` name; a failed check
+before deletion restores its original name without replacing a newly
+created root. An interrupted or partially deleted quarantine is reported
+for operator review, not automatically resumed. Do not remove the tiny
+lease records: their inode identity is shared with native launchers.
+These guards cover the Server process namespace and participating native
+operations, not privileged host processes or an adversarial shell sandbox.
+
+Settings (V1 Compose defaults):
+
+- `TERMINAL_BUILD_CACHE_AUTO_CLEANUP_ENABLED=true`
+- `TERMINAL_BUILD_CACHE_CLEANUP_INTERVAL_SECONDS=3600`
+- `TERMINAL_BUILD_CACHE_RETENTION_HOURS=24` (minimum 24)
+- `TERMINAL_BUILD_CACHE_CLEANUP_BATCH_SIZE=8` (maximum 64 per pass)
+- `TERMINAL_BUILD_CACHE_SOFT_FREE_GIB=40` (advisory; zero disables warning)
+
+The soft budget warns on managed Cargo builds and maintenance passes but
+does not block a build or authorize deletion of younger/active/unknown
+roots. Operators may run `briareus-toolchain cache-prune` for a dry-run
+using the same policy and checks; `cache-prune --apply` explicitly applies
+one bounded pass. Both return candidate status, allocated bytes,
+free-space observations and recovery paths. Allocated directory bytes
+may overlap through hardlinks, and concurrent filesystem activity affects
+the before/after free-space observation. Neither number is a guaranteed
+physical reclaim.
+
+The image includes SHA-256-pinned sccache 0.21.0. Default compatible managed
+Cargo builds use a local-only compiler cache with a private Unix socket,
+bounded native LRU store (`TERMINAL_SCCACHE_CACHE_SIZE_GIB=5`) and client-side
+compilation. Only resolved intermediate and ordinary target paths are
+normalized; source paths and path-sensitive environment dependencies remain
+verbatim. Native incremental settings, Rust flags and explicit compiler
+wrappers/configurations are preserved; incremental crates can bypass the
+cache, and cache-server I/O failure falls back to native compilation.
+Set `TERMINAL_SCCACHE_ENABLED=false` to opt out. Native `sccache --show-stats`
+reports the managed store. No remote compiler-cache backend is selected.
+Different worktrees keep independent mutable Cargo output trees.
 
 Gradle Wrapper (`./gradlew`) and Maven Wrapper (`./mvnw`) are native,
 project-owned launchers. Server defaults `GRADLE_USER_HOME` to the existing
@@ -165,18 +212,16 @@ the native first-configuration defaults `CMAKE_C_COMPILER_LAUNCHER` and
 variables and per-command overrides (including empty disable) retain
 precedence. Object cache entries are shared without merging incompatible
 mutable CMake trees. Compiler invocations remain quiet and take shared
-leases; ccache's own cleanup commands take exclusive leases. Compiler
-cache installation beyond ccache, cross-worktree hit rates for other
-toolchains, and wider embedded integration remain under #570.
+leases; ccache's own cleanup commands take exclusive leases. Wider embedded and Android build acceptance remains under #581.
 
 Managed package operations hold a shared advisory file lease; recognized
 native cache-clean operations require an exclusive lease. Managed Cargo
 build/clean commands use a workspace-scoped lease. Locks survive native
 exec and are released when the owning process exits. These leases guard
 participating launchers, not arbitrary absolute-path invocations or shell
-filesystem mutations. No new automatic artifact eviction is enabled. Keep
-release artifacts separate from disposable scratch and retain existing
-job-log retention semantics.
+filesystem mutations. Automatic eviction is restricted to the registered Cargo orphan policy
+above. Keep release artifacts separate from disposable scratch and retain
+existing job-log retention semantics.
 
 If the managed `toolchains/platformio/packages` or `platforms` directory
 exists, terminal defaults select it via `PLATFORMIO_PACKAGES_DIR` or

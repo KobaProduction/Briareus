@@ -25,6 +25,23 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates gosu netcat-openbsd util-linux && rm -rf /var/lib/apt/lists/*
 COPY services/hands/server/system-packages.txt /tmp/service-packages.txt
 RUN apt-get update && xargs -r apt-get install -y --no-install-recommends < /tmp/service-packages.txt && rm -rf /var/lib/apt/lists/* /tmp/service-packages.txt
+# Official sccache release, pinned per architecture. Debian bookworm's
+# 0.4 pre-release does not share the verified Rust checkout cache keys.
+RUN set -eu; \
+    version=v0.21.0; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) arch=x86_64; digest=178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80 ;; \
+      arm64) arch=aarch64; digest=3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918 ;; \
+      *) echo "Unsupported sccache architecture" >&2; exit 1 ;; \
+    esac; \
+    asset="sccache-${version}-${arch}-unknown-linux-musl"; \
+    curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 120 \
+      "https://github.com/mozilla/sccache/releases/download/${version}/${asset}.tar.gz" -o /tmp/sccache.tar.gz; \
+    printf '%s  %s\n' "$digest" /tmp/sccache.tar.gz | sha256sum -c -; \
+    tar -xOzf /tmp/sccache.tar.gz "${asset}/sccache" > /usr/local/bin/sccache; \
+    chmod 0755 /usr/local/bin/sccache; \
+    rm /tmp/sccache.tar.gz; \
+    /usr/local/bin/sccache --version
 RUN mkdir -p /var/lib/briareus/control-panel /workspace /browser/profile /home/agent /home/briareus && chown -R 1000:1000 /var/lib/briareus /workspace /browser /home/agent /home/briareus
 COPY --from=build /src/services/hands/server/target/release/briareus-server /usr/local/bin/briareus-server
 COPY --from=build /src/services/hands/server/target/release/briareus-toolchain /usr/local/bin/briareus-toolchain

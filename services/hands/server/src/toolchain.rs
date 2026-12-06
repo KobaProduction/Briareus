@@ -1,9 +1,8 @@
 //! Transparent terminal toolchain decorators. Package resolution and compilation
 //! remain native; only managed defaults and advisory lifecycle leases are added.
 use anyhow::{Context, Result, ensure};
+use briareus_server::cache_ownership;
 use serde::Deserialize;
-#[path = "toolchain/cache_ownership.rs"]
-mod cache_ownership;
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -565,6 +564,93 @@ fn jvm_store(name: &str, args: &Args<'_>, context: &Managed) -> bool {
     }
 }
 
+// A nested Cargo invocation must not accidentally inherit a wrapper
+// injected by its outer managed build. Explicit replacements still win.
+fn clear_inherited_compiler_cache(command: &mut Command) {
+    let wrapper = env::var_os("BRIAREUS_SERVER_SCCACHE_WRAPPER");
+    if wrapper.is_some() && wrapper == env::var_os("RUSTC_WRAPPER") {
+        command.env_remove("RUSTC_WRAPPER");
+        command.env_remove("BRIAREUS_SERVER_SCCACHE_WRAPPER");
+        if env::var_os("SCCACHE_BASEDIRS") == env::var_os("BRIAREUS_SERVER_SCCACHE_BASEDIRS") {
+            command.env_remove("SCCACHE_BASEDIRS");
+            command.env_remove("SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS");
+            command.env_remove("BRIAREUS_SERVER_SCCACHE_BASEDIRS");
+        }
+    }
+}
+
+// Apply the verified local-only sccache mode to ordinary managed Cargo
+// builds. Native compiler/project overrides always win.
+fn configure_sccache(command: &mut Command, plan: &CargoPlan, context: &Managed, args: &Args<'_>) {
+    if env::var("BRIAREUS_SERVER_SCCACHE_MANAGED").ok().as_deref() != Some("1")
+        || env::var("TERMINAL_SCCACHE_ENABLED").ok().as_deref() != Some("true")
+        || matches!(args.verb(), Some("metadata" | "clean"))
+        || [
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+            "SCCACHE_BASEDIRS",
+            "SCCACHE_SERVER_PORT",
+        ]
+        .iter()
+        .any(|key| env::var_os(key).is_some())
+        || env::var_os("SCCACHE_CONF").as_deref() != Some(OsStr::new("/dev/null"))
+        || env::vars_os().any(|(key, _)| {
+            key.to_str().is_some_and(|key| {
+                key.starts_with("SCCACHE_")
+                    && ![
+                        "SCCACHE_DIR",
+                        "SCCACHE_CACHE_SIZE",
+                        "SCCACHE_SERVER_UDS",
+                        "SCCACHE_CONF",
+                        "SCCACHE_CLIENT_SIDE",
+                        "SCCACHE_ALLOW_INCREMENTAL",
+                        "SCCACHE_IGNORE_SERVER_IO_ERROR",
+                    ]
+                    .contains(&key)
+            })
+        })
+    {
+        return;
+    }
+    let Some(directory) = env::var_os("SCCACHE_DIR").map(PathBuf::from) else {
+        return;
+    };
+    let socket = context.cache.join(".sccache.sock");
+    if !same_cache(&directory, &context.cache.join("sccache"), &context.cwd)
+        || env::var_os("SCCACHE_SERVER_UDS")
+            .map(PathBuf::from)
+            .as_ref()
+            != Some(&socket)
+    {
+        return;
+    }
+    // Use only the image-owned, SHA-pinned release, not an arbitrary PATH
+    // installation of an older or differently configured compiler cache.
+    let compiler_cache = Path::new("/usr/local/bin/sccache");
+    if !compiler_cache
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    {
+        return;
+    }
+    let Ok(basedirs) =
+        env::join_paths([plan.resolved_build_dir.clone(), plan.owner.join("target")])
+    else {
+        return;
+    };
+    command
+        .env("RUSTC_WRAPPER", compiler_cache)
+        .env("BRIAREUS_SERVER_SCCACHE_WRAPPER", compiler_cache)
+        .env("SCCACHE_BASEDIRS", &basedirs)
+        .env("BRIAREUS_SERVER_SCCACHE_BASEDIRS", basedirs)
+        .env(
+            "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS",
+            "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH,OUT_DIR",
+        );
+}
+
 fn route(
     name: &str,
     argv: &[OsString],
@@ -579,6 +665,7 @@ fn route(
         return Ok(None);
     };
     if name == "cargo" {
+        clear_inherited_compiler_cache(command);
         if let Some(plan) = cargo_plan(native, &args, &context) {
             let guard = lease(&context.cache, &plan.lease_key, plan.exclusive)?;
             cache_ownership::record(
@@ -590,8 +677,23 @@ fn route(
             command
                 .env("CARGO_BUILD_BUILD_DIR", &plan.build_dir)
                 .env("BRIAREUS_SERVER_CARGO_DEFAULT", &plan.build_dir);
+            configure_sccache(command, &plan, &context, &args);
             if !args.has("-q") && !args.has("--quiet") && args.verb() != Some("metadata") {
-                eprintln!("[Server Hand] cargo: managed build directory (native target preserved)");
+                if args.verb() != Some("clean")
+                    && let Ok(policy) = cache_ownership::RetentionPolicy::from_env()
+                    && let Ok(available) = cache_ownership::available_bytes(&context.cache)
+                    && policy.below_budget(available)
+                {
+                    eprintln!(
+                        "[Server Hand] cargo: managed build directory (native target preserved; free space {:.1} GiB below advisory {} GiB budget)",
+                        available as f64 / 1073741824.0,
+                        policy.soft_free_gib
+                    );
+                } else {
+                    eprintln!(
+                        "[Server Hand] cargo: managed build directory (native target preserved)"
+                    );
+                }
             }
             return Ok(Some(guard));
         }
@@ -638,6 +740,24 @@ fn run() -> Result<()> {
         println!(
             "{}",
             cache_ownership::inventory(&context.cache, &context.projects)?
+        );
+        return Ok(());
+    }
+    if name == "briareus-toolchain" && argv.first().is_some_and(|v| v == "cache-prune") {
+        ensure!(
+            argv.len() == 1 || (argv.len() == 2 && argv[1] == "--apply"),
+            "usage: briareus-toolchain cache-prune [--apply]"
+        );
+        let context = Managed::current().context("managed Server cache unavailable")?;
+        let policy = cache_ownership::RetentionPolicy::from_env()?;
+        println!(
+            "{}",
+            serde_json::to_string(&cache_ownership::prune(
+                &context.cache,
+                &context.projects,
+                policy,
+                argv.len() == 2
+            )?)?
         );
         return Ok(());
     }
