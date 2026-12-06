@@ -10,6 +10,9 @@ provider token exchange or provisioning credential. It uses the authenticated
 private Gateway identity contract and checks node, role and expiry before
 protected operations. GitHub App authentication for selected integrations
 remains a separate provider-specific responsibility.
+Account candidate verification and persisted updates require a new credential
+when the auth type or GitHub App ID changes; an unchanged auth identity may
+retain its encrypted credential when the replacement field is blank.
 
 External clients can supply an access bearer; Gateway converts browser session
 context into a private ticket. API WebSockets receive a verified bearer/ticket

@@ -455,6 +455,256 @@ impl Jobs {
             .ok_or(EngineError::Invalid("unknown job_id"))?;
         Ok(record.public())
     }
+    /// Revalidate the retained checkpoint and every complete native C artifact
+    /// without acquiring a worker or changing the saved project. This is proof
+    /// of historical requested-scope coverage, not current native analysis or
+    /// the semantic completeness of the firmware container.
+    pub async fn verify_project_analysis(
+        &self,
+        project: &str,
+        id: &str,
+        transfers: &crate::transfer::Transfers,
+    ) -> Result<Value, EngineError> {
+        let record = {
+            let journal = self.journal.lock().map_err(|_| storage())?;
+            journal
+                .records
+                .get(&job_id(id)?)
+                .cloned()
+                .ok_or(EngineError::Invalid("unknown job_id"))?
+        };
+        let spec =
+            record
+                .project_spec
+                .as_ref()
+                .filter(|s| s.export_c)
+                .ok_or(EngineError::Invalid(
+                    "C-export project analysis job required",
+                ))?;
+        if record.project_id != project || spec.project_id != project {
+            return Err(EngineError::Invalid(
+                "job does not belong to selected project",
+            ));
+        }
+        if !record.state.terminal()
+            || !record.native_termination_confirmed
+            || record.output_discarded
+            || record.output_truncated
+        {
+            return Err(EngineError::Invalid(
+                "verification requires retained, confirmed terminal job output",
+            ));
+        }
+        if record.output.len() != record.output_bytes
+            || format!("{:x}", Sha256::digest(record.output.as_bytes())) != record.output_sha256
+        {
+            return Err(storage());
+        }
+        let progress = record.project_progress.as_ref().ok_or_else(storage)?;
+        let mut inventory = None;
+        let mut firmware_inventory = None;
+        let mut firmware_bindings = BTreeMap::new();
+        let mut verified = BTreeMap::new();
+        let mut summary = None;
+        let mut relation_summary = None;
+        for line in record.output.lines() {
+            let event: Value = serde_json::from_str(line).map_err(|_| storage())?;
+            match event["event"].as_str() {
+                Some("inventory") if inventory.is_some() => return Err(storage()),
+                Some("inventory") => inventory = Some(event),
+                Some("firmware_inventory") if firmware_inventory.is_some() => return Err(storage()),
+                Some("firmware_inventory") => firmware_inventory = Some(event),
+                Some("firmware_section_verified") => {
+                    let path = event["path"].as_str().ok_or_else(storage)?.to_owned();
+                    if firmware_bindings.insert(path, event).is_some() {
+                        return Err(storage());
+                    }
+                }
+                Some("program_verified") => {
+                    let path = event["path"].as_str().ok_or_else(storage)?.to_owned();
+                    if verified.insert(path, event).is_some() {
+                        return Err(storage());
+                    }
+                }
+                Some("guid_candidate_summary") if relation_summary.is_some() => {
+                    return Err(storage());
+                }
+                Some("guid_candidate_summary") => relation_summary = Some(event),
+                Some("summary") if summary.is_some() => return Err(storage()),
+                Some("summary") => summary = Some(event),
+                _ => {}
+            }
+        }
+        let inventory = inventory.ok_or(EngineError::Invalid(
+            "job has no confirmed program inventory",
+        ))?;
+        let programs = inventory["programs"].as_array().ok_or_else(storage)?;
+        let mut planned = std::collections::BTreeSet::new();
+        for row in programs {
+            let path = row["path"]
+                .as_str()
+                .filter(|p| project_analysis::valid_path(p))
+                .ok_or_else(storage)?;
+            if !planned.insert(path.to_owned()) {
+                return Err(storage());
+            }
+        }
+        if planned.len() > project_analysis::MAX_PROGRAMS
+            || planned.len() != progress.total
+            || verified.len() != progress.verified
+            || verified.keys().any(|p| !planned.contains(p))
+            || inventory["inventory_sha256"].as_str() != progress.inventory_sha256.as_deref()
+        {
+            return Err(storage());
+        }
+        let mut firmware_verified = spec.firmware_sha256.is_none();
+        if let Some(expected) = &spec.firmware_sha256 {
+            firmware_verified = false;
+            if let Some(inv) = firmware_inventory.as_ref()
+                && let Some(rows) = inv["planned"].as_array()
+            {
+                let source_paths: Option<std::collections::BTreeSet<_>> = rows
+                    .iter()
+                    .map(|r| r["path"].as_str().map(str::to_owned))
+                    .collect();
+                firmware_verified = inv["container_sha256"] == *expected
+                    && rows.len() == progress.firmware_total
+                    && progress.firmware_imported == planned.len()
+                    && progress.firmware_failed == 0
+                    && source_paths.as_ref() == Some(&planned)
+                    && rows.len() == planned.len()
+                    && firmware_bindings.len() == planned.len()
+                    && rows.iter().all(|r| {
+                        let Some(path) = r["path"].as_str() else {
+                            return false;
+                        };
+                        let (Some(binding), Some(program)) =
+                            (firmware_bindings.get(path), verified.get(path))
+                        else {
+                            return false;
+                        };
+                        let identity = &program["export"]["identity"];
+                        binding["section_sha256"] == r["section_sha256"]
+                            && identity["source_sha256"] == r["section_sha256"]
+                            && identity["domain_file_id"] == binding["domain_file_id"]
+                            && identity["language"] == binding["language"]
+                            && r["section_sha256"]
+                                .as_str()
+                                .is_some_and(crate::firmware_job::valid_sha)
+                            && binding["native_mapping_verified"] == true
+                    });
+            }
+        }
+        let mut artifacts_verified = 0usize;
+        let mut functions = 0u64;
+        let mut external = 0u64;
+        let mut bytes = 0u64;
+        let mut problems = Vec::new();
+        for path in &planned {
+            let problem = match verified.get(path) {
+                None => Some("program has no verified checkpoint"),
+                Some(row) if row["native_analyzed_flag"] != true => {
+                    Some("native analysis not verified")
+                }
+                Some(row) => {
+                    let identity = &row["export"]["identity"];
+                    let artifact = &row["export"]["artifact"];
+                    if identity["resume_identity_verified"] != true
+                        || identity["function_count"] != row["function_count"]
+                    {
+                        Some("stable native export identity not verified")
+                    } else if artifact["coverage"]["complete"] != true {
+                        Some("C coverage incomplete")
+                    } else {
+                        match crate::project_export::verify_complete_export(
+                            transfers, path, identity, artifact,
+                        )
+                        .await
+                        {
+                            Ok(proof) => {
+                                artifacts_verified += 1;
+                                functions =
+                                    functions.checked_add(proof.functions).ok_or_else(storage)?;
+                                external =
+                                    external.checked_add(proof.external).ok_or_else(storage)?;
+                                bytes = bytes.checked_add(proof.bytes).ok_or_else(storage)?;
+                                None
+                            }
+                            Err(_) => Some(
+                                "C artifact missing, altered or inconsistent with recorded inventory",
+                            ),
+                        }
+                    }
+                }
+            };
+            if let Some(reason) = problem
+                && problems.len() < 32
+            {
+                problems.push(json!({"path":path,"reason":reason}));
+            }
+        }
+        let complete_c = artifacts_verified == planned.len()
+            && !planned.is_empty()
+            && functions == progress.functions_succeeded
+            && external == progress.external_without_local_body
+            && bytes == progress.export_bytes
+            && progress.export_complete == planned.len()
+            && progress.functions_failed == 0
+            && progress.functions_unknown == 0
+            && progress.functions_not_attempted == 0
+            && progress.export_incomplete == 0;
+        let stages_succeeded = record.state == State::Succeeded
+            && summary.as_ref().is_some_and(|s| s["success"] == true)
+            && progress.verified == planned.len()
+            && progress.failed == 0
+            && progress.skipped == 0
+            && progress.firmware_failed == 0
+            && progress.firmware_mapping_unavailable == 0
+            && progress.recovery_incomplete == 0
+            && progress.uefi_typing_incomplete == 0
+            && progress.uefi_table_incomplete == 0
+            && progress.guid_discovery_incomplete == 0
+            && !progress.guid_candidate_incomplete
+            && !progress.dispatch_incomplete
+            && !progress.service_evidence_incomplete
+            && (!spec.apply_uefi_types
+                || (progress.uefi_typing_verified == planned.len()
+                    && verified
+                        .values()
+                        .all(|v| v["uefi_typing"]["complete"] == true)))
+            && (!spec.propagate_uefi_tables
+                || (progress.uefi_table_verified == planned.len()
+                    && verified
+                        .values()
+                        .all(|v| v["uefi_tables"]["complete"] == true)))
+            && (!spec.discover_uefi_guids
+                || (progress.guid_discovery_verified == planned.len()
+                    && verified
+                        .values()
+                        .all(|v| v["guid_discovery"]["complete"] == true)))
+            && (!(spec.recover_direct_calls || spec.recover_functions)
+                || verified
+                    .values()
+                    .all(|v| v["direct_call_recovery"]["converged"] == true))
+            && (!spec.link_guid_candidates
+                || relation_summary
+                    .as_ref()
+                    .is_some_and(|v| v["complete"] == true));
+        Ok(
+            json!({"job_id":id,"project_id":project,"job_state":record.state,
+            "journal_verified":true,"native_termination_confirmed":true,
+            "planned_programs":planned.len(),"verified_programs":verified.len(),
+            "artifacts_verified":artifacts_verified,"artifacts_unverified":planned.len()-artifacts_verified,
+            "functions_verified":functions,"external_without_local_body":external,"export_bytes_verified":bytes,
+            "complete_c_coverage":complete_c,"all_requested_stages_succeeded":stages_succeeded,
+            "firmware_source_scope_verified":spec.firmware_sha256.as_ref().map(|_|firmware_verified),
+            "complete_requested_scope":complete_c && stages_succeeded && firmware_verified,
+            "corpus_complete":false,"current_native_state_verified":false,
+            "problem_samples":problems,"problem_samples_truncated":planned.len()-artifacts_verified>32,
+            "verification":"historical durable checkpoint and native C artifact readback; not current program state or complete semantic recovery"}),
+        )
+    }
+
     /// Discard only retained output from a confirmed terminal job. Keep its
     /// identity, original result hash and state so the UUID cannot be replayed.
     pub fn discard_output(&self, id: &str, expected_sha256: &str) -> Result<Value, EngineError> {

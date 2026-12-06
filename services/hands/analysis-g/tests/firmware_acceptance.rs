@@ -199,6 +199,19 @@ async fn real_firmware_job() {
 #[tokio::test]
 #[ignore = "requires a restored disposable firmware project and exact source"]
 async fn real_existing_firmware_job() {
+    existing_firmware_acceptance(false).await;
+}
+
+/// Stronger acceptance: every requested native stage, complete C artifacts,
+/// exact firmware binding and an independently verified idempotent resume.
+/// Still not proof of arbitrary dynamic calls or complete flash traversal.
+#[tokio::test]
+#[ignore = "requires an isolated restored corpus, exact source and full job capabilities"]
+async fn real_existing_firmware_all_stages_c_export() {
+    existing_firmware_acceptance(true).await;
+}
+
+async fn existing_firmware_acceptance(full: bool) {
     let url = std::env::var("ANALYZER_G_TEST_MCP_URL").unwrap();
     assert!(matches!(
         reqwest::Url::parse(&url).unwrap().host_str(),
@@ -230,6 +243,29 @@ async fn real_existing_firmware_job() {
         .parse()
         .unwrap();
     assert!(expected_missing <= count);
+    let expected_repairs: usize = if full {
+        std::env::var("ANALYZER_G_TEST_EXPECTED_REPAIRS")
+            .unwrap()
+            .parse()
+            .unwrap()
+    } else {
+        0
+    };
+    let budget = if full {
+        let seconds: u64 = std::env::var("ANALYZER_G_TEST_JOB_BUDGET_SECONDS")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((900..=14400).contains(&seconds));
+        assert_eq!(
+            expected_missing, 0,
+            "Full acceptance cannot waive missing executable mappings"
+        );
+        assert!(expected_repairs <= count);
+        Duration::from_secs(seconds)
+    } else {
+        Duration::from_secs(900)
+    };
     let expected_digest = std::env::var("ANALYZER_G_TEST_FIRMWARE_SHA256").unwrap();
     assert_eq!(digest, expected_digest);
     let mut client = ()
@@ -252,6 +288,28 @@ async fn real_existing_firmware_job() {
         t.name.as_ref(),
         "match_firmware_existing" | "bind_firmware_existing_section"
     )));
+    if full {
+        for field in [
+            "repair_compact_pe_mappings",
+            "recover_functions",
+            "apply_uefi_types",
+            "discover_uefi_guids",
+            "propagate_uefi_tables",
+            "link_guid_candidates",
+            "link_service_evidence",
+            "export_c",
+        ] {
+            assert_eq!(
+                job_tool.input_schema["properties"][field]["type"], "boolean",
+                "Missing full-job capability: {field}"
+            );
+        }
+        assert!(
+            tools
+                .iter()
+                .any(|t| t.name == "verify_project_analysis_job")
+        );
+    }
     let call = async |name: &'static str, args: Value| {
         let response = client
             .peer()
@@ -284,12 +342,32 @@ async fn real_existing_firmware_job() {
         call("get_project_info", json!({"project_id":id})).await["program_count"],
         count
     );
-    let job = Uuid::new_v4().to_string();
-    let args = json!({"job_id":job,"project_id":id,"firmware_workspace_path":source,
+    let mut previous_job: Option<String> = None;
+    let mut baseline = std::collections::BTreeMap::new();
+    for repeat in 0..if full { 2 } else { 1 } {
+        let job = Uuid::new_v4().to_string();
+        let mut args = json!({"job_id":job,"project_id":id,"firmware_workspace_path":source,
         "firmware_sha256":digest,"firmware_existing_folder":folder,"max_programs":count,"timeout_seconds":240});
-    call("start_project_analysis_job", args.clone()).await;
-    println!("Existing corpus job: {job}");
-    let result = tokio::time::timeout(Duration::from_secs(900), async {
+        if full {
+            for field in [
+                "repair_compact_pe_mappings",
+                "recover_functions",
+                "apply_uefi_types",
+                "discover_uefi_guids",
+                "propagate_uefi_tables",
+                "link_guid_candidates",
+                "link_service_evidence",
+                "export_c",
+            ] {
+                args[field] = json!(true);
+            }
+            if let Some(prior) = &previous_job {
+                args["resume_from"] = json!(prior);
+            }
+        }
+        call("start_project_analysis_job", args.clone()).await;
+        println!("Existing corpus job: {job}");
+        let result = tokio::time::timeout(budget, async {
         let mut last = (0, 0, String::new());
         loop {
             let v = call("job_status", json!({"job_id":job})).await;
@@ -313,95 +391,186 @@ async fn real_existing_firmware_job() {
     })
     .await
     .expect("Existing corpus job exceeded test budget");
-    println!("Existing corpus terminal status: {result}");
-    let mut cursor = 0;
-    let mut output = String::new();
-    loop {
-        let v = call(
-            "job_read",
-            json!({"job_id":job,"cursor":cursor,"max_bytes":65536}),
-        )
-        .await;
-        output.push_str(v["output"].as_str().unwrap());
-        let next = v["next_cursor"].as_u64().unwrap();
-        assert!(next >= cursor && next <= 2 * 1024 * 1024);
-        cursor = next;
-        if v["eof"] == true {
-            break;
+        println!("Existing corpus terminal status: {result}");
+        let mut cursor = 0;
+        let mut output = String::new();
+        loop {
+            let v = call(
+                "job_read",
+                json!({"job_id":job,"cursor":cursor,"max_bytes":65536}),
+            )
+            .await;
+            output.push_str(v["output"].as_str().unwrap());
+            let next = v["next_cursor"].as_u64().unwrap();
+            assert!(next >= cursor && next <= 2 * 1024 * 1024);
+            cursor = next;
+            if v["eof"] == true {
+                break;
+            }
+        }
+        let rows: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let bound: Vec<_> = rows
+            .iter()
+            .filter(|v| v["event"] == "firmware_section_verified")
+            .collect();
+        assert_eq!(result["project_progress"]["firmware_bound_existing"], count);
+        assert_eq!(bound.len(), count);
+        assert!(
+            bound
+                .iter()
+                .all(|v| v["existing_binding"] == true && v["reused"] == true)
+        );
+        assert_eq!(
+            bound
+                .iter()
+                .map(|v| v["domain_file_id"].as_str().unwrap())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            count
+        );
+        assert_eq!(result["native_termination_confirmed"], true, "{result}");
+        assert_eq!(result["output_truncated"], false);
+        assert_eq!(result["output_discarded"], false);
+        assert_eq!(result["output_bytes"].as_u64(), Some(cursor));
+        assert_eq!(
+            result["output_sha256"],
+            Sha256::digest(output.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        assert_eq!(
+            call("get_project_info", json!({"project_id":id})).await["program_count"],
+            count
+        );
+        let missing: Vec<_> = rows
+            .iter()
+            .filter(|v| {
+                v["event"] == "program_skipped"
+                    && v["reason"] == "no_initialized_executable_mapping"
+            })
+            .collect();
+        for row in &missing {
+            println!("Explicit no-executable-mapping diagnostic: {row}");
+        }
+        for row in rows.iter().filter(|v| {
+            matches!(
+                v["event"].as_str(),
+                Some("program_failed" | "firmware_section_failed")
+            )
+        }) {
+            println!("Confirmed local failure: {row}");
+        }
+        assert_eq!(missing.len(), expected_missing);
+        assert_eq!(
+            bound
+                .iter()
+                .filter(|v| v["native_mapping_verified"] == false)
+                .count(),
+            expected_missing
+        );
+        assert_eq!(
+            result["project_progress"]["firmware_mapping_unavailable"],
+            expected_missing
+        );
+        assert_eq!(result["project_progress"]["failed"], 0);
+        assert_eq!(result["project_progress"]["skipped"], expected_missing);
+        assert_eq!(
+            result["project_progress"]["verified"],
+            count - expected_missing
+        );
+        assert_eq!(
+            result["state"],
+            if expected_missing == 0 {
+                "succeeded"
+            } else {
+                "failed"
+            },
+            "{result}"
+        );
+        if full {
+            let progress = &result["project_progress"];
+            assert_eq!(
+                progress["firmware_mapping_repaired"],
+                if repeat == 0 { expected_repairs } else { 0 }
+            );
+            assert_eq!(progress["export_complete"], count);
+            assert_eq!(progress["export_incomplete"], 0);
+            for field in [
+                "recovery_incomplete",
+                "uefi_typing_incomplete",
+                "uefi_table_incomplete",
+                "guid_discovery_incomplete",
+                "functions_failed",
+                "functions_unknown",
+                "functions_not_attempted",
+            ] {
+                assert_eq!(progress[field], 0, "Incomplete {field}: {progress}");
+            }
+            for field in [
+                "guid_candidate_incomplete",
+                "dispatch_incomplete",
+                "service_evidence_incomplete",
+            ] {
+                assert_eq!(progress[field], false, "Incomplete {field}: {progress}");
+            }
+            let proof = call(
+                "verify_project_analysis_job",
+                json!({"project_id":id,"job_id":job}),
+            )
+            .await;
+            assert_eq!(proof["complete_requested_scope"], true, "{proof}");
+            assert_eq!(proof["firmware_source_scope_verified"], true);
+            assert_eq!(proof["complete_c_coverage"], true);
+            assert_eq!(proof["planned_programs"], count);
+            assert_eq!(proof["artifacts_verified"], count);
+            assert_eq!(proof["functions_verified"], progress["functions_succeeded"]);
+            assert_eq!(
+                proof["external_without_local_body"],
+                progress["external_without_local_body"]
+            );
+            assert_eq!(proof["corpus_complete"], false);
+            let artifacts: Vec<_> = rows
+                .iter()
+                .filter(|v| v["event"] == "program_verified")
+                .collect();
+            assert_eq!(artifacts.len(), count);
+            for row in artifacts {
+                let path = row["path"].as_str().unwrap().to_owned();
+                let export = &row["export"];
+                assert_eq!(export["artifact"]["readback_verified"], true);
+                let identity = export["identity"].clone();
+                let artifact = export["artifact"].clone();
+                if repeat == 0 {
+                    assert!(baseline.insert(path, (identity, artifact)).is_none());
+                } else {
+                    assert_eq!(export["reused"], true);
+                    assert_eq!(baseline.get(&path), Some(&(identity, artifact)));
+                }
+            }
+            if repeat > 0 {
+                assert_eq!(progress["reused"], count);
+                assert_eq!(
+                    progress["functions_reused"],
+                    progress["functions_succeeded"]
+                );
+            }
+            println!("Verified requested native stages and C export: {proof}");
+        }
+        call("start_project_analysis_job", args).await;
+        assert_eq!(
+            call("job_status", json!({"job_id":job})).await["output_sha256"],
+            result["output_sha256"]
+        );
+        previous_job = Some(job);
+        if full && repeat == 0 {
+            call("release_project_session", json!({"project_id":id})).await;
+            call("open_project", json!({"project_id":id})).await;
         }
     }
-    let rows: Vec<Value> = output
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let bound: Vec<_> = rows
-        .iter()
-        .filter(|v| v["event"] == "firmware_section_verified")
-        .collect();
-    assert_eq!(result["project_progress"]["firmware_bound_existing"], count);
-    assert_eq!(bound.len(), count);
-    assert!(
-        bound
-            .iter()
-            .all(|v| v["existing_binding"] == true && v["reused"] == true)
-    );
-    assert_eq!(
-        bound
-            .iter()
-            .map(|v| v["domain_file_id"].as_str().unwrap())
-            .collect::<std::collections::BTreeSet<_>>()
-            .len(),
-        count
-    );
-    assert_eq!(result["native_termination_confirmed"], true, "{result}");
-    assert_eq!(
-        call("get_project_info", json!({"project_id":id})).await["program_count"],
-        count
-    );
-    let missing: Vec<_> = rows
-        .iter()
-        .filter(|v| {
-            v["event"] == "program_skipped" && v["reason"] == "no_initialized_executable_mapping"
-        })
-        .collect();
-    for row in &missing {
-        println!("Explicit no-executable-mapping diagnostic: {row}");
-    }
-    for row in rows.iter().filter(|v| {
-        matches!(
-            v["event"].as_str(),
-            Some("program_failed" | "firmware_section_failed")
-        )
-    }) {
-        println!("Confirmed local failure: {row}");
-    }
-    assert_eq!(missing.len(), expected_missing);
-    assert_eq!(
-        bound
-            .iter()
-            .filter(|v| v["native_mapping_verified"] == false)
-            .count(),
-        expected_missing
-    );
-    assert_eq!(
-        result["project_progress"]["firmware_mapping_unavailable"],
-        expected_missing
-    );
-    assert_eq!(result["project_progress"]["failed"], 0);
-    assert_eq!(result["project_progress"]["skipped"], expected_missing);
-    assert_eq!(
-        result["project_progress"]["verified"],
-        count - expected_missing
-    );
-    assert_eq!(
-        result["state"],
-        if expected_missing == 0 {
-            "succeeded"
-        } else {
-            "failed"
-        },
-        "{result}"
-    );
     call("release_project_session", json!({"project_id":id})).await;
     let _ = client.close_with_timeout(Duration::from_secs(2)).await;
 }

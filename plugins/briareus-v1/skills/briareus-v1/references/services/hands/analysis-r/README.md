@@ -2,10 +2,12 @@
 
 Native Rust forwarding layer over the independently deployed radare2 engine.
 The deployment owner directory is `services/hands/analysis-r/`; the runtime
-identity remains `analysis` and the private DNS name `analysis-mcp-hand`.
-This migration preserves the existing public Analyzer-R identity and MCP route
-(`analysis`, `/analysis/mcp`) and forwards the existing engine tool catalog
-without renaming or replacing analysis methods. The engine is selected by
+identity is `analysis-r` and the private DNS name is `analysis-r-mcp-hand`.
+The public MCP route is `/analysis/analysis-r/mcp`. The Hand forwards the
+existing engine tool catalog without renaming or replacing analysis methods.
+The former unsuffixed MCP endpoint is retired; reconnect clients using the
+explicit route. During coordinated rollout the radare2 Hand accepts the old
+private proxy marker to avoid duplicate audit events. The engine is selected by
 `RADARE2_MCP_URL` (default private radare2 service). The public API redesign,
 native-backend isolation and further semantic analysis improvements belong to later stages of
 [#567](https://github.com/KobaProduction/Briareus/issues/567).

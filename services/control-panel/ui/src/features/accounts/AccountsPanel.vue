@@ -24,7 +24,7 @@ import { notifications } from "@/shared/notifications/bus"
 import { accountConnectionChanged, accountDraftDirty } from "./model/account-draft"
 import { useAccountVerification } from "./model/use-account-verification"
 import AccountFields from "./AccountFields.vue"
-import { providerAuthTypes } from "./model/provider-auth"
+import { credentialInputError, normalizePrivateKey, providerAuthTypes, requiresReplacementCredential, usesGitHubPrivateKey } from "./model/provider-auth"
 import AppDialog from "@/shared/ui/AppDialog.vue"
 import Button from "@/shared/ui/Button.vue"
 import DataTable from "@/shared/ui/DataTable.vue"
@@ -47,6 +47,8 @@ const displayError = computed(() => error.value || accountStore.state.error)
 const modalOpen = ref(false)
 const editing = ref<AccountRecord | null>(null)
 const saving = ref(false)
+const credentialReading = ref(false)
+const credentialInvalid = ref(false)
 const modalVerified = ref(false)
 const modalVerifying = ref(false)
 const modalVerifyError = ref("")
@@ -85,7 +87,7 @@ function currentPayload(): AccountPayload {
     verify_tls: Boolean(form.verify_tls),
     ca_cert_pem: form.ca_cert_pem ?? "",
     enabled: Boolean(form.enabled),
-    credential: form.credential ?? "",
+    credential: usesGitHubPrivateKey(form) ? normalizePrivateKey(form.credential ?? "") : form.credential ?? "",
   }
 }
 
@@ -95,6 +97,8 @@ const connectionChanged = computed(() => {
   return accountConnectionChanged(currentPayload(), draftBaseline.value)
 })
 const requiresDraftVerification = computed(() => !editing.value || connectionChanged.value)
+const replacementRequired = computed(() => requiresReplacementCredential(currentPayload(), editing.value ? draftBaseline.value : null))
+const inputError = computed(() => credentialInvalid.value ? "accounts.invalidPrivateKeyFile" : credentialInputError(currentPayload(), replacementRequired.value))
 const currentDraftVerified = computed(() => !requiresDraftVerification.value || (
   modalVerified.value && verifiedDraftRevision.value === draftRevision.value
 ))
@@ -110,6 +114,8 @@ function beginDraft(): void {
   draftGeneration.value = 0
   modalVerifyRun += 1
   modalVerifying.value = false
+  credentialReading.value = false
+  credentialInvalid.value = false
   accountConflict.value = ""
   clearDraftVerification()
 }
@@ -142,9 +148,21 @@ const columns = computed(() => [
 ])
 
 function defaults(provider: AccountRecord["provider"]): void {
+  if (form.provider !== provider) {
+    form.credential = ""
+    form.external_id = ""
+    form.base_url = ""
+    form.ca_cert_pem = ""
+    form.verify_tls = true
+  }
   form.provider = provider
   form.auth_type = providerAuthTypes[provider][0]
   if (provider === "gitlab" && !form.base_url) form.base_url = "https://gitlab.com"
+}
+
+function changeAuth(auth: string): void {
+  if (auth === form.auth_type) return
+  Object.assign(form, { auth_type: auth, credential: "", external_id: "" })
 }
 
 function newAccount(): void {
@@ -268,7 +286,7 @@ function verificationLabel(record: AccountRecord): string {
 }
 
 async function verifyCurrent(): Promise<void> {
-  if (modalVerifying.value) return
+  if (modalVerifying.value || credentialReading.value || inputError.value) return
   const revision = draftRevision.value
   const run = ++modalVerifyRun
   modalVerifying.value = true
@@ -277,7 +295,7 @@ async function verifyCurrent(): Promise<void> {
   verifiedDraftRevision.value = ""
   try {
     const result = await accountsApi.verifyAccountCandidate({
-      ...form,
+      ...currentPayload(),
       account_id: editing.value?.id,
       draft_revision: revision,
     })
@@ -294,7 +312,7 @@ async function verifyCurrent(): Promise<void> {
 }
 
 async function save(): Promise<void> {
-  if (!dirty.value || !currentDraftVerified.value) return
+  if (!dirty.value || !currentDraftVerified.value || credentialReading.value || inputError.value) return
   saving.value = true
   accountConflict.value = ""
   try {
@@ -417,10 +435,14 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEditorKeydown)
       @close="requestClose"
     >
       <AccountFields :form="form" :providers="providers" :editing="Boolean(editing)"
-        @patch="Object.assign(form, $event)" @provider-change="defaults" />
+        :keep-existing-credential="!replacementRequired" :credential-session="draftSession"
+        @patch="Object.assign(form, $event)" @provider-change="defaults" @auth-change="changeAuth"
+        @credential-busy="credentialReading = $event" @credential-invalid="credentialInvalid = $event" />
 
       <div class="mt-3 min-h-5 text-sm" role="status">
-        <span v-if="modalVerifying" class="text-muted-foreground">{{ t("accounts.checkingDraft") }}</span>
+        <span v-if="credentialReading" class="text-muted-foreground">{{ t('accounts.readingPrivateKey') }}</span>
+        <span v-else-if="dirty && inputError" class="text-destructive">{{ t(inputError) }}</span>
+        <span v-else-if="modalVerifying" class="text-muted-foreground">{{ t("accounts.checkingDraft") }}</span>
         <span v-else-if="dirty && requiresDraftVerification && currentDraftVerified" class="text-emerald-500">{{ t("accounts.draftVerified") }}</span>
         <span v-else-if="modalVerifyError" class="text-destructive">{{ t("accounts.connectionFailed") }}: {{ modalVerifyError }}</span>
         <span v-else-if="dirty && requiresDraftVerification" class="text-muted-foreground">{{ t("accounts.verifyDraftRequired") }}</span>
@@ -433,13 +455,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEditorKeydown)
       <template #footer>
         <Button v-if="dirty" variant="ghost" @click="resetDraft">{{ t("accounts.discardChanges") }}</Button>
         <Button v-else variant="ghost" @click="closeEditor">{{ t("common.exit") }}</Button>
-        <Button v-if="dirty && requiresDraftVerification" variant="outline" :disabled="modalVerifying" @click="verifyCurrent">
+        <Button v-if="dirty && requiresDraftVerification" variant="outline" :disabled="modalVerifying || credentialReading || Boolean(inputError)" @click="verifyCurrent">
           <LoaderCircle v-if="modalVerifying" class="mr-2 size-4 animate-spin" />
           <CircleCheck v-else-if="currentDraftVerified" class="mr-2 size-4 text-emerald-500" />
           <PlugZap v-else class="mr-2 size-4" />
           {{ t("common.test") }}
         </Button>
-        <Button v-if="dirty" :disabled="saving || !currentDraftVerified" @click="save">
+        <Button v-if="dirty" :disabled="saving || credentialReading || Boolean(inputError) || !currentDraftVerified" @click="save">
           {{ editing ? t("common.save") : t("common.add") }}
         </Button>
       </template>

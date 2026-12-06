@@ -103,6 +103,20 @@ impl Ghidra {
                     }
                 }
             }
+            LocalTool::VerifyProjectAnalysisJob => {
+                local_args(&args, &["project_id", "job_id"])?;
+                let project = string_arg(&args, "project_id", true)?;
+                let job = string_arg(&args, "job_id", true)?;
+                let transfers = self
+                    .transfers
+                    .as_ref()
+                    .ok_or(EngineError::Invalid("workspace not configured"))?;
+                let jobs = self
+                    .jobs
+                    .as_ref()
+                    .ok_or(EngineError::Invalid("managed jobs not configured"))?;
+                jobs.verify_project_analysis(project, job, transfers).await
+            }
             LocalTool::JobList | LocalTool::JobDiscardOutput => {
                 let jobs = self
                     .jobs

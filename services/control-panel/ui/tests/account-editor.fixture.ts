@@ -1,0 +1,39 @@
+/** Isolated browser-only account editor fixture; never part of production UI. */
+import { createApp, h, defineAsyncComponent } from "vue"
+import { TooltipProvider } from "reka-ui"
+import { ConfigProvider } from "ant-design-vue"
+import { panelPinia } from "@/shared/state/pinia"
+import type { AccountPayload, AccountRecord } from "@/shared/api/accounts"
+import "ant-design-vue/dist/reset.css"
+import "@/app/styles.css"
+
+if (location.hostname !== "127.0.0.1") throw new Error("Isolated loopback fixture only")
+window.__BRIAREUS_CONTROL_PANEL_UI_CONFIG__ = { preview: true, telemetry: { enabled: false }, events: { mode: "mock" } }
+const originalFetch = window.fetch
+window.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input), location.origin)
+  if (url.origin === location.origin && !url.pathname.startsWith("/api/")) return originalFetch(input, init)
+  throw new Error("Unexpected fixture HTTP request")
+}
+const { accountsApi } = await import("@/shared/api/accounts")
+const { i18n } = await import("@/shared/i18n")
+const fixture = { verified: 0, saved: 0, verifiedPEM: false, savedPEM: false, savedEnabled: true, lastAuth: "", setLocale: (locale: "en" | "ru") => { i18n.global.locale.value = locale } }
+Object.assign(window, { accountEditorFixture: fixture })
+const pem = "-----BEGIN RSA PRIVATE KEY-----\nZml4dHVyZQ==\n-----END RSA PRIVATE KEY-----"
+const records: AccountRecord[] = [{ id: "fixture-existing", alias: "existing-app", provider: "github", auth_type: "github_app", base_url: "https://api.github.com", external_id: "123", verify_tls: true, ca_cert_pem: null, enabled: true, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }]
+accountsApi.accounts = async () => ({ accounts: [...records], count: records.length })
+accountsApi.verifyAccountCandidate = async payload => {
+  fixture.verified++; fixture.verifiedPEM = payload.credential === pem; fixture.lastAuth = payload.auth_type
+  return { ok: true, provider: payload.provider, draft_revision: payload.draft_revision }
+}
+function record(payload: AccountPayload, id: string): AccountRecord {
+  fixture.saved++; fixture.savedPEM = payload.credential === pem; fixture.savedEnabled = Boolean(payload.enabled); fixture.lastAuth = payload.auth_type
+  return { id, alias: payload.alias, provider: payload.provider, auth_type: payload.auth_type, base_url: payload.base_url || "https://api.github.com", external_id: payload.external_id || null, verify_tls: Boolean(payload.verify_tls), ca_cert_pem: null, enabled: Boolean(payload.enabled), created_at: "2026-01-01T00:00:00Z", updated_at: new Date().toISOString() }
+}
+accountsApi.createAccount = async payload => { const result = record(payload, "fixture-created"); records.push(result); return result }
+accountsApi.updateAccount = async (current, payload) => record(payload, current.id)
+accountsApi.deleteAccount = async () => { throw new Error("No fixture deletion") }
+const panel = defineAsyncComponent(() => import("@/features/accounts/AccountsPanel.vue"))
+i18n.global.locale.value = "en"
+const app = createApp({ render: () => h(ConfigProvider, null, { default: () => h(TooltipProvider, null, { default: () => h("main", { class: "p-4" }, [h(panel, { title: "Account fixture", description: "Synthetic only", providers: ["github", "gitlab"] })]) }) }) })
+app.use(panelPinia); app.use(i18n); app.mount("#app")

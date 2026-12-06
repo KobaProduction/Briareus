@@ -23,7 +23,7 @@ pub struct Analyzer {
 impl ServerHandler for Analyzer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("analysis", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("analysis-r", env!("CARGO_PKG_VERSION")))
     }
 
     async fn list_tools(
@@ -97,9 +97,9 @@ impl ServerHandler for Analyzer {
             Ok(())
         };
         self.audit
-            .record_outcome("analysis", tool, &account_id, started, &outcome);
+            .record_outcome("analysis-r", tool, &account_id, started, &outcome);
         self.telemetry.record_outcome_with_rejection_warning(
-            "analysis",
+            "analysis-r",
             tool,
             started,
             outcome.as_ref().map(|_| ()),

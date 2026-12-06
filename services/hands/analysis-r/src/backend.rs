@@ -49,7 +49,10 @@ impl Backend {
         );
         let mut headers = HeaderMap::new();
         // Native radare2 owns its telemetry, but this public proxy owns audit.
-        headers.insert("x-koba-proxy-origin", HeaderValue::from_static("analysis"));
+        headers.insert(
+            "x-koba-proxy-origin",
+            HeaderValue::from_static("analysis-r"),
+        );
         let http = reqwest::Client::builder()
             .default_headers(headers)
             .redirect(reqwest::redirect::Policy::none())

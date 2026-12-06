@@ -823,12 +823,26 @@ async fn project_c_export_has_per_function_records_and_resume_reuses_verified_ar
     assert_eq!(status["state"], "succeeded", "{status}");
     assert_eq!(status["project_progress"]["export_complete"], 2);
     assert_eq!(status["project_progress"]["functions_succeeded"], 6);
+    let report = jobs
+        .verify_project_analysis(&project, &id, &transfers)
+        .await
+        .unwrap();
+    assert_eq!(report["complete_requested_scope"], true, "{report}");
+    assert_eq!(report["artifacts_verified"], 2);
+    assert_eq!(report["functions_verified"], 6);
+    assert_eq!(report["current_native_state_verified"], false);
+    assert!(
+        jobs.verify_project_analysis("different-project", &id, &transfers)
+            .await
+            .is_err()
+    );
     let list = events(&jobs, &id);
     let manifest = list
         .iter()
         .find(|e| e["event"] == "program_verified")
         .unwrap();
     let artifact = &manifest["export"]["artifact"];
+    assert_eq!(artifact["readback_verified"], true);
     let artifact_path = dir
         .path()
         .join("workspace")
@@ -861,6 +875,14 @@ async fn project_c_export_has_per_function_records_and_resume_reuses_verified_ar
     assert_eq!(state.model.lock().await.decompile_calls, 6);
     // Changed output is not credited; only the affected program regenerates.
     std::fs::write(&artifact_path, b"modified evidence").unwrap();
+    let report = jobs
+        .verify_project_analysis(&project, &id, &transfers)
+        .await
+        .unwrap();
+    assert_eq!(report["complete_requested_scope"], false);
+    assert_eq!(report["complete_c_coverage"], false);
+    assert_eq!(report["artifacts_verified"], 1);
+    assert_eq!(report["artifacts_unverified"], 1);
     let third = Uuid::new_v4().to_string();
     args.job_id = third.clone();
     jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfers.clone()))
@@ -897,13 +919,20 @@ async fn project_c_export_records_definite_function_errors_without_losing_other_
     let id = Uuid::new_v4().to_string();
     let mut args = spec(&id, &project);
     args.export_c = true;
-    jobs.start_project_analysis_with_export(&pool, args, Some(transfers))
+    jobs.start_project_analysis_with_export(&pool, args, Some(transfers.clone()))
         .await
         .unwrap();
     let status = terminal(&jobs, &id).await;
     assert_eq!(status["state"], "failed", "{status}");
     assert_eq!(status["project_progress"]["verified"], 2);
     assert_eq!(status["project_progress"]["export_incomplete"], 2);
+    let report = jobs
+        .verify_project_analysis(&project, &id, &transfers)
+        .await
+        .unwrap();
+    assert_eq!(report["complete_requested_scope"], false);
+    assert_eq!(report["artifacts_verified"], 0);
+    assert_eq!(report["artifacts_unverified"], 2);
     assert_eq!(status["project_progress"]["functions_succeeded"], 4);
     assert_eq!(status["project_progress"]["functions_failed"], 2);
     assert_eq!(state.model.lock().await.decompile_calls, 6);
@@ -1288,6 +1317,7 @@ async fn firmware_job_stages_once_scopes_analysis_and_revalidates_reuse() {
     let jobs = Jobs::open(dir.path(), None, false).unwrap();
     let id = Uuid::new_v4().to_string();
     let (mut args, transfer) = firmware_spec(&dir, &id, &project);
+    args.export_c = true;
     jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfer.clone()))
         .await
         .unwrap();
@@ -1295,6 +1325,13 @@ async fn firmware_job_stages_once_scopes_analysis_and_revalidates_reuse() {
     assert_eq!(result["state"], "succeeded", "{result}");
     assert_eq!(result["project_progress"]["firmware_imported"], 2);
     assert_eq!(result["project_progress"]["verified"], 2);
+    let proof = jobs
+        .verify_project_analysis(&project, &id, &transfer)
+        .await
+        .unwrap();
+    assert_eq!(proof["firmware_source_scope_verified"], true, "{proof}");
+    assert_eq!(proof["complete_requested_scope"], true, "{proof}");
+    assert_eq!(proof["artifacts_verified"], 2);
     let output = events(&jobs, &id);
     assert_eq!(
         output

@@ -77,7 +77,7 @@ export function serviceForRoute(path: string): string | null {
   if (root === "server" || root === "files" || root === "terminal")
     return "server"
   if (root === "browser") return "playwright"
-  if (root === "analysis") return "analysis"
+  if (root === "analysis") return "analysis-r"
   if (root === "git" && (child === "github" || child === "gitlab")) return child
   if (root === "observability" && (child === "signoz" || child === "grafana" || child === "coolify"))
     return child

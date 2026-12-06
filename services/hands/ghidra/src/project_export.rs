@@ -6,7 +6,10 @@ use std::{collections::BTreeSet, time::Duration};
 use reqwest::Method;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    sync::watch,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -182,6 +185,123 @@ pub(crate) async fn current_inventory_digest(
     inventory_digest(&inventory(lease, name).await?)
 }
 
+/// Independently verify the published native C artifact, including every row,
+/// against the recorded manifest. Never infer coverage from a nonempty file.
+#[derive(Debug)]
+pub(crate) struct ExportProof {
+    pub(crate) functions: u64,
+    pub(crate) external: u64,
+    pub(crate) bytes: u64,
+}
+
+pub(crate) async fn verify_complete_export(
+    transfers: &Transfers,
+    path: &str,
+    identity: &Value,
+    artifact: &Value,
+) -> Result<ExportProof, EngineError> {
+    let invalid = || EngineError::InvalidResponse;
+    let coverage = &artifact["coverage"];
+    let count = coverage["listed_functions"]
+        .as_u64()
+        .filter(|n| *n <= MAX_FUNCTIONS as u64)
+        .ok_or_else(invalid)?;
+    let external = coverage["external_without_local_body"]
+        .as_u64()
+        .ok_or_else(invalid)?;
+    let reported = identity["function_count"].as_u64().ok_or_else(invalid)?;
+    let size = artifact["size_bytes"].as_u64().ok_or_else(invalid)?;
+    if identity["path"] != path
+        || artifact["durable_prefix"] == true
+        || coverage["complete"] != true
+        || coverage["event"] != "summary"
+        || coverage["native_function_count"].as_u64() != Some(reported)
+        || count.checked_add(external) != Some(reported)
+        || identity["external_function_count"].as_u64().unwrap_or(0) != external
+        || coverage["succeeded"].as_u64() != Some(count)
+        || coverage["failed"] != 0
+        || coverage["not_attempted"] != 0
+        || coverage["unknown"].as_u64().unwrap_or(0) != 0
+        || coverage["cancelled"] == true
+        || coverage["interrupted"] == true
+    {
+        return Err(invalid());
+    }
+    let mut reader = BufReader::new(transfers.open_project_checkpoint(artifact, path)?);
+    let mut line = Vec::new();
+    let mut artifact_hash = Sha256::new();
+    let mut inventory_hash = Sha256::new();
+    let mut addresses = BTreeSet::new();
+    let mut offset = 0u64;
+    let mut rows = 0u64;
+    let mut summary = false;
+    while offset < size {
+        line.clear();
+        let n = (&mut reader)
+            .take((64 * 1024 * 1024 + 1).min(size - offset))
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(|_| invalid())?;
+        if n == 0 || n > 64 * 1024 * 1024 || line.last() != Some(&b'\n') || summary {
+            return Err(invalid());
+        }
+        artifact_hash.update(&line);
+        let v: Value = serde_json::from_slice(&line).map_err(|_| invalid())?;
+        if offset == 0 {
+            if v["event"] != "program"
+                || v["backend"] != "ghidra-native"
+                || v["identity"] != *identity
+                || v["inventory_sha256"] != coverage["inventory_sha256"]
+                || v["listed_functions"].as_u64() != Some(count)
+                || v["native_function_count"].as_u64() != Some(reported)
+            {
+                return Err(invalid());
+            }
+        } else if v["event"] == "summary" {
+            if v != *coverage || rows != count {
+                return Err(invalid());
+            }
+            summary = true;
+        } else {
+            let address = v["address"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 512)
+                .ok_or_else(invalid)?;
+            let name = v["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(invalid)?;
+            if v["event"] != "function"
+                || v["status"] != "succeeded"
+                || v["c"].as_str().is_none_or(|s| s.trim().is_empty())
+                || rows >= count
+                || !addresses.insert(address.to_owned())
+            {
+                return Err(invalid());
+            }
+            inventory_hash
+                .update(serde_json::to_vec(&json!([address, name])).map_err(|_| invalid())?);
+            rows += 1;
+        }
+        offset += n as u64;
+    }
+    let mut extra = [0u8; 1];
+    if !summary
+        || rows != count
+        || offset != size
+        || reader.read(&mut extra).await.map_err(|_| invalid())? != 0
+        || artifact["sha256"] != format!("{:x}", artifact_hash.finalize())
+        || coverage["inventory_sha256"] != format!("{:x}", inventory_hash.finalize())
+    {
+        return Err(invalid());
+    }
+    Ok(ExportProof {
+        functions: rows,
+        external,
+        bytes: size,
+    })
+}
+
 pub(crate) struct ExportOutcome {
     pub(crate) manifest: Value,
     pub(crate) interrupted: bool,
@@ -320,6 +440,14 @@ pub(crate) async fn export(
     output.append(&summary).await?;
     let mut manifest = output.publish().await?;
     manifest["coverage"] = summary;
+    if complete {
+        verify_complete_export(transfers, path, identity, &manifest).await?;
+    } else if !transfers.verify_project_output(&manifest, path).await? {
+        return Err(EngineError::Rejected(
+            "Published C artifact readback differs".into(),
+        ));
+    }
+    manifest["readback_verified"] = json!(true);
     Ok(ExportOutcome {
         manifest,
         interrupted: unknown > 0,

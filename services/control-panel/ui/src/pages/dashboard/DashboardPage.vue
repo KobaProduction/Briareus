@@ -7,7 +7,7 @@ import { useI18n } from "vue-i18n"
 
 import { dashboardApi, type DashboardState } from "@/shared/api/dashboard"
 import { eventBus, type BusEvent } from "@/shared/events/bus"
-import { formatBytes, formatDuration } from "@/shared/lib/format"
+import { formatBytes, formatDuration, formatNumber } from "@/shared/lib/format"
 import { callStore } from "@/pages/calls/model/call-store"
 import { RelativeTime } from "@/shared/ui/relative-time"
 import { VirtualInfiniteTable, type DataTableColumn } from "@/shared/ui/table"
@@ -15,9 +15,9 @@ import CallStatus from "@/shared/ui/CallStatus.vue"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 import RefreshAction from "@/shared/ui/RefreshAction.vue"
 import StatCard from "@/shared/ui/StatCard.vue"
-import { snapshotMetric, snapshotStatus } from "./snapshot-display"
+import { dashboardCountKey, formatDashboardRate, snapshotMetric, snapshotStatus, type DashboardCountKind } from "./snapshot-display"
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const data = ref<DashboardState | null>(null)
 const loading = ref(false)
 const error = ref("")
@@ -48,8 +48,12 @@ const snapshotWarnings = computed(() => {
 function metric(value: number | undefined, source: "workspace" | "analysis"): number | undefined {
   return data.value ? snapshotMetric(source === "workspace" ? data.value.workspace_meta : data.value.analysis_meta, value) : undefined
 }
-function countHint(value: number | undefined, suffix: string): string {
-  return value === undefined ? t("dashboard.snapshotUnavailable") : `${value} ${suffix}`
+function countHint(value: number | undefined, kind: DashboardCountKind): string {
+  return value === undefined ? t("dashboard.snapshotUnavailable")
+    : t(dashboardCountKey(kind, value, locale.value), { count: formatNumber(value) })
+}
+function countValue(value: number | undefined): string {
+  return value === undefined ? "—" : formatNumber(value)
 }
 
 let eventEpoch = 0
@@ -126,8 +130,8 @@ onBeforeUnmount(() => { loadRun += 1; unsubscribe?.() })
         <div class="grid gap-4 md:grid-cols-2">
           <StatCard
             :label="t('dashboard.calls')"
-            :value="data.calls.total"
-            :hint="`${data.calls.errors} ${t('dashboard.errors')} · ${data.calls.error_rate}%`"
+            :value="countValue(data.calls.total)"
+            :hint="`${countHint(data.calls.errors, 'errors')} · ${formatDashboardRate(data.calls.error_rate, locale)}`"
           />
           <StatCard
             :label="t('dashboard.averageLatency')"
@@ -145,8 +149,8 @@ onBeforeUnmount(() => { loadRun += 1; unsubscribe?.() })
         <div class="grid gap-4 md:grid-cols-2">
           <StatCard
             :label="t('dashboard.enabledIntegrations')"
-            :value="data.accounts.enabled"
-            :hint="`${data.accounts.total} ${t('dashboard.configured')}`"
+            :value="countValue(data.accounts.enabled)"
+            :hint="`${formatNumber(data.accounts.total)} ${t('dashboard.configured')}`"
           >
             <template #footer>
               <div class="flex flex-wrap gap-2">
@@ -156,7 +160,7 @@ onBeforeUnmount(() => { loadRun += 1; unsubscribe?.() })
                   class="inline-flex items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-[11px]"
                 >
                   <span class="uppercase text-muted-foreground">{{ provider }}</span>
-                  <b class="tabular-nums text-foreground">{{ value }}</b>
+                  <b class="tabular-nums text-foreground">{{ formatNumber(value) }}</b>
                 </span>
               </div>
             </template>
@@ -172,13 +176,13 @@ onBeforeUnmount(() => { loadRun += 1; unsubscribe?.() })
         <div class="grid gap-4 md:grid-cols-2">
           <StatCard
             :label="t('dashboard.ghidraProjects')"
-            :value="metric(data.analysis.projects, 'analysis') ?? '—'"
-            :hint="countHint(metric(data.analysis.active_sessions, 'analysis'), t('dashboard.ghidraActiveSessions'))"
+            :value="countValue(metric(data.analysis.projects, 'analysis'))"
+            :hint="countHint(metric(data.analysis.active_sessions, 'analysis'), 'ghidraActiveSessions')"
           />
           <StatCard
             :label="t('dashboard.ghidraWorkers')"
-            :value="metric(data.analysis.workers, 'analysis') ?? '—'"
-            :hint="countHint(metric(data.analysis.running_workers, 'analysis'), t('dashboard.ghidraRunningWorkers'))"
+            :value="countValue(metric(data.analysis.workers, 'analysis'))"
+            :hint="countHint(metric(data.analysis.running_workers, 'analysis'), 'ghidraRunningWorkers')"
           />
         </div>
       </section>
@@ -189,7 +193,7 @@ onBeforeUnmount(() => { loadRun += 1; unsubscribe?.() })
           <StatCard
             :label="t('dashboard.workspaceFree')"
             :value="formatBytes(metric(data.workspace.free_bytes, 'workspace'))"
-            :hint="countHint(metric(data.workspace.files, 'workspace'), t('dashboard.files'))"
+            :hint="countHint(metric(data.workspace.files, 'workspace'), 'files')"
           />
           <StatCard
             :label="t('dashboard.workspaceSize')"

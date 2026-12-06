@@ -38,7 +38,8 @@ Use the node HTTPS origin followed by the provider path:
 | GitLab | `/svc/gitlab/mcp` |
 | Playwright | `/web/playwright/mcp` |
 | Server (files and terminal) | `/infrastructure/server/mcp` |
-| Analyzer-R | `/analysis/mcp` |
+| Analyzer-R | `/analysis/analysis-r/mcp` |
+| Analyzer-G | `/analysis/analysis-g/mcp` |
 | Ghidra adapter | `/analysis/ghidra/mcp` |
 | SigNoz | `/observability/signoz/mcp` |
 | Coolify | `/infrastructure/coolify/mcp` |

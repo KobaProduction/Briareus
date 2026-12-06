@@ -4,7 +4,7 @@
 networks:
   default: {}
 services:
-  analysis-mcp-hand:
+  analysis-r-mcp-hand:
     build:
       context: "../../.."
       dockerfile: services/hands/analysis-r/Dockerfile
@@ -18,7 +18,7 @@ services:
       OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"
       OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"
       OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
-      OTEL_SERVICE_NAME: briareus-analysis
+      OTEL_SERVICE_NAME: briareus-analysis-r
       PORT: "8000"
       RADARE2_MCP_URL: "${RADARE2_MCP_URL:-http://radare2-mcp-hand:8000/mcp}"
       RUST_MCP_AUDIT_ENABLED: "true"
@@ -41,7 +41,7 @@ services:
         - 127.0.0.1
         - "8000"
       timeout: 3s
-    image: "briareus-v1-analysis:local"
+    image: "briareus-v1-analysis-r:local"
     init: true
     networks:
       default: {}

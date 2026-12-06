@@ -201,6 +201,9 @@ impl GatewayDirectory {
                 tokio::join!(reader.active_services(), reader.inventory());
             if let (Ok(active), Ok(inventory)) = (registered, inventory) {
                 for service in inventory {
+                    if briareus_service_catalog::is_retired_service_id(&service.id) {
+                        continue;
+                    }
                     candidates.insert(service.id.clone(), service);
                 }
                 (active, true)

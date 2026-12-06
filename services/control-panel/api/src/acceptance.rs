@@ -1077,3 +1077,5 @@ async fn server_panel_wire() {
     );
     f.db.close().await;
 }
+
+mod fanout;

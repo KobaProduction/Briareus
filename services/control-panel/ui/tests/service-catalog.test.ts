@@ -98,6 +98,13 @@ describe("discovered MCP catalog", () => {
     expect(serviceForRoute("services/playwright")).toBe("playwright")
     expect(serviceForRoute("settings/interface")).toBeNull()
   })
+  test("Analyzer-R and Analyzer-G use distinct explicit service routes", () => {
+    expect(servicePath("analysis-r")).toBe("services/analysis-r")
+    expect(serviceForRoute("services/analysis-r")).toBe("analysis-r")
+    expect(serviceForRoute("services/analysis-g")).toBe("analysis-g")
+    expect(serviceForRoute("analysis")).toBe("analysis-r")
+    expect(serviceConnectionUrl("/analysis/analysis-r/mcp", "https://node.example")).toBe("https://node.example/analysis/analysis-r/mcp")
+  })
   test("connection URLs cannot redirect users to a foreign host or attach token parameters", () => {
     expect(
       serviceConnectionUrl("/playwright/mcp", "https://node.example"),

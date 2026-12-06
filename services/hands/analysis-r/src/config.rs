@@ -34,7 +34,7 @@ impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
         let identity = briareus_service_catalog::builtin_services()?
             .into_iter()
-            .find(|service| service.id == "analysis")
+            .find(|service| service.id == "analysis-r")
             .context("Analyzer-R is absent from the V1 catalog")?;
         let environment = value("DEPLOYMENT_ENVIRONMENT", "");
         let service_token = value("BRIAREUS_SERVICE_TOKEN", "");
@@ -64,8 +64,8 @@ impl Config {
                 endpoint: value("OTEL_ENDPOINT", ""),
                 bearer_token: value("OTEL_BEARER_TOKEN", ""),
                 environment: environment.clone(),
-                service_name: value("OTEL_SERVICE_NAME", "briareus-analysis"),
-                scope: "analysis".into(),
+                service_name: value("OTEL_SERVICE_NAME", "briareus-analysis-r"),
+                scope: "analysis-r".into(),
                 namespace: value("OTEL_NAMESPACE", "briareus"),
                 metric_interval: Duration::from_millis(
                     value("OTEL_METRIC_EXPORT_INTERVAL_MS", "30000").parse()?,

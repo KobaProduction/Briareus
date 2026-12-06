@@ -851,11 +851,14 @@ async fn export_program(
             && previous["artifact"]["coverage"]["inventory_sha256"].as_str()
                 == Some(&project_export::current_inventory_digest(lease, name).await?)
         {
-            context
-                .transfers
-                .verify_project_output(&previous["artifact"], path)
-                .await
-                .unwrap_or(false)
+            project_export::verify_complete_export(
+                context.transfers,
+                path,
+                &identity,
+                &previous["artifact"],
+            )
+            .await
+            .is_ok()
         } else {
             false
         }
@@ -864,10 +867,9 @@ async fn export_program(
     };
     let (artifact, interrupted) = if reused {
         progress.reused += 1;
-        (
-            previous.expect("validated previous checkpoint")["artifact"].clone(),
-            false,
-        )
+        let mut artifact = previous.expect("validated previous checkpoint")["artifact"].clone();
+        artifact["readback_verified"] = json!(true);
+        (artifact, false)
     } else {
         let outcome = project_export::export(
             lease,

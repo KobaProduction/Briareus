@@ -75,7 +75,11 @@ impl ServerHandler for Radare2 {
             .get::<Parts>()
             .and_then(|parts| parts.headers.get("x-koba-proxy-origin"))
             .and_then(|value| value.to_str().ok())
-            .is_some_and(|origin| origin.trim().eq_ignore_ascii_case("analysis"));
+            .is_some_and(|origin| {
+                let origin = origin.trim();
+                origin.eq_ignore_ascii_case("analysis-r")
+                    || briareus_service_catalog::is_retired_service_id(&origin.to_ascii_lowercase())
+            });
         if !forwarded {
             self.audit
                 .record_outcome("radare2", tool, "", started, &outcome);

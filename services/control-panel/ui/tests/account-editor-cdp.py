@@ -1,0 +1,255 @@
+"""Exercise the isolated account editor with actual Chromium input and synthetic files."""
+
+import json
+import time
+import urllib.request
+from collections.abc import Callable
+from typing import Any, cast
+
+import websocket
+
+URL = "http://127.0.0.1:4188/tests/account-editor.fixture.html"
+DIALOG = '[role="dialog"]'
+
+
+def until[T](fn: Callable[[], T], description: str) -> T:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        value = fn()
+        if value:
+            return value
+        time.sleep(0.06)
+    raise AssertionError(description)
+
+
+def target() -> str | None:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:9223/json/list", timeout=1) as response:
+            return next(
+                (str(p["webSocketDebuggerUrl"]) for p in json.load(response) if p["url"] == URL),
+                None,
+            )
+    except OSError:
+        return None
+
+
+class Driver:
+    def __init__(self) -> None:
+        url = cast(str, until(target, "fixture target unavailable"))
+        assert url.startswith("ws://127.0.0.1:9223/devtools/page/")
+        self.ws = websocket.create_connection(url, timeout=5, suppress_origin=True)
+        self.seq = 0
+
+    def call(self, method: str, params: dict[str, object] | None = None) -> dict[str, Any]:
+        self.seq += 1
+        self.ws.send(json.dumps({"id": self.seq, "method": method, "params": params or {}}))
+        while True:
+            reply = json.loads(self.ws.recv())
+            if reply.get("id") == self.seq:
+                assert "error" not in reply, reply.get("error")
+                return cast(dict[str, Any], reply["result"])
+
+    def js(self, expression: str) -> object:
+        reply = self.call("Runtime.evaluate", {"expression": expression, "returnByValue": True})
+        assert "exceptionDetails" not in reply, "fixture evaluation failed"
+        return reply["result"].get("value")
+
+    def click(self, expression: str) -> None:
+        def geometry() -> list[float] | None:
+            return cast(
+                list[float] | None,
+                self.js(f"""(() => {{const el = {expression}; if (!el) return null;
+            el.scrollIntoView({{block:'center'}}); const r = el.getBoundingClientRect();
+            const x=r.x+r.width/2,y=r.y+r.height/2;
+            return r.width && r.height && el.contains(document.elementFromPoint(x,y))
+                ? [x,y] : null}})()"""),
+            )
+
+        x, y = cast(list[float], until(geometry, "control not clickable: " + expression))
+        for kind, buttons in (("mousePressed", 1), ("mouseReleased", 0)):
+            self.call(
+                "Input.dispatchMouseEvent",
+                {
+                    "type": kind,
+                    "x": x,
+                    "y": y,
+                    "button": "left",
+                    "buttons": buttons,
+                    "clickCount": 1,
+                },
+            )
+
+    def key(self, key: str, code: str, number: int) -> None:
+        for kind in ("keyDown", "keyUp"):
+            self.call(
+                "Input.dispatchKeyEvent",
+                {
+                    "type": kind,
+                    "key": key,
+                    "code": code,
+                    "windowsVirtualKeyCode": number,
+                    "nativeVirtualKeyCode": number,
+                },
+            )
+
+    def select_next(self, selector: str) -> None:
+        self.select_direction(selector, "ArrowDown", 40)
+
+    def select_direction(self, selector: str, direction: str, number: int) -> None:
+        self.click(query(selector))
+        self.key(direction, direction, number)
+        self.key("Enter", "Enter", 13)
+
+    def enter(self, selector: str, value: str) -> None:
+        self.click(query(selector))
+        self.call("Input.insertText", {"text": value})
+
+    def upload(self, path: str) -> None:
+        root = self.call("DOM.getDocument")["root"]["nodeId"]
+        node = self.call(
+            "DOM.querySelector", {"nodeId": root, "selector": DIALOG + ' input[type="file"]'}
+        )["nodeId"]
+        assert node, "missing file input"
+        self.call("DOM.setFileInputFiles", {"nodeId": node, "files": [path]})
+
+
+def query(selector: str) -> str:
+    return f"document.querySelector({json.dumps(selector)})"
+
+
+def button(text: str, dialog: bool = False) -> str:
+    root = query(DIALOG) if dialog else "document"
+    return (
+        f"Array.from({root}?.querySelectorAll('button') || [])"
+        f".find(b => b.innerText.trim() === {json.dumps(text)})"
+    )
+
+
+def main() -> None:
+    d = Driver()
+    try:
+        d.call(
+            "Emulation.setDeviceMetricsOverride",
+            {"width": 1024, "height": 768, "deviceScaleFactor": 1, "mobile": False},
+        )
+        until(lambda: d.js(f"!!({button('Add account')})"), "account panel missing")
+        d.click(button("Add account"))
+        until(lambda: d.js(f"!!{query(DIALOG + ' select')}"), "editor missing")
+        # The provider and authentication selectors are native controls in distinct labels.
+        auth = DIALOG + ' label:has(select option[value="github_app"]) select'
+        d.select_next(auth)
+        until(
+            lambda: d.js(f"{query(auth)}?.value === 'github_app'"), "auth keyboard selection failed"
+        )
+        switch = DIALOG + ' [role="switch"]'
+        d.click(query(switch))
+        until(
+            lambda: d.js(f"{query(switch)}?.getAttribute('aria-checked') === 'false'"),
+            "Enabled switch did not toggle",
+        )
+        d.enter(DIALOG + " input:not([type]):not([inputmode])", "fixture-new")
+        d.enter(DIALOG + ' input[inputmode="numeric"]', "123")
+        d.click(button("Paste PEM key", True))
+        d.enter(DIALOG + " textarea", "fixture-client-secret")
+        until(
+            lambda: d.js(f"({button('Test', True)})?.disabled === true"),
+            "invalid secret did not block verification",
+        )
+        d.upload("/fixture/invalid.pem")
+        until(
+            lambda: d.js(f"{query(DIALOG)}?.innerText.includes('Choose a valid PEM')"),
+            "invalid file not rejected",
+        )
+        d.upload("/fixture/fixture.pem")
+        until(
+            lambda: d.js(f"{query(DIALOG)}?.innerText.includes('fixture.pem')"),
+            "PEM file not accepted",
+        )
+        assert d.js(f"!{query(DIALOG + ' textarea')}"), "loaded key shown without explicit reveal"
+        d.click(button("Test", True))
+        until(
+            lambda: d.js("accountEditorFixture.verified === 1 && accountEditorFixture.verifiedPEM"),
+            "PEM verification payload mismatch",
+        )
+        until(
+            lambda: d.js(f"({button('Add', True)})?.disabled === false"),
+            "verified draft not savable",
+        )
+        d.click(button("Add", True))
+        until(
+            lambda: d.js(
+                "accountEditorFixture.saved === 1 && accountEditorFixture.savedPEM "
+                " && !accountEditorFixture.savedEnabled"
+            ),
+            "save payload mismatch",
+        )
+        until(lambda: d.js(f"!{query(DIALOG)}"), "editor not closed after save")
+        print("PASS create App: selection, switch, invalid secret/file, PEM upload, verify/save")
+        d.click(
+            "Array.from(document.querySelectorAll('.ts-table-row .truncate.font-medium'))"
+            ".find(el => el.textContent.trim() === 'existing-app')"
+        )
+        until(lambda: d.js(f"{query(auth)}?.value === 'github_app'"), "existing App editor missing")
+        assert d.js(f"!{query(DIALOG + ' textarea')}"), "stored key exposed"
+        d.select_direction(auth, "ArrowUp", 38)
+        until(
+            lambda: d.js(f"{query(auth)}?.value === 'github_token'"),
+            "auth replacement selection failed",
+        )
+        assert d.js(f"{query(DIALOG + ' input[type=password]')}?.value === ''")
+        assert d.js(f"({button('Test', True)})?.disabled === true"), "blank replacement not blocked"
+        d.click(button("Discard changes", True))
+        until(
+            lambda: d.js(f"{query(auth)}?.value === 'github_app'"),
+            "reset did not restore original auth",
+        )
+        d.click(query(switch))
+        until(
+            lambda: d.js(f"({button('Save', True)})?.disabled === false"),
+            "enable-only edit blocked",
+        )
+        d.upload("/fixture/invalid.pem")
+        until(
+            lambda: d.js(f"({button('Save', True)})?.disabled === true"),
+            "failed key upload did not block save",
+        )
+        d.click(button("Clear key", True))
+        until(
+            lambda: d.js(f"({button('Save', True)})?.disabled === false"),
+            "clear failed upload did not restore existing credential behavior",
+        )
+        d.click(button("Save", True))
+        until(
+            lambda: d.js(
+                "accountEditorFixture.saved === 2 && !accountEditorFixture.savedPEM "
+                " && !accountEditorFixture.savedEnabled"
+            ),
+            "existing key retention payload mismatch",
+        )
+        until(lambda: d.js(f"!{query(DIALOG)}"), "edit dialog not closed")
+        print("PASS edit App: auth replacement, reset, invalid file, enable-only key retention")
+        d.call(
+            "Emulation.setDeviceMetricsOverride",
+            {"width": 390, "height": 640, "deviceScaleFactor": 1, "mobile": False},
+        )
+        d.js("accountEditorFixture.setLocale('ru')")
+        d.click(button("Добавить аккаунт"))
+        until(lambda: d.js(f"!!{query(auth)}"), "mobile dialog missing")
+        d.select_next(auth)
+        until(
+            lambda: d.js(f"{query(auth)}?.value === 'github_app'"), "mobile auth selection failed"
+        )
+        d.click(query(switch))
+        until(
+            lambda: d.js(f"{query(switch)}?.getAttribute('aria-checked') === 'false'"),
+            "mobile switch failed",
+        )
+        assert d.js(f"{query(DIALOG)}?.innerText.includes('Приватный ключ (PEM)')")
+        print("PASS narrow Russian form: actual selection and switch input")
+        print("ALL ACCOUNT EDITOR CHECKS PASSED")
+    finally:
+        d.ws.close()
+
+
+if __name__ == "__main__":
+    main()

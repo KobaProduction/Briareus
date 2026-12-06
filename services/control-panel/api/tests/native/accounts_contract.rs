@@ -138,6 +138,75 @@ pub async fn exercise(db: Database) {
             .await,
         Err(AccountError::Invalid(_))
     ));
+    // A blank replacement cannot rebind a stored key to a different auth type or App ID.
+    let app = accounts
+        .create(payload(
+            Provider::Github,
+            AuthType::GithubApp,
+            "switch-test",
+            "fixture-old-key",
+        ))
+        .await
+        .unwrap();
+    let token = payload(Provider::Github, AuthType::GithubToken, "switch-test", "");
+    assert!(matches!(
+        accounts.candidate(token.clone(), &app.id).await,
+        Err(AccountError::Invalid(_))
+    ));
+    assert!(matches!(
+        accounts
+            .update(Provider::Github, &app.id, token, None)
+            .await,
+        Err(AccountError::Invalid(_))
+    ));
+    let mut other_app = payload(Provider::Github, AuthType::GithubApp, "switch-test", "");
+    other_app.external_id = "456".into();
+    assert!(matches!(
+        accounts.candidate(other_app.clone(), &app.id).await,
+        Err(AccountError::Invalid(_))
+    ));
+    assert!(matches!(
+        accounts
+            .update(Provider::Github, &app.id, other_app, None)
+            .await,
+        Err(AccountError::Invalid(_))
+    ));
+    assert_eq!(
+        &*accounts
+            .resolve(Provider::Github, &app.id)
+            .await
+            .unwrap()
+            .credential,
+        "fixture-old-key"
+    );
+    let new_token = payload(
+        Provider::Github,
+        AuthType::GithubToken,
+        "switch-test",
+        "fixture-new-token",
+    );
+    assert_eq!(
+        &*accounts
+            .candidate(new_token.clone(), &app.id)
+            .await
+            .unwrap()
+            .credential,
+        "fixture-new-token"
+    );
+    accounts
+        .update(Provider::Github, &app.id, new_token, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        &*accounts
+            .resolve(Provider::Github, &app.id)
+            .await
+            .unwrap()
+            .credential,
+        "fixture-new-token"
+    );
+    accounts.delete(Provider::Github, &app.id).await.unwrap();
+
     let mut invalid = payload(
         Provider::Grafana,
         AuthType::GrafanaServiceToken,

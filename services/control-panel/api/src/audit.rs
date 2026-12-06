@@ -83,6 +83,10 @@ impl Event {
                 .all(|v| v.len() <= 1024 * 1024)
     }
     fn sanitized(mut self, capture: bool) -> Self {
+        // Old Hand instances can flush audit during a rolling deployment.
+        if briareus_service_catalog::is_retired_service_id(&self.module) {
+            self.module = "analysis-r".into();
+        }
         if capture {
             self.arguments_json = redact_json(&self.arguments_json);
             self.result_json = redact_json(&self.result_json);

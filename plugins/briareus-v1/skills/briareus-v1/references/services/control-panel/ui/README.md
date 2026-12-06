@@ -222,6 +222,34 @@ has no layout: virtual table tests use deterministic virtual positions to test
 both render branches; browser scroll/layout and native keyboard activation still
 require browser acceptance. Keep those validation levels separate.
 
+### Provider account credential editor
+
+The account editor uses native provider/auth selectors inside the modal and
+repository-owned switches. GitHub App authentication accepts the numeric App
+ID and an RSA private key in PEM format, either a local file (64 KiB maximum)
+or explicitly pasted multiline text. A Client secret is not a private key;
+OAuth user authorization is a distinct flow. The UI validates the PEM envelope
+before submission; the provider verification endpoint performs actual key and
+identity verification. Loaded key text is hidden until explicitly revealed.
+Other auth types retain their token fields and existing wire values. Credentials
+are held only in the current draft and sent to the existing verification/save
+API. Changing the auth type or App ID requires replacement credentials; a blank
+field may retain an existing credential only for the unchanged auth identity.
+
+The isolated `tests/account-editor.fixture.html` mounts the real account panel
+with synthetic provider responses and blocks production HTTP. Build with
+`bun x vite build --config tests/account-editor.vite.ts`. Serve the ignored
+`.local/account-editor-fixture` directory on loopback port 4188, and use a
+disposable Chromium with CDP on loopback port 9223 (no production profile).
+The CDP test `tests/account-editor-cdp.py` requires `websocket-client`; supply
+only synthetic PEM files named `fixture.pem` and `invalid.pem` in the fixture
+browser's `/fixture` directory. The valid-format fixture contains a deliberately
+non-cryptographic base64 payload (`Zml4dHVyZQ==`) between RSA PRIVATE KEY
+markers. It tests input handling, not provider authentication. Expect
+`ALL ACCOUNT EDITOR CHECKS PASSED` after the create/edit, keyboard and pointer,
+PEM upload, reset and narrow localized layout checks. Stop only the disposable
+browser and fixture server and remove the ignored fixture output afterwards.
+
 ### Browser layout regression
 
 After `bun run build`, serve the built **preview** on an isolated loopback

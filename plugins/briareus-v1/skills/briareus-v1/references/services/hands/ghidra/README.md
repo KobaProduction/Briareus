@@ -220,6 +220,26 @@ count discrepancies or failed/unattempted functions prevent full
 coverage. Each program is limited to 100,000 listed functions and 256 MiB
 (or the configured transfer limit, if lower); a job has a 2 GiB total
 artifact budget. These are outputs, not another analysis database.
+Every published artifact is read back before its checkpoint is accepted.
+A complete export additionally verifies every C row, unique native address,
+function inventory digest, header identity and exact summary on the same
+confined file descriptor. `readback_verified=true` confirms this readback;
+for incomplete artifacts it confirms bytes only, not complete coverage.
+The same complete-row validation is required before reusing a full export.
+
+With managed jobs and workspace transfers configured,
+`verify_project_analysis_job(project_id, job_id)` independently rechecks a
+confirmed terminal C-export job without allocating a worker or changing the
+native project. It checks the retained journal digest, selected inventory,
+firmware source bindings (when requested), each complete artifact's identity,
+counts, digest and actual C rows, and every requested stage's checkpoint.
+`complete_requested_scope=true` requires all of those checks, including
+complete C coverage; missing or changed artifacts produce explicit bounded
+problem samples. Failed or incomplete jobs never become successful by this
+readback. This is historical checkpoint evidence: it does not certify
+current native program state, arbitrary runtime calls or complete flash
+traversal. The report contains no C source; the existing artifact store
+remains authoritative. A discarded or unconfirmed journal cannot be verified.
 
 `job_status` exposes project_progress; `job_read` reads append-only
 NDJSON inventory, per-program and summary checkpoints. Cancellation is

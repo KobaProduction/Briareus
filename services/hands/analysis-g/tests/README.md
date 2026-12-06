@@ -125,3 +125,23 @@ established missing-executable-mapping count can be supplied as
 requires an explicitly incomplete job rather than successful analysis of
 those programs. This verifies corpus accounting, not complete UEFI semantics
 or C coverage. Do not use a production or original analyst project.
+
+### Existing-corpus all-stage C-export acceptance
+
+`real_existing_firmware_all_stages_c_export` is a separate strict opt-in
+acceptance on a disposable restored corpus, using the same loopback stack
+and exact-source environment described above. Set
+`ANALYZER_G_TEST_EXISTING_MISSING_MAPPING=0`,
+`ANALYZER_G_TEST_EXPECTED_REPAIRS` to the independently established number
+of eligible missing mappings, and `ANALYZER_G_TEST_JOB_BUDGET_SECONDS`
+to an explicit overall test budget (900–14400 seconds per managed job).
+Run the named ignored test only on the approved disposable fixture.
+It requires all advertised native recovery, UEFI typing, GUID/table and
+service-relation stages and complete C export in one managed job. It checks
+all exact source/DomainFile bindings, the retained journal digest, the public
+`verify_project_analysis_job` readback, per-program artifacts, and an
+identical UUID retry. After release/reopen, a second job with `resume_from`
+must reuse all artifact identities and successful functions without a repeat
+mapping repair. Missing mappings or any incomplete requested stage fail this
+test; a count-only corpus test is not a substitute. This still does not
+assert dynamic runtime call resolution or complete flash traversal.

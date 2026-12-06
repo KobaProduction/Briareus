@@ -38,12 +38,11 @@ This scopes source selection, not the privileges of Java execution.
 Older deployed versions expose synchronous `run_analysis_script_inline` and
 `run_analysis_script`; the tracked execution requirement still applies.
 
-Before execution, verify the canonical project, exact open program, action
-scope, reviewed source identity and permissions. Inspect
-`get_storage_info(project_id)`: engine script storage, compilation cache
-and Server workspace are distinct. Prefer authorized provider upload
-where available; inline execution is **not** persistent installation.
-Do not overwrite unrelated scripts or write into engine internals.
+Before execution, verify the project, exact open program, scope, source
+identity and permissions. Inspect `get_storage_info(project_id)`: engine
+storage, compilation cache and Server workspace are distinct. Inline
+execution is **not** installation. Use authorized uploads; do not overwrite
+unrelated scripts or write into engine internals.
 
 ## Job execution, result and recovery
 
@@ -61,6 +60,8 @@ import and semantic stages, C export and resume with a new UUID. Consult the
 [Ghidra job contract](../../../services/hands/ghidra/README.md#project-wide-native-analysis-sweep)
 for exact parameters, scope and evidence. A bounded pass proves neither full
 firmware coverage nor a resolved runtime call.
+`verify_project_analysis_job(project_id, job_id)`, when advertised,
+checks retained C artifacts and journal evidence, not current native state.
 
 Use `job_list(project_id, offset, limit)` to discover retained records.
 Only after exporting or otherwise preserving needed output, explicitly
@@ -68,8 +69,7 @@ call `job_discard_output(job_id, output_sha256)` for a confirmed terminal
 job. This discards the output, not the durable UUID and deduplication
 identity. A discarded result is not a successful rerun.
 
-Terminal exit 0 does not prove Analyzer-G success: verify MCP result,
-output, coverage and saved state.
+Exit 0 alone is insufficient: verify MCP result, coverage and saved state.
 
 A client timeout is **not** proof that the script stopped. Check
 `project_session_info` and the managed job first; do not pile another
@@ -81,7 +81,6 @@ Prefer read-only scripts. Mutations require narrow authorization and
 save/readback. Report actual coverage and persistence, not elapsed-time
 progress estimates. Execution owner: [Ghidra Hand](../../../services/hands/ghidra/README.md).
 
-**Acceptance:** traceable job identity exists, result and logs are
-retrievable without replay, the saved canonical project remains intact
-and the analyzer's actual success is confirmed independently of process
-exit. If managed execution is unavailable, report that limit clearly.
+**Acceptance:** durable job identity, results and logs without replay,
+preserved canonical project and verified analyzer success. Report unavailable
+managed execution explicitly.

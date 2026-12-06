@@ -55,14 +55,14 @@ async fn reverse(s: &AdminState, idle: Option<f64>) -> Result<Value, ApiError> {
     let v = if let Some(v) = idle {
         s.hands
             .call(
-                "analysis",
+                "analysis-g",
                 "set_project_idle_timeout",
                 json!({"idle_timeout_seconds":v}),
             )
             .await?
     } else {
         s.hands
-            .call("analysis", "project_session_settings", json!({}))
+            .call("analysis-g", "project_session_settings", json!({}))
             .await?
     };
     if !v.is_object() || v["idle_timeout_seconds"].as_f64().is_none() {
