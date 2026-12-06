@@ -11,8 +11,40 @@ Each Hand is an **independently packaged, optionally deployed MCP application** 
 | Source control | `github`, `gitlab` | [Source control](source-control.md) |
 | Program analysis | `analysis-r` (Analyzer-R), `analysis-g`, `ghidra`, `radare2` | [Analysis](analysis.md) |
 | Observability and controlled infrastructure | `signoz`, `grafana`, `coolify` | [Telemetry & infrastructure](telemetry.md) |
-| Agent workflows | `skills-manager` | [Skills Manager](skills.md) |
+| Knowledge and agent context | `skills-manager` | [Skills Manager](skills.md) |
 | Semantic code tools | `serena` | [Serena](semantic.md) |
+
+## Knowledge family
+
+The independent `knowledge` category is not limited to software development.
+Skills Manager is its first implemented Hand; do not advertise planned
+services as connected or allocate public MCP identities before implementation.
+
+The intended functional boundaries for future design are:
+
+- **Skills:** versioned, explicitly approved instructions, references and
+  workflow policies, discoverable and readable by agents.
+- **Documentation:** authoritative documents and repository references with
+  source attribution, versioning, permissions and full-content access.
+- **Knowledge and retrieval:** indexed source material, metadata filters,
+  lexical and semantic search (a vector index is a possible derived store,
+  not the authoritative document or approval record). Preserve exact source
+  references and support reindexing after changes.
+- **Work context:** scoped decisions, task state, outcomes and resumable work.
+  Store or reference relevant actions and evidence; do not duplicate or
+  replace the authoritative MCP invocation audit, Git history or Server job
+  records.
+
+These responsibilities may become independently owned services after their
+contracts and access scopes are designed. They share a navigation family,
+not an implicit trust boundary or a required monolithic database. Imported
+documents, retrieved context and agent-generated notes remain distinguishable
+from operator-approved instructions. Retrieval does not grant tool permissions.
+Future Knowledge administration must use Control Panel API as a client of
+the owning service, rather than making the service depend on the panel for
+its domain functionality. The current Skills Manager registry is a
+transitional implementation; changing its persistence and management
+boundary is separate from this category migration.
 
 ## Briareus MCP-specific failure prevention
 

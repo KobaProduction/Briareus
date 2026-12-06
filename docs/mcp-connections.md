@@ -40,7 +40,7 @@ SVG рядом с PNG предназначен для использования
 | Briareus V1 / SigNoz | Inspect application logs, traces, and metrics through SigNoz. | `https://briareus.tmb.koba.nexus/observability/signoz/mcp` | [signoz.png](../assets/brand/services/signoz.png) |
 | Briareus V1 / Grafana | Inspect Grafana dashboards, datasources, metrics, logs, traces and alert rules, and perform authorized configuration changes. | `https://briareus.tmb.koba.nexus/observability/grafana/mcp` | [grafana.png](../assets/brand/services/grafana.png) |
 | Briareus V1 / Coolify | Inspect Coolify applications and redacted runtime logs, confirm scoped variable reads, and request authorized deployment or restart actions. | `https://briareus.tmb.koba.nexus/infrastructure/coolify/mcp` | [coolify.png](../assets/brand/services/coolify.png) |
-| Briareus V1 / Skills Manager | Discover and read approved agent workflows, mandatory policies, and versioned supporting files. | `https://briareus.tmb.koba.nexus/development/skills-manager/mcp` | [skills-manager.png](../assets/brand/services/skills-manager.png) |
+| Briareus V1 / Skills Manager | Discover and read approved agent workflows, mandatory policies, and versioned supporting files. | `https://briareus.tmb.koba.nexus/knowledge/skills-manager/mcp` | [skills-manager.png](../assets/brand/services/skills-manager.png) |
 | Briareus V1 / Serena | Navigate and refactor code with semantic tools across projects in the shared Server workspace. | `https://briareus.tmb.koba.nexus/server/serena/mcp` | [serena.png](../assets/brand/services/serena.png) |
 | Briareus V1 / radare2 | Inspect executable files, machine instructions, and program structure with radare2 tools in the shared Server workspace. | `https://briareus.tmb.koba.nexus/analysis/radare2/mcp` | [radare2.png](../assets/brand/services/radare2.png) |
 | Briareus V1 / Analyzer-R | Inspect program modules, machine instructions, control flow, and dependencies through a unified analysis interface. | `https://briareus.tmb.koba.nexus/analysis/analysis-r/mcp` | [analysis-r.png](../assets/brand/services/analysis-r.png) |
@@ -85,10 +85,12 @@ program analysis, machine instructions, C pseudocode, behavior contracts.
 оператора; пользовательский логотип или описание её не заменяют. Настройки
 провайдера описаны в [документации OIDC](oidc.md).
 
-## Skills Manager — новый Hand (развёртывание ожидается)
+## Skills Manager — раздел знаний
 
-Проектный путь: `/development/skills-manager/mcp`. После развёртывания
-используйте публичный HTTPS-адрес ноды из панели и обычный OAuth.
+Канонический путь: `/knowledge/skills-manager/mcp`. Раздел **Знания / Knowledge**
+объединяет навыки и будущие сервисы работы с контекстом и знаниями. Используйте публичный HTTPS-адрес ноды из панели
+и обычный OAuth; прежний путь в категории Development больше не является
+каноническим. Доступность проверяйте после развёртывания.
 Импорт и утверждение источников принадлежат административному API,
 не инструментам агента. См. [контракт Skills Manager](hands/skills.md).
 

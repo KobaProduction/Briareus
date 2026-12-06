@@ -38,7 +38,7 @@ copy-ready names, descriptions, complete Tambov URLs and PNG logos for all
 **Briareus V1 / Skills Manager** — Discover and read approved agent workflows,
 mandatory policies, and versioned supporting files.
 
-- MCP Server URL (Tambov): `https://briareus.tmb.koba.nexus/development/skills-manager/mcp`
+- MCP Server URL (Tambov): `https://briareus.tmb.koba.nexus/knowledge/skills-manager/mcp`
 - Authentication: OAuth
 - Logo: [PNG for ChatGPT](assets/brand/services/skills-manager.png) · [SVG](assets/brand/services/skills-manager.svg)
 - [Skills Manager owner contract](docs/hands/skills.md)

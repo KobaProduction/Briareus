@@ -6,7 +6,7 @@ mean this service is deployed or connected in ChatGPT.
 ## Ownership and access
 
 Gateway owns public OIDC authorization. Public resource path is
-`/development/skills-manager/mcp`; the Hand listens privately at
+`/knowledge/skills-manager/mcp`; the Hand listens privately at
 `http://skills-manager-mcp-hand:8000/mcp`. It uses the node service token for
 read-only Control Panel API requests, existing discovery and audit. It has no
 database credential, repository credential, workspace mount or skill execution
@@ -38,7 +38,7 @@ repository or commit. For the selected source:
   while disabled and without mandatory rules.
 
 Mutations use the source's expected generation; conflicts require reloading.
-The Control Panel Development / Skills Manager page uses these routes through
+The Control Panel Knowledge / Skills Manager page uses these routes through
 its existing authenticated transport. Review reads all file chunks and
 verifies the file size and SHA-256 before opening the text editor. Saving
 creates a draft, not an activation. The source/package/skill switches act on

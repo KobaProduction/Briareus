@@ -177,7 +177,7 @@ unchanged.
 
 ### Skills Manager administration
 
-The Development / Skills Manager route uses the authenticated registry API.
+The Knowledge / Skills Manager route uses the authenticated registry API.
 Sources may be local libraries or explicitly pinned GitHub marketplace
 repositories. Source, package and skill switches apply to the active
 revision. Disabling suspends applicable mandatory rules without deleting

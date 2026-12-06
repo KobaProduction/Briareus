@@ -2,7 +2,7 @@
 
 Owner: [Rust Skills Manager Hand](../../services/hands/skills-manager/README.md);
 persistent registry and administration belong to Control Panel API. The
-canonical service ID is `skills-manager`, group `development`.
+canonical service ID is `skills-manager`, group `knowledge`.
 
 Agent Skills are portable directories with `SKILL.md` frontmatter and
 supporting files. Native client installation, GitHub plugin marketplace
@@ -24,6 +24,12 @@ a Git-imported snapshot retains the original commit and the exact parent
 revision; it does not write back to Git. Disabled skills suspend their rules
 without deleting them.
 
-This is source implementation, not a deployed service. Private repository
-adapters, native client export and ordinary ChatGPT consumer acceptance are
+Skills Manager is the first Hand in the [Knowledge family](README.md#knowledge-family).
+The current Control Panel-owned registry is transitional. The intended
+follow-up is to move registry ownership and domain operations into Skills
+Manager itself, with Control Panel API consuming its private management API.
+This route/category change does not perform that storage migration.
+
+Source contracts do not certify live availability or authenticated consumer
+acceptance. Private repository adapters and native client export remain
 follow-up work.

@@ -73,6 +73,14 @@ describe("discovered MCP catalog", () => {
     expect(serviceDisplayGroup({ id: "serena", group: "development" })).toBe("development")
     expect(groupedServices([server, { ...serena, connected: false }], false).map(group => group.id)).toEqual(["infrastructure"])
   })
+  test("Skills Manager belongs to an independent Knowledge group", () => {
+    const skills: McpServiceDescriptor = { id: "skills-manager", name: "Skills Manager", group: "knowledge", connected: true, mcp_path: "/knowledge/skills-manager/mcp" }
+    const serena: McpServiceDescriptor = { id: "serena", name: "Serena", group: "server", connected: true, mcp_path: "/server/serena/mcp" }
+    expect(groupedServices([skills, serena], false).map(g => g.id)).toEqual(["development", "knowledge"])
+    expect(groupedServices([skills, serena], false)[1]?.services).toEqual([skills])
+    expect(serviceDisplayGroup({ id: "skills-manager", group: "development" })).toBe("knowledge")
+    expect(serviceConnectionUrl(skills.mcp_path, "https://node.example")).toBe("https://node.example/knowledge/skills-manager/mcp")
+  })
   test("Server tabs have one canonical route family and accept previous deep links", () => {
     expect(servicePath("server")).toBe("services/server/files")
     for (const [section, aliases] of [
