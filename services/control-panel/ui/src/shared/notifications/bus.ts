@@ -56,6 +56,7 @@ export const notifications = {
   items: readonly(items),
   push,
   remove,
+  clear: () => { for (const item of [...items.value]) remove(item.id) },
   info: (title: string, description?: string) => push({ level: "info", title, description }),
   success: (title: string, description?: string) => push({ level: "success", title, description }),
   warning: (title: string, description?: string) => push({ level: "warning", title, description }),

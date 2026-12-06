@@ -5,6 +5,8 @@ import { Activity, Blocks, Boxes, Cable, ChevronRight, Code2, Eye, EyeOff, GitBr
 import { useI18n } from "vue-i18n"
 import { useServiceCatalog } from "@/shared/services/store"
 import { serviceForRoute, servicePath } from "@/shared/services/catalog"
+import { coreRouteForPath, coreRoutes, type CoreRouteId } from "@/shared/navigation/routes"
+import { navigation } from "@/shared/navigation/router"
 import ServiceLogo from "@/shared/ui/ServiceLogo.vue"
 import Tooltip from "@/shared/ui/Tooltip.vue"
 
@@ -14,12 +16,8 @@ const { t, te } = useI18n()
 const catalog = useServiceCatalog()
 const currentService = computed(() => serviceForRoute(props.activePath))
 const groups = computed(() => catalog.groups)
-const core = computed(() => [
-  { path: "dashboard", label: t("nav.dashboard"), icon: LayoutDashboard },
-  { path: "connections", label: t("services.connections"), icon: Cable },
-  { path: "calls", label: t("nav.calls"), icon: Blocks },
-  { path: "settings/interface", label: t("nav.settings"), icon: Settings },
-])
+const coreIcons = { dashboard: LayoutDashboard, connections: Cable, calls: Blocks, settings: Settings }
+const core = computed(() => coreRoutes.map(route => ({ ...route, label: t(route.label), icon: coreIcons[route.id] })))
 const groupIcons: Record<string, typeof Cable> = {
   svc: GitBranch, web: Globe, development: Code2, observability: Activity,
   infrastructure: Boxes, analysis: ScanSearch,
@@ -30,13 +28,12 @@ const activeGroup = computed(() => groups.value.find(group =>
 function groupLabel(id: string): string {
   return te(`services.groups.${id}`) ? t(`services.groups.${id}`) : id
 }
-function coreActive(path: string): boolean {
-  const root = props.activePath.split("/")[0]
-  return !currentService.value && (root === path.split("/")[0] || (root === "services" && path === "connections"))
+function coreActive(id: CoreRouteId): boolean {
+  return coreRouteForPath(props.activePath) === id
 }
 function navigate(path: string): void {
-  location.hash = path
   emit("navigate")
+  navigation.navigate(path)
 }
 function expandGroup(id: string): void {
   catalog.setGroupOpen(id, true)
@@ -48,8 +45,8 @@ function expandGroup(id: string): void {
   <nav class="sidebar-nav space-y-1.5" :data-collapsed="collapsed" :aria-label="t('services.navigation')">
     <div class="space-y-0.5">
       <Tooltip v-for="item in core" :key="item.path" :label="item.label" side="right" :disabled="!collapsed">
-        <button type="button" class="nav-row" :data-active="coreActive(item.path)"
-          :aria-current="coreActive(item.path) ? 'page' : undefined"
+        <button type="button" class="nav-row" :data-active="coreActive(item.id)"
+          :aria-current="coreActive(item.id) ? 'page' : undefined"
           :aria-label="item.label" @click="navigate(item.path)">
           <component :is="item.icon" class="size-4 shrink-0" />
           <span v-if="!collapsed" class="truncate">{{ item.label }}</span>

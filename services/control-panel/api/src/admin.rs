@@ -281,7 +281,7 @@ pub fn router(s: AdminState) -> Router {
         .merge(crate::admin_hands::routes())
         .route(
             "/admin/api/telemetry",
-            post(crate::frontend_telemetry::ingest),
+            post(crate::frontend_telemetry::ingest).layer(DefaultBodyLimit::max(128 * 1024)),
         )
         .layer(middleware::from_fn_with_state(s.clone(), admission))
         .with_state(s)
@@ -567,6 +567,8 @@ async fn clear_calls(State(s): State<AdminState>) -> Result<Json<Value>, ApiErro
     let result = json!({"deleted":s.core.audit.clear().await?});
     s.publish("management.events", "calls.cleared", result.clone())
         .await;
+    s.publish("mcp.calls", "calls.cleared", result.clone())
+        .await;
     Ok(Json(result))
 }
 async fn delete_call(
@@ -578,6 +580,8 @@ async fn delete_call(
     }
     let result = json!({"id":id,"deleted":true});
     s.publish("management.events", "calls.deleted", result.clone())
+        .await;
+    s.publish("mcp.calls", "calls.deleted", result.clone())
         .await;
     Ok(Json(result))
 }

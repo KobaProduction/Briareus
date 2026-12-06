@@ -1,6 +1,6 @@
 import { reactive } from "vue"
 
-import type { AccountRecord } from "@/shared/api/control-panel"
+import type { AccountRecord } from "@/shared/api/accounts"
 
 type VerificationState =
   | { status: "idle" }

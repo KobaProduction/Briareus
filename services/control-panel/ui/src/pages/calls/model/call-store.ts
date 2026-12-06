@@ -2,7 +2,7 @@ import { defineStore } from "pinia"
 import { panelPinia } from "@/shared/state/pinia"
 import { readonly, watch, type WatchStopHandle } from "vue"
 
-import { controlPanelApi, type InvocationQuery, type InvocationRecord } from "@/shared/api/control-panel"
+import { callsApi, isInvocationRecord, type InvocationQuery, type InvocationRecord } from "@/shared/api/calls"
 import { eventBus, type BusEvent } from "@/shared/events/bus"
 import { CALL_CHUNK_SIZE, enqueueCalls, mergeCallJournal } from "./call-journal"
 
@@ -54,15 +54,18 @@ let requestRun = 0
 let recentRun = 0
 let pageRun = 0
 let eventEpoch = 0
+let recentReady = false
+let rowsReady = false
+let pageReady = false
 let reconcileTimer = 0
 
 function liveTransport(): boolean {
-  return sessionActive && eventBus.state.enabled && (eventBus.state.status === "connected" || eventBus.state.status === "mock")
+  return sessionActive && eventBus.topicReady("mcp.calls") && eventBus.state.transport !== "sse"
 }
 
 function setSynced(value: boolean): void {
-  const explorerHydrated = state.mode === "pagination" ? state.pageHydrated : state.hydrated
-  state.synced = value && liveTransport() && state.recentHydrated && explorerHydrated
+  const explorerReady = state.mode === "pagination" ? pageReady : rowsReady
+  state.synced = value && liveTransport() && recentReady && explorerReady
 }
 
 function queryFilters(extra: InvocationQuery = {}): InvocationQuery {
@@ -91,27 +94,27 @@ function matchesFilters(item: InvocationRecord): boolean {
 
 function acceptIncoming(items: InvocationRecord[]): void {
   if (!items.length) return
+  const recentKnown = new Set(state.recent.map(item => item.id))
   state.recent = mergeCallJournal(state.recent, items, RECENT_CACHE_SIZE)
-  state.recentHydrated = true
 
   const relevant = items.filter(matchesFilters)
-  if (!relevant.length) {
-    setSynced(true)
-    return
-  }
-  const known = new Set(state.rows.map(item => item.id))
-  const unseen = relevant.filter(item => !known.has(item.id)).length
+  if (!relevant.length) return
+  const known = new Set([...recentKnown, ...[...state.rows, ...state.pending, ...state.pageRows].map(item => item.id)])
+  const unseen = new Set(relevant.filter(item => !known.has(item.id)).map(item => item.id)).size
   if (state.followingLive) state.rows = mergeCallJournal(state.rows, relevant)
   else state.pending = enqueueCalls(state.pending, relevant, state.rows)
-  state.total += unseen
+  if (rowsReady) state.total += unseen
 
   if (state.page === 1) {
-    const pageKnown = new Set(state.pageRows.map(item => item.id))
-    const pageUnseen = relevant.filter(item => !pageKnown.has(item.id)).length
+    const pageUnseen = unseen
     state.pageRows = mergeCallJournal(state.pageRows, relevant, state.pageSize)
-    state.pageTotal += pageUnseen
+    if (pageReady) state.pageTotal += pageUnseen
+  } else if (pageReady && unseen) {
+    // Inserts change offset pagination. Keep the viewed page stable but offer
+    // authoritative refresh rather than claiming its old offset is current.
+    pageReady = false
+    setSynced(false)
   }
-  setSynced(true)
 }
 
 function scheduleReconcile(delay = 25): void {
@@ -124,49 +127,53 @@ function scheduleReconcile(delay = 25): void {
 }
 
 function handle(event: BusEvent): void {
+  if (!sessionActive) return
   eventEpoch += 1
-  if (event.type === "retention_applied") {
-    requestRun += 1
-    recentRun += 1
-    pageRun += 1
-    clear()
-    state.hydrated = false
-    state.recentHydrated = false
-    state.loading = false
-    state.loadingMore = false
-    state.pageLoading = false
-    state.page = 1
-    setSynced(false)
-    void reconcileRecent()
-    scheduleReconcile(0)
+  if (event.type === "calls.deleted") {
+    const data = event.data as { id?: unknown } | null
+    if (typeof data?.id === "string") remove(data.id)
+    return
+  }
+  if (event.type === "retention_applied" || event.type === "calls.cleared") {
+    clearAndRefresh()
     return
   }
   if (event.type === "snapshot") {
-    const payload = event.data as { events?: InvocationRecord[] }
-    acceptIncoming(payload.events ?? [])
+    const payload = event.data as { events?: InvocationRecord[] } | null
+    if (Array.isArray(payload?.events)) {
+      recentRun += 1
+      state.recent = mergeCallJournal([], payload.events.filter(isInvocationRecord), RECENT_CACHE_SIZE)
+      state.recentHydrated = true
+      state.recentLoading = false
+      recentReady = true
+    }
+    rowsReady = pageReady = false
     setSynced(false)
     scheduleReconcile(0)
     return
   }
   if (event.type === "batch") {
-    const payload = event.data as { events?: InvocationRecord[] }
-    acceptIncoming(payload.events ?? [])
-  } else if (event.type === "item") {
-    acceptIncoming([event.data as InvocationRecord])
+    const payload = event.data as { events?: InvocationRecord[] } | null
+    acceptIncoming(Array.isArray(payload?.events) ? payload.events.filter(isInvocationRecord) : [])
+  } else if (event.type === "item" && isInvocationRecord(event.data)) {
+    acceptIncoming([event.data])
   }
 }
 
 async function reconcileRecent(): Promise<void> {
   const run = ++recentRun
   const startedAtEpoch = eventEpoch
+  recentReady = false
+  setSynced(false)
   state.recentLoading = true
   try {
-    const page = await controlPanelApi.calls({ limit: RECENT_CACHE_SIZE }, { notifyErrors: false })
+    const page = await callsApi.calls({ limit: RECENT_CACHE_SIZE }, { notifyErrors: false })
     if (run !== recentRun) return
     state.recent = startedAtEpoch === eventEpoch
       ? mergeCallJournal([], page.events, RECENT_CACHE_SIZE)
       : mergeCallJournal(page.events, state.recent, RECENT_CACHE_SIZE)
     state.recentHydrated = true
+    recentReady = true
     setSynced(true)
   } catch {
     if (run === recentRun) setSynced(false)
@@ -178,10 +185,13 @@ async function reconcileRecent(): Promise<void> {
 async function reconcile(notifyErrors = false): Promise<void> {
   const run = ++requestRun
   const startedAtEpoch = eventEpoch
+  rowsReady = false
+  setSynced(false)
+  state.loadingMore = false
   state.loading = true
   state.error = ""
   try {
-    const calls = await controlPanelApi.calls(queryFilters({ limit: CALL_CHUNK_SIZE }), { notifyErrors })
+    const calls = await callsApi.calls(queryFilters({ limit: CALL_CHUNK_SIZE }), { notifyErrors })
     if (run !== requestRun) return
     if (startedAtEpoch !== eventEpoch) {
       scheduleReconcile(0)
@@ -193,6 +203,7 @@ async function reconcile(notifyErrors = false): Promise<void> {
     state.hasMore = calls.has_more
     state.total = calls.total
     state.hydrated = true
+    rowsReady = true
     setSynced(true)
   } catch (caught) {
     if (run !== requestRun) return
@@ -209,7 +220,7 @@ async function loadMore(): Promise<void> {
   const run = requestRun
   state.loadingMore = true
   try {
-    const page = await controlPanelApi.calls(queryFilters({ limit: CALL_CHUNK_SIZE, cursor: state.nextCursor }), { notifyErrors: false })
+    const page = await callsApi.calls(queryFilters({ limit: CALL_CHUNK_SIZE, cursor: state.nextCursor }), { notifyErrors: false })
     if (run !== requestRun) return
     state.rows = mergeCallJournal(state.rows, page.events)
     state.nextCursor = page.next_cursor
@@ -226,10 +237,12 @@ async function loadPage(page = state.page, notifyErrors = false): Promise<void> 
   const normalizedPage = Math.max(1, page)
   const run = ++pageRun
   const startedAtEpoch = eventEpoch
+  pageReady = false
+  setSynced(false)
   state.pageLoading = true
   state.error = ""
   try {
-    const result = await controlPanelApi.calls(queryFilters({
+    const result = await callsApi.calls(queryFilters({
       limit: state.pageSize,
       offset: (normalizedPage - 1) * state.pageSize,
     }), { notifyErrors })
@@ -243,6 +256,7 @@ async function loadPage(page = state.page, notifyErrors = false): Promise<void> 
       state.pageTotal = result.total
     }
     state.pageHydrated = true
+    pageReady = true
     setSynced(true)
   } catch (caught) {
     if (run === pageRun) {
@@ -264,10 +278,17 @@ async function setMode(mode: CallViewMode): Promise<void> {
     setSynced(false)
     await loadPage(1, false)
   }
-  else if (!state.hydrated || !state.rows.length) await reconcile(false)
+  else if (!rowsReady) await reconcile(false)
+  else setSynced(true)
 }
 
 async function setFilters(filters: Partial<CallFilters>): Promise<void> {
+  requestRun += 1
+  pageRun += 1
+  state.loading = false
+  state.loadingMore = false
+  state.pageLoading = false
+  rowsReady = pageReady = false
   state.filters = { ...state.filters, ...filters }
   state.rows = []
   state.pending = []
@@ -300,16 +321,33 @@ function applyPending(): void {
 function leaveView(): void { applyPending() }
 
 function remove(id: string): void {
-  const existed = state.rows.some(item => item.id === id)
+  requestRun += 1
+  recentRun += 1
+  pageRun += 1
+  state.loading = state.loadingMore = state.pageLoading = state.recentLoading = false
+  const existed = [...state.rows, ...state.pending].some(item => item.id === id)
+  const existedPage = state.pageRows.some(item => item.id === id)
   state.recent = state.recent.filter(item => item.id !== id)
   state.rows = state.rows.filter(item => item.id !== id)
   state.pending = state.pending.filter(item => item.id !== id)
   state.pageRows = state.pageRows.filter(item => item.id !== id)
   if (existed) state.total = Math.max(0, state.total - 1)
-  state.pageTotal = Math.max(0, state.pageTotal - 1)
+  if (existedPage) state.pageTotal = Math.max(0, state.pageTotal - 1)
+  recentReady = rowsReady = pageReady = false
+  setSynced(false)
+  if (sessionActive) {
+    void reconcileRecent()
+    scheduleReconcile(0)
+  }
 }
 
 function clear(): void {
+  requestRun += 1
+  recentRun += 1
+  pageRun += 1
+  recentReady = rowsReady = pageReady = false
+  state.loading = state.loadingMore = state.pageLoading = state.recentLoading = false
+  state.hydrated = state.recentHydrated = state.synced = false
   state.recent = []
   state.rows = []
   state.pending = []
@@ -319,22 +357,25 @@ function clear(): void {
   state.hasMore = false
   state.total = 0
   state.pageTotal = 0
+  state.page = 1
+}
+
+function clearAndRefresh(): void {
+  clear()
+  if (sessionActive) {
+    void reconcileRecent()
+    scheduleReconcile(0)
+  }
 }
 
 function setSessionActive(active: boolean): void {
   sessionActive = active
   if (!active) {
-    requestRun += 1
-    recentRun += 1
-    pageRun += 1
     window.clearTimeout(reconcileTimer)
     reconcileTimer = 0
     clear()
-    state.hydrated = false
-    state.recentHydrated = false
-    state.recentLoading = false
-    state.pageHydrated = false
-    state.synced = false
+    state.filters = emptyFilters()
+    state.followingLive = true
     state.error = ""
     return
   }
@@ -348,18 +389,18 @@ function start(): void {
   started = true
   unsubscribe = eventBus.subscribe("mcp.calls", handle)
   stopStatus = watch(
-    () => [eventBus.state.status, eventBus.state.enabled, eventBus.state.active, eventBus.state.transport, eventBus.state.resumeEpoch] as const,
-    ([status, , active, transport, resumeEpoch], [previousStatus, , wasActive, previousTransport, previousResumeEpoch]) => {
-      if (!liveTransport()) {
+    () => [eventBus.topicReady("mcp.calls"), eventBus.state.transport, eventBus.state.resumeEpoch] as const,
+    ([ready, transport, resumeEpoch], [wasReady, previousTransport, previousResumeEpoch]) => {
+      if (!ready) {
+        recentReady = rowsReady = pageReady = false
         setSynced(false)
         return
       }
-      if (status === "connected" && (previousStatus !== "connected" || transport !== previousTransport || (active && !wasActive) || resumeEpoch !== previousResumeEpoch)) {
+      if (!wasReady || transport !== previousTransport || resumeEpoch !== previousResumeEpoch) {
+        recentReady = rowsReady = pageReady = false
         setSynced(false)
         void reconcileRecent()
         scheduleReconcile(0)
-      } else {
-        setSynced(true)
       }
     },
   )
@@ -381,7 +422,9 @@ export const callStore = {
   start,
   stop,
   setSessionActive,
-  refresh: () => state.mode === "pagination" ? loadPage(state.page, true) : reconcile(true),
+  refresh: async () => {
+    await Promise.all([reconcileRecent(), state.mode === "pagination" ? loadPage(state.page, true) : reconcile(true)])
+  },
   ensure: () => reconcile(false),
   loadMore,
   setMode,
@@ -393,5 +436,5 @@ export const callStore = {
   applyPending,
   leaveView,
   remove,
-  clear,
+  clear: clearAndRefresh,
 }

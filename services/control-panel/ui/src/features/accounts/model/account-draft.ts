@@ -1,4 +1,4 @@
-import type { AccountPayload } from "@/shared/api/control-panel"
+import type { AccountPayload } from "@/shared/api/accounts"
 
 export interface NormalizedAccountDraft {
   alias: string

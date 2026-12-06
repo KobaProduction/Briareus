@@ -4,6 +4,7 @@ import { panelPinia } from "@/shared/state/pinia"
 
 import { runtimeConfig } from "@/shared/config/runtime"
 import { sessionAvailable, sessionRequest, invalidateIdentity } from "@/shared/auth/identity"
+import { telemetryExport } from "./export"
 import { uiPreferences } from "@/shared/lib/preferences"
 
 export type TelemetryLevel = "debug" | "info" | "warn" | "error"
@@ -25,6 +26,7 @@ const useTelemetry = defineStore("frontend-telemetry", { state: () => ({ buffer:
   lastSuccessAt: "",
   lastError: "",
   retryAt: "",
+  serverForwarding: null as boolean | null,
 } }) })
 const { buffer, delivery } = useTelemetry(panelPinia)
 const pending: FrontendTelemetryEvent[] = []
@@ -33,7 +35,7 @@ const MAX_BATCH = 40
 const MAX_PENDING = MAX_BATCH * 5
 const FLUSH_INTERVAL_MS = 5000
 const MAX_BACKOFF_MS = 60000
-const SENSITIVE_KEY = /(password|passwd|credential|token|cookie|csrf|authorization|secret|payload|body|private[_-]?key)/i
+const SENSITIVE_KEY = /(password|passwd|credential|token|cookie|csrf|authorization|secret|payload|body|api[_-]?key|private[_-]?key)/i
 const SECRET_ASSIGNMENT = /(password|passwd|credential|token|cookie|csrf|authorization|secret|api[_-]?key)\s*[:=]\s*[^\s,;]+/gi
 const BEARER = /\bBearer\s+[A-Za-z0-9._~+\-/]+=*/gi
 const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g
@@ -139,7 +141,7 @@ async function flush(): Promise<void> {
     const response = await sessionRequest(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ events }),
+      body: JSON.stringify({ events: events.map(telemetryExport) }),
       keepalive: true,
     })
     if (generation !== deliveryGeneration) return
@@ -154,6 +156,18 @@ async function flush(): Promise<void> {
       }
       return
     }
+    const acknowledgement: unknown = await response.json().catch(() => null)
+    if (generation !== deliveryGeneration) return
+    if (!acknowledgement || typeof acknowledgement !== "object"
+      || !("accepted" in acknowledgement) || acknowledgement.accepted !== events.length) {
+      // A successful HTTP exchange is not enough to assert batch acceptance.
+      // Do not automatically replay an ambiguous acknowledged batch.
+      delivery.status = "error"
+      delivery.lastError = "unconfirmed_acceptance"
+      return
+    }
+    delivery.serverForwarding = "forwarding_configured" in acknowledgement && typeof acknowledgement.forwarding_configured === "boolean"
+      ? acknowledgement.forwarding_configured : null
     failures = 0
     nextAttemptAt = 0
     delivery.status = "delivered"
@@ -178,6 +192,7 @@ function resetSessionTelemetry(): void {
   failures = 0
   nextAttemptAt = 0
   delivery.lastSuccessAt = ""
+  delivery.serverForwarding = null
   delivery.lastError = ""
   delivery.retryAt = ""
   delivery.pending = 0

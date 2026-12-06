@@ -373,6 +373,65 @@ async fn realtime_lag_requires_reconnect_and_authoritative_snapshot() {
 }
 
 #[tokio::test]
+async fn audit_mutations_reach_each_calls_subscriber() {
+    let f = Fixture::start().await;
+    let mut a = f.ws(TOKEN).await;
+    let mut b = f.ws(TOKEN).await;
+    for ws in [&mut a, &mut b] {
+        assert_eq!(read_ws(ws).await["type"], "ready");
+        ws.send(Message::Text(
+            json!({"type":"subscribe","topics":["mcp.calls"]})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(read_ws(ws).await["type"], "subscribed");
+        assert_eq!(read_ws(ws).await["type"], "snapshot");
+    }
+    for _ in 0..2 {
+        let response = f
+            .http
+            .post(format!("{}/internal/events", f.base))
+            .bearer_auth(SERVICE)
+            .json(
+                &json!({"module":"fixture","tool":"mutation","status":"success","duration_ms":0.1}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        for ws in [&mut a, &mut b] {
+            assert_eq!(read_ws(ws).await["type"], "batch");
+        }
+    }
+    let page = f.get("/calls").await;
+    let id = page["events"][0]["id"].as_str().unwrap();
+    f.mutate(
+        reqwest::Method::DELETE,
+        &format!("/calls/{id}"),
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    for ws in [&mut a, &mut b] {
+        let event = read_ws(ws).await;
+        assert_eq!(event["type"], "calls.deleted");
+        assert_eq!(event["data"]["id"], id);
+    }
+    assert_eq!(f.get("/calls").await["total"], 1);
+    f.mutate(reqwest::Method::DELETE, "/calls", json!({}), StatusCode::OK)
+        .await;
+    for ws in [&mut a, &mut b] {
+        let event = read_ws(ws).await;
+        assert_eq!(event["type"], "calls.cleared");
+        assert_eq!(event["data"]["deleted"], 1);
+    }
+    assert_eq!(f.get("/calls").await["total"], 0);
+    f.db.close().await;
+}
+
+#[tokio::test]
 async fn admin_accounts_settings_audit_and_identity() {
     let (delete, get, post, put) = (
         reqwest::Method::DELETE,

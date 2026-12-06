@@ -25,6 +25,13 @@ switching the existing service. See [validation](https://github.com/KobaProducti
 Realtime fanout is bounded. If a WebSocket receiver falls behind its event
 queue, close it with 1013 rather than silently dropping events. A fresh
 authorized subscription obtains an authoritative persisted MCP Calls snapshot.
+Call deletion and journal clearing publish events on both the established
+management topic and the MCP Calls topic.
+
+Frontend telemetry accepts at most 100 events per batch and a 128 KiB HTTP
+body. The API independently projects accepted events onto known categories
+and bounded fields before queueing them. Acknowledgements report acceptance
+and forwarding configuration, not successful delivery to the collector.
 
 Valkey realtime commands and policy-cache operations reuse a bounded
 multiplexed connection with a one-second total command deadline and at most

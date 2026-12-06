@@ -1,4 +1,4 @@
-import type { InvocationRecord } from "@/shared/api/control-panel"
+import type { InvocationRecord } from "@/shared/api/calls"
 
 export const CALL_CHUNK_SIZE = 100
 

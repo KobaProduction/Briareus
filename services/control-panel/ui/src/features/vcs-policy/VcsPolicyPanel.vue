@@ -5,7 +5,7 @@ import LoadingSkeleton from "@/shared/ui/LoadingSkeleton.vue"
 import { AlertTriangle, GitCommitHorizontal, RotateCcw, Save, ShieldCheck } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 
-import { controlPanelApi, type VcsPolicyState } from "@/shared/api/control-panel"
+import { settingsApi, type VcsPolicyState } from "@/shared/api/settings"
 import { ControlPanelApiError } from "@/shared/api/error"
 import { notifications } from "@/shared/notifications/bus"
 import { settingsUpdatePayload, type SettingsUpdatePayload } from "@/shared/settings/payload"
@@ -74,7 +74,7 @@ async function save(): Promise<void> {
   saving.value = true
   error.value = ""
   try {
-    const saved = await controlPanelApi.updateSettings(
+    const saved = await settingsApi.updateSettings(
       settingsUpdatePayload(snapshot, policyOverrides()),
     )
     settingsStore.accept(saved)

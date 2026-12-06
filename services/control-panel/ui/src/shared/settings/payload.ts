@@ -1,4 +1,4 @@
-import type { SettingsState } from "@/shared/api/control-panel"
+import type { SettingsState } from "@/shared/api/settings"
 
 export interface SettingsUpdatePayload {
   expected_revision: string

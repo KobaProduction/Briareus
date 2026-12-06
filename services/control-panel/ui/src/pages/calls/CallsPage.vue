@@ -1,19 +1,22 @@
 <script setup lang="ts">
 import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
-import { CheckCircle2, Trash2, XCircle } from "lucide-vue-next"
+import { Trash2 } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import { Select } from "ant-design-vue"
 import Switch from "@/shared/ui/Switch.vue"
 
-import { controlPanelApi, type AccountRecord, type InvocationRecord } from "@/shared/api/control-panel"
-import { formatDate } from "@/shared/lib/format"
+import { callsApi, type InvocationRecord } from "@/shared/api/calls"
+import type { AccountRecord } from "@/shared/api/accounts"
+import { formatDate, formatDuration } from "@/shared/lib/format"
 import { notifications } from "@/shared/notifications/bus"
 import AppDialog from "@/shared/ui/AppDialog.vue"
 import Button from "@/shared/ui/Button.vue"
 import JsonView from "@/shared/ui/JsonView.vue"
 import { accountStore } from "@/features/accounts/model/account-store"
 import { callStore, type CallViewMode } from "./model/call-store"
+import CallStatus from "@/shared/ui/CallStatus.vue"
+import { statusLabelKey } from "@/shared/i18n/status-labels"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 import RefreshAction from "@/shared/ui/RefreshAction.vue"
 import { RelativeTime } from "@/shared/ui/relative-time"
@@ -40,8 +43,8 @@ const providerOptions = computed(() => [{ label: t("calls.allProviders"), value:
 const accountOptions = computed(() => [{ label: t("calls.allAccounts"), value: "" }, ...accountStore.state.accounts.map(account => ({ label: account.alias, value: account.id }))])
 const statusOptions = computed(() => [
   { label: t("calls.allStatuses"), value: "" },
-  { label: "success", value: "success" },
-  { label: "error", value: "error" },
+  { label: t(statusLabelKey("call", "success")), value: "success" },
+  { label: t(statusLabelKey("call", "error")), value: "error" },
 ])
 
 const columns = computed<DataTableColumn[]>(() => [
@@ -76,7 +79,7 @@ function accountDisplay(item: InvocationRecord): string {
 
 async function clearAll(): Promise<void> {
   await confirmAction(String(t("calls.clearConfirm")), async () => {
-    const result = await controlPanelApi.clearCalls()
+    const result = await callsApi.clearCalls()
     callStore.clear()
     notifications.success(String(t("notifications.deleted")), `${result.deleted} ${t("nav.calls")}`)
   })
@@ -84,7 +87,7 @@ async function clearAll(): Promise<void> {
 
 async function remove(item: InvocationRecord): Promise<void> {
   await confirmAction(t("confirmations.deleteCall", { tool: item.module + "/" + item.tool, id: item.id }), async () => {
-    await controlPanelApi.deleteCall(item.id)
+    await callsApi.deleteCall(item.id)
     callStore.remove(item.id)
     notifications.success(String(t("notifications.deleted")))
   })
@@ -140,11 +143,9 @@ onBeforeUnmount(() => callStore.leaveView())
           <template v-else>{{ formatDate(record.occurred_at) }}</template>
         </template>
         <template v-else-if="column.key === 'status'">
-          <span class="inline-flex items-center gap-1.5" :class="record.status === 'success' ? 'text-emerald-500' : 'text-destructive'">
-            <CheckCircle2 v-if="record.status === 'success'" class="size-4" /><XCircle v-else class="size-4" /><span class="text-[11px]">{{ record.status }}</span>
-          </span>
+          <CallStatus :status="record.status" />
         </template>
-        <template v-else-if="column.key === 'duration_ms'"><span class="tabular-nums">{{ Number(record.duration_ms).toFixed(1) }} ms</span></template>
+        <template v-else-if="column.key === 'duration_ms'"><span class="tabular-nums">{{ formatDuration(record.duration_ms) }}</span></template>
         <template v-else-if="column.key === 'account_id'">{{ accountDisplay(record as InvocationRecord) }}</template>
         <template v-else-if="column.key === 'actions'"><button data-row-action class="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive" :title="String(t('common.delete'))" @click.stop="remove(record as InvocationRecord)"><Trash2 class="size-4" /></button></template>
         <template v-else><span class="truncate">{{ value ?? "—" }}</span></template>
@@ -171,11 +172,9 @@ onBeforeUnmount(() => callStore.leaveView())
           <template v-else>{{ formatDate(record.occurred_at) }}</template>
         </template>
         <template v-else-if="column.key === 'status'">
-          <span class="inline-flex items-center gap-1.5" :class="record.status === 'success' ? 'text-emerald-500' : 'text-destructive'">
-            <CheckCircle2 v-if="record.status === 'success'" class="size-4" /><XCircle v-else class="size-4" /><span class="text-[11px]">{{ record.status }}</span>
-          </span>
+          <CallStatus :status="record.status" />
         </template>
-        <template v-else-if="column.key === 'duration_ms'"><span class="tabular-nums">{{ Number(record.duration_ms).toFixed(1) }} ms</span></template>
+        <template v-else-if="column.key === 'duration_ms'"><span class="tabular-nums">{{ formatDuration(record.duration_ms) }}</span></template>
         <template v-else-if="column.key === 'account_id'">{{ accountDisplay(record as InvocationRecord) }}</template>
         <template v-else-if="column.key === 'actions'"><button data-row-action class="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive" :title="String(t('common.delete'))" @click.stop="remove(record as InvocationRecord)"><Trash2 class="size-4" /></button></template>
         <template v-else><span class="truncate">{{ value ?? "—" }}</span></template>
@@ -187,7 +186,7 @@ onBeforeUnmount(() => callStore.leaveView())
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div class="rounded-lg bg-muted/50 p-3"><div class="text-[10px] uppercase text-muted-foreground">{{ t("calls.module") }}</div><div class="mt-1 font-medium">{{ selected.module }}</div></div>
           <div class="rounded-lg bg-muted/50 p-3"><div class="text-[10px] uppercase text-muted-foreground">{{ t("calls.tool") }}</div><div class="mt-1">{{ selected.tool }}</div></div>
-          <div class="rounded-lg bg-muted/50 p-3"><div class="text-[10px] uppercase text-muted-foreground">{{ t("calls.duration") }}</div><div class="mt-1 tabular-nums">{{ Number(selected.duration_ms).toFixed(1) }} ms</div></div>
+          <div class="rounded-lg bg-muted/50 p-3"><div class="text-[10px] uppercase text-muted-foreground">{{ t("calls.duration") }}</div><div class="mt-1 tabular-nums">{{ formatDuration(selected.duration_ms) }}</div></div>
           <div class="rounded-lg bg-muted/50 p-3"><div class="text-[10px] uppercase text-muted-foreground">{{ t("calls.account") }}</div><div class="mt-1">{{ accountDisplay(selected) }}</div></div>
         </div>
         <div><div class="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{{ t("calls.arguments") }}</div><JsonView :value="selected.arguments_json" /></div>
