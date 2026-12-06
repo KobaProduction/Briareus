@@ -1,5 +1,4 @@
-volumes:
-  workspace:
-    name: ${BRIAREUS_LOCAL_WORKSPACE_VOLUME:-briareus-v1-local-workspace}
-  analysis-state:
-    name: briareus-v1-local-radare2-state
+services:
+  radare2-mcp-hand:
+    environment:
+      RADARE2_ENGINE_URL: ${RADARE2_ENGINE_URL:-http://radare2-engine:8000}

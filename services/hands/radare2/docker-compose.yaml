@@ -14,21 +14,9 @@ services:
       RUST_MCP_AUDIT_ENABLED: "true"
       RUST_MCP_DISCOVERY_ENABLED: "true"
       OTEL_SERVICE_NAME: briareus-radare2
-      SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
-      BRIAREUS_RADARE2_STATE_DIR: /var/lib/briareus/analysis-state/.checkpoints
-    volumes:
-    - type: volume
-      source: workspace
-      target: ${SERVER_MOUNT_PATH:-/workspace}
-    - type: volume
-      source: analysis-state
-      target: /var/lib/briareus/analysis-state
+      RADARE2_ENGINE_URL: ${RADARE2_ENGINE_URL:-http://radare2-engine:8000}
+      RADARE2_ENGINE_TOKEN: ${RADARE2_ENGINE_TOKEN:?}
 networks:
   briareus-private:
     external: true
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-private
-volumes:
-  workspace:
-    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-workspace
-  analysis-state:
-    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-radare2-state

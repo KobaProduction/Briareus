@@ -39,14 +39,14 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.95.0
-      - name: Native worker lifecycle, checkpoint handoff and lints
+      - name: Private engine wire, audit and native Hand lints
         run: |
           cargo fmt --manifest-path services/hands/radare2/Cargo.toml --check
           cargo test --locked --manifest-path services/hands/radare2/Cargo.toml --features test-fixture
           cargo clippy --locked --all-targets --manifest-path services/hands/radare2/Cargo.toml --features test-fixture -- -D warnings
           cargo build --locked --manifest-path services/hands/radare2/Cargo.toml --bin briareus-radare2
-      - name: Build adapter image with verified engine release
+      - name: Build thin adapter image
         run: docker build -f services/hands/radare2/Dockerfile -t briareus-radare2-contract .
-      - name: Check installed runtime without engine build tools
+      - name: Verify engine and build tools are absent
         run: |
-          docker run --rm --entrypoint /bin/sh briareus-radare2-contract -ec 'r2 -v; test -x /usr/local/bin/r2mcp; test -x /usr/local/bin/r2mcp-svc; ! command -v cc; ! command -v python3'
+          docker run --rm --entrypoint /bin/sh briareus-radare2-contract -ec 'test -x /usr/local/bin/briareus-radare2; ! command -v r2; ! command -v r2mcp; ! command -v cc; ! command -v python3'

@@ -10,7 +10,6 @@ services:
       dockerfile: services/hands/radare2/Dockerfile
     environment:
       BIND_HOST: 0.0.0.0
-      BRIAREUS_RADARE2_STATE_DIR: /var/lib/briareus/analysis-state/.checkpoints
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
       CONTROL_PANEL_URL: "http://control-panel-api:8000"
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
@@ -19,9 +18,10 @@ services:
       OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
       OTEL_SERVICE_NAME: briareus-radare2
       PORT: "8000"
+      RADARE2_ENGINE_TOKEN: "${RADARE2_ENGINE_TOKEN:?}"
+      RADARE2_ENGINE_URL: "${RADARE2_ENGINE_URL:-http://radare2-engine:8000}"
       RUST_MCP_AUDIT_ENABLED: "true"
       RUST_MCP_DISCOVERY_ENABLED: "true"
-      SERVER_MOUNT_PATH: /workspace
       TZ: "${TZ:-Europe/Moscow}"
       VALKEY_NAMESPACE: "briareus:v1"
       VALKEY_PASSWORD: "${VALKEY_PASSWORD:?}"
@@ -45,16 +45,3 @@ services:
     networks:
       default: {}
     restart: unless-stopped
-    volumes:
-      - source: workspace
-        target: /workspace
-        type: volume
-      - source: analysis-state
-        target: /var/lib/briareus/analysis-state
-        type: volume
-volumes:
-  analysis-state:
-    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-radare2-state"
-  workspace:
-    external: true
-    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-workspace"

@@ -404,7 +404,6 @@ class DeploymentIsolationContracts(unittest.TestCase):
             "github",
             "gitlab",
             "control-panel-api",
-            "radare2",
             "ghidra",
             "serena",
         }

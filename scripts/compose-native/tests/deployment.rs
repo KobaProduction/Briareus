@@ -168,7 +168,6 @@ fn volume_names_workspace_paths_and_external_ownership() {
                 "gitlab-mcp-hand",
                 "server-mcp-hand",
                 "playwright-mcp-hand",
-                "radare2-mcp-hand",
                 "ghidra-mcp-hand",
                 "serena-mcp-hand"
             ]

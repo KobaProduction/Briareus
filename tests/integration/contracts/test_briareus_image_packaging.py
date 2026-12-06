@@ -45,21 +45,40 @@ class ImagePackagingContracts(unittest.TestCase):
         self.assertIn("**/.env", context)
         self.assertIn("**/secrets/**", context)
 
-    def test_radare2_hand_consumes_verified_engine_release(self) -> None:
+    def test_radare2_hand_contains_only_the_private_engine_client(self) -> None:
         owner = ROOT / "services/hands/radare2"
         recipe = (owner / "Dockerfile").read_text()
         context = (owner / "Dockerfile.dockerignore").read_text()
-        self.assertRegex(
-            recipe,
-            r"ADD --checksum=sha256:[0-9a-f]{64} "
-            r"https://github\.com/KobaProduction/radare2/releases/download/"
-            r"briareus-engine-[0-9a-f]{40}/radare2-briareus-linux-amd64-bookworm\.tar\.gz ",
-        )
-        self.assertIn("tar -xzf /tmp/radare2-engine.tar.gz -C /usr/local", recipe)
-        self.assertIn("radare2-package-revisions.txt", recipe)
+        compose = (owner / "docker-compose.yaml").read_text()
+        backend = (owner / "src/backend.rs").read_text()
         self.assertIn("ARG CARGO_BUILD_JOBS=8", recipe)
-        for build_only in ("AS engine-build", "make -j", "r2pm -i", "R2GHIDRA_COMMIT"):
-            self.assertNotIn(build_only, recipe)
+        self.assertIn("COPY --from=build /out/briareus-radare2", recipe)
+        self.assertIn("RADARE2_ENGINE_URL:", compose)
+        self.assertIn("RADARE2_ENGINE_TOKEN:", compose)
+        for engine_input in (
+            "AS engine-build",
+            "AS engine-artifact",
+            "make -j",
+            "r2pm -i",
+            "R2GHIDRA_COMMIT",
+            "ADD --checksum",
+        ):
+            self.assertNotIn(engine_input, recipe)
+        for engine_mount in (
+            "analysis-state",
+            "SERVER_MOUNT_PATH",
+            "BRIAREUS_RADARE2_STATE_DIR",
+            "source: workspace",
+        ):
+            self.assertNotIn(engine_mount, compose)
+        for engine_process in (
+            "ChildStdin",
+            "Command::new",
+            "kill_on_drop",
+            "fn terminate",
+            "BRIAREUS_RADARE2_STATE_DIR",
+        ):
+            self.assertNotIn(engine_process, backend)
         for moved in ("native-patches/", "tests/native-engine/", "system-packages.txt"):
             self.assertNotIn(moved, context)
         self.assertFalse((owner / "native-patches").exists())

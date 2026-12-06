@@ -1,193 +1,85 @@
 use briareus_radare2::backend::{Backend, EngineConfig, Failure, OPEN_FILE_REQUIRED};
-use rmcp::model::{CallToolRequestParams, CallToolResult};
+use rmcp::model::{CallToolRequestParams, CallToolResult, Tool};
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf, time::Duration};
-use uuid::Uuid;
+use std::time::Duration;
+
+const TOKEN: &str = "fixture-secret-with-at-least-32-bytes";
 struct Fixture {
-    root: PathBuf,
     backend: Backend,
+    origin: String,
+    server: tokio::task::JoinHandle<()>,
 }
 impl Fixture {
-    fn new(mode: &str, checkpoint: bool) -> Self {
-        let root = std::env::temp_dir().join(format!("briareus-radare2-{}", Uuid::new_v4()));
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("mode"), mode).unwrap();
-        let path = option_env!("CARGO_BIN_EXE_radare2-fixture")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::current_exe()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .join(format!("radare2-fixture{}", std::env::consts::EXE_SUFFIX))
-            });
-        let backend = Backend::new(EngineConfig::fixture(
-            path,
-            root.clone(),
-            checkpoint.then(|| root.clone()),
-            Duration::from_secs(2),
-        ));
-        Self { root, backend }
+    async fn new() -> Self {
+        use axum::{
+            Json, Router,
+            http::{HeaderMap, StatusCode},
+            routing::{get, post},
+        };
+        fn allowed(headers: &HeaderMap) -> bool {
+            headers.get("Authorization").and_then(|v| v.to_str().ok())
+                == Some("Bearer fixture-secret-with-at-least-32-bytes")
+        }
+        let router = Router::new()
+            .route("/v1/tools", get(|headers: HeaderMap| async move {
+                assert!(allowed(&headers));
+                let tools = ["open_file","list_files","use_decompiler","show_info","set_comment","failure","hang","malformed","wrong_id","large"];
+                Json(json!({"Ok":tools.iter().map(|name| json!({"name":name,"inputSchema":{"type":"object","properties":{}}})).collect::<Vec<_>>()}))
+            }))
+            .route("/v1/call", post(|headers: HeaderMap, Json(request): Json<Value>| async move {
+                assert!(allowed(&headers));
+                if request["name"] == "list_files" {
+                    (StatusCode::OK, Json(json!({"Err":{"kind":"protocol","code":-32611,"message":OPEN_FILE_REQUIRED}})))
+                } else {
+                    (StatusCode::OK, Json(json!({"Ok":{"content":[{"type":"text","text":"ok"}],"isError":false}})))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let backend = Backend::new(EngineConfig::new(&origin, TOKEN).unwrap());
+        Self {
+            backend,
+            origin,
+            server,
+        }
     }
-    fn count(&self, name: &str) -> usize {
-        fs::read_to_string(self.root.join("calls"))
-            .unwrap_or_default()
-            .lines()
-            .filter(|line| line.ends_with(&format!(":tools/call:{name}")))
-            .count()
-    }
-    fn generation(&self) -> u64 {
-        fs::read_to_string(self.root.join("started"))
-            .unwrap()
-            .parse()
-            .unwrap()
-    }
-    async fn call(&self, name: &str, arguments: Value) -> Result<CallToolResult, Failure> {
-        self.backend
-            .call(
-                CallToolRequestParams::new(name.to_owned())
-                    .with_arguments(arguments.as_object().unwrap().clone()),
-            )
-            .await
-    }
-    async fn close(self) {
-        self.backend.close().await;
-        fs::remove_dir_all(&self.root).unwrap();
-    }
-}
-fn text(r: &CallToolResult) -> &str {
-    r.content[0].as_text().unwrap().text.as_str()
 }
 
 #[tokio::test]
-async fn catalog_and_completed_rejections_preserve_worker() {
-    let f = Fixture::new("", true);
-    let tools = f.backend.tools().await.unwrap();
+async fn remote_wire_catalog_and_error_are_preserved() {
+    let f = Fixture::new().await;
+    let tools: Vec<Tool> = f.backend.tools().await.unwrap();
     assert_eq!(tools.len(), 10);
-    assert_eq!(tools[0].title.as_deref(), Some("Open File"));
-    assert_eq!(f.generation(), 1);
-    let e = f.call("list_files", json!({})).await.unwrap_err();
-    assert!(e.caller_rejected("list_files"));
-    assert_eq!(text(&e.into_result("list_files")), OPEN_FILE_REQUIRED);
-    f.call("open_file", json!({"file_path":"fixture"}))
+    let response: CallToolResult = f
+        .backend
+        .call(CallToolRequestParams::new("open_file"))
         .await
         .unwrap();
-    let e = f.call("failure", json!({})).await.unwrap_err();
-    assert!(matches!(e, Failure::Protocol { code: -32602, .. }));
-    assert!(
-        f.call("set_comment", json!({}))
-            .await
-            .unwrap()
-            .is_error
-            .unwrap()
-    );
-    assert_eq!(
-        text(&f.call("show_info", json!({})).await.unwrap()),
-        "1:true:"
-    );
-    assert!(matches!(
-        f.call("unlisted", json!({})).await,
-        Err(Failure::UnknownTool)
-    ));
-    assert_eq!(f.generation(), 1);
-    assert_eq!(f.count("unlisted"), 0);
-    f.close().await;
+    assert_eq!(response.content[0].as_text().unwrap().text, "ok");
+    let e = f
+        .backend
+        .call(CallToolRequestParams::new("list_files"))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Failure::Protocol { code: -32611, .. }));
+    // Replacing the client does not own or shut down the remote server.
+    let replacement = Backend::new(EngineConfig::new(&f.origin, TOKEN).unwrap());
+    assert_eq!(replacement.tools().await.unwrap().len(), 10);
+    f.server.abort();
 }
-#[tokio::test]
-async fn verified_handoff_reaps_and_restores_selection_once() {
-    let f = Fixture::new("handoff", true);
-    assert_eq!(
-        text(
-            &f.call("use_decompiler", json!({"name":"ghidra"}))
-                .await
-                .unwrap()
-        ),
-        "ok"
-    );
-    assert_eq!(
-        text(
-            &f.call("open_file", json!({"file_path":"fixture"}))
-                .await
-                .unwrap()
-        ),
-        "File opened successfully."
-    );
-    assert_eq!(f.generation(), 2);
-    assert_eq!(f.count("open_file"), 2);
-    assert_eq!(f.count("use_decompiler"), 2);
-    assert_eq!(
-        text(&f.call("show_info", json!({})).await.unwrap()),
-        "2:true:ghidra"
-    );
-    f.close().await;
-}
-#[tokio::test]
-async fn no_replay_for_unverified_or_non_open_failure() {
-    for (mode, checkpoint, name, count) in [
-        ("wrong_handoff", true, "open_file", 1),
-        ("mutation_handoff", true, "set_comment", 1),
-        ("handoff", false, "open_file", 1),
-        ("repeat_handoff", true, "open_file", 2),
+
+#[test]
+fn rejects_untrusted_origin_and_empty_token() {
+    for origin in [
+        "http://outside.example:8000",
+        "http://radare2-engine:8000/else",
+        "http://user@radare2-engine:8000",
+        "http://radare2-engine:8000/?x=y",
     ] {
-        let f = Fixture::new(mode, checkpoint);
-        assert!(f.call(name, json!({})).await.is_err());
-        assert_eq!(f.count(name), count);
-        f.close().await;
+        assert!(EngineConfig::new(origin, TOKEN).is_err());
     }
-}
-#[tokio::test]
-async fn transport_timeout_corruption_and_response_bound_never_replay() {
-    for tool in ["hang", "malformed", "wrong_id", "large"] {
-        let f = Fixture::new("", true);
-        assert!(matches!(
-            f.call(tool, json!({})).await,
-            Err(Failure::Unavailable)
-        ));
-        assert_eq!(f.count(tool), 1);
-        assert_eq!(
-            text(&f.call("show_info", json!({})).await.unwrap()),
-            "2:false:"
-        );
-        assert_eq!(f.count(tool), 1);
-        f.close().await;
-    }
-}
-#[tokio::test]
-async fn cancelled_dispatched_request_cannot_reuse_tainted_worker() {
-    let f = Fixture::new("", true);
-    f.backend.tools().await.unwrap();
-    let backend = f.backend.clone();
-    let task = tokio::spawn(async move { backend.call(CallToolRequestParams::new("hang")).await });
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while f.count("hang") == 0 {
-        assert!(tokio::time::Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
-    assert_eq!(
-        text(&f.call("show_info", json!({})).await.unwrap()),
-        "2:false:"
-    );
-    assert_eq!(f.count("hang"), 1);
-    f.close().await;
-}
-#[tokio::test]
-async fn concurrent_calls_share_one_serialized_native_context() {
-    let f = Fixture::new("", true);
-    let (a, b) = tokio::join!(
-        f.call("open_file", json!({})),
-        f.call("use_decompiler", json!({"name":"ghidra"}))
-    );
-    assert!(a.is_ok() && b.is_ok());
-    assert_eq!(f.generation(), 1);
-    assert_eq!(
-        text(&f.call("show_info", json!({})).await.unwrap()),
-        "1:true:ghidra"
-    );
-    f.close().await;
+    assert!(EngineConfig::new("http://radare2-engine:8000", "").is_err());
 }
 
 #[tokio::test]
@@ -204,7 +96,7 @@ async fn wire_error_and_proxy_audit_deduplication() {
     use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
     use briareus_radare2::mcp::Radare2;
     use tower::ServiceExt;
-    let f = Fixture::new("", true);
+    let f = Fixture::new().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let panel_url = format!("http://{}", listener.local_addr().unwrap());
     let panel = tokio::spawn(async move {
@@ -316,7 +208,90 @@ async fn wire_error_and_proxy_audit_deduplication() {
         1,
         "only the direct call belongs to the backend audit"
     );
-    assert_eq!(f.generation(), 1);
-    f.close().await;
+    f.server.abort();
     panel.abort();
+}
+
+#[tokio::test]
+async fn ambiguous_call_is_not_replayed_or_redirected() {
+    use axum::{
+        Router,
+        http::{StatusCode, header},
+        routing::post,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let received = Arc::new(AtomicUsize::new(0));
+    let redirect = Arc::new(AtomicUsize::new(0));
+    let router = Router::new()
+        .route(
+            "/v1/call",
+            post({
+                let received = received.clone();
+                move || async move {
+                    received.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        [(header::LOCATION, "/redirected")],
+                    )
+                }
+            }),
+        )
+        .route(
+            "/redirected",
+            post({
+                let redirect = redirect.clone();
+                move || async move {
+                    redirect.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let backend = Backend::new(EngineConfig::new(&origin, TOKEN).unwrap());
+    assert!(matches!(
+        backend
+            .call(CallToolRequestParams::new("set_comment"))
+            .await,
+        Err(Failure::OutcomeUnknown)
+    ));
+    assert_eq!(received.load(Ordering::SeqCst), 1);
+    assert_eq!(redirect.load(Ordering::SeqCst), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn oversized_engine_result_is_rejected_without_retry() {
+    use axum::{Router, routing::post};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let router = Router::new().route(
+        "/v1/call",
+        post({
+            let count = count.clone();
+            move || async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                "a".repeat(17 * 1024 * 1024)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let backend = Backend::new(EngineConfig::new(&origin, TOKEN).unwrap());
+    assert!(matches!(
+        backend
+            .call(CallToolRequestParams::new("set_comment"))
+            .await,
+        Err(Failure::OutcomeUnknown)
+    ));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    server.abort();
 }

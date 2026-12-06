@@ -16,6 +16,10 @@ use briareus_radare2::{backend::Backend, mcp::Radare2};
 async fn main() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     let backend = Backend::new(config.engine);
+    backend
+        .tools()
+        .await
+        .map_err(|_| anyhow::anyhow!("Independent radare2 engine is not ready"))?;
     let audit = AuditReporter::start(&config.panel_url, &config.service_token, config.audit)?;
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(config.telemetry)).await??;
@@ -64,7 +68,6 @@ async fn main() -> anyhow::Result<()> {
     if let Some(registration) = registration {
         let _ = registration.await;
     }
-    backend.close().await;
     if !audit.flush(Duration::from_secs(3)).await {
         eprintln!("radare2 audit shutdown flush incomplete");
     }

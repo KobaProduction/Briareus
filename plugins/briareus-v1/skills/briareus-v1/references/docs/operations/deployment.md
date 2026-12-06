@@ -4,7 +4,7 @@
 
 ## Topology and isolation
 
-One V1 node contains Control Panel UI, Control Panel API, Gateway and Dependencies (PostgreSQL/Valkey/Chromium). Hands are independently deployed and share the selected node's private Coolify Destination/network. External OIDC and native Ghidra MCP are managed outside these resources. Two V1 nodes have separate public origins, `BRIAREUS_NODE_ID` roles, Destinations, databases, workspaces, browser profiles and volumes.
+One V1 node contains Control Panel UI, Control Panel API, Gateway and Dependencies (PostgreSQL/Valkey/Chromium). Hands are independently deployed and share the selected node's private Coolify Destination/network. External OIDC, native Ghidra MCP and the independent radare2 engine are managed outside these resources. Two V1 nodes have separate public origins, `BRIAREUS_NODE_ID` roles, Destinations, databases, workspaces, browser profiles and volumes.
 
 Gateway is the only public receiver. It proxies `/admin/*`, `/api/*` and each independently connected MCP path. Missing optional Hands do not block the core; an identity-provider outage and a Hand outage are different operational failures.
 

@@ -1,6 +1,10 @@
 # Briareus V1 / radare2
 
-The radare2 Hand owns the Rust MCP adapter and the runtime lifecycle of the installed engine, independently deployed with the shared Server workspace. The separate radare2 repository owns engine compilation and release. Analyzer-R owns the separate proxy surface.
+The radare2 Hand is a thin native Rust MCP client of an independent engine
+container owned by [KobaProduction/radare2](https://github.com/KobaProduction/radare2/tree/briareus/dist/briareus-engine/runtime).
+The engine owns r2mcp, its selected-file context, decompiler selection and
+checkpoint volume. The Hand owns public MCP compatibility, audit, discovery
+and telemetry. Analyzer-R owns the separate proxy surface.
 
 The native engine requires `open_file` before `list_files` and other file-dependent
 operations. Its `-32611` rejection on `list_files` is a caller-state warning,
@@ -18,16 +22,13 @@ The released engine also includes r2dec 6.2.0 with QuickJS-NG 0.8.0 statically e
 in its native plugin. The JavaScript modules are compiled into bytecode at
 build time. It does not need Node.js, a browser or another runtime service.
 
-The Hand Dockerfile consumes a checksummed, immutable Linux/amd64 Bookworm
-engine bundle published by the separate
-[KobaProduction/radare2](https://github.com/KobaProduction/radare2/tree/briareus/dist/briareus-engine)
-repository. Its release includes the accepted radare2 6.2.6 ABI, r2mcp,
-r2ghidra, r2dec and matching plugin data. The Hand compiles only its own Rust
-adapter, with configurable `CARGO_BUILD_JOBS` (default 8). Docker BuildKit
-retains owner-scoped Cargo registry and target caches with locked sharing;
-the verified engine archive is mounted only during unpacking. Engine and plugin
-updates require independent native acceptance and an explicit new release pin.
-The installed revision is recorded in the image for diagnosis.
+The independent engine runtime consumes the checksummed Linux/amd64 Bookworm
+bundle released by the radare2 repository (6.2.6 ABI, r2mcp, r2ghidra, r2dec
+and matching plugin data). The Hand image contains only its Rust adapter and
+runtime system libraries; it does not contain radare2, native plugins,
+r2mcp or engine build tools. Docker BuildKit retains owner-scoped Rust
+registry and target caches with locked sharing; `CARGO_BUILD_JOBS` defaults to 8.
+Engine upgrades are separately validated and pinned by the engine owner.
 
 The official `r2pm` source packages for r2mcp, r2ghidra and r2dec still use
 the tested package database and source revisions. The build stages those
@@ -133,23 +134,44 @@ loader state is not guaranteed by this static round-trip contract.
 `prj load` retains its existing metadata-merge semantics. The private
 managed checkpoint format and public MCP catalog are unchanged.
 
-A backend restart replaces the engine process and its transient selected-file
-state. Coordinate restarts with authorized analysis users; persistence does not preserve the transient selected-file context. Validate the installed plugin and actual decompilation
-independently of container health; a listed backend alone is not functional
-acceptance. Decompilation is not Ghidra project migration or proof of
+An engine restart replaces the native worker and its transient selected-file
+state. Restarting or replacing only the Hand does not restart the engine,
+close its selected file, or cancel a dispatched engine operation. Coordinate
+engine restarts with authorized analysis users; persistence does not itself
+preserve transient selection across engine restart. Validate the installed
+plugin and actual decompilation independently of container health; a listed
+backend alone is not functional acceptance. Decompilation is not Ghidra project migration or proof of
 semantic equivalence for all processor models.
 
 ## Runtime and validation
 
-The Hand uses the Rust private MCP runtime, native audit/discovery and one
-persistent stdio r2mcp worker. The worker's state, native checkpoint directory,
-UID/GID 1000, package versions and existing public MCP path are preserved.
-Known completed caller rejections and completed tool errors retain the worker.
-A cancelled or failed dispatched request invalidates the worker; it is reaped
-before another starts. Only the exact native verified-checkpoint handoff for
-an unexecuted open_file may replay once. Selection is restored after a successful
-open, without changing the engine checkpoint format or storing parallel projects.
+The Hand uses the native private MCP runtime, audit, telemetry and discovery.
+Set `RADARE2_ENGINE_URL` (default `http://radare2-engine:8000`) and the
+dedicated protected `RADARE2_ENGINE_TOKEN` on both applications. Only the
+canonical private engine hostname or loopback fixtures are accepted; the
+client disables redirects, proxies and automatic retries. Calls use bounded
+JSON and the engine's versioned `/v1/tools` and `/v1/call` endpoints. The
+engine's cached catalog is available while an analysis runs; an outstanding
+native operation remains serialized and admitted exactly once across client
+disconnect. Competing engine calls receive a rejection before dispatch.
+Unknown transport outcomes are not replayed by the Hand. The engine owns
+the exact verified-checkpoint open handoff and decompiler restoration.
 Analyzer-R continues to own invocation audit for proxied calls.
+
+The Hand does not mount workspace or analysis-state. The separate engine
+application must mount the **actual existing** workspace and checkpoint
+volume identities, keeping the same internal paths and UID/GID 1000.
+Do not start a second writer against an existing checkpoint store. During
+the one-time cutover, drain and stop the former embedded worker before
+starting the independent engine with the same state. Verify external
+volume names, private network/Destination, bearer credential and engine
+health before switching the Hand. Subsequent Hand deploys use ordinary
+owner-only Auto Deploy without touching the engine or Dependencies.
+
+For local operation, start the external engine on the selected private
+network with a disposable workspace and checkpoint volume, and supply its
+matching token to the local Hand. No implicit engine is built or started
+by the Hand's local Compose.
 
 Run adapter contracts and lints from the owner directory:
 
@@ -159,14 +181,9 @@ cargo clippy --locked --all-targets --features test-fixture -- -D warnings
 cargo build --locked --bin briareus-radare2
 ```
 
-The runtime executable is `briareus-radare2`; the native worker is `r2mcp`.
-The deployed image contains no Python, uv or FastMCP. The optional upstream
-r2pipe example is excluded from installation; the runtime contains no Python
-source or bytecode under /usr/local. Adapter tests remain Rust. The independent engine release owns the native
-loader, decompiler and checkpoint regression runner (15 scenarios), its
-build-only toolchain, upstream patches and package recipes. It executes those
-contracts under UID/GID 1000 before publishing an archive and SHA-256 checksum.
-The Hand build verifies the pinned archive checksum and installed revision;
-it never compiles C/C++ engine code, builds native plugins or downloads source
-repositories. Its CI validates adapter contracts and the assembled runtime.
-No production analysis volume is used by engine or adapter tests.
+The independent engine release owns the native loader, decompiler and
+checkpoint regression runner (15 scenarios), upstream patches and package
+recipes. Its runtime workflow also validates the worker lifecycle, HTTP
+authentication, client reconnect and no-replay contract. The Hand's CI
+tests the private wire and audit mapping and checks that its image contains
+no engine or compiler. No production analysis volume is used in those tests.
