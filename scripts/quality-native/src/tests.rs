@@ -242,3 +242,87 @@ fn database_selection_requires_native_postgres_for_both_supported_modes() {
     assert_eq!(Backend::parse("POSTGRESQL").unwrap(), Backend::Postgresql);
     assert!(Backend::parse("invalid").is_err());
 }
+
+#[test]
+fn aggregate_builds_all_runtime_fixtures_before_contracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let built = std::cell::RefCell::new(Vec::new());
+    native_runtime_contracts_with(
+        dir.path(),
+        |root, fixture| {
+            let path = root.join(fixture.binary);
+            fs::write(&path, "fixture").unwrap();
+            built.borrow_mut().push(fixture.binary);
+            Ok(path)
+        },
+        |root, env| {
+            assert_eq!(
+                built.borrow().as_slice(),
+                [
+                    "briareus-gateway",
+                    "briareus-control-panel-api",
+                    "briareus-gitlab"
+                ]
+            );
+            assert_eq!(
+                env,
+                [
+                    (
+                        "BRIAREUS_TEST_GATEWAY_BINARY",
+                        root.join("briareus-gateway")
+                    ),
+                    (
+                        "BRIAREUS_TEST_API_BINARY",
+                        root.join("briareus-control-panel-api")
+                    ),
+                    ("BRIAREUS_TEST_GITLAB_BINARY", root.join("briareus-gitlab")),
+                ]
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn missing_or_failed_runtime_fixture_prevents_contract_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    for fail_build in [false, true] {
+        let result = native_runtime_contracts_with(
+            dir.path(),
+            |root, fixture| {
+                let path = root.join(fixture.binary);
+                if fixture.binary == "briareus-control-panel-api" {
+                    if fail_build {
+                        bail!("fixture build failed");
+                    }
+                    return Ok(path);
+                }
+                fs::write(&path, "fixture").unwrap();
+                Ok(path)
+            },
+            |_, _| panic!("contracts ran without all native fixtures"),
+        );
+        assert!(result.is_err());
+    }
+}
+
+#[test]
+fn cargo_artifact_message_selects_actual_executable() {
+    let output = concat!(
+        r#"{"reason":"compiler-artifact","target":{"name":"dependency"},"executable":null}"#,
+        "\n",
+        r#"{"reason":"compiler-artifact","target":{"name":"other"},"executable":"/other"}"#,
+        "\n",
+        r#"{"reason":"compiler-artifact","target":{"name":"fixture"},"executable":"/custom/target/debug/fixture"}"#,
+        "\n",
+        r#"{"reason":"build-finished","success":true}"#,
+        "\n",
+    );
+    assert_eq!(
+        fixture_executable(output.as_bytes(), "fixture").unwrap(),
+        PathBuf::from("/custom/target/debug/fixture")
+    );
+    assert!(fixture_executable(output.as_bytes(), "missing").is_err());
+    assert!(fixture_executable(b"not a Cargo message", "fixture").is_err());
+}

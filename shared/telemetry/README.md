@@ -1,12 +1,10 @@
 # Briareus telemetry
 
-This leaf owns the `briareus_telemetry` module.
-
-Consumers: control-panel-api, gateway, github, gitlab, web, server, analysis, ghidra, observability.
-
-Its deployment watch is `shared/telemetry/**`. Category directories are not
-source packages or broad deployment watches. Service configuration fields live
-with their service/capability; dependencies contain no imports from this module.
+This leaf owns the native `briareus-telemetry` crate used by Gateway,
+Control Panel API and Hands through their explicit Cargo dependencies, plus
+the retained Python `briareus_telemetry` compatibility/test module. Follow
+[shared dependency and Watch Path ownership](../../docs/operations/build-and-watch-paths.md);
+this library has no independent deployment watch.
 
 `DEPLOYMENT_ENVIRONMENT` is required and identifies the deployment in
 `deployment.environment.name`. Use an operator-assigned name of up to 63 characters:
@@ -15,7 +13,7 @@ lowercase letters, digits, dots, underscores and hyphens, starting with a letter
 MCP observability distinguishes application failures from rejected tool calls.
 An invalid request (for example a workspace-escaping `cwd`, an unrecognized
 account alias, or an unmatched Serena replacement) is still an MCP tool error
-to the agent and is retained as an `error` in the invocation audit. Explicitly
+to the agent and is retained as an `error` in the invocation audit. In the retained Python compatibility tests, explicitly
 classified FastMCP caller rejections log `WARNING` and increment
 `mcp.tool.rejections` instead of `mcp.tool.errors`. The regular call count and
 duration metrics still include them. Genuine service, network, and process

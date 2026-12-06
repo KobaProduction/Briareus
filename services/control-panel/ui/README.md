@@ -4,7 +4,7 @@ Standalone Vue 3 + TypeScript + Vite + Tailwind CSS Control Panel frontend.
 
 ## Isolation boundary
 
-The frontend container is built with `services/control-panel/ui/` as its Docker build context. The build cannot read or copy the Python backend, root `Dockerfile`, `src/`, `uv.lock`, or the backend Compose topology.
+The frontend container is built with `services/control-panel/ui/` as its Docker build context. The build cannot read or copy the Rust API/Gateway source, root development `Dockerfile`, `uv.lock`, or backend Compose topology.
 
 For a standalone Coolify application use:
 
@@ -287,7 +287,7 @@ login because the current native session store is process-local. Sign-out
 revokes the local Gateway session; it does not promise provider-wide SSO logout.
 
 Legacy OIDC browser storage keys are removed without reading or transferring
-their values. A rollback must restore the matching previous matching UI, API and Rust
+their values. A rollback must restore the matching previous UI, API and Rust
 Gateway revisions, not run the new UI against the old browser configuration
 endpoint. See [machine authentication and deployment](../../../docs/oidc.md#machine-authentication-and-deployment).
 

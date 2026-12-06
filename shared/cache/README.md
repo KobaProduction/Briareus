@@ -1,17 +1,14 @@
 # Briareus cache
 
-This leaf owns the `briareus_cache` module.
-
-Consumers: control-panel-api, gateway, github, gitlab, web, server, analysis, ghidra, observability.
-
-Its deployment watch is `shared/cache/**`. Category directories are not
-source packages or broad deployment watches. Service configuration fields live
-with their service/capability; dependencies contain no imports from this module.
+This leaf owns the native `briareus-cache` crate used by Server and the
+retained Python `briareus_cache` module for compatibility tests. Follow
+[shared dependency and Watch Path ownership](../../docs/operations/build-and-watch-paths.md);
+this library has no independent deployment watch.
 
 ## Native read-side
 
 The native `briareus-cache` crate shares the existing private Valkey
-namespace and JSON wire representation with the Python cache owner. Server
+namespace and JSON wire representation with the retained Python compatibility module. Server
 reads `<namespace>:system:runtime:terminal` for every process admission;
 there is no stale in-process policy cache. Misses, malformed JSON and
 transport errors fall back to the existing Control Panel API. The Panel owns

@@ -16,7 +16,7 @@ The native Compose renderer lives in `scripts/compose-native`. Run the same Carg
 
 When changing actual imports or dependencies, regenerate the relevant owner Dockerfile/Coolify inputs with their corresponding scripts, review generated changes, then rerun `--check`. Validation of generated files does not update Coolify's saved Application variables or Watch Paths.
 
-Each source owner owns its manifest, frozen dependency lock, Dockerfile and Compose entrypoints. Python images use their service-owned `uv.lock`; native Rust images use `Cargo.lock`. Production installs the **service-owned lock**, not an arbitrary resolution from root development dependencies. Dependency images must not copy shared Briareus application source.
+Each source owner owns its manifest, frozen dependency lock, Dockerfile and Compose entrypoints. The native Rust Gateway, API and Hands use their owner-specific `Cargo.lock`; the UI uses its own Bun lock. Python locks remain development/test inputs or explicit upstream dependency inputs, not a second production Hand implementation. Production installs the **service-owned lock**, not an arbitrary resolution from root development dependencies. Dependency images must not copy shared Briareus application source.
 
 ## Watch Paths and isolation
 

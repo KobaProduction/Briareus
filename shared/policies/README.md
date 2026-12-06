@@ -2,5 +2,5 @@
 
 Independent typed policies for Browser, GitHub, GitLab, and Terminal capabilities.
 
-This directory is a category, not a Python package. Consumers import and watch
-individual leaf directories, never the entire category.
+This is a category, not an importable package or deployment owner.
+See [build inputs and Watch Paths](../../docs/operations/build-and-watch-paths.md).

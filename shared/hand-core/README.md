@@ -5,7 +5,7 @@ This directory is a **reusable library**, not a new MCP service or a persistence
 The crate `briareus-hand-core` provides Rust contracts for:
 
 - `AccountDirectory`: asynchronous provider-scoped account listing and single-account resolution; clients depend on this interface rather than a Control Panel database.
-- `PanelAccountDirectory`: HTTP adapter for the same private `/internal/accounts` routes already used by the Python Hands, including `BRIAREUS_SERVICE_TOKEN`.
+- `PanelAccountDirectory`: HTTP adapter for the private `/internal/accounts` routes owned by Control Panel API, including `BRIAREUS_SERVICE_TOKEN`.
 - `ResolvedAccount`: typed provider account with a **safe public projection**. Credential fields never enter ordinary MCP responses.
 - `JsonHttp`: bounded HTTP/JSON requests with configurable TLS validation, CA trust, request deadlines, an 8 MiB response ceiling and **redirects disabled** (preventing API keys from following untrusted 3xx locations).
 - `HandError`: stable caller-facing error categories that do not interpolate upstream bodies or API credentials.
@@ -34,15 +34,15 @@ The crate `briareus-hand-core` provides Rust contracts for:
   Zero-capacity mode disables reuse; no authorizations or encrypted account
   databases are persisted by this component.
 
-Future Rust Hands should reuse this crate and implement their provider-specific API in their own source directory. They must **not** duplicate account databases, token issuance, identity authority or global session state. Reuse is limited to actual consumers; no parallel implementation is automatically routed by Gateway.
+Native Hands should reuse this crate and implement their provider-specific API in their own source directory. They must **not** duplicate account databases, token issuance, identity authority or global session state. Reuse is limited to actual consumers; no parallel implementation is automatically routed by Gateway.
 
-**Incomplete production contracts:** independently confirmed durable
-invocation-audit acceptance and pre-dispatch rejection coverage; real
-OpenTelemetry collector delivery and propagated parent span context;
-authenticated OIDC/Gateway admission, service discovery/leases, shared
-Control Panel account/Valkey cache parity, and rollout/rollback acceptance.
-The new provider HTTP pool reacts to account revisions, but is not a shared
-account-authority cache. These require dedicated tests before replacing an existing Hand.
+**Acceptance boundary:** durable invocation-audit delivery, pre-dispatch
+rejection coverage, real OpenTelemetry collector delivery and propagated
+parent context, authenticated OIDC/Gateway admission, discovery/leases,
+and Control Panel account/Valkey behavior require owner-specific evidence.
+The provider HTTP pool reacts to account revisions, but is not a shared
+account-authority cache. Do not infer current live acceptance from library
+tests; follow [validation levels](../../docs/operations/testing.md).
 
 See the [SigNoz Hand](../../services/hands/observability/signoz/README.md) and source-control Hands for consumers. The reusable crate has no independently deployed container.
 

@@ -232,11 +232,16 @@ pub fn record(root: &Path, before: &str, backend: Backend, tests: bool) -> Resul
 }
 
 pub fn run(root: &Path, program: &str, args: &[&str]) -> Result<()> {
+    run_with_env(root, program, args, &[])
+}
+
+fn run_with_env(root: &Path, program: &str, args: &[&str], env: &[(&str, PathBuf)]) -> Result<()> {
     println!("> {program} {}", args.join(" "));
     std::io::stdout().flush()?;
     let status = Command::new(program)
         .current_dir(root)
         .args(args)
+        .envs(env.iter().map(|(key, value)| (*key, value)))
         .stdin(Stdio::null())
         .status()
         .with_context(|| format!("Start {program}"))?;
@@ -267,10 +272,14 @@ pub fn native_checks(root: &Path, manifest: &str) -> Result<()> {
 // Legacy checks remain actual validators, never receipt or Git-hook owners.
 const UV: &[&str] = &["run", "--frozen", "--no-env-file", "--group", "quality"];
 pub fn python(root: &Path, extra: &[&str]) -> Result<()> {
+    python_with_env(root, extra, &[])
+}
+
+fn python_with_env(root: &Path, extra: &[&str], env: &[(&str, PathBuf)]) -> Result<()> {
     let mut args = UV.to_vec();
     args.push("python");
     args.extend_from_slice(extra);
-    run(root, "uv", &args)
+    run_with_env(root, "uv", &args, env)
 }
 pub fn static_checks(root: &Path) -> Result<()> {
     native_checks(root, "scripts/quality-native/Cargo.toml")?;
@@ -278,6 +287,101 @@ pub fn static_checks(root: &Path) -> Result<()> {
 }
 const API_MANIFEST: &str = "services/control-panel/api/Cargo.toml";
 const POSTGRES_ARGS: &[&str] = &["--test", "native_postgres", "--", "--ignored"];
+
+// The Python aggregate runs actual native processes. Build every required
+// executable before starting it, independent of incidental target artifacts.
+#[derive(Clone, Copy)]
+struct RuntimeFixture {
+    manifest: &'static str,
+    binary: &'static str,
+    variable: &'static str,
+}
+
+const RUNTIME_FIXTURES: &[RuntimeFixture] = &[
+    RuntimeFixture {
+        manifest: "services/gateway/Cargo.toml",
+        binary: "briareus-gateway",
+        variable: "BRIAREUS_TEST_GATEWAY_BINARY",
+    },
+    RuntimeFixture {
+        manifest: API_MANIFEST,
+        binary: "briareus-control-panel-api",
+        variable: "BRIAREUS_TEST_API_BINARY",
+    },
+    RuntimeFixture {
+        manifest: "services/hands/svc/gitlab/Cargo.toml",
+        binary: "briareus-gitlab",
+        variable: "BRIAREUS_TEST_GITLAB_BINARY",
+    },
+];
+
+fn fixture_executable(output: &[u8], binary: &str) -> Result<PathBuf> {
+    let mut paths = BTreeSet::new();
+    for line in String::from_utf8_lossy(output).lines() {
+        let message: serde_json::Value =
+            serde_json::from_str(line).context("Invalid Cargo build message")?;
+        if message["reason"] == "compiler-artifact"
+            && message["target"]["name"] == binary
+            && let Some(path) = message["executable"].as_str()
+        {
+            paths.insert(PathBuf::from(path));
+        }
+    }
+    ensure!(
+        paths.len() == 1,
+        "Cargo did not identify one executable for {binary}"
+    );
+    Ok(paths.pop_first().expect("checked one executable"))
+}
+
+fn build_runtime_fixture(root: &Path, fixture: RuntimeFixture) -> Result<PathBuf> {
+    let args = [
+        "build",
+        "--locked",
+        "--manifest-path",
+        fixture.manifest,
+        "--bin",
+        fixture.binary,
+        "--message-format=json-render-diagnostics",
+    ];
+    println!("> cargo {}", args.join(" "));
+    std::io::stdout().flush()?;
+    let output = Command::new("cargo")
+        .current_dir(root)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .context("Build native runtime fixture")?;
+    let bytes = checked(output, fixture.binary)?;
+    // Cargo supplies the actual artifact location. Do not guess its target
+    // directory or disable the Server toolchain/cache decorator.
+    fixture_executable(&bytes, fixture.binary)
+}
+
+fn native_runtime_contracts_with(
+    root: &Path,
+    mut build: impl FnMut(&Path, RuntimeFixture) -> Result<PathBuf>,
+    run_contracts: impl FnOnce(&Path, &[(&str, PathBuf)]) -> Result<()>,
+) -> Result<()> {
+    let mut env = Vec::new();
+    for fixture in RUNTIME_FIXTURES {
+        let binary = build(root, *fixture)?;
+        ensure!(
+            binary.is_absolute() && binary.is_file(),
+            "Native runtime fixture missing: {}",
+            fixture.binary
+        );
+        env.push((fixture.variable, binary));
+    }
+    run_contracts(root, &env)
+}
+
+fn native_runtime_contracts(root: &Path) -> Result<()> {
+    native_runtime_contracts_with(root, build_runtime_fixture, |root, env| {
+        python_with_env(root, &["tests/run_briareus_contracts.py", "--all"], env)
+    })
+}
 
 fn api_database_checks(root: &Path, backend: Backend) -> Result<()> {
     native_checks(root, API_MANIFEST)?;
@@ -299,7 +403,7 @@ pub fn full_tests(root: &Path, backend: Backend) -> Result<()> {
     cargo(root, "run", compose, &["--", "--check"])?;
     python(root, &["scripts/validate_locks.py"])?;
     cargo(root, "run", compose, &["--", "--validate"])?;
-    python(root, &["tests/run_briareus_contracts.py", "--all"])?;
+    native_runtime_contracts(root)?;
     api_database_checks(root, backend)?;
     let ui = root.join("services/control-panel/ui");
     run(&ui, "bun", &["install", "--frozen-lockfile", "--no-save"])?;

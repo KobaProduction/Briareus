@@ -1,9 +1,6 @@
 # Briareus contracts / tool-annotations
 
-This leaf owns the `briareus_tool_annotations` module.
-
-Consumers: gateway, github, gitlab, web, server, observability.
-
-Its deployment watch is `shared/contracts/tool-annotations/**`. Category directories are not
-source packages or broad deployment watches. Service configuration fields live
-with their service/capability; dependencies contain no imports from this module.
+This leaf retains the Python `briareus_tool_annotations` module for development and
+compatibility validation. It is not a deployed Python service. Follow
+[shared dependency and Watch Path ownership](../../../docs/operations/build-and-watch-paths.md);
+this library has no independent deployment watch.

@@ -24,7 +24,9 @@ cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --
 The quality-policy crate at `scripts/quality-native` has its own locked
 Cargo tests for Git state, fingerprints, backend-specific receipts and
 failed validation. The Git hooks only validate a matching native receipt;
-Python validators cannot issue it. Component-only native checks are not
+Python validators cannot issue it. The aggregate builds its Gateway, API and
+GitLab process fixtures before invoking the Python integration suite, and
+passes the actual Cargo-reported executable paths to it. Component-only native checks are not
 a substitute for the aggregate release receipt.
 
 The default contract runner uses the local frozen development environment

@@ -7,6 +7,6 @@ Python's `ServiceDefinition` and the native `briareus-service-catalog` crate
 validate this same file, including reserved route groups and unique IDs.
 There is no Gateway-local copy and no generated runtime inventory.
 
-Gateway and the Python discovery consumers depend on this owner. Runtime
+Gateway, Control Panel API and native Hand consumers depend on this owner; Python catalog consumers support development tooling and compatibility tests. Runtime
 leases and private readiness probes still determine which Hands are available.
 Catalog inclusion never grants authorization or implies a deployment.

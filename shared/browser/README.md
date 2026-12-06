@@ -1,6 +1,6 @@
 # Briareus browser modules
 
-The only shared browser protocol is signed debug tickets. Browser settings, launch profile and extension configuration belong to Web.
-
-This directory is a category, not a Python package. Consumers import and watch
-individual leaf directories, never the entire category.
+Browser behavior belongs to the [Playwright Hand](../../docs/hands/browser.md);
+Chromium process and profile ownership belongs to
+[Dependencies](../../docs/operations/storage-and-browser.md). This historical
+category contains no runtime module or independent deployment owner.

@@ -29,7 +29,10 @@ cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --native
 
 This runs format, Clippy and tests without Python or uv. It does not issue
 an aggregate release receipt. The aggregate still runs actual Python
-lint/type/complexity checks, Python-owned contracts where those sources remain. The Control Panel API
+lint/type/complexity checks and compatibility/integration contracts. It builds
+the required native Gateway, API and GitLab executables with their owner locks
+before the Python integration suite, using Cargo-reported artifact paths;
+a missing or failed fixture prevents a release receipt. The Control Panel API
 and its database acceptance are native Rust checks, with an additional
 mandatory PostgreSQL test for the `postgresql` and `both` modes. Python validators are leaf checks,
 not receipt owners. The existing CI selection planner remains transitional.

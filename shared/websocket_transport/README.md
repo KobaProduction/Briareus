@@ -1,9 +1,6 @@
 # Briareus websocket transport
 
-This leaf owns the `briareus_websocket_transport` module.
-
-Consumers: control-panel-api, gateway, web.
-
-Its deployment watch is `shared/websocket_transport/**`. Category directories are not
-source packages or broad deployment watches. Service configuration fields live
-with their service/capability; dependencies contain no imports from this module.
+This leaf retains the Python `briareus_websocket_transport` module for development and
+compatibility validation. It is not a deployed Python service. Follow
+[shared dependency and Watch Path ownership](../../docs/operations/build-and-watch-paths.md);
+this library has no independent deployment watch.

@@ -31,9 +31,10 @@ environment variable or additional database is required. See the
 
 Gateway and both Control Panel applications are authoritative core services:
 use explicit typed configuration, application ports, domain models and
-validated request/response contracts. Keep the existing strict Python and
-TypeScript checks mandatory; do not use untyped JSON or broad casts to bypass
-the core contract. MCP Hand provider payloads may remain dynamic at the external
+validated request/response contracts. Keep native Rust format, Clippy and contract tests and strict TypeScript
+checks mandatory; do not use untyped JSON or broad casts to bypass the
+core contract. The aggregate gate also validates retained Python tooling and
+test fixtures. MCP Hand provider payloads may remain dynamic at the external
 protocol boundary, with validation for control-plane identity and permissions.
 
 ## Active contracts
