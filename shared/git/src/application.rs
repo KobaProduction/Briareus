@@ -11,6 +11,7 @@ use crate::{
     domain::{ForkInput, ForkResult, ForkTarget, Provider},
     local_git::LocalOperation,
     mutation::MutationOperation,
+    policy::CommitIdentity,
     provision::CreateOperation,
     read::{ReadOperation, public_selector, selected_account},
     review::ReviewOperation,
@@ -56,6 +57,7 @@ pub trait SourceControlProvider: Send + Sync {
         &self,
         directory: &D,
         operation: LocalOperation,
+        identity: &CommitIdentity,
     ) -> impl Future<Output = Result<Value, HandError>> + Send;
     fn create(
         &self,
@@ -141,11 +143,17 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControl<D, P> {
             .await
     }
 
-    pub async fn local_git(&self, name: &str, args: Value) -> Result<Value, HandError> {
+    pub async fn local_git(
+        &self,
+        name: &str,
+        args: Value,
+        identity: &CommitIdentity,
+    ) -> Result<Value, HandError> {
         self.provider
             .local_git(
                 &self.directory,
                 LocalOperation::parse(self.provider(), name, args)?,
+                identity,
             )
             .await
     }

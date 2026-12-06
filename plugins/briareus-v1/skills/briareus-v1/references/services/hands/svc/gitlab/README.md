@@ -98,7 +98,11 @@ no commit email is supplied. Missing or unusable email is an explicit
 authorization error; no GitLab.com noreply address is guessed for self-managed
 instances or private email selections.
 `authorize_local_git` configures and verifies the default author and committer
-in the existing checkout, and returns `git_identity`. See the
+in the existing checkout, and returns `git_identity`. The provider-wide name
+and email in Control Panel → Version Control → Settings override these
+metadata defaults when both are configured. Empty fields use the authenticated
+account. Authorize before creating commits, and reauthorize existing checkouts
+after a policy change; credentials and provider permissions remain independent. See the
 [common Git authorization contract](https://github.com/KobaProduction/Briareus/blob/v1/shared/git/README.md#local-git-transport)
 for linked-worktree conflict checks and credential scope.
 

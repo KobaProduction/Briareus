@@ -79,14 +79,19 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
         self.policy = Some(policy);
         self
     }
-    async fn current_policy(&self) -> RuntimePolicy {
+    async fn current_policy(&self) -> Result<RuntimePolicy, HandError> {
         match &self.policy {
             Some(client) => client.current(self.application.provider()).await,
-            None => RuntimePolicy::default(),
+            None => Ok(RuntimePolicy::default()),
         }
     }
 
-    async fn dispatch(&self, name: &str, arguments: Value) -> Result<Value, HandError> {
+    async fn dispatch(
+        &self,
+        name: &str,
+        arguments: Value,
+        policy: &RuntimePolicy,
+    ) -> Result<Value, HandError> {
         if name == workflow::TOOL {
             if arguments.as_object().is_none_or(|v| !v.is_empty()) {
                 return Err(HandError::Invalid("workflow takes no arguments".into()));
@@ -114,7 +119,10 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
             return self.application.mutate(name, arguments).await;
         }
         if LocalOperation::TOOLS.contains(&name) {
-            return self.application.local_git(name, arguments).await;
+            return self
+                .application
+                .local_git(name, arguments, &policy.commit_identity)
+                .await;
         }
         if name != FORK {
             return self.application.read(name, arguments).await;
@@ -206,7 +214,7 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let provider = self.application.provider();
-        let policy = self.current_policy().await;
+        let policy = self.current_policy().await.unwrap_or_default();
         let mut tools: Vec<Tool> = catalog(provider)
             .into_iter()
             .filter(|tool| {
@@ -272,15 +280,22 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
             .and_then(Value::as_str)
             .unwrap_or_default();
         let provider = self.application.provider();
-        let policy = self.current_policy().await;
+        let policy_result = self.current_policy().await;
+        let policy_unavailable = policy_result.is_err();
+        let policy = policy_result.unwrap_or_default();
         let scope = provider.id();
         let result = self
             .telemetry
             .instrument_tool(scope, name, started, async {
-                if let Some(denial) = policy.denial(provider, name) {
+                if policy_unavailable && matches!(name, "authorize_local_git" | "push_local_git") {
+                    Err(HandError::Invalid(
+                        "local Git identity policy unavailable; retry after Control Panel recovery"
+                            .into(),
+                    ))
+                } else if let Some(denial) = policy.denial(provider, name) {
                     Err(HandError::Invalid(denial.message(provider).into()))
                 } else {
-                    self.dispatch(name, arguments.clone()).await
+                    self.dispatch(name, arguments.clone(), &policy).await
                 }
             })
             .await;

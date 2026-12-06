@@ -39,6 +39,84 @@ pub async fn exercise(db: Database) {
         store.git(GitProvider::Gitlab).await.unwrap(),
         GitPolicy::default()
     );
+    // Exercise the exact preceding native schema in a disposable database.
+    // Existing flags must survive the additive migration on either engine.
+    macro_rules! previous_head {
+        ($pool:expr) => {{
+            for sql in [
+                "ALTER TABLE github_runtime_settings DROP COLUMN commit_name",
+                "ALTER TABLE github_runtime_settings DROP COLUMN commit_email",
+                "ALTER TABLE gitlab_runtime_settings DROP COLUMN commit_name",
+                "ALTER TABLE gitlab_runtime_settings DROP COLUMN commit_email",
+                "UPDATE control_panel_schema SET version='0003_analyzer_r_identity'",
+            ] {
+                sqlx::query(sql).execute($pool).await.unwrap();
+            }
+        }};
+    }
+    match &db {
+        Database::Postgres(pool) => previous_head!(pool),
+        Database::Sqlite(pool) => previous_head!(pool),
+    }
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+    assert_eq!(store.git(GitProvider::Github).await.unwrap(), policy);
+    assert_eq!(
+        store.git(GitProvider::Gitlab).await.unwrap(),
+        GitPolicy::default()
+    );
+    let configured = CommitIdentity {
+        name: "Fixture Agent".into(),
+        email: "agent@example.test".into(),
+    };
+    let configured_policy = GitPolicy {
+        commit_identity: configured.clone(),
+        ..policy.clone()
+    };
+    store
+        .set_git(GitProvider::Github, configured_policy.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        store.git(GitProvider::Github).await.unwrap(),
+        configured_policy
+    );
+    assert_eq!(
+        store.git(GitProvider::Gitlab).await.unwrap(),
+        GitPolicy::default()
+    );
+    for (name, email) in [
+        ("Only name", ""),
+        ("", "agent@example.test"),
+        ("Bad <Name>", "agent@example.test"),
+        ("Name", "invalid"),
+        ("Name", "a@b@c"),
+    ] {
+        assert!(
+            store
+                .set_git(
+                    GitProvider::Github,
+                    GitPolicy {
+                        commit_identity: CommitIdentity {
+                            name: name.into(),
+                            email: email.into()
+                        },
+                        ..policy.clone()
+                    }
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store.git(GitProvider::Github).await.unwrap(),
+            configured_policy
+        );
+    }
+    store
+        .set_git(GitProvider::Github, policy.clone())
+        .await
+        .unwrap();
+    assert_eq!(store.git(GitProvider::Github).await.unwrap(), policy);
     let initial = store.grafana().await.unwrap();
     assert_eq!(initial.revision, 1);
     assert!(!initial.writes_enabled);

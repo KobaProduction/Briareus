@@ -6,6 +6,7 @@ use briareus_git::{
         credential_url,
     },
     mutation::require_branch,
+    policy::CommitIdentity,
     read::selected_account,
 };
 use briareus_hand_core::{AccountDirectory, HandError, ResolvedAccount};
@@ -50,10 +51,11 @@ impl GitHub {
         local: &LocalGit<'_>,
         account: &ResolvedAccount,
         repository: &str,
-        destination: &str,
-        remote: &str,
+        checkout: (&str, &str),
         url: &str,
+        identity: &CommitIdentity,
     ) -> Result<Value, HandError> {
+        let (destination, remote) = checkout;
         let (owner, repo) = repository
             .split_once('/')
             .ok_or(HandError::InvalidResponse)?;
@@ -67,9 +69,16 @@ impl GitHub {
             },
             &token,
         )?;
+        // Provider authentication and bot/user resolution are still mandatory.
         let signature = self.git_signature(account, &http).await?;
+        let (name, email) = identity.configured().unwrap_or_else(|| {
+            (
+                signature["name"].as_str().unwrap_or_default(),
+                signature["email"].as_str().unwrap_or_default(),
+            )
+        });
         let credential = credential_url(url, "x-access-token", &token)?;
-        local
+        let mut result = local
             .authorize(
                 destination,
                 remote,
@@ -82,17 +91,24 @@ impl GitHub {
                         format!("ssh://git@github.com/{repository}"),
                         format!("git@github.com:{repository}"),
                     ],
-                    name: signature["name"].as_str().unwrap_or_default(),
-                    email: signature["email"].as_str().unwrap_or_default(),
+                    name,
+                    email,
                     credential: &credential,
                 },
             )
-            .await
+            .await?;
+        result["git_identity"]["source"] = json!(if identity.configured().is_some() {
+            "admin_policy"
+        } else {
+            "provider_account"
+        });
+        Ok(result)
     }
     pub(super) async fn local_repository<D: AccountDirectory>(
         &self,
         directory: &D,
         op: LocalOperation,
+        identity: &CommitIdentity,
     ) -> Result<Value, HandError> {
         let repository = op.repository().trim().to_owned();
         let (owner, repo) = repository
@@ -153,9 +169,9 @@ impl GitHub {
                     &local,
                     &account,
                     &repository,
-                    &v.destination,
-                    &v.remote,
+                    (&v.destination, &v.remote),
                     &url,
+                    identity,
                 )
                 .await
             }
@@ -174,9 +190,9 @@ impl GitHub {
                             &local,
                             &account,
                             &repository,
-                            &v.destination,
-                            &v.remote,
+                            (&v.destination, &v.remote),
                             &url,
+                            identity,
                         )
                         .await?;
                         match local.push(&v, &account.id, &repository, &url, true).await? {

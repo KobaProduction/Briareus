@@ -12,10 +12,17 @@ export interface GrafanaPolicySnapshot extends GrafanaPolicy {
   core_categories: string[]
 }
 
+export interface CommitIdentity {
+  name: string
+  email: string
+}
+
 export interface VcsPolicyState {
   local_first_guidance: boolean
   local_git_transport_enabled: boolean
   remote_source_mutations_enabled: boolean
+  // Absent on the previous API during a rolling update.
+  commit_identity?: CommitIdentity
 }
 
 export interface SettingsState {

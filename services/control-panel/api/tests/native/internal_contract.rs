@@ -17,6 +17,21 @@ pub async fn exercise(db: Database) {
     let audit = Audit::new(db.clone(), policies.clone());
     // Each contract shares a disposable database; normalize audit defaults.
     policies.set_audit(Default::default()).await.unwrap();
+    use briareus_control_panel_api::policies::{CommitIdentity, GitPolicy, GitProvider};
+    let configured = CommitIdentity {
+        name: "Fixture Agent".into(),
+        email: "agent@example.test".into(),
+    };
+    policies
+        .set_git(
+            GitProvider::Github,
+            GitPolicy {
+                commit_identity: configured.clone(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
     let app = router(InternalState {
         accounts,
         policies,
@@ -128,6 +143,37 @@ pub async fn exercise(db: Database) {
         assert_eq!(response.status(), StatusCode::OK, "{name}");
         let value: Value = response.json().await.unwrap();
         assert!(value.get(field).is_some(), "{name}");
+    }
+    for provider in ["github", "gitlab"] {
+        let legacy: Value = get(&format!("/internal/runtime-settings/{provider}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(legacy.as_object().unwrap().len(), 3);
+        assert!(legacy.get("commit_identity").is_none());
+        let extended: Value = get(&format!(
+            "/internal/runtime-settings/{provider}?include_commit_identity=true"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(
+            extended["commit_identity"],
+            if provider == "github" {
+                json!(configured)
+            } else {
+                json!({"name":"","email":""})
+            }
+        );
+        let mut flags = extended;
+        flags.as_object_mut().unwrap().remove("commit_identity");
+        assert_eq!(flags, legacy);
     }
     assert_eq!(
         get("/internal/runtime-settings/mcp")

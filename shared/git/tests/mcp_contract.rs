@@ -140,10 +140,17 @@ impl SourceControlProvider for ProviderFixture {
 
     async fn local_git<D: AccountDirectory>(
         &self,
-        _directory: &D,
-        _operation: briareus_git::local_git::LocalOperation,
+        directory: &D,
+        operation: briareus_git::local_git::LocalOperation,
+        identity: &briareus_git::policy::CommitIdentity,
     ) -> Result<Value, HandError> {
-        Err(HandError::Invalid("fixture has no workspace".into()))
+        let account = briareus_git::read::selected_account(directory, operation.account_id())
+            .await?
+            .ok_or(HandError::AccountUnavailable)?;
+        let (name, email) = identity
+            .configured()
+            .unwrap_or(("Provider Fixture", "provider@example.test"));
+        Ok(json!({"account_id":account.id,"git_identity":{"name":name,"email":email}}))
     }
     async fn create(
         &self,
@@ -363,4 +370,124 @@ async fn shared_runtime_preserves_wire_shape_and_rechecks_selected_account() {
         client.cancel().await.unwrap();
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn commit_identity_policy_is_read_from_panel_not_tool_arguments() {
+    use axum::{
+        Json, Router,
+        extract::{Query, State},
+        http::{HeaderMap, StatusCode},
+        routing::get,
+    };
+    use briareus_git::policy::PolicyClient;
+    let state = Arc::new(AtomicUsize::new(0));
+    let policy = Router::new().route("/internal/runtime-settings/{provider}", get(|State(mode): State<Arc<AtomicUsize>>, Query(q): Query<std::collections::BTreeMap<String,String>>, headers: HeaderMap| async move {
+        assert_eq!(headers["authorization"], "Bearer fixture-panel");
+        assert_eq!(q.get("include_commit_identity").map(String::as_str), Some("true"));
+        let mut value = json!({"local_first_guidance":true,"local_git_transport_enabled":true,"remote_source_mutations_enabled":false});
+        let status = match mode.load(Ordering::SeqCst) {
+            0 => StatusCode::OK, // previous API / automatic mode
+            1 => { value["commit_identity"] = json!({"name":"Configured Agent","email":"configured@example.test"}); StatusCode::OK },
+            2 => { value["commit_identity"] = json!({"name":"Invalid","email":""}); StatusCode::OK },
+            3 => StatusCode::SERVICE_UNAVAILABLE,
+            _ => { value["commit_identity"] = json!({"name":"","email":""}); StatusCode::OK }
+        };
+        (status,Json(value))
+    })).with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let policy_task = tokio::spawn(async move { axum::serve(listener, policy).await.unwrap() });
+    for provider in [Provider::GitHub, Provider::GitLab] {
+        let enabled = Arc::new(AtomicBool::new(true));
+        let resolves = Arc::new(AtomicUsize::new(0));
+        let application = SourceControl::new(
+            Directory {
+                provider,
+                resolves: resolves.clone(),
+                enabled: enabled.clone(),
+            },
+            ProviderFixture {
+                provider,
+                calls: Arc::new(AtomicUsize::new(0)),
+            },
+        )
+        .unwrap();
+        let audit = AuditReporter::start("", "", AuditReporterConfig::default()).unwrap();
+        let telemetry = Telemetry::start(TelemetryConfig {
+            endpoint: String::new(),
+            bearer_token: String::new(),
+            environment: "test".into(),
+            service_name: "fixture".into(),
+            scope: provider.id().into(),
+            namespace: "briareus".into(),
+            metric_interval: Duration::from_secs(30),
+        })
+        .unwrap();
+        let handler = SourceControlMcp::new(application, audit, telemetry)
+            .with_policy(PolicyClient::new(&origin, "fixture-panel").unwrap());
+        let router = private_mcp_router(
+            handler,
+            ServiceIdentity::new(provider.id(), provider.id(), "svc").unwrap(),
+            "test".into(),
+            PrivateMcpSettings::from_csv(None, None),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = ()
+            .serve(StreamableHttpClientTransport::from_config(
+                StreamableHttpClientTransportConfig::with_uri(uri).reinit_on_expired_session(false),
+            ))
+            .await
+            .unwrap();
+        let args = json!({"account_id":"fixture","repository":"source/repo","destination":"projects/repo"});
+        for mode in [0, 1, 2, 3, 4] {
+            state.store(mode, Ordering::SeqCst);
+            let response = client
+                .call_tool(
+                    CallToolRequestParams::new("authorize_local_git")
+                        .with_arguments(args.as_object().unwrap().clone()),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.is_error.unwrap_or(false), matches!(mode, 2 | 3));
+            if !matches!(mode, 2 | 3) {
+                let value = response.structured_content.unwrap();
+                assert_eq!(value["account_id"], "fixture");
+                assert_eq!(
+                    value["git_identity"],
+                    if mode == 1 {
+                        json!({"name":"Configured Agent","email":"configured@example.test"})
+                    } else {
+                        json!({"name":"Provider Fixture","email":"provider@example.test"})
+                    }
+                );
+            }
+        }
+        assert_eq!(resolves.load(Ordering::Relaxed), 3);
+        state.store(1, Ordering::SeqCst);
+        let mut bad = args.clone();
+        bad["commit_identity"] = json!({"name":"Injected","email":"wrong@example.test"});
+        let response = client
+            .call_tool(
+                CallToolRequestParams::new("authorize_local_git")
+                    .with_arguments(bad.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert!(response.is_error.unwrap_or(false));
+        enabled.store(false, Ordering::Relaxed);
+        let response = client
+            .call_tool(
+                CallToolRequestParams::new("authorize_local_git")
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert!(response.is_error.unwrap_or(false));
+        client.cancel().await.unwrap();
+        task.abort();
+    }
+    policy_task.abort();
 }

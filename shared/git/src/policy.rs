@@ -3,12 +3,39 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::Provider;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CommitIdentity {
+    pub name: String,
+    pub email: String,
+}
+impl CommitIdentity {
+    pub fn configured(&self) -> Option<(&str, &str)> {
+        (!self.name.is_empty()).then_some((&self.name, &self.email))
+    }
+    fn validate(&self) -> Result<(), briareus_hand_core::HandError> {
+        if (self.name.is_empty() && self.email.is_empty())
+            || (self.name.len() <= 256
+                && self.email.len() <= 320
+                && crate::local_git::valid_identity(&self.name, &self.email))
+        {
+            Ok(())
+        } else {
+            Err(briareus_hand_core::HandError::Invalid(
+                "invalid configured Git commit identity".into(),
+            ))
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePolicy {
     pub local_first_guidance: bool,
     pub local_git_transport_enabled: bool,
     pub remote_source_mutations_enabled: bool,
+    #[serde(default)]
+    pub commit_identity: CommitIdentity,
 }
 
 impl Default for RuntimePolicy {
@@ -17,6 +44,7 @@ impl Default for RuntimePolicy {
             local_first_guidance: true,
             local_git_transport_enabled: true,
             remote_source_mutations_enabled: false,
+            commit_identity: CommitIdentity::default(),
         }
     }
 }
@@ -28,7 +56,7 @@ pub enum Denial {
 }
 
 impl RuntimePolicy {
-    pub fn is_source_mutation(self, provider: Provider, tool: &str) -> bool {
+    pub fn is_source_mutation(&self, provider: Provider, tool: &str) -> bool {
         match provider {
             Provider::GitHub => matches!(
                 tool,
@@ -63,7 +91,7 @@ impl RuntimePolicy {
         }
     }
 
-    pub fn denial(self, provider: Provider, tool: &str) -> Option<Denial> {
+    pub fn denial(&self, provider: Provider, tool: &str) -> Option<Denial> {
         let source = self.is_source_mutation(provider, tool);
         if source && !self.remote_source_mutations_enabled {
             Some(Denial::RemoteSourceMutation)
@@ -91,6 +119,7 @@ mod tests {
                             local_first_guidance: guidance,
                             local_git_transport_enabled: local,
                             remote_source_mutations_enabled: remote,
+                            commit_identity: CommitIdentity::default(),
                         };
                         assert_eq!(
                             policy.denial(provider, "put_file"),
@@ -109,11 +138,11 @@ mod tests {
     }
 }
 
-const GITHUB_LOCAL_FIRST_GUIDANCE: &str = "Koba GitHub workflow: for substantial source changes, prefer one local-first cycle: checkout/clone into the persistent Terminal workspace, edit and test locally, create local commits as needed, then publish once with an authenticated Git push or one batched atomic GitHub commit. Push to the requested branch if GitHub permits it; create a PR only when repository rules require one or the user requests one. Avoid repeated GitHub API mutations; they waste API quota and fragment history. If Terminal Git lacks credentials, inspect accounts and call authorize_local_git(account_id, repository, destination), then retry. Check connected MCP authorization before asking the user for terminal credentials.";
+const GITHUB_LOCAL_FIRST_GUIDANCE: &str = "Koba GitHub workflow: for substantial source changes, prefer one local-first cycle: checkout/clone into the persistent Terminal workspace, authorize the checkout before creating commits, edit and test locally, create local commits as needed, then publish once with an authenticated Git push or one batched atomic GitHub commit. Push to the requested branch if GitHub permits it; create a PR only when repository rules require one or the user requests one. Avoid repeated GitHub API mutations; they waste API quota and fragment history. If Terminal Git lacks credentials, inspect accounts and call authorize_local_git(account_id, repository, destination), then retry. Check connected MCP authorization before asking the user for terminal credentials.";
 const GITHUB_REMOTE_SOURCE_MUTATION_DISABLED: &str = "Remote GitHub source/history mutations are disabled by policy. Use checkout_repository with mode='git', perform source work in Terminal, and publish through the configured Git transport. Use authorize_local_git to connect the selected MCP account to Terminal Git. PR/review/issues/Actions control-plane tools remain available.";
 const GITHUB_LOCAL_GIT_DISABLED: &str =
     "Local Git transport is disabled in application settings; enable it after review.";
-const GITLAB_LOCAL_FIRST_GUIDANCE: &str = "Koba GitLab workflow: for substantial source changes, prefer one local-first cycle: checkout with mode='git' into the persistent Terminal workspace, edit and validate locally, commit locally, authorize the checkout, then publish once with push_local_git. Push to the requested branch if GitLab permits it; create a merge request only when repository rules require one or the user requests one. Avoid repeated per-file GitLab API mutations; issues, merge requests, notes and pipelines remain control-plane operations. If Terminal Git lacks credentials, inspect GitLab accounts and call authorize_local_git(account_id, repository, destination), then retry. Check connected MCP authorization before asking the user for terminal credentials.";
+const GITLAB_LOCAL_FIRST_GUIDANCE: &str = "Koba GitLab workflow: for substantial source changes, prefer one local-first cycle: checkout with mode='git' into the persistent Terminal workspace, authorize the checkout before creating commits, edit and validate locally, commit locally, then publish once with push_local_git. Push to the requested branch if GitLab permits it; create a merge request only when repository rules require one or the user requests one. Avoid repeated per-file GitLab API mutations; issues, merge requests, notes and pipelines remain control-plane operations. If Terminal Git lacks credentials, inspect GitLab accounts and call authorize_local_git(account_id, repository, destination), then retry. Check connected MCP authorization before asking the user for terminal credentials.";
 const GITLAB_REMOTE_SOURCE_MUTATION_DISABLED: &str = "Remote GitLab source/history mutations are disabled by policy. Use checkout_repository with mode='git', perform source work in Terminal, authorize_local_git, and publish with push_local_git. Issues, merge requests, notes and pipeline controls remain available.";
 const GITLAB_LOCAL_GIT_DISABLED: &str = "Local Git transport is disabled by policy. Enable it in Version Control → GitLab → Settings before authorizing or pushing a local checkout.";
 impl Denial {
@@ -131,7 +160,7 @@ impl Denial {
     }
 }
 impl RuntimePolicy {
-    pub fn guidance(self, provider: Provider, tool: &str) -> Option<&'static str> {
+    pub fn guidance(&self, provider: Provider, tool: &str) -> Option<&'static str> {
         if !self.local_first_guidance {
             return None;
         }
@@ -154,7 +183,7 @@ impl RuntimePolicy {
         }
         None
     }
-    pub fn description_prefix(self, provider: Provider, tool: &str) -> Option<&'static str> {
+    pub fn description_prefix(&self, provider: Provider, tool: &str) -> Option<&'static str> {
         if let Some(denial) = self.denial(provider, tool) {
             return Some(denial.message(provider));
         }
@@ -197,20 +226,24 @@ impl PolicyClient {
             )?,
         })
     }
-    pub async fn current(&self, provider: Provider) -> RuntimePolicy {
-        // Same private Control Panel endpoint and fail-safe defaults as the Python Hand.
-        match self
+    pub async fn current(
+        &self,
+        provider: Provider,
+    ) -> Result<RuntimePolicy, briareus_hand_core::HandError> {
+        // Request the extended projection explicitly. Older Panels return the
+        // legacy flags and therefore retain automatic identity during rollout.
+        let data = self
             .http
             .json(
                 reqwest::Method::GET,
                 &["internal", "runtime-settings", provider.id()],
-                &[],
+                &[("include_commit_identity", "true")],
                 None,
             )
-            .await
-        {
-            Ok(data) => serde_json::from_value(data).unwrap_or_default(),
-            Err(_) => RuntimePolicy::default(),
-        }
+            .await?;
+        let policy: RuntimePolicy = serde_json::from_value(data)
+            .map_err(|_| briareus_hand_core::HandError::InvalidResponse)?;
+        policy.commit_identity.validate()?;
+        Ok(policy)
     }
 }

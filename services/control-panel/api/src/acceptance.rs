@@ -576,11 +576,25 @@ async fn admin_accounts_settings_audit_and_identity() {
     )
     .await;
     let settings = f.get("/settings").await;
-    let payload = json!({"expected_revision":settings["revision"],"reverse_idle_timeout_seconds":300.0,"browser_external_enabled":true,"browser_external_mcp_url":"https://example.test/mcp","browser_extension_token":"fixture-browser-token","browser_auto_disconnect_enabled":true,"browser_idle_timeout_seconds":720,"browser_profile_dir_name":"Profile A"});
+    assert_eq!(
+        settings["github"]["commit_identity"],
+        json!({"name":"","email":""})
+    );
+    assert_eq!(
+        settings["gitlab"]["commit_identity"],
+        json!({"name":"","email":""})
+    );
+    let configured = json!({"name":"Fixture Agent","email":"agent@example.test"});
+    let payload = json!({"expected_revision":settings["revision"],"reverse_idle_timeout_seconds":300.0,"browser_external_enabled":true,"browser_external_mcp_url":"https://example.test/mcp","browser_extension_token":"fixture-browser-token","browser_auto_disconnect_enabled":true,"browser_idle_timeout_seconds":720,"browser_profile_dir_name":"Profile A","github_commit_identity":configured});
     let updated = f
         .mutate(put.clone(), "/settings", payload.clone(), StatusCode::OK)
         .await;
     assert_eq!(updated["browser"]["extension_token_configured"], true);
+    assert_eq!(updated["github"]["commit_identity"], configured);
+    assert_eq!(
+        updated["gitlab"]["commit_identity"],
+        settings["gitlab"]["commit_identity"]
+    );
     f.mutate(put.clone(), "/settings", payload, StatusCode::CONFLICT)
         .await;
     let partial=f.mutate(put.clone(),"/settings",json!({"expected_revision":updated["revision"],"reverse_idle_timeout_seconds":300.0,"browser_external_enabled":false}),StatusCode::OK).await;
@@ -588,6 +602,14 @@ async fn admin_accounts_settings_audit_and_identity() {
     assert_eq!(partial["browser"]["auto_disconnect_enabled"], true);
     assert_eq!(partial["browser"]["idle_timeout_seconds"], 720);
     assert_eq!(partial["browser"]["profile_dir_name"], "Profile A");
+    assert_eq!(partial["github"]["commit_identity"], configured);
+    f.mutate(put.clone(), "/settings", json!({"expected_revision":partial["revision"],"reverse_idle_timeout_seconds":300.0,"github_commit_identity":{"name":"Invalid","email":""}}), StatusCode::BAD_REQUEST).await;
+    assert_eq!(f.get("/settings").await["revision"], partial["revision"]);
+    let reset = f.mutate(put.clone(), "/settings", json!({"expected_revision":partial["revision"],"reverse_idle_timeout_seconds":300.0,"github_commit_identity":{"name":"","email":""}}), StatusCode::OK).await;
+    assert_eq!(
+        reset["github"]["commit_identity"],
+        json!({"name":"","email":""})
+    );
     let event = json!({"module":"fixture","tool":"test","status":"success","duration_ms":42,"arguments_json":"{\"token\":\"secret-marker\"}"});
     for _ in 0..3 {
         let r = f

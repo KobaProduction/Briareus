@@ -1,8 +1,8 @@
 use crate::{
     admin::{AdminState, ApiError},
     policies::{
-        AuditPolicy, BrowserPolicy, GRAFANA_CATEGORIES, GitPolicy, GitProvider, GrafanaPolicy,
-        TerminalPolicy,
+        AuditPolicy, BrowserPolicy, CommitIdentity, GRAFANA_CATEGORIES, GitPolicy, GitProvider,
+        GrafanaPolicy, TerminalPolicy,
     },
 };
 use axum::{
@@ -123,9 +123,11 @@ struct Payload {
     github_local_first_guidance: Option<bool>,
     github_local_git_transport_enabled: Option<bool>,
     github_remote_source_mutations_enabled: Option<bool>,
+    github_commit_identity: Option<CommitIdentity>,
     gitlab_local_first_guidance: Option<bool>,
     gitlab_local_git_transport_enabled: Option<bool>,
     gitlab_remote_source_mutations_enabled: Option<bool>,
+    gitlab_commit_identity: Option<CommitIdentity>,
     reverse_idle_timeout_seconds: f64,
 }
 impl Default for Payload {
@@ -151,9 +153,11 @@ impl Default for Payload {
             github_local_first_guidance: None,
             github_local_git_transport_enabled: None,
             github_remote_source_mutations_enabled: None,
+            github_commit_identity: None,
             gitlab_local_first_guidance: None,
             gitlab_local_git_transport_enabled: None,
             gitlab_remote_source_mutations_enabled: None,
+            gitlab_commit_identity: None,
             reverse_idle_timeout_seconds: 900.0,
         }
     }
@@ -242,6 +246,10 @@ async fn update(
         remote_source_mutations_enabled: input
             .github_remote_source_mutations_enabled
             .unwrap_or(current.github.remote_source_mutations_enabled),
+        commit_identity: input
+            .github_commit_identity
+            .unwrap_or_else(|| current.github.commit_identity.clone())
+            .normalized()?,
     };
     let gitlab = GitPolicy {
         local_first_guidance: input
@@ -253,6 +261,10 @@ async fn update(
         remote_source_mutations_enabled: input
             .gitlab_remote_source_mutations_enabled
             .unwrap_or(current.gitlab.remote_source_mutations_enabled),
+        commit_identity: input
+            .gitlab_commit_identity
+            .unwrap_or_else(|| current.gitlab.commit_identity.clone())
+            .normalized()?,
     };
     // Validate all local fields before issuing the independent provider mutation.
     let analysis = reverse(&s, Some(input.reverse_idle_timeout_seconds)).await?;

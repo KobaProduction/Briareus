@@ -185,8 +185,9 @@ impl SourceControlProvider for GitLab {
         &self,
         directory: &D,
         operation: LocalOperation,
+        identity: &briareus_git::policy::CommitIdentity,
     ) -> Result<Value, HandError> {
-        self.local_repository(directory, operation).await
+        self.local_repository(directory, operation, identity).await
     }
 
     async fn create(

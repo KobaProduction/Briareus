@@ -981,18 +981,15 @@ cat > "$input"
         )
         .await?;
         if !prior.is_empty() && prior != a.account_id {
-            let name = optional(target, &["config", "--local", "--get", "user.name"]).await?;
-            let email = optional(target, &["config", "--local", "--get", "user.email"]).await?;
             let trees = git(target, &["worktree", "list", "--porcelain"]).await?;
-            if (name != a.name || email != a.email)
-                && trees
-                    .lines()
-                    .filter(|line| line.starts_with("worktree "))
-                    .count()
-                    > 1
+            if trees
+                .lines()
+                .filter(|line| line.starts_with("worktree "))
+                .count()
+                > 1
             {
                 return Err(invalid(
-                    "linked worktrees share Git authorization; coordinate an account switch before changing their identity",
+                    "linked worktrees share Git authorization; coordinate an account switch before changing their credentials",
                 ));
             }
         }
@@ -1024,7 +1021,7 @@ cat > "$input"
             let ident = git(target, &["var", kind]).await?;
             if !ident.starts_with(&prefix) {
                 return Err(invalid(
-                    "effective Git author or committer differs from the selected provider identity",
+                    "effective Git author or committer differs from the required commit identity",
                 ));
             }
         }

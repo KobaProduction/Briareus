@@ -5,6 +5,7 @@ use briareus_git::{
         Authority, CheckoutAccess, LocalGit, LocalOperation, PushResult, basic_header, clone_url,
         credential_url, valid_identity,
     },
+    policy::CommitIdentity,
     read::selected_account,
 };
 use briareus_hand_core::{AccountDirectory, HandError, ResolvedAccount};
@@ -41,13 +42,25 @@ impl GitLab {
         local: &LocalGit<'_>,
         account: &ResolvedAccount,
         project: &str,
-        destination: &str,
-        remote: &str,
+        checkout: (&str, &str),
         url: &str,
+        identity: &CommitIdentity,
     ) -> Result<Value, HandError> {
+        let (destination, remote) = checkout;
         let http = self.client(account)?;
         let user = http.json(Method::GET, &["user"], &[], None).await?;
-        let (name, email) = git_signature(&user)?;
+        // The configured pair can supply a missing provider email, but never
+        // substitute for a successful authenticated /user response.
+        if user["username"]
+            .as_str()
+            .is_none_or(|name| name.trim().is_empty())
+        {
+            return Err(HandError::InvalidResponse);
+        }
+        let (name, email) = match identity.configured() {
+            Some(pair) => pair,
+            None => git_signature(&user)?,
+        };
         let credential = credential_url(
             url,
             if account.auth_type == "job_token" {
@@ -57,7 +70,7 @@ impl GitLab {
             },
             account.credential.trim(),
         )?;
-        local
+        let mut result = local
             .authorize(
                 destination,
                 remote,
@@ -71,12 +84,19 @@ impl GitLab {
                     credential: &credential,
                 },
             )
-            .await
+            .await?;
+        result["git_identity"]["source"] = json!(if identity.configured().is_some() {
+            "admin_policy"
+        } else {
+            "provider_account"
+        });
+        Ok(result)
     }
     pub(super) async fn local_repository<D: AccountDirectory>(
         &self,
         directory: &D,
         op: LocalOperation,
+        identity: &CommitIdentity,
     ) -> Result<Value, HandError> {
         let project = op.repository().trim().trim_matches('/').to_owned();
         if project.is_empty() {
@@ -124,8 +144,15 @@ impl GitLab {
             }
             LocalOperation::Authorize(v) => {
                 let account = account.ok_or(HandError::Forbidden)?;
-                self.authorize_checkout(&local, &account, &project, &v.destination, &v.remote, &url)
-                    .await
+                self.authorize_checkout(
+                    &local,
+                    &account,
+                    &project,
+                    (&v.destination, &v.remote),
+                    &url,
+                    identity,
+                )
+                .await
             }
             LocalOperation::Push(v) => {
                 let account = account.ok_or(HandError::Forbidden)?;
@@ -136,9 +163,9 @@ impl GitLab {
                             &local,
                             &account,
                             &project,
-                            &v.destination,
-                            &v.remote,
+                            (&v.destination, &v.remote),
                             &url,
+                            identity,
                         )
                         .await?;
                         match local.push(&v, &account.id, &project, &url, true).await? {

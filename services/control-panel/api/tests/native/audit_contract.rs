@@ -172,6 +172,15 @@ pub async fn exercise(db: Database) {
                 .execute($pool)
                 .await
                 .unwrap();
+            // Recreate the exact historical schema, not merely its marker.
+            for sql in [
+                "ALTER TABLE github_runtime_settings DROP COLUMN commit_name",
+                "ALTER TABLE github_runtime_settings DROP COLUMN commit_email",
+                "ALTER TABLE gitlab_runtime_settings DROP COLUMN commit_name",
+                "ALTER TABLE gitlab_runtime_settings DROP COLUMN commit_email",
+            ] {
+                sqlx::query(sql).execute($pool).await.unwrap();
+            }
             sqlx::query("UPDATE control_panel_schema SET version='0002_remove_mcp_timeout'")
                 .execute($pool)
                 .await

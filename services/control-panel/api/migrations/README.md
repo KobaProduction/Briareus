@@ -2,13 +2,19 @@
 
 The immutable native baseline is `0001_initial`. PostgreSQL and explicitly
 selected SQLite use dialect-specific baseline SQL and the same logical
-schema in `schema.json`. The current head is `0003_analyzer_r_identity`. Revision
+schema in `schema.json`. The current head is `0004_git_commit_identity`. Revision
 `0002_remove_mcp_timeout` drops only the retired `mcp_runtime_settings` table.
 Revision 0003 changes the retired invocation module ID `analysis` to
 `analysis-r` without modifying IDs, timestamps, payloads or other modules.
 Fresh databases apply all revisions within one transaction; the prior native
 head upgrades directly after exact schema validation. Incoming audit records
 from the former Hand identity are canonicalized during a rolling deployment.
+Revision 0004 adds nullable `commit_name` and `commit_email` columns to each
+provider's runtime settings. Existing rows retain all flags and default to
+account-derived identity (both columns NULL). The preceding native schema
+is validated before the additive transition, and the resulting schema is
+validated before the transaction commits. A rollback to a prior binary
+requires reviewed schema/data restoration; do not merely change the marker.
 
 Existing native databases must match the exact baseline before that forward
 transition. Adoption of the deployed Python predecessor requires its sole

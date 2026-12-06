@@ -169,11 +169,35 @@ async fn sync_reader(
 async fn terminal(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(s.events.terminal_policy(&s.policies, None).await?))
 }
-async fn github(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(s.policies.git(GitProvider::Github).await?))
+// Keep the legacy three-flag wire shape for older Hands during rollout.
+#[derive(Deserialize)]
+struct GitPolicyQuery {
+    #[serde(default)]
+    include_commit_identity: bool,
 }
-async fn gitlab(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(s.policies.git(GitProvider::Gitlab).await?))
+async fn git_policy(
+    s: &InternalState,
+    provider: GitProvider,
+    q: GitPolicyQuery,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let p = s.policies.git(provider).await?;
+    let mut body = json!({"local_first_guidance":p.local_first_guidance,"local_git_transport_enabled":p.local_git_transport_enabled,"remote_source_mutations_enabled":p.remote_source_mutations_enabled});
+    if q.include_commit_identity {
+        body["commit_identity"] = json!(p.commit_identity);
+    }
+    Ok(Json(body))
+}
+async fn github(
+    State(s): State<InternalState>,
+    Query(q): Query<GitPolicyQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    git_policy(&s, GitProvider::Github, q).await
+}
+async fn gitlab(
+    State(s): State<InternalState>,
+    Query(q): Query<GitPolicyQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    git_policy(&s, GitProvider::Gitlab, q).await
 }
 async fn grafana(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(s.policies.grafana().await?))
