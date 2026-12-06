@@ -21,7 +21,7 @@ Analyzer-G, not a second router.
   can replace old project storage; read-only checks of both marker and repository
   are required before creation and after deletion. The router never writes
   project databases directly.
-- `transfer.rs`: five native workspace transfer operations, bounded chunks,
+- `transfer.rs`: native workspace transfer operations, bounded chunks,
   upload SHA-256 verification, download length/offset checks, locally computed
   download SHA-256 and confined atomic file publication. Failed downloads retain
   the native export; ambiguous requests retain staging and quarantine the worker.
@@ -119,8 +119,10 @@ Use `job_status(job_id)`, `job_read(job_id, cursor, max_bytes)` and
 `job_cancel(job_id)`. Java returns output after execution, not live stdout.
 Results retain native JSON, including explicit native failures. Successful
 RPC completion does not prove that every batch item succeeded. Read each
-item. The journal retains up to 2 MiB of UTF-8 output per record, reports
-truncation and the original size/hash, and admits at most 256 non-discarded records.
+item. One-shot records retain up to 2 MiB of UTF-8 output, with original
+size/hash and explicit truncation. Project jobs retain up to 6 MiB of structured
+checkpoints without truncation. Admission reserves the corresponding capacity
+within the existing 512 MiB total output budget and 256-record limit.
 Retention maintenance is explicit; there is no automatic replay or deletion.
 A running record from a previous router process becomes `outcome_unknown`,
 not succeeded or cancelled. An unconfirmed worker must be recovered explicitly;
@@ -146,12 +148,67 @@ descriptor matches. It recovers already-decoded direct-call targets
 with bounded passes and overlap checks, before save and reopen. It
 does not infer indirect/callback targets or arbitrary pointer values.
 Recovery counters distinguish convergence from exhausted bounds.
+The managed sweep allows up to eight native recovery rounds per program,
+continuing only after a bounded round reports newly created functions.
+A no-progress round stops; non-convergence is reported as incomplete.
+
+Optional `recover_functions=true` selects the extended compatible
+engine contract: decoded direct calls, unique existing computed-call
+references, defined function-pointer data and registered entry points.
+It also accepts constant native stores to defined writable function-pointer
+slots, with no arbitrary register/value guessing. On native x86, an
+existing concrete entry witness can seed the stock disassembler within
+a maximum 4 KiB undefined executable region. An unverified decoded
+body rolls back the native transaction, and existing defined data is
+never cleared. Created and newly decoded entry counts are confirmed
+only after saved readback. It never invents cross-program call XREFs;
+created entries are individually verified after save/reopen. `program_paths` optionally selects an exact subset
+of the folder inventory; `reanalyze=true` explicitly reruns analysis.
+
+With `link_guid_candidates=true`, the sweep first verifies every
+selected program, indexes defined EFI_GUID values, and then persists
+scoped candidate matches in native Program property maps before C
+export. It verifies source/target provenance, opens at most two
+programs at a time, saves and reads back the graph digest, and refreshes
+previous pairs that no longer match. Choose the scope for a single
+firmware version; native imported-program relations exclude distinct
+container identities. Bounds or incomplete evidence prevent a complete
+candidate-pass result. A compact directed bitset plan covers the full
+512-program scope without a 1,024-pair planning cutoff. The separate
+relation-count budget and per-pair native persistence remain in force. Explicit native library path bindings to unique registered exports are
+recorded separately. With `link_service_evidence=true` (requires the
+GUID pass and compatible native contracts), a bounded native decompiler
+pass persists typed static UEFI service calls and verifies their digests.
+It links consumer and producer observations with matching family and
+GUID in independent native maps. FFS ordering requirements and DEPEX
+predicate/producer candidates are separate records, restricted to the same
+verified container. Complete postfix predicates are retained, including
+NOT/OR and SOR; a candidate is not a mandatory or satisfied dependency.
+Canonical, statically addressed InstallPpi descriptor lists must terminate
+within the native bound; each descriptor is a separate observation, including
+null-interface marker PPIs. A referenced pointer-data run preserves native
+DATA references to existing function entries as same-address-space RVAs.
+Overlapping runs may contain adjacent data: neither their extent nor target ABI
+is asserted. Exact public PCD/PI PCD archive declarations are recorded
+separately where the observed slots support the layout.
+The restricted static interface pass records exact typed table slots and
+native method signatures, and a same-block LocatePpi/LocateProtocol
+output-to-computed-call trace. Compatible signatures yield conditional
+method candidates, not unique runtime targets or CALL XREFs.
+Saved maps are historical until explicit fresh native revalidation of both
+programs with the matching scope. An incomplete semantic stage is reported;
+independent verified observations can still be persisted.
+
 
 The job explicitly saves changed analysis, closes, reopens and checks
 the flag and function count. It never closes pre-existing caller
 handles. A failed save or unverified release stops the sweep and
 preserves the handle. Confirmed open failures without remaining
-handles are reported and independent programs continue. Read-only
+handles are reported and independent programs continue. Confirmed local
+analysis/recovery rejection after opening a program can continue only
+after exact handle ownership, idle state, explicit save, reopen and
+matching analyzed flag/function count have been verified; the journal
+records incomplete analysis and the preserved state. Read-only
 programs are skipped and non-program files counted separately.
 A timeout or non-object response fences the worker; no replay.
 
@@ -165,6 +222,26 @@ count discrepancies or failed/unattempted functions prevent full
 coverage. Each program is limited to 100,000 listed functions and 256 MiB
 (or the configured transfer limit, if lower); a job has a 2 GiB total
 artifact budget. These are outputs, not another analysis database.
+Every published artifact is read back before its checkpoint is accepted.
+A complete export additionally verifies every C row, unique native address,
+function inventory digest, header identity and exact summary on the same
+confined file descriptor. `readback_verified=true` confirms this readback;
+for incomplete artifacts it confirms bytes only, not complete coverage.
+The same complete-row validation is required before reusing a full export.
+
+With managed jobs and workspace transfers configured,
+`verify_project_analysis_job(project_id, job_id)` independently rechecks a
+confirmed terminal C-export job without allocating a worker or changing the
+native project. It checks the retained journal digest, selected inventory,
+firmware source bindings (when requested), each complete artifact's identity,
+counts, digest and actual C rows, and every requested stage's checkpoint.
+`complete_requested_scope=true` requires all of those checks, including
+complete C coverage; missing or changed artifacts produce explicit bounded
+problem samples. Failed or incomplete jobs never become successful by this
+readback. This is historical checkpoint evidence: it does not certify
+current native program state, arbitrary runtime calls or complete flash
+traversal. The report contains no C source; the existing artifact store
+remains authoritative. A discarded or unconfirmed journal cannot be verified.
 
 `job_status` exposes project_progress; `job_read` reads append-only
 NDJSON inventory, per-program and summary checkpoints. Cancellation is
@@ -174,15 +251,177 @@ new UUID and `resume_from` referencing a confirmed terminal C-export
 job of the same project and scope, matching completed exports are
 reused only after verifying program identity, function inventory and
 artifact SHA-256. Missing or modified outputs are regenerated;
-changed scope is rejected. Incomplete programs are processed again.
+changed scope is rejected. Incomplete C artifacts can reuse successful individual rows only when
+the prior program identity, function inventory, and complete artifact
+digest match. Each reused row is read from the same descriptor and
+checked again by its digest; failed or missing rows are regenerated.
+Unknown native responses retain the preceding confirmed C rows, with
+unknown and unattempted counts distinguished. Such a checkpoint is
+eligible only after explicit recovery confirms termination. After each function row, sync the artifact prefix and commit its size
+and SHA-256 to the existing job journal before dispatching another
+request. After a process loss, only the journal-confirmed prefix is
+eligible for reuse, and only after native termination is confirmed.
+Ignore uncommitted trailing bytes. The retained .partial path remains
+recoverable even if final publication has not completed.
 An uncertain job is never automatically resumed or replayed.
 
 A verified native analyzed flag is **not** proof of complete analysis.
-This stage does not implement full missed-function recovery beyond
-decoded direct calls, per-function resume within an incomplete
-program, forced reanalysis, firmware import or persistent UEFI
-cross-program links (#574, #572, #576). Production firmware acceptance
-remains separate.
+This stage does not yet resolve arbitrary runtime interface assignments,
+complete DEPEX dispatch closure or actual cross-module method-slot targets
+(#574, #572, #576). Native GUID candidates are a separate evidence category.
+Production firmware acceptance remains separate.
+
+## Phase-specific UEFI entry typing
+
+When the native schema supports it, set `apply_uefi_types=true` on
+`start_project_analysis_job`. This is opt-in and uses the existing
+managed project lease; the underlying mutation endpoint is not exposed
+as a public standalone tool. After initial native analysis and before
+function recovery, the engine verifies native FFS provenance, exact
+saved path and source digest, PE/TE header, registered executable entry,
+language and compiler spec. For IA32/X64 PEIM, PEI Core, DXE Core,
+DXE drivers, EFI applications and traditional/combined MM drivers,
+it resolves the appropriate pinned EDK II archive definitions into the
+program's own datatype manager and checks pointer widths, critical
+structure sizes/offsets and entry prototype. PEI/DXE core prototypes
+are distinct from EFI_IMAGE_ENTRY_POINT; traditional/combined MM uses
+the EFI image prototype during initialization (PI 1.9, volumes I, II
+and IV). IA32 uses __cdecl
+and X64 uses the native Windows __fastcall model. Archive-local pointer
+width is not treated as the resolved program ABI.
+
+An existing compatible signature is reused. A protected or nontrivial
+incompatible signature, ambiguous/unsupported FFS phase or contradictory
+provenance is unresolved; existing labels, comments and instructions are
+not cleared. Conflicting datatype resolution is transactional and does
+not replace user types. Save/reopen checks the same signature evidence
+digest before reporting verification. The job reports separate
+uefi_typing_verified, uefi_typing_changed and uefi_typing_incomplete
+counters; an incomplete requested stage prevents overall success and
+is reported separately from independent candidate evidence. Unknown native outcomes fence the worker.
+
+This stage verifies the entry ABI and selected native type layouts,
+not all service-call ABIs or full UEFI type propagation. SEC,
+unsupported MM foundation/standalone modules and ambiguous combined
+PEI/DXE entry points remain unresolved without additional evidence.
+With the additional opt-in `discover_uefi_guids=true`, after function
+recovery the job examines known GUID bytes at existing native data
+reference destinations in initialized memory, including embedded data in
+executable sections only when it does not overlap decoded instructions,
+function bodies, defined data, or native entry/flow targets. It uses
+the installed firmware-utils GUID database and a verified EFI_GUID
+type. It does not scan all bytes, clear existing data/instructions,
+rename symbols, or infer a service call. Protected or overlapping data
+remains unchanged and is counted as blocked. An exhausted scan budget
+produces no edits; unresolved or blocked scope prevents a successful
+requested stage. The job compares the evidence and database digests
+and candidate counts after save/reopen, including partial results.
+Counts cover only this bounded candidate scope, not all GUIDs in a
+firmware image. With `propagate_uefi_tables=true`, the pass additionally
+uses native SSA and verified entry parameter storage to type previously
+undefined writable globals holding PEI/system/boot/runtime table pointers.
+For verified IA32 PEI, this also recognizes restricted leaf PEI Services
+accessors using native instruction dataflow, and refines only eligible
+return signatures. Counts and readback digests include both categories.
+Only exact pointer-width loads and native write references are accepted.
+Conflicting data or multiple known writes block the candidate. A bounded
+scan with no eligible candidates is not proof of full propagation.
+Readback checks the persisted evidence digest. Neither pass asserts
+runtime interface assignment or arbitrary dynamic call resolution.
+
+## Native firmware inventory and individual module import
+
+With matching native headless descriptors and workspace staging enabled,
+`inventory_workspace_firmware(project_id, workspace_path)` returns the
+source SHA-256, native IFD region and FV/FFS ancestry, section SHA-256 values and parsed
+DEPEX dispatch expressions. Unknown/malformed expressions are explicit.
+A native IFD at the start of the image is inventoried with checked
+non-overlapping region bounds, and the primary BIOS region is opened as
+native FV. Region SHA-256 values and other section counts are retained.
+Other flash regions are not executable module imports.
+Native traversal success does not imply full flash coverage: `corpus_complete`
+is false because the native filesystem may skip unsupported/malformed content.
+Input is limited to 256 MiB, sections to 128 MiB, enumerated section bytes
+to 512 MiB, rows to 4,096 and inventory output to 4 MiB. The native scan has a
+cooperative 90-second deadline; native filesystem mounting is not a hard
+memory/time isolation boundary.
+
+`import_workspace_firmware_section(project_id, workspace_path,
+container_sha256, section_path, section_sha256)` imports one exact executable
+section from that inventory. A different workspace digest is rejected before
+staging. It requires an open project without program handles; the native PE/TE
+loader is selected explicitly, with no raw fallback or overwrite. The program
+path is derived from the full container SHA-256 and native section path digest.
+Native Program options persist the provenance and the owning FFS file's DEPEX
+expressions. The module display name is the native FFS name or GUID;
+its immutable domain path remains version-scoped. Reuse requires matching stored provenance and section digest;
+save/reopen checks exact identity. PE and TE imports do not automatically load or link other libraries.
+A worker retains at most one immutable source-path/digest-bound native
+inventory snapshot, cleared on successful stage cancellation. It retains
+no mounted filesystem or program handle. Each import still mounts the
+native filesystem and verifies the current container and selected section
+bytes, including when reusing an existing saved module.
+
+When advertised by the catalog, supply both `firmware_workspace_path`
+and `firmware_sha256` to `start_project_analysis_job`. Do not supply an
+independent folder or program_paths selection: the job derives its exact
+scope from the verified executable sections of this one source.
+Under one exclusive project lease it stages the source once, verifies
+the full native inventory and program-count limit before imports, and
+journals the planned module identities and each confirmed import.
+Confirmed module failures are counted separately and do not prevent
+independent imports or analysis, provided no program handles remain.
+A failed import prevents a successful overall result or complete GUID
+candidate pass. Uncertain native requests retain the stage and fence
+the worker; never automatically replay them. Cancellation stops between
+confirmed operations and does not undo saved modules. Confirmed cleanup
+precedes the scoped analysis. The reopened program's source SHA-256,
+DomainFile ID and language must match the import before analysis, after
+save/reopen and after relation linking. An identity mismatch preserves
+the open program for inspection. Identical UUID submission is a lookup;
+a new UUID revalidates the source and native saved provenance before
+reusing imports. C-export resume additionally requires an identical
+verified program scope. A new job without export resume can recheck
+imports after a previously confirmed partial failure.
+
+For an existing annotated firmware project, additionally specify the advertised
+`firmware_existing_folder` with the exact existing folder. The source path
+and SHA-256 are still mandatory; this replaces import, not the existing
+managed job/lease. Native preflight requires a bijective match of all source
+executable sections and the saved programs under that folder, no read-only
+or versioned programs, and exact original native FileBytes digests. It rejects
+duplicate/ambiguous hashes, mismatched provenance or a different program
+identity before modifying any program. Each bound program retains its original
+DomainFile ID, path, name, functions, types and annotations. Save/reopen
+verifies provenance; a repeated binding performs no new write. The two
+private native endpoints are not public standalone mutation tools.
+An existing program whose native mapping has no initialized executable
+memory can still have verified source provenance. The job reports it as
+`no_initialized_executable_mapping`, increments the explicit mapping-unavailable
+and skipped counters, and continues independent programs without claiming
+complete native analysis. This does not establish that the source is data-only.
+
+When the native binding descriptor advertises `repair_compact_pe_mappings`,
+explicitly set it to `true` together with `firmware_existing_folder` to
+request recovery of eligible missing compact PE32 mappings. Default binding
+remains provenance-only. The engine requires an exact single-section IA32
+PE at its preferred base, verified original FileBytes, bounded compact raw
+offset and matching existing uninitialized native block. Data directories,
+relocations, modified source bytes or protected code/data are rejected. The
+existing block is initialized in place with a verified copy of source bytes;
+this does not claim a file-backed sub-block. A saved repair record and block
+bytes are verified after reopen; the old analyzed flag is invalidated so the
+managed sweep analyzes the repaired program. No new import or program rename.
+`firmware_mapping_repaired` counts verified repairs separately from missing
+mappings, which remain incomplete with a diagnostic reason. Repeated jobs
+with a fresh preflight do not repeat a repair.
+
+A successful job only verifies the selected native scope, not full
+firmware coverage. Nested/compressed corpus acceptance, complete dispatch
+closure, other entry phases, arbitrary dynamic interface resolution and
+corpus-scale acceptance are not established by this bounded workflow. The native filesystem still mounts the container
+per module, so improved enumeration reuse is not proof of scalability.
+
 
 ## Stored scripts and job retention
 
@@ -203,8 +442,8 @@ Use `job_list(project_id, offset, limit)` to inspect records and capacity.
 `job_discard_output(job_id, output_sha256)` explicitly removes the retained
 output of a confirmed terminal job. It preserves the UUID, request
 fingerprint, state and original result digest. Old UUIDs cannot be
-replayed. The journal allows 256 non-discarded records and 16,384 total
-identities; no automatic deletion occurs. Archive needed results before
+replayed. The journal allows 256 non-discarded records within the reserved
+output budget and 16,384 total identities; no automatic deletion occurs. Archive needed results before
 discarding them.
 
 ## Worker recovery and shutdown

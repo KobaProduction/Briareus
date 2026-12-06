@@ -28,7 +28,12 @@ use uuid::Uuid;
 const MAX_JOBS: usize = 256;
 const MAX_IDENTITIES: usize = 16384;
 const MAX_RECORD: u64 = 16 * 1024 * 1024;
+// One-shot RPC results retain their existing contract. Project jobs keep
+// structured evidence for up to 512 programs and need a larger checkpoint
+// budget. Reserve capacity at admission, rather than silently dropping rows.
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
+const MAX_PROJECT_OUTPUT: usize = 6 * 1024 * 1024;
+const MAX_RETAINED_OUTPUT_BUDGET: usize = MAX_JOBS * MAX_OUTPUT;
 const MAX_INPUT: usize = 256 * 1024;
 const MAX_READ: usize = 64 * 1024;
 
@@ -72,10 +77,42 @@ struct Record {
     project_progress: Option<Progress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project_spec: Option<ProjectAnalysisJob>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    durable_export: Option<Value>,
     native_termination_confirmed: bool,
     error: Option<String>,
 }
 impl Record {
+    fn output_budget(&self) -> usize {
+        if self.output_discarded {
+            0
+        } else if self.project_spec.is_some() {
+            MAX_PROJECT_OUTPUT
+        } else {
+            MAX_OUTPUT
+        }
+    }
+
+    fn append_project_event(&mut self, event: &Value) -> Result<(), EngineError> {
+        let text = serde_json::to_string(event).map_err(|_| storage())?;
+        if self
+            .output
+            .len()
+            .saturating_add(text.len())
+            .saturating_add(1)
+            > MAX_PROJECT_OUTPUT
+        {
+            return Err(EngineError::Rejected(
+                "Project checkpoint output capacity reached; prior records retained".into(),
+            ));
+        }
+        self.output.push_str(&text);
+        self.output.push('\n');
+        self.output_bytes = self.output.len();
+        self.output_sha256 = format!("{:x}", Sha256::digest(self.output.as_bytes()));
+        Ok(())
+    }
+
     fn public(&self) -> Value {
         let mut result = serde_json::to_value(self).expect("serializable record");
         let object = result.as_object_mut().expect("record object");
@@ -453,6 +490,256 @@ impl Jobs {
             .ok_or(EngineError::Invalid("unknown job_id"))?;
         Ok(record.public())
     }
+    /// Revalidate the retained checkpoint and every complete native C artifact
+    /// without acquiring a worker or changing the saved project. This is proof
+    /// of historical requested-scope coverage, not current native analysis or
+    /// the semantic completeness of the firmware container.
+    pub async fn verify_project_analysis(
+        &self,
+        project: &str,
+        id: &str,
+        transfers: &crate::transfer::Transfers,
+    ) -> Result<Value, EngineError> {
+        let record = {
+            let journal = self.journal.lock().map_err(|_| storage())?;
+            journal
+                .records
+                .get(&job_id(id)?)
+                .cloned()
+                .ok_or(EngineError::Invalid("unknown job_id"))?
+        };
+        let spec =
+            record
+                .project_spec
+                .as_ref()
+                .filter(|s| s.export_c)
+                .ok_or(EngineError::Invalid(
+                    "C-export project analysis job required",
+                ))?;
+        if record.project_id != project || spec.project_id != project {
+            return Err(EngineError::Invalid(
+                "job does not belong to selected project",
+            ));
+        }
+        if !record.state.terminal()
+            || !record.native_termination_confirmed
+            || record.output_discarded
+            || record.output_truncated
+        {
+            return Err(EngineError::Invalid(
+                "verification requires retained, confirmed terminal job output",
+            ));
+        }
+        if record.output.len() != record.output_bytes
+            || format!("{:x}", Sha256::digest(record.output.as_bytes())) != record.output_sha256
+        {
+            return Err(storage());
+        }
+        let progress = record.project_progress.as_ref().ok_or_else(storage)?;
+        let mut inventory = None;
+        let mut firmware_inventory = None;
+        let mut firmware_bindings = BTreeMap::new();
+        let mut verified = BTreeMap::new();
+        let mut summary = None;
+        let mut relation_summary = None;
+        for line in record.output.lines() {
+            let event: Value = serde_json::from_str(line).map_err(|_| storage())?;
+            match event["event"].as_str() {
+                Some("inventory") if inventory.is_some() => return Err(storage()),
+                Some("inventory") => inventory = Some(event),
+                Some("firmware_inventory") if firmware_inventory.is_some() => return Err(storage()),
+                Some("firmware_inventory") => firmware_inventory = Some(event),
+                Some("firmware_section_verified") => {
+                    let path = event["path"].as_str().ok_or_else(storage)?.to_owned();
+                    if firmware_bindings.insert(path, event).is_some() {
+                        return Err(storage());
+                    }
+                }
+                Some("program_verified") => {
+                    let path = event["path"].as_str().ok_or_else(storage)?.to_owned();
+                    if verified.insert(path, event).is_some() {
+                        return Err(storage());
+                    }
+                }
+                Some("guid_candidate_summary") if relation_summary.is_some() => {
+                    return Err(storage());
+                }
+                Some("guid_candidate_summary") => relation_summary = Some(event),
+                Some("summary") if summary.is_some() => return Err(storage()),
+                Some("summary") => summary = Some(event),
+                _ => {}
+            }
+        }
+        let inventory = inventory.ok_or(EngineError::Invalid(
+            "job has no confirmed program inventory",
+        ))?;
+        let programs = inventory["programs"].as_array().ok_or_else(storage)?;
+        let mut planned = std::collections::BTreeSet::new();
+        for row in programs {
+            let path = row["path"]
+                .as_str()
+                .filter(|p| project_analysis::valid_path(p))
+                .ok_or_else(storage)?;
+            if !planned.insert(path.to_owned()) {
+                return Err(storage());
+            }
+        }
+        if planned.len() > project_analysis::MAX_PROGRAMS
+            || planned.len() != progress.total
+            || verified.len() != progress.verified
+            || verified.keys().any(|p| !planned.contains(p))
+            || inventory["inventory_sha256"].as_str() != progress.inventory_sha256.as_deref()
+        {
+            return Err(storage());
+        }
+        let mut firmware_verified = spec.firmware_sha256.is_none();
+        if let Some(expected) = &spec.firmware_sha256 {
+            firmware_verified = false;
+            if let Some(inv) = firmware_inventory.as_ref()
+                && let Some(rows) = inv["planned"].as_array()
+            {
+                let source_paths: Option<std::collections::BTreeSet<_>> = rows
+                    .iter()
+                    .map(|r| r["path"].as_str().map(str::to_owned))
+                    .collect();
+                firmware_verified = inv["container_sha256"] == *expected
+                    && rows.len() == progress.firmware_total
+                    && progress.firmware_imported == planned.len()
+                    && progress.firmware_failed == 0
+                    && source_paths.as_ref() == Some(&planned)
+                    && rows.len() == planned.len()
+                    && firmware_bindings.len() == planned.len()
+                    && rows.iter().all(|r| {
+                        let Some(path) = r["path"].as_str() else {
+                            return false;
+                        };
+                        let (Some(binding), Some(program)) =
+                            (firmware_bindings.get(path), verified.get(path))
+                        else {
+                            return false;
+                        };
+                        let identity = &program["export"]["identity"];
+                        binding["section_sha256"] == r["section_sha256"]
+                            && identity["source_sha256"] == r["section_sha256"]
+                            && identity["domain_file_id"] == binding["domain_file_id"]
+                            && identity["language"] == binding["language"]
+                            && r["section_sha256"]
+                                .as_str()
+                                .is_some_and(crate::firmware_job::valid_sha)
+                            && binding["native_mapping_verified"] == true
+                    });
+            }
+        }
+        let mut artifacts_verified = 0usize;
+        let mut functions = 0u64;
+        let mut external = 0u64;
+        let mut bytes = 0u64;
+        let mut problems = Vec::new();
+        for path in &planned {
+            let problem = match verified.get(path) {
+                None => Some("program has no verified checkpoint"),
+                Some(row) if row["native_analyzed_flag"] != true => {
+                    Some("native analysis not verified")
+                }
+                Some(row) => {
+                    let identity = &row["export"]["identity"];
+                    let artifact = &row["export"]["artifact"];
+                    if identity["resume_identity_verified"] != true
+                        || identity["function_count"] != row["function_count"]
+                    {
+                        Some("stable native export identity not verified")
+                    } else if artifact["coverage"]["complete"] != true {
+                        Some("C coverage incomplete")
+                    } else {
+                        match crate::project_export::verify_complete_export(
+                            transfers, path, identity, artifact,
+                        )
+                        .await
+                        {
+                            Ok(proof) => {
+                                artifacts_verified += 1;
+                                functions =
+                                    functions.checked_add(proof.functions).ok_or_else(storage)?;
+                                external =
+                                    external.checked_add(proof.external).ok_or_else(storage)?;
+                                bytes = bytes.checked_add(proof.bytes).ok_or_else(storage)?;
+                                None
+                            }
+                            Err(_) => Some(
+                                "C artifact missing, altered or inconsistent with recorded inventory",
+                            ),
+                        }
+                    }
+                }
+            };
+            if let Some(reason) = problem
+                && problems.len() < 32
+            {
+                problems.push(json!({"path":path,"reason":reason}));
+            }
+        }
+        let complete_c = artifacts_verified == planned.len()
+            && !planned.is_empty()
+            && functions == progress.functions_succeeded
+            && external == progress.external_without_local_body
+            && bytes == progress.export_bytes
+            && progress.export_complete == planned.len()
+            && progress.functions_failed == 0
+            && progress.functions_unknown == 0
+            && progress.functions_not_attempted == 0
+            && progress.export_incomplete == 0;
+        let stages_succeeded = record.state == State::Succeeded
+            && summary.as_ref().is_some_and(|s| s["success"] == true)
+            && progress.verified == planned.len()
+            && progress.failed == 0
+            && progress.skipped == 0
+            && progress.firmware_failed == 0
+            && progress.firmware_mapping_unavailable == 0
+            && progress.recovery_incomplete == 0
+            && progress.uefi_typing_incomplete == 0
+            && progress.uefi_table_incomplete == 0
+            && progress.guid_discovery_incomplete == 0
+            && !progress.guid_candidate_incomplete
+            && !progress.dispatch_incomplete
+            && !progress.service_evidence_incomplete
+            && (!spec.apply_uefi_types
+                || (progress.uefi_typing_verified == planned.len()
+                    && verified
+                        .values()
+                        .all(|v| v["uefi_typing"]["complete"] == true)))
+            && (!spec.propagate_uefi_tables
+                || (progress.uefi_table_verified == planned.len()
+                    && verified
+                        .values()
+                        .all(|v| v["uefi_tables"]["complete"] == true)))
+            && (!spec.discover_uefi_guids
+                || (progress.guid_discovery_verified == planned.len()
+                    && verified
+                        .values()
+                        .all(|v| v["guid_discovery"]["complete"] == true)))
+            && (!(spec.recover_direct_calls || spec.recover_functions)
+                || verified
+                    .values()
+                    .all(|v| v["direct_call_recovery"]["converged"] == true))
+            && (!spec.link_guid_candidates
+                || relation_summary
+                    .as_ref()
+                    .is_some_and(|v| v["complete"] == true));
+        Ok(
+            json!({"job_id":id,"project_id":project,"job_state":record.state,
+            "journal_verified":true,"native_termination_confirmed":true,
+            "planned_programs":planned.len(),"verified_programs":verified.len(),
+            "artifacts_verified":artifacts_verified,"artifacts_unverified":planned.len()-artifacts_verified,
+            "functions_verified":functions,"external_without_local_body":external,"export_bytes_verified":bytes,
+            "complete_c_coverage":complete_c,"all_requested_stages_succeeded":stages_succeeded,
+            "firmware_source_scope_verified":spec.firmware_sha256.as_ref().map(|_|firmware_verified),
+            "complete_requested_scope":complete_c && stages_succeeded && firmware_verified,
+            "corpus_complete":false,"current_native_state_verified":false,
+            "problem_samples":problems,"problem_samples_truncated":planned.len()-artifacts_verified>32,
+            "verification":"historical durable checkpoint and native C artifact readback; not current program state or complete semantic recovery"}),
+        )
+    }
+
     /// Discard only retained output from a confirmed terminal job. Keep its
     /// identity, original result hash and state so the UUID cannot be replayed.
     pub fn discard_output(&self, id: &str, expected_sha256: &str) -> Result<Value, EngineError> {
@@ -476,6 +763,7 @@ impl Jobs {
         if !record.output_discarded {
             record.output.clear();
             record.output_discarded = true;
+            record.durable_export = None;
             record.updated_at_ms = now();
             journal.put(record.clone())?;
         }
@@ -503,7 +791,10 @@ impl Jobs {
         Ok(
             json!({"project_id":project,"count":count,"offset":offset,"returned":jobs.len(),"next_offset":if offset.saturating_add(jobs.len())<count{Some(offset+jobs.len())}else{None},"jobs":jobs,
             "retained_record_count":journal.records.values().filter(|r|!r.output_discarded).count(),
-            "retained_record_limit":MAX_JOBS,"identity_count":journal.records.len(),"identity_limit":MAX_IDENTITIES}),
+            "retained_record_limit":MAX_JOBS,"identity_count":journal.records.len(),"identity_limit":MAX_IDENTITIES,
+            "retained_output_budget_reserved_bytes":journal.records.values().map(Record::output_budget).sum::<usize>(),
+            "retained_output_budget_limit_bytes":MAX_RETAINED_OUTPUT_BUDGET,
+            "project_output_limit_bytes":MAX_PROJECT_OUTPUT}),
         )
     }
 
@@ -748,9 +1039,9 @@ impl Jobs {
         transfers: Option<crate::transfer::Transfers>,
     ) -> Result<Value, EngineError> {
         args.validate()?;
-        if args.export_c && transfers.is_none() {
+        if (args.export_c || args.firmware_sha256.is_some()) && transfers.is_none() {
             return Err(EngineError::Invalid(
-                "Project C export requires a configured Server workspace",
+                "Project C export or firmware import requires a configured Server workspace",
             ));
         }
         let id = job_id(&args.job_id)?;
@@ -803,10 +1094,13 @@ impl Jobs {
                     || !previous.state.terminal()
                     || !previous.native_termination_confirmed
                     || previous.output_discarded
-                    || !previous
-                        .project_spec
-                        .as_ref()
-                        .is_some_and(|s| s.export_c && s.folder == args.folder)
+                    || !previous.project_spec.as_ref().is_some_and(|s| {
+                        s.export_c
+                            && s.folder == args.folder
+                            && s.firmware_sha256 == args.firmware_sha256
+                            && s.firmware_existing_folder == args.firmware_existing_folder
+                            && s.repair_compact_pe_mappings == args.repair_compact_pe_mappings
+                    })
                 {
                     return Err(EngineError::Invalid(
                         "Resume requires a confirmed terminal C-export job of the same project and scope",
@@ -818,12 +1112,22 @@ impl Jobs {
                     let event: Value = serde_json::from_str(line).map_err(|_| storage())?;
                     if event["event"] == "inventory" {
                         scope = event["scope_sha256"].as_str().map(str::to_owned);
-                    } else if event["event"] == "program_verified" && event["export"].is_object() {
+                    } else if matches!(
+                        event["event"].as_str(),
+                        Some("program_verified" | "program_export_checkpoint")
+                    ) && event["export"].is_object()
+                    {
                         let path = event["path"].as_str().ok_or_else(storage)?.to_owned();
                         if programs.insert(path, event["export"].clone()).is_some() {
                             return Err(storage());
                         }
                     }
+                }
+                if let Some(prefix) = &previous.durable_export {
+                    let path = prefix["path"].as_str().ok_or_else(storage)?.to_owned();
+                    programs
+                        .entry(path)
+                        .or_insert_with(|| prefix["export"].clone());
                 }
                 work.resume = Some(ResumePlan {
                     scope_sha256: scope
@@ -864,6 +1168,17 @@ impl Jobs {
                     .filter(|r| !r.output_discarded)
                     .count()
                     >= MAX_JOBS
+                || journal
+                    .records
+                    .values()
+                    .map(Record::output_budget)
+                    .sum::<usize>()
+                    .saturating_add(if work.project_analysis.is_some() {
+                        MAX_PROJECT_OUTPUT
+                    } else {
+                        MAX_OUTPUT
+                    })
+                    > MAX_RETAINED_OUTPUT_BUDGET
             {
                 return Err(EngineError::Rejected(
                     "Job journal capacity reached; explicit retention maintenance required".into(),
@@ -918,6 +1233,7 @@ impl Jobs {
                     stage: "accepted".into(),
                     ..Default::default()
                 }),
+                durable_export: None,
                 native_termination_confirmed: false,
                 error: None,
             };
@@ -1031,11 +1347,15 @@ impl Jobs {
             } else {
                 None
             };
-            let result =
-                project_analysis::run(&mut lease, spec, cancel, export, |progress, event| {
-                    self.checkpoint(work.id, progress, event)
-                })
-                .await;
+            let result = project_analysis::run(
+                &mut lease,
+                spec,
+                cancel,
+                export,
+                work.transfers.as_ref(),
+                |progress, event| self.checkpoint(work.id, progress, event),
+            )
+            .await;
             return if lease.confirmed() {
                 result
             } else {
@@ -1100,22 +1420,27 @@ impl Jobs {
     fn checkpoint(&self, id: Uuid, progress: &Progress, event: Value) -> Result<(), EngineError> {
         let mut journal = self.journal.lock().map_err(|_| storage())?;
         let mut record = journal.records.get(&id).cloned().ok_or_else(storage)?;
-        let text = serde_json::to_string(&event).map_err(|_| storage())?;
-        if record
-            .output
-            .len()
-            .saturating_add(text.len())
-            .saturating_add(1)
-            > MAX_OUTPUT
-        {
-            return Err(EngineError::Rejected(
-                "Project checkpoint output capacity reached; prior records retained".into(),
-            ));
+        if event["event"] == "durable_export_prefix" {
+            if record.state != State::Running
+                || event["path"].as_str() != progress.current_program.as_deref()
+            {
+                return Err(storage());
+            }
+            record.durable_export = Some(event);
+            record.updated_at_ms = now();
+            return journal.put(record);
         }
-        record.output.push_str(&text);
-        record.output.push('\n');
-        record.output_bytes = record.output.len();
-        record.output_sha256 = format!("{:x}", Sha256::digest(record.output.as_bytes()));
+        if matches!(
+            event["event"].as_str(),
+            Some("program_verified" | "program_export_checkpoint")
+        ) && record
+            .durable_export
+            .as_ref()
+            .is_some_and(|p| p["path"] == event["path"])
+        {
+            record.durable_export = None;
+        }
+        record.append_project_event(&event)?;
         record.project_progress = Some(progress.clone());
         record.updated_at_ms = now();
         journal.put(record)
@@ -1158,5 +1483,76 @@ impl Jobs {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod corpus_journal_tests {
+    use super::*;
+
+    #[test]
+    fn corpus_checkpoint_budget_and_cursor_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let mut record: Record = serde_json::from_value(json!({
+            "job_id":id, "fingerprint":"fixture", "project_id":"corpus-fixture",
+            "program":"", "operation":"project_analysis","state":"succeeded",
+            "created_at_ms":0,"updated_at_ms":0,"worker_index":null,"worker_pid":null,
+            "output":"","output_bytes":0,"output_sha256":"",
+            "output_truncated":false,"output_discarded":false,
+            "native_termination_confirmed":true,"error":null,
+            "project_spec":{"job_id":id,"project_id":"corpus-fixture","export_c":true}
+        }))
+        .unwrap();
+        assert_eq!(record.output_budget(), MAX_PROJECT_OUTPUT);
+        for index in 0..265 {
+            // Generated evidence, not a real firmware artifact or a native
+            // success claim. Exercise NDJSON escaping and the corpus scale.
+            record
+                .append_project_event(&json!({
+                    "event":"program_analysis_verified","path":format!("/fixture/{index}"),
+                    "evidence":"quoted \"GUID\" \\ path; ".repeat(440)
+                }))
+                .unwrap();
+        }
+        assert!(record.output.len() > MAX_OUTPUT);
+        assert!(record.output.len() < MAX_PROJECT_OUTPUT);
+        let expected = record.output.clone();
+        let digest = record.output_sha256.clone();
+        let too_large = json!({"event":"oversized","evidence":"x".repeat(MAX_PROJECT_OUTPUT)});
+        assert!(record.append_project_event(&too_large).is_err());
+        assert_eq!(record.output, expected);
+        {
+            let mut journal = Journal::open(dir.path()).unwrap();
+            journal.put(record).unwrap();
+        }
+        let jobs = Jobs::open(dir.path(), None, false).unwrap();
+        let mut cursor = 0;
+        let mut collected = String::new();
+        loop {
+            let page = jobs.read(&id.to_string(), cursor, MAX_READ).unwrap();
+            collected.push_str(page["output"].as_str().unwrap());
+            let next = page["next_cursor"].as_u64().unwrap() as usize;
+            if page["eof"] == true {
+                break;
+            }
+            assert!(next > cursor);
+            cursor = next;
+        }
+        assert_eq!(collected, expected);
+        assert_eq!(
+            jobs.status(&id.to_string()).unwrap()["output_sha256"],
+            digest
+        );
+        let capacity = jobs.list("corpus-fixture", 0, 10).unwrap();
+        assert_eq!(
+            capacity["retained_output_budget_reserved_bytes"],
+            MAX_PROJECT_OUTPUT
+        );
+        jobs.discard_output(&id.to_string(), &digest).unwrap();
+        assert_eq!(
+            jobs.list("corpus-fixture", 0, 10).unwrap()["retained_output_budget_reserved_bytes"],
+            0
+        );
     }
 }

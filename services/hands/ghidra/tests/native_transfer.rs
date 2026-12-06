@@ -8,7 +8,7 @@ use axum::{
 use briareus_ghidra::{
     engine::{Engine, EngineError},
     projects::{Project, ProjectPool},
-    transfer::{ExportProgram, ImportFile, Transfers},
+    transfer::{ExportProgram, ImportFile, ImportFirmwareSection, InventoryFirmware, Transfers},
 };
 use serde_json::{Value, json};
 use std::sync::{
@@ -23,6 +23,7 @@ const STAGE: &str = "bbbbbbbb-1111-2222-3333-444444444444";
 enum Fault {
     Offset,
     UnknownImport,
+    UnknownStageWrite,
     DownloadOffset,
     Success,
 }
@@ -68,6 +69,7 @@ async fn setup(
             let bytes=STANDARD.decode(args["data_base64"].as_str().unwrap()).unwrap();
             let len=bytes.len() as u64;
             s.content.lock().await.extend_from_slice(&bytes);
+            if matches!(s.fault,Fault::UnknownStageWrite) {return Json(json!("incomplete response"));}
             let next=args["offset"].as_u64().unwrap()+len;
             Json(json!({"stage_id":STAGE,"next_offset":if matches!(s.fault,Fault::Offset){next+1}else{next}}))
         }))
@@ -77,7 +79,25 @@ async fn setup(
                 "committed":true,"path":format!("/artifacts/.koba-stage/{STAGE}/input.bin")}))
         }))
         .route("/artifact_stage_cancel",post(|State(s):State<Arc<Fixture>>|async move {
-            s.cancelled.fetch_add(1,Ordering::SeqCst);Json(json!({"cancelled":true}))
+            s.cancelled.fetch_add(1,Ordering::SeqCst);Json(json!({"stage_id":STAGE,"cancelled":true}))
+        }))
+        .route("/inventory_firmware_container",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move {
+            let stage=s.stage.lock().await;
+            assert_eq!(args["sha256"],stage["sha256"]);
+            assert_eq!(args["file_path"],format!("/artifacts/.koba-stage/{STAGE}/input.bin"));
+            Json(json!({"success":true,"container_sha256":stage["sha256"],"filesystem_type":"fv",
+                "native_traversal_complete":true,"corpus_complete":false,"section_count":0,"sections":[]}))
+        }))
+        .route("/import_firmware_section",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move {
+            use sha2::{Digest,Sha256};
+            let stage=s.stage.lock().await;
+            assert_eq!(args["sha256"],stage["sha256"]);
+            let digest=args["sha256"].as_str().unwrap();
+            let key=format!("{:x}",Sha256::digest(args["section_path"].as_str().unwrap().as_bytes()));
+            s.imported.fetch_add(1,Ordering::SeqCst);
+            Json(json!({"success":true,"verified":true,"corpus_complete":false,"reused":false,
+                "source_sha256":args["section_sha256"],"domain_file_id":"fixture-module","language":"x86:LE:64:default",
+                "path":format!("/firmware/{}/{}/{}/module-{}", &digest[..32], &digest[32..], &key[..32], &key[32..])}))
         }))
         .route("/import_file",post(|State(s):State<Arc<Fixture>>|async move {
             s.imported.fetch_add(1,Ordering::SeqCst);
@@ -131,6 +151,76 @@ fn workspace() -> (TempDir, Transfers) {
     std::fs::write(dir.path().join("input.bin"), b"abc").unwrap();
     let transfers = Transfers::new(dir.path(), 1024 * 1024).unwrap();
     (dir, transfers)
+}
+
+#[tokio::test]
+async fn firmware_import_requires_inventory_digest_before_staging() {
+    let (state, pool, id, task) = setup(Fault::Success).await;
+    let (_dir, transfer) = workspace();
+    let args = ImportFirmwareSection {
+        project_id: id,
+        workspace_path: "input.bin".into(),
+        container_sha256: "0".repeat(64),
+        section_path: "/volume/module/PE32".into(),
+        section_sha256: "1".repeat(64),
+    };
+    assert!(matches!(
+        transfer.import_firmware_section(&pool, args).await,
+        Err(EngineError::Invalid(_))
+    ));
+    assert!(state.stage.lock().await.is_null());
+    assert_eq!(state.imported.load(Ordering::SeqCst), 0);
+    task.abort();
+}
+
+#[tokio::test]
+async fn firmware_import_verifies_identity_and_cleans_stage() {
+    let (state, pool, id, task) = setup(Fault::Success).await;
+    let (_dir, transfer) = workspace();
+    let inventory = transfer
+        .inventory_firmware(
+            &pool,
+            InventoryFirmware {
+                project_id: id.clone(),
+                workspace_path: "input.bin".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let digest = inventory["sha256"].as_str().unwrap().to_owned();
+    let args = ImportFirmwareSection {
+        project_id: id,
+        workspace_path: "input.bin".into(),
+        container_sha256: digest,
+        section_path: "/volume/module/PE32".into(),
+        section_sha256: "1".repeat(64),
+    };
+    let result = transfer.import_firmware_section(&pool, args).await.unwrap();
+    assert_eq!(result["result"]["verified"], true);
+    assert_eq!(state.imported.load(Ordering::SeqCst), 1);
+    assert_eq!(state.cancelled.load(Ordering::SeqCst), 2);
+    task.abort();
+}
+
+#[tokio::test]
+async fn firmware_inventory_uses_verified_workspace_stage_and_cleans_up() {
+    let (state, pool, id, task) = setup(Fault::Success).await;
+    let (_dir, transfer) = workspace();
+    let result = transfer
+        .inventory_firmware(
+            &pool,
+            InventoryFirmware {
+                project_id: id,
+                workspace_path: "input.bin".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["sha256"], result["result"]["container_sha256"]);
+    assert_eq!(result["result"]["corpus_complete"], false);
+    assert_eq!(state.cancelled.load(Ordering::SeqCst), 1);
+    assert_eq!(state.imported.load(Ordering::SeqCst), 0);
+    task.abort();
 }
 
 #[tokio::test]
@@ -241,5 +331,24 @@ async fn successful_native_import_preserves_bytes_and_source_and_cleans_stage() 
         original
     );
     assert_eq!(pool.session_info(&id).await.unwrap()["session"], "active");
+    task.abort();
+}
+
+#[tokio::test]
+async fn unconfirmed_stage_write_is_not_replayed_or_cancelled() {
+    let (state, pool, id, task) = setup(Fault::UnknownStageWrite).await;
+    let (_dir, transfer) = workspace();
+    let err = transfer
+        .import_file(&pool, input(&id, "input.bin"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EngineError::TransferIncomplete(_)));
+    assert_eq!(state.imported.load(Ordering::SeqCst), 0);
+    assert_eq!(state.cancelled.load(Ordering::SeqCst), 0);
+    assert_eq!(&*state.content.lock().await, b"abc");
+    assert_eq!(
+        pool.session_info(&id).await.unwrap()["session"],
+        "uncertain"
+    );
     task.abort();
 }

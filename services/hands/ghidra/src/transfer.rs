@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::{
     engine::{Arguments, EngineError},
-    projects::ProjectPool,
+    projects::{ProjectLease, ProjectPool},
 };
 
 const CHUNK: usize = 1024 * 1024;
@@ -49,6 +49,23 @@ pub struct ImportFile {
     pub compiler_spec: String,
     #[serde(default = "yes")]
     pub auto_analyze: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InventoryFirmware {
+    pub project_id: String,
+    pub workspace_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportFirmwareSection {
+    pub project_id: String,
+    pub workspace_path: String,
+    pub container_sha256: String,
+    pub section_path: String,
+    pub section_sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +136,86 @@ fn number(value: &Value, key: &str) -> Result<u64, EngineError> {
         .ok_or(EngineError::InvalidResponse)
 }
 
+// Staging endpoints are structured native operations. A non-object
+// response cannot confirm completion of a write or commit.
+async fn stage_post(
+    lease: &mut ProjectLease<'_>,
+    path: &str,
+    args: Arguments,
+    timeout: Duration,
+) -> Result<Value, EngineError> {
+    crate::project_analysis::request(lease, Method::POST, path, &[], Some(args), timeout).await
+}
+
+pub(crate) async fn upload_stage(
+    lease: &mut ProjectLease<'_>,
+    begun: &Value,
+    stage: &str,
+    file: &mut tokio::fs::File,
+    size: u64,
+    digest: &str,
+) -> Result<String, EngineError> {
+    let chunk = number(begun, "chunk_bytes")?.min(CHUNK as u64) as usize;
+    if chunk == 0 || number(begun, "next_offset")? != 0 || number(begun, "expected_size")? != size {
+        return Err(EngineError::InvalidResponse);
+    }
+    let mut buffer = vec![0; chunk];
+    let mut offset = 0;
+    while offset < size {
+        let count = file.read(&mut buffer).await.map_err(filesystem)?;
+        if count == 0 || offset + count as u64 > size {
+            return Err(EngineError::Invalid("source changed during transfer"));
+        }
+        let response=stage_post(lease,"/artifact_stage_write",body(json!({"stage_id":stage,"offset":offset,"data_base64":STANDARD.encode(&buffer[..count])})),REQUEST).await?;
+        offset += count as u64;
+        if field(&response, "stage_id")? != stage || number(&response, "next_offset")? != offset {
+            return Err(EngineError::InvalidResponse);
+        }
+    }
+    if file.read(&mut buffer[..1]).await.map_err(filesystem)? != 0 {
+        return Err(EngineError::Invalid("source grew during transfer"));
+    }
+    let finished = stage_post(
+        lease,
+        "/artifact_stage_finish",
+        body(json!({"stage_id":stage})),
+        LONG,
+    )
+    .await?;
+    if field(&finished, "stage_id")? != stage
+        || number(&finished, "next_offset")? != size
+        || field(&finished, "sha256")? != digest
+        || finished.get("committed") != Some(&Value::Bool(true))
+    {
+        return Err(EngineError::InvalidResponse);
+    }
+    Ok(field(&finished, "path")?.to_owned())
+}
+
+pub(crate) async fn cleanup_stage(lease: &mut ProjectLease<'_>, stage: &str) -> &'static str {
+    if lease.confirmed() {
+        match stage_post(
+            lease,
+            "/artifact_stage_cancel",
+            body(json!({"stage_id":stage})),
+            REQUEST,
+        )
+        .await
+        {
+            Ok(v)
+                if v["stage_id"] == stage
+                    && (v.get("cancelled") == Some(&Value::Bool(true))
+                        || v.get("already_absent") == Some(&Value::Bool(true))) =>
+            {
+                ""
+            }
+            _ => "Stage cleanup not confirmed",
+        }
+    } else {
+        "Stage retained: native request outcome unknown"
+    }
+}
+
 impl Transfers {
     pub fn new(mount: &Path, max_bytes: u64) -> Result<Self, EngineError> {
         if !mount.is_absolute() || max_bytes == 0 || max_bytes > MAX_LIMIT {
@@ -163,9 +260,10 @@ impl Transfers {
         Ok(relative.to_path_buf())
     }
 
-    async fn input(
+    pub(crate) async fn input_limited(
         &self,
         path: &str,
+        limit: u64,
     ) -> Result<(tokio::fs::File, String, u64, String), EngineError> {
         let relative = self.relative(path)?;
         let name = relative
@@ -190,7 +288,7 @@ impl Transfers {
             .open_with(&relative, &options)
             .map_err(filesystem)?;
         let metadata = file.metadata().map_err(filesystem)?;
-        if !metadata.is_file() || metadata.len() > self.max_bytes {
+        if !metadata.is_file() || metadata.len() > self.max_bytes.min(limit) {
             return Err(EngineError::Invalid("workspace file type or size"));
         }
         let size = metadata.len();
@@ -240,8 +338,10 @@ impl Transfers {
         }
         let name = format!("{:x}.ndjson", Sha256::digest(program_path.as_bytes()));
         let path = format!("{directory}/{name}");
+        let temp = TemporaryOutput::new_named(dir, format!("{name}.partial"), true)?;
+        crate::jobs::sync_directory(&temp.dir)?;
         Ok(ProjectOutput {
-            temp: TemporaryOutput::new(dir)?,
+            temp,
             path,
             name,
             hash: Sha256::new(),
@@ -250,26 +350,90 @@ impl Transfers {
         })
     }
 
+    /// Open only an immutable job output with the expected program-derived
+    /// filename. Keep the same descriptor for validation and row reuse.
+    pub(crate) fn open_project_checkpoint(
+        &self,
+        artifact: &Value,
+        program_path: &str,
+    ) -> Result<tokio::fs::File, EngineError> {
+        let path = field(artifact, "workspace_path")?;
+        let size = number(artifact, "size_bytes")?;
+        let parts: Vec<_> = path.split('/').collect();
+        let prefix = artifact["durable_prefix"] == true;
+        let mut name = format!("{:x}.ndjson", Sha256::digest(program_path.as_bytes()));
+        if prefix {
+            name.push_str(".partial");
+        }
+        if parts.len() != 3
+            || parts[0] != "analysis-results"
+            || Uuid::parse_str(parts[1]).is_err()
+            || parts[2] != name
+            || size == 0
+            || size > self.max_bytes.min(256 * 1024 * 1024)
+        {
+            return Err(EngineError::Invalid(
+                "Invalid project export checkpoint path or size",
+            ));
+        }
+        let mut dir = self.root.try_clone().map_err(filesystem)?;
+        for component in &parts[..2] {
+            let meta = dir.symlink_metadata(component).map_err(filesystem)?;
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                return Err(EngineError::Invalid(
+                    "Invalid project export checkpoint directory",
+                ));
+            }
+            dir = dir.open_dir(component).map_err(filesystem)?;
+        }
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        if !dir.symlink_metadata(&name).map_err(filesystem)?.is_file() {
+            return Err(EngineError::Invalid(
+                "Invalid project export checkpoint file",
+            ));
+        }
+        let file = dir.open_with(&name, &options).map_err(filesystem)?;
+        let meta = file.metadata().map_err(filesystem)?;
+        if !meta.is_file()
+            || meta.len() < size
+            || (!prefix && meta.len() != size)
+            || meta.len() > self.max_bytes.min(256 * 1024 * 1024)
+        {
+            return Err(EngineError::Invalid(
+                "Project export checkpoint size changed",
+            ));
+        }
+        Ok(tokio::fs::File::from_std(file.into_std()))
+    }
+
     pub(crate) async fn verify_project_output(
         &self,
-        path: &str,
-        bytes: u64,
-        sha256: &str,
+        artifact: &Value,
+        program_path: &str,
     ) -> Result<bool, EngineError> {
-        // Only a path recorded by a previously confirmed job is accepted.
-        if !path.starts_with("analysis-results/") || !path.ends_with(".ndjson") {
-            return Err(EngineError::Invalid(
-                "Invalid project export checkpoint path",
-            ));
+        let mut file = self.open_project_checkpoint(artifact, program_path)?;
+        let size = number(artifact, "size_bytes")?;
+        let mut bytes = vec![0; CHUNK];
+        let mut hash = Sha256::new();
+        let mut read = 0u64;
+        loop {
+            let n = file.read(&mut bytes).await.map_err(filesystem)?;
+            if n == 0 {
+                break;
+            }
+            read += n as u64;
+            if read > size {
+                return Ok(false);
+            }
+            hash.update(&bytes[..n]);
         }
-        let relative = self.relative(path)?;
-        if relative.components().count() != 3 {
-            return Err(EngineError::Invalid(
-                "Invalid project export checkpoint path",
-            ));
-        }
-        let (_, _, actual_bytes, digest) = self.input(path).await?;
-        Ok(bytes == actual_bytes && sha256 == digest)
+        Ok(read == size && field(artifact, "sha256")? == format!("{:x}", hash.finalize()))
     }
 
     pub async fn import_file(
@@ -289,6 +453,43 @@ impl Transfers {
             ),
         )
         .await
+    }
+
+    pub async fn inventory_firmware(
+        &self,
+        pool: &ProjectPool,
+        args: InventoryFirmware,
+    ) -> Result<Value, EngineError> {
+        self.import(
+            pool,
+            &args.project_id,
+            &args.workspace_path,
+            "/inventory_firmware_container",
+            "file_path",
+            Arguments::new(),
+        )
+        .await
+    }
+
+    pub async fn import_firmware_section(
+        &self,
+        pool: &ProjectPool,
+        args: ImportFirmwareSection,
+    ) -> Result<Value, EngineError> {
+        let sha = |s: &str| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if !sha(&args.container_sha256)
+            || !sha(&args.section_sha256)
+            || args.section_path.is_empty()
+            || args.section_path.len() > 4096
+        {
+            return Err(EngineError::Invalid("exact firmware section identity"));
+        }
+        self.import(pool, &args.project_id, &args.workspace_path, "/import_firmware_section", "file_path",
+            body(json!({"sha256":args.container_sha256,"section_path":args.section_path,"section_sha256":args.section_sha256}))).await
     }
 
     pub async fn import_program(
@@ -329,72 +530,99 @@ impl Transfers {
         path_key: &str,
         mut args: Arguments,
     ) -> Result<Value, EngineError> {
-        let (mut file, name, size, digest) = self.input(workspace_path).await?;
-        let mut lease = pool.lease(id).await?;
-        let begun = lease
-            .post(
-                "/artifact_stage_begin",
-                body(json!({"name":name,"size_bytes":size,"sha256":digest})),
-                REQUEST,
+        let firmware = matches!(
+            endpoint,
+            "/inventory_firmware_container" | "/import_firmware_section"
+        );
+        let (mut file, name, size, digest) = self
+            .input_limited(
+                workspace_path,
+                if firmware {
+                    256 * 1024 * 1024
+                } else {
+                    self.max_bytes
+                },
             )
             .await?;
+        if matches!(
+            endpoint,
+            "/inventory_firmware_container" | "/import_firmware_section"
+        ) {
+            if size > 256 * 1024 * 1024 {
+                return Err(EngineError::Invalid("firmware input exceeds limit"));
+            }
+            if endpoint == "/import_firmware_section" && args.get("sha256") != Some(&json!(digest))
+            {
+                return Err(EngineError::Invalid(
+                    "firmware source digest differs from inventory",
+                ));
+            }
+            args.insert("sha256".into(), json!(digest));
+        }
+        let mut lease = pool.lease(id).await?;
+        let begun = stage_post(
+            &mut lease,
+            "/artifact_stage_begin",
+            body(json!({"name":name,"size_bytes":size,"sha256":digest})),
+            REQUEST,
+        )
+        .await?;
         let stage = field(&begun, "stage_id")?.to_owned();
         if Uuid::parse_str(&stage).is_err() {
             return Err(EngineError::InvalidResponse);
         }
-        let result=async {
-            let chunk=number(&begun,"chunk_bytes")?.min(CHUNK as u64) as usize;
-            if chunk==0 || number(&begun,"next_offset")?!=0 || number(&begun,"expected_size")?!=size {
-                return Err(EngineError::InvalidResponse);
-            }
-            let mut buffer=vec![0;chunk];
-            let mut offset=0;
-            while offset<size {
-                let count=file.read(&mut buffer).await.map_err(filesystem)?;
-                if count==0 || offset+count as u64>size {return Err(EngineError::Invalid("source changed during transfer"));}
-                let response=lease.post("/artifact_stage_write",body(json!({"stage_id":stage,"offset":offset,"data_base64":STANDARD.encode(&buffer[..count])})),REQUEST).await?;
-                offset+=count as u64;
-                if field(&response,"stage_id")?!=stage || number(&response,"next_offset")?!=offset {return Err(EngineError::InvalidResponse);}
-            }
-            if file.read(&mut buffer[..1]).await.map_err(filesystem)? != 0 {
-                return Err(EngineError::Invalid("source grew during transfer"));
-            }
-            let finished=lease.post("/artifact_stage_finish",body(json!({"stage_id":stage})),LONG).await?;
-            if field(&finished,"stage_id")?!=stage || number(&finished,"next_offset")?!=size || field(&finished,"sha256")?!=digest
-                || finished.get("committed")!=Some(&Value::Bool(true)){
-                return Err(EngineError::InvalidResponse);
-            }
-            args.insert(path_key.into(),json!(field(&finished,"path")?));
-            if endpoint=="/restore_project" {
-                lease.restore(args,LONG).await
+        let result = async {
+            let path = upload_stage(&mut lease, &begun, &stage, &mut file, size, &digest).await?;
+            args.insert(path_key.into(), json!(path));
+            if endpoint == "/restore_project" {
+                lease.restore(args, LONG).await
             } else {
-                let result = lease.post(endpoint,args,LONG).await?;
+                let expected_section = args.get("section_sha256").cloned();
+                let expected_path = args.get("section_path").and_then(Value::as_str).map(|p| {
+                    let key = format!("{:x}", Sha256::digest(p.as_bytes()));
+                    format!(
+                        "/firmware/{}/{}/{}/module-{}",
+                        &digest[..32],
+                        &digest[32..],
+                        &key[..32],
+                        &key[32..]
+                    )
+                });
+                let result = lease.post(endpoint, args, LONG).await?;
                 if result.get("success") != Some(&Value::Bool(true)) {
+                    return Err(EngineError::InvalidResponse);
+                }
+                if endpoint == "/inventory_firmware_container"
+                    && (result["container_sha256"] != digest
+                        || result["filesystem_type"] != "fv"
+                        || result["native_traversal_complete"] != true
+                        || result["corpus_complete"] != false
+                        || result["sections"].as_array().is_none_or(|rows| {
+                            rows.len() > 4096
+                                || result["section_count"].as_u64() != Some(rows.len() as u64)
+                        }))
+                {
+                    return Err(EngineError::InvalidResponse);
+                }
+                if endpoint == "/import_firmware_section"
+                    && (result.get("source_sha256") != expected_section.as_ref()
+                        || result["verified"] != true
+                        || result["corpus_complete"] != false
+                        || result["reused"].as_bool().is_none()
+                        || result["path"].as_str() != expected_path.as_deref()
+                        || ["domain_file_id", "language"].iter().any(|k| {
+                            result[*k]
+                                .as_str()
+                                .is_none_or(|v| v.is_empty() || v.len() > 1024)
+                        }))
+                {
                     return Err(EngineError::InvalidResponse);
                 }
                 Ok(result)
             }
-        }.await;
-        let cleanup = if lease.confirmed() {
-            match lease
-                .post(
-                    "/artifact_stage_cancel",
-                    body(json!({"stage_id":stage})),
-                    REQUEST,
-                )
-                .await
-            {
-                Ok(v)
-                    if v.get("cancelled") == Some(&Value::Bool(true))
-                        || v.get("already_absent") == Some(&Value::Bool(true)) =>
-                {
-                    ""
-                }
-                _ => "Stage cleanup not confirmed",
-            }
-        } else {
-            "Stage retained: native request outcome unknown"
-        };
+        }
+        .await;
+        let cleanup = cleanup_stage(&mut lease, &stage).await;
         match result {
             Ok(value) => Ok(
                 json!({"workspace_path":workspace_path,"sha256":digest,"transfer_method":"native_rest_stage",
@@ -576,10 +804,13 @@ struct TemporaryOutput {
     dir: Dir,
     name: String,
     file: tokio::fs::File,
+    retain: bool,
 }
 impl TemporaryOutput {
     fn new(dir: Dir) -> Result<Self, EngineError> {
-        let name = format!(".analyzer-{}.part", Uuid::new_v4());
+        Self::new_named(dir, format!(".analyzer-{}.part", Uuid::new_v4()), false)
+    }
+    fn new_named(dir: Dir, name: String, retain: bool) -> Result<Self, EngineError> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -592,6 +823,7 @@ impl TemporaryOutput {
             dir,
             name,
             file: tokio::fs::File::from_std(file.into_std()),
+            retain,
         })
     }
     fn publish(&self, name: &std::ffi::OsStr, overwrite: bool) -> Result<(), EngineError> {
@@ -605,7 +837,9 @@ impl TemporaryOutput {
 }
 impl Drop for TemporaryOutput {
     fn drop(&mut self) {
-        let _ = self.dir.remove_file(&self.name);
+        if !self.retain {
+            let _ = self.dir.remove_file(&self.name);
+        }
     }
 }
 
@@ -633,6 +867,14 @@ impl ProjectOutput {
         self.bytes = total;
         Ok(())
     }
+    pub(crate) async fn durable_prefix(&mut self) -> Result<Value, EngineError> {
+        self.temp.file.flush().await.map_err(filesystem)?;
+        self.temp.file.sync_data().await.map_err(filesystem)?;
+        Ok(json!({"workspace_path":format!("{}.partial", self.path),
+            "durable_prefix":true,"size_bytes":self.bytes,
+            "sha256":format!("{:x}",self.hash.clone().finalize())}))
+    }
+
     pub(crate) async fn publish(mut self) -> Result<Value, EngineError> {
         self.temp.file.flush().await.map_err(filesystem)?;
         self.temp.file.sync_all().await.map_err(filesystem)?;

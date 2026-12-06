@@ -10,6 +10,9 @@ pub mod session_settings;
 pub mod supervisor;
 pub mod transfer;
 
+mod firmware_job;
 pub mod project_analysis;
 mod project_export;
+mod project_relations;
+mod project_resume;
 mod worker_fence;

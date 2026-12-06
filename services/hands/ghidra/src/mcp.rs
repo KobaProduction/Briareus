@@ -18,7 +18,8 @@ use crate::{
     engine::{Arguments, EngineError},
     projects::ProjectPool,
     transfer::{
-        ArchiveProject, ExportProgram, ImportFile, ImportProgram, RestoreProject, Transfers,
+        ArchiveProject, ExportProgram, ImportFile, ImportFirmwareSection, ImportProgram,
+        InventoryFirmware, RestoreProject, Transfers,
     },
 };
 
@@ -102,6 +103,20 @@ impl Ghidra {
                     }
                 }
             }
+            LocalTool::VerifyProjectAnalysisJob => {
+                local_args(&args, &["project_id", "job_id"])?;
+                let project = string_arg(&args, "project_id", true)?;
+                let job = string_arg(&args, "job_id", true)?;
+                let transfers = self
+                    .transfers
+                    .as_ref()
+                    .ok_or(EngineError::Invalid("workspace not configured"))?;
+                let jobs = self
+                    .jobs
+                    .as_ref()
+                    .ok_or(EngineError::Invalid("managed jobs not configured"))?;
+                jobs.verify_project_analysis(project, job, transfers).await
+            }
             LocalTool::JobList | LocalTool::JobDiscardOutput => {
                 let jobs = self
                     .jobs
@@ -159,7 +174,45 @@ impl Ghidra {
                         .await
                     }
                     LocalTool::StartProjectAnalysisJob => {
-                        if args.get("recover_direct_calls").and_then(Value::as_bool) == Some(true)
+                        for field in [
+                            "recover_direct_calls",
+                            "recover_functions",
+                            "apply_uefi_types",
+                            "discover_uefi_guids",
+                            "propagate_uefi_tables",
+                            "link_guid_candidates",
+                            "link_service_evidence",
+                            "repair_compact_pe_mappings",
+                        ] {
+                            if args.get(field).and_then(Value::as_bool) == Some(true)
+                                && !self.catalog.get("start_project_analysis_job").is_some_and(
+                                    |entry| {
+                                        entry
+                                            .tool
+                                            .input_schema
+                                            .get("properties")
+                                            .and_then(Value::as_object)
+                                            .is_some_and(|p| p.contains_key(field))
+                                    },
+                                )
+                            {
+                                return Err(EngineError::Invalid(
+                                    "Requested native analysis capability is unavailable",
+                                ));
+                            }
+                        }
+                        if (args.contains_key("firmware_workspace_path")
+                            || args.contains_key("firmware_sha256"))
+                            && self
+                                .catalog
+                                .get("import_workspace_firmware_section")
+                                .is_none()
+                        {
+                            return Err(EngineError::Invalid(
+                                "Managed firmware import is unavailable",
+                            ));
+                        }
+                        if args.contains_key("firmware_existing_folder")
                             && !self.catalog.get("start_project_analysis_job").is_some_and(
                                 |entry| {
                                     entry
@@ -167,12 +220,12 @@ impl Ghidra {
                                         .input_schema
                                         .get("properties")
                                         .and_then(Value::as_object)
-                                        .is_some_and(|p| p.contains_key("recover_direct_calls"))
+                                        .is_some_and(|p| p.contains_key("firmware_existing_folder"))
                                 },
                             )
                         {
                             return Err(EngineError::Invalid(
-                                "Native direct-call recovery is unavailable",
+                                "Managed existing firmware binding is unavailable",
                             ));
                         }
                         jobs.start_project_analysis_with_export(
@@ -209,6 +262,8 @@ impl Ghidra {
                 }
             }
             LocalTool::ImportWorkspaceFile
+            | LocalTool::InventoryWorkspaceFirmware
+            | LocalTool::ImportWorkspaceFirmwareSection
             | LocalTool::ImportWorkspaceProgram
             | LocalTool::RestoreWorkspaceProject
             | LocalTool::ExportProgramToWorkspace
@@ -221,6 +276,24 @@ impl Ghidra {
                     |_: serde_json::Error| EngineError::Invalid("invalid transfer arguments");
                 let args = Value::Object(args);
                 match kind {
+                    LocalTool::InventoryWorkspaceFirmware => {
+                        transfers
+                            .inventory_firmware(
+                                &self.projects,
+                                serde_json::from_value::<InventoryFirmware>(args)
+                                    .map_err(decode)?,
+                            )
+                            .await
+                    }
+                    LocalTool::ImportWorkspaceFirmwareSection => {
+                        transfers
+                            .import_firmware_section(
+                                &self.projects,
+                                serde_json::from_value::<ImportFirmwareSection>(args)
+                                    .map_err(decode)?,
+                            )
+                            .await
+                    }
                     LocalTool::ImportWorkspaceFile => {
                         transfers
                             .import_file(

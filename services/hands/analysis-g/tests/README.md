@@ -91,3 +91,57 @@ supervisor recovery and reconciliation of a previously sent supervisor
 command without replay. They simulate the supervisor protocol; they
 do not establish production JVM restart behavior. Session tests cover
 confirmed save/close on normal shutdown and preservation on a save failure.
+
+## Native firmware entry-typing acceptance
+
+The opt-in `firmware_acceptance` test requires isolated loopback Java,
+Ghidra Hand and Analyzer-G instances as above, a configured disposable
+workspace and job root, and a synthetic `firmware.fv` containing exactly
+two native executable sections: IA32 PEIM and X64 DXE, with consistent
+FFS/DEPEX phase metadata. Run:
+
+```sh
+ANALYZER_G_TEST_MCP_URL=http://127.0.0.1:8000/mcp \
+ANALYZER_G_TEST_WORKSPACE=/path/to/disposable/workspace \
+cargo test --locked --manifest-path services/hands/analysis-g/Cargo.toml \
+  --test firmware_acceptance -- --ignored --nocapture
+```
+
+It asserts public capability gating, private mutation endpoint exclusion,
+native import and entry ABI evidence, matching saved signature digests,
+reused DomainFile identities, and no repeated entry typing on a new UUID.
+This is not acceptance of service-call ABI or full firmware coverage.
+
+### Existing annotated firmware corpus
+
+The ignored `real_existing_firmware_job` test uses only an isolated loopback
+stack and a pre-restored disposable project named with the
+`analyzer_g_acceptance_` prefix. In addition to the loopback MCP URL and
+workspace, set `ANALYZER_G_TEST_PROJECT`, `ANALYZER_G_TEST_EXISTING_FOLDER`,
+`ANALYZER_G_TEST_EXISTING_COUNT`, `ANALYZER_G_TEST_FIRMWARE` (workspace-relative)
+and `ANALYZER_G_TEST_FIRMWARE_SHA256` (expected source digest). An independently
+established missing-executable-mapping count can be supplied as
+`ANALYZER_G_TEST_EXISTING_MISSING_MAPPING` (default zero); the test then
+requires an explicitly incomplete job rather than successful analysis of
+those programs. This verifies corpus accounting, not complete UEFI semantics
+or C coverage. Do not use a production or original analyst project.
+
+### Existing-corpus all-stage C-export acceptance
+
+`real_existing_firmware_all_stages_c_export` is a separate strict opt-in
+acceptance on a disposable restored corpus, using the same loopback stack
+and exact-source environment described above. Set
+`ANALYZER_G_TEST_EXISTING_MISSING_MAPPING=0`,
+`ANALYZER_G_TEST_EXPECTED_REPAIRS` to the independently established number
+of eligible missing mappings, and `ANALYZER_G_TEST_JOB_BUDGET_SECONDS`
+to an explicit overall test budget (900–14400 seconds per managed job).
+Run the named ignored test only on the approved disposable fixture.
+It requires all advertised native recovery, UEFI typing, GUID/table and
+service-relation stages and complete C export in one managed job. It checks
+all exact source/DomainFile bindings, the retained journal digest, the public
+`verify_project_analysis_job` readback, per-program artifacts, and an
+identical UUID retry. After release/reopen, a second job with `resume_from`
+must reuse all artifact identities and successful functions without a repeat
+mapping repair. Missing mappings or any incomplete requested stage fail this
+test; a count-only corpus test is not a substitute. This still does not
+assert dynamic runtime call resolution or complete flash traversal.
