@@ -36,6 +36,7 @@ pub async fn exercise(db: Database) {
         accounts,
         policies,
         audit,
+        skills: briareus_control_panel_api::skills::SkillStore::new(db.clone()),
         token: ServiceToken::new("fixture-service-token").unwrap(),
         events: briareus_control_panel_api::events::Events::local(),
     });

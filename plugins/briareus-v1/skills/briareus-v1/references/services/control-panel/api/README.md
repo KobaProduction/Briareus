@@ -5,6 +5,12 @@ runtime policies, invocation audit, cached snapshots and panel HTTP/realtime
 contracts. It owns PostgreSQL/SQLite persistence through SQLx and the versioned
 [native schema](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/migrations/README.md). No Python runtime is needed.
 
+The [Skills Manager registry](../../hands/skills-manager/README.md) owns staged
+GitHub imports, revision approval, operator configuration and persisted snapshots
+inside this API. The separate read-only Hand consumes authenticated internal
+reader routes. The dedicated browser administration page supports local
+libraries, versioned text editing and approval, enablement and policy management.
+
 Gateway is the sole OIDC authority. API has no OIDC configuration, verifier,
 provider token exchange or provisioning credential. It uses the authenticated
 private Gateway identity contract and checks node, role and expiry before

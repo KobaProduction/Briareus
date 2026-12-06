@@ -172,6 +172,10 @@ pub async fn exercise(db: Database) {
                 .execute($pool)
                 .await
                 .unwrap();
+            sqlx::raw_sql("DROP TABLE skill_revisions; DROP TABLE skill_sources;")
+                .execute($pool)
+                .await
+                .unwrap();
             // Recreate the exact historical schema, not merely its marker.
             for sql in [
                 "ALTER TABLE github_runtime_settings DROP COLUMN commit_name",

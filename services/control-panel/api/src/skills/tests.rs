@@ -1,0 +1,481 @@
+use super::*;
+use std::collections::BTreeMap;
+
+fn source() -> SourceSpec {
+    SourceSpec {
+        kind: SourceKind::Github,
+        id: "workflow".into(),
+        repository: "ArthurKoba/ai-agent-workflow".into(),
+        marketplace_root: String::new(),
+    }
+}
+fn fixture(body: &str) -> BTreeMap<String, Vec<u8>> {
+    [
+        (".agents/plugins/marketplace.json",r#"{"plugins":[{"name":"example","source":{"source":"local","path":"./plugins/example"}}]}"#.as_bytes().to_vec()),
+        ("plugins/example/plugin.json",r#"{"name":"example","version":"1","skills":"./skills/","description":"Example package"}"#.as_bytes().to_vec()),
+        ("plugins/example/skills/demo/SKILL.md",format!("---\nname: demo\ndescription: Example workflow\n---\n{body}\n").into_bytes()),
+        ("plugins/example/skills/demo/references/guide.md","Раздел 🔬\n第二段\n".repeat(1500).into_bytes()),
+        ("plugins/example/skills/demo/assets/data.bin",vec![0xff,0x00,0x80,0x1f,0x00]),
+        ("plugins/example/skills/demo/scripts/run.sh",b"#!/bin/sh\nexit 99\n".to_vec()),
+    ].into_iter().map(|(k,v)|(k.to_owned(),v)).collect()
+}
+fn snapshot(sha: char, body: &str) -> Snapshot {
+    import_files(source(), sha.to_string().repeat(40), fixture(body)).unwrap()
+}
+fn key() -> SkillKey {
+    SkillKey {
+        package: "example".into(),
+        name: "demo".into(),
+    }
+}
+fn ready() -> (SourceState, String) {
+    let mut s = SourceState::new(source()).unwrap();
+    let d = s.stage(0, snapshot('a', "First")).unwrap();
+    s.activate(1, &d).unwrap();
+    s.configure(
+        2,
+        Settings {
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    (s, d)
+}
+
+#[test]
+fn explicit_approval_activation_and_cas() {
+    let mut s = SourceState::new(source()).unwrap();
+    let first = s.stage(0, snapshot('a', "First")).unwrap();
+    assert!(s.bootstrap(None).unwrap().skills.is_empty());
+    assert_eq!(
+        s.read(&first, &key(), "SKILL.md", 0, 100),
+        Err(SkillError::Disabled)
+    );
+    assert_eq!(s.activate(0, &first), Err(SkillError::Conflict));
+    s.activate(1, &first).unwrap();
+    assert!(s.bootstrap(None).unwrap().skills.is_empty());
+    s.configure(
+        2,
+        Settings {
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let second = s.stage(3, snapshot('b', "Second")).unwrap();
+    assert_eq!(s.bootstrap(None).unwrap().skills[0].revision, first);
+    assert_eq!(
+        s.read(&second, &key(), "SKILL.md", 0, 100),
+        Err(SkillError::Conflict)
+    );
+    s.activate(4, &second).unwrap();
+    assert_eq!(
+        s.read(&first, &key(), "SKILL.md", 0, 100),
+        Err(SkillError::Conflict)
+    );
+    assert!(
+        s.read(&second, &key(), "SKILL.md", 0, 100)
+            .unwrap()
+            .data
+            .contains("Second")
+    );
+    s.activate(5, &first).unwrap();
+    assert!(
+        s.read(&first, &key(), "SKILL.md", 0, 100)
+            .unwrap()
+            .data
+            .contains("First")
+    );
+    assert_eq!(s.remove_revision(6, &first), Err(SkillError::Conflict));
+    s.remove_revision(6, &second).unwrap();
+    let serialized = serde_json::to_string(&s).unwrap();
+    let restored: SourceState = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(restored.info(), s.info());
+    assert_eq!(
+        restored.bootstrap(None).unwrap(),
+        s.bootstrap(None).unwrap()
+    );
+}
+
+#[test]
+fn mandatory_scope_precedence_and_disabled_policy() {
+    let (mut s, d) = ready();
+    let mut config = Settings {
+        enabled: true,
+        ..Default::default()
+    };
+    config.mandatory = vec![
+        MandatoryRule {
+            skill: key(),
+            scope: Applicability::All,
+            priority: 10,
+        },
+        MandatoryRule {
+            skill: key(),
+            scope: Applicability::Service {
+                id: "github".into(),
+            },
+            priority: 20,
+        },
+    ];
+    s.configure(3, config.clone()).unwrap();
+    let global = s.bootstrap(None).unwrap();
+    assert!(global.advisory_only);
+    assert_eq!(global.mandatory[0].priority, 10);
+    assert_eq!(
+        s.bootstrap(Some("github")).unwrap().mandatory[0].priority,
+        20
+    );
+    assert_eq!(
+        s.bootstrap(Some("server")).unwrap().mandatory[0].priority,
+        10
+    );
+    config.mandatory.push(config.mandatory[0].clone());
+    assert_eq!(s.configure(4, config.clone()), Err(SkillError::Policy));
+    config.mandatory.pop();
+    config.disabled_skills.insert("example/demo".into());
+    s.configure(4, config.clone()).unwrap();
+    assert!(s.bootstrap(None).unwrap().skills.is_empty());
+    assert!(s.bootstrap(Some("github")).unwrap().mandatory.is_empty());
+    assert_eq!(s.info().settings.mandatory.len(), 2);
+    config.disabled_skills.clear();
+    s.configure(5, config.clone()).unwrap();
+    assert_eq!(
+        s.bootstrap(Some("github")).unwrap().mandatory[0].priority,
+        20
+    );
+    config.enabled = false;
+    s.configure(6, config).unwrap();
+    assert!(s.bootstrap(None).unwrap().skills.is_empty());
+    assert_eq!(
+        s.read(&d, &key(), "SKILL.md", 0, 100),
+        Err(SkillError::Disabled)
+    );
+}
+
+#[test]
+fn chunked_utf8_and_binary_reads_are_gap_free() {
+    let (s, d) = ready();
+    let expected = fixture("First")
+        .remove("plugins/example/skills/demo/references/guide.md")
+        .unwrap();
+    let mut offset = 0;
+    let mut reconstructed = Vec::new();
+    loop {
+        let chunk = s
+            .read(&d, &key(), "references/guide.md", offset, 997)
+            .unwrap();
+        assert_eq!(chunk.offset, offset);
+        assert_eq!(chunk.total_bytes, expected.len());
+        assert_eq!(chunk.sha256, sha256(&expected));
+        assert_eq!(chunk.encoding, Encoding::Utf8);
+        reconstructed.extend_from_slice(chunk.data.as_bytes());
+        let Some(next) = chunk.next_offset else {
+            break;
+        };
+        assert_eq!(next, offset + chunk.data.len());
+        offset = next;
+    }
+    assert_eq!(reconstructed, expected);
+    assert_eq!(
+        s.read(&d, &key(), "references/guide.md", 1, 100),
+        Err(SkillError::Range)
+    );
+    let chunk = s.read(&d, &key(), "assets/data.bin", 0, 4).unwrap();
+    assert_eq!(chunk.encoding, Encoding::Base64);
+    assert_eq!(
+        STANDARD.decode(chunk.data).unwrap(),
+        [0xff, 0x00, 0x80, 0x1f]
+    );
+    assert_eq!(chunk.next_offset, Some(4));
+    assert_eq!(
+        s.read(&d, &key(), "../secrets", 0, 100),
+        Err(SkillError::InvalidSource)
+    );
+    assert_eq!(
+        s.read(&d, &key(), "SKILL.md", 0, MAX_CHUNK_BYTES + 1),
+        Err(SkillError::Range)
+    );
+    assert_eq!(s.list_files(&d, &key()).unwrap().len(), 4);
+}
+
+#[test]
+fn rejects_malformed_or_ambiguous_sources() {
+    for repo in [
+        "https://evil.example/x",
+        "a/../b",
+        "a/b?token=secret",
+        "a/b#ref",
+        "a/b/c",
+    ] {
+        let mut spec = source();
+        spec.repository = repo.into();
+        assert_eq!(spec.validate(), Err(SkillError::InvalidSource));
+    }
+    for path in ["/etc/passwd", "a/../../x", "a//b", "a\\b", "a/.git/config"] {
+        let mut f = fixture("First");
+        f.insert(path.into(), vec![1]);
+        assert_eq!(
+            import_files(source(), "a".repeat(40), f),
+            Err(SkillError::InvalidSource)
+        );
+    }
+    for metadata in [
+        "---\nname: wrong\ndescription: demo\n---\n",
+        "---\nname: demo\ndescription: &anchor demo\n---\n",
+        "---\nname: demo\nname: other\ndescription: demo\n---\n",
+        "---\nname: demo\ndescription: demo\n",
+    ] {
+        let mut f = fixture("First");
+        f.insert(
+            "plugins/example/skills/demo/SKILL.md".into(),
+            metadata.as_bytes().to_vec(),
+        );
+        assert!(import_files(source(), "a".repeat(40), f).is_err());
+    }
+    let mut f = fixture("First");
+    f.insert(".agents/plugins/marketplace.json".into(),br#"{"plugins":[{"name":"example","source":{"source":"url","path":"https://evil.example"}}]}"#.to_vec());
+    assert_eq!(
+        import_files(source(), "a".repeat(40), f),
+        Err(SkillError::Manifest)
+    );
+}
+
+#[test]
+fn rejects_corrupt_stored_revision() {
+    let (s, d) = ready();
+    let mut value = serde_json::to_value(s).unwrap();
+    value["revisions"][&d]["snapshot"]["packages"]["example"]["skills"]["demo"]["files"]["SKILL.md"]
+        ["content_base64"] = "AAAA".into();
+    let corrupt: SourceState = serde_json::from_value(value).unwrap();
+    assert_eq!(corrupt.bootstrap(None), Err(SkillError::Integrity));
+}
+
+#[test]
+fn archive_import_and_link_rejection() {
+    use flate2::{Compression, write::GzEncoder};
+    fn archive(symlink: bool) -> Vec<u8> {
+        let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        for (path, bytes) in fixture("First") {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(0o644);
+            h.set_size(bytes.len() as u64);
+            h.set_cksum();
+            tar.append_data(&mut h, format!("repo/{path}"), bytes.as_slice())
+                .unwrap();
+        }
+        if symlink {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Symlink);
+            h.set_size(0);
+            h.set_mode(0o777);
+            h.set_link_name("/etc/passwd").unwrap();
+            h.set_cksum();
+            tar.append_data(&mut h, "repo/unsafe", std::io::empty())
+                .unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap()
+    }
+    assert_eq!(
+        import_archive(source(), "a".repeat(40), &archive(false)).unwrap(),
+        snapshot('a', "First")
+    );
+    assert_eq!(
+        import_archive(source(), "a".repeat(40), &archive(true)),
+        Err(SkillError::InvalidSource)
+    );
+}
+
+// Real, immutable upstream acceptance is deliberately opt-in and does not
+// fetch the network or inspect production state during ordinary cargo test.
+#[test]
+#[ignore = "requires a pinned AI Agent Workflow git archive"]
+fn real_workflow_archive() {
+    let path = std::env::var("BRIAREUS_SKILLS_FIXTURE").unwrap();
+    let commit = std::env::var("BRIAREUS_SKILLS_FIXTURE_COMMIT").unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    let snapshot = import_archive(source(), commit, &bytes).unwrap();
+    let packages = snapshot.packages.len();
+    let count: usize = snapshot.packages.values().map(|p| p.skills.len()).sum();
+    let files: usize = snapshot
+        .packages
+        .values()
+        .flat_map(|p| p.skills.values())
+        .map(|s| s.files.len())
+        .sum();
+    println!(
+        "packages={packages} skills={count} files={files} digest={}",
+        snapshot.digest().unwrap()
+    );
+    assert!(packages >= 6 && count >= 28);
+    let skill = snapshot
+        .skill("arthur-koba-science", "scientific-literature")
+        .unwrap();
+    let r = skill
+        .read(
+            &snapshot.digest().unwrap(),
+            "references/skills/scientific-literature.md",
+            0,
+            MAX_CHUNK_BYTES,
+        )
+        .unwrap();
+    assert!(r.data.contains("literature") || r.data.contains("Literature"));
+}
+
+#[test]
+fn editor_preserves_upstream_provenance_and_active_bytes() {
+    let (mut state, original) = ready();
+    let source_text = state
+        .read(&original, &key(), "SKILL.md", 0, MAX_CHUNK_BYTES)
+        .unwrap()
+        .data;
+    let candidate = state
+        .draft(
+            Some(&original),
+            DraftEdit::PutText {
+                skill: key(),
+                path: "SKILL.md".into(),
+                text: "---\nname: demo\ndescription: Revised description\n---\nEdited content.\n"
+                    .into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(candidate.commit.as_deref(), Some("a".repeat(40).as_str()));
+    assert_eq!(
+        candidate.parent_revision.as_deref(),
+        Some(original.as_str())
+    );
+    let edited = state.stage(3, candidate).unwrap();
+    assert_ne!(edited, original);
+    assert_eq!(
+        state
+            .read(&original, &key(), "SKILL.md", 0, MAX_CHUNK_BYTES)
+            .unwrap()
+            .data,
+        source_text
+    );
+    assert_eq!(
+        state.review(&edited).unwrap()[0].description,
+        "Revised description"
+    );
+    assert_eq!(
+        state.read(&edited, &key(), "SKILL.md", 0, 100),
+        Err(SkillError::Conflict)
+    );
+    state.activate(4, &edited).unwrap();
+    assert!(
+        state
+            .read(&edited, &key(), "SKILL.md", 0, MAX_CHUNK_BYTES)
+            .unwrap()
+            .data
+            .contains("Edited content.")
+    );
+    assert!(
+        state
+            .draft(
+                Some(&edited),
+                DraftEdit::PutText {
+                    skill: key(),
+                    path: "SKILL.md".into(),
+                    text: "Invalid frontmatter".into(),
+                }
+            )
+            .is_err()
+    );
+    assert!(
+        state
+            .draft(
+                Some(&edited),
+                DraftEdit::PutText {
+                    skill: key(),
+                    path: "../not-a-reference".into(),
+                    text: "test".into(),
+                }
+            )
+            .is_err()
+    );
+    assert!(
+        state
+            .draft(
+                Some(&edited),
+                DraftEdit::PutText {
+                    skill: key(),
+                    path: "assets/data.bin".into(),
+                    text: "binary replacement".into(),
+                }
+            )
+            .is_err()
+    );
+    state.activate(5, &original).unwrap();
+    assert_eq!(
+        state
+            .read(&original, &key(), "SKILL.md", 0, MAX_CHUNK_BYTES)
+            .unwrap()
+            .data,
+        source_text
+    );
+}
+
+#[test]
+fn local_library_creation_and_reference_edits() {
+    let mut state = SourceState::new(SourceSpec {
+        id: "local-test".into(),
+        kind: SourceKind::Local,
+        repository: String::new(),
+        marketplace_root: String::new(),
+    })
+    .unwrap();
+    let snapshot = state
+        .draft(
+            None,
+            DraftEdit::CreateSkill {
+                package: "example".into(),
+                name: "demo".into(),
+                description: "Local skill".into(),
+                body: "# Local instructions\n".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(snapshot.commit, None);
+    let first = state.stage(0, snapshot).unwrap();
+    assert!(state.bootstrap(None).unwrap().skills.is_empty());
+    let snapshot = state
+        .draft(
+            Some(&first),
+            DraftEdit::PutText {
+                skill: key(),
+                path: "references/guide.md".into(),
+                text: "Reference contents".into(),
+            },
+        )
+        .unwrap();
+    let second = state.stage(1, snapshot).unwrap();
+    assert_eq!(state.review_files(&second, &key()).unwrap().len(), 2);
+    state.activate(2, &second).unwrap();
+    state
+        .configure(
+            3,
+            Settings {
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let result = state
+        .read(&second, &key(), "references/guide.md", 0, 200)
+        .unwrap();
+    assert_eq!(result.data, "Reference contents");
+    let snapshot = state
+        .draft(
+            Some(&second),
+            DraftEdit::RemoveFile {
+                skill: key(),
+                path: "references/guide.md".into(),
+            },
+        )
+        .unwrap();
+    let third = state.stage(4, snapshot).unwrap();
+    assert_eq!(state.review_files(&third, &key()).unwrap().len(), 1);
+    assert_eq!(state.review_files(&second, &key()).unwrap().len(), 2);
+}

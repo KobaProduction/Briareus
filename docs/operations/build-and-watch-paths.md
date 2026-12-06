@@ -1,6 +1,6 @@
 # Build inputs, Compose and Watch Paths — V1
 
-Each directory under `services/` containing a canonical `docker-compose.yaml` is an independently deployable owner. There is no central deployment registry or per-owner descriptor. Discovery reads the existing Compose service identity and the owner's actual image recipe/manifests. There are currently four core resources and twelve optional Hands. Hand images may consume `deploy/templates/mcp-service.yaml` as a build input, not as a deployment owner.
+Each directory under `services/` containing a canonical `docker-compose.yaml` is an independently deployable owner. There is no central deployment registry or per-owner descriptor. Discovery reads the existing Compose service identity and the owner's actual image recipe/manifests. There are currently four core resources and thirteen optional Hands. Hand images may consume `deploy/templates/mcp-service.yaml` as a build input, not as a deployment owner.
 
 ## Generating and validating inputs
 
@@ -52,6 +52,9 @@ not require rebuilding any Briareus image. Briareus itself publishes one
 project-specific Skill through its own GitHub marketplace. A changed Briareus
 MCP implementation or locally bundled provider Skill still requires the usual
 scoped Hand build/deploy before the running MCP changes.
+
+[Skills Manager](../hands/skills.md) adds explicit callable discovery and reading
+without rebuilding provider images or depending on native client Skill installation.
 
 Skill discovery in ChatGPT and MCP Resources are independent client surfaces;
 MCP `skills/list` may succeed even when a user has not installed a marketplace

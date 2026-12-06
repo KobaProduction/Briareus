@@ -23,6 +23,7 @@ pub struct InternalState {
     pub accounts: Accounts,
     pub policies: Policies,
     pub audit: Audit,
+    pub skills: crate::skills::SkillStore,
     pub token: ServiceToken,
     pub events: crate::events::Events,
 }
@@ -112,6 +113,7 @@ pub fn router(state: InternalState) -> Router {
         .route("/internal/events", post(record))
         .route("/internal/events/batch", post(record_batch))
         .route("/internal/events/recent", get(recent))
+        .merge(crate::skills::routes::internal_routes())
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
             state.token.clone(),

@@ -18,7 +18,7 @@ The active version is maintained on Git branch `v1`; **`v2` is a separate, futur
 
 ## What exists in V1
 
-The independent [service directories](services/) currently contain **16 independent resources**: 4 core services and 12 **optional** MCP Hands. Not every Hand is deployed on every node; a resource's source presence does not confirm live availability.
+The independent [service directories](services/) currently contain **17 independent resources**: 4 core services and 13 **optional** MCP Hands. Not every Hand is deployed on every node; a resource's source presence does not confirm live availability.
 
 - **Control Panel UI** — web frontend at `/admin/*`.
 - **Control Panel API** — node administration, encrypted account credentials, persistence and realtime at `/api/*`.
@@ -35,7 +35,7 @@ services/
   control-panel/{ui,api}/       # separately deployed Control Panel applications
   gateway/                 # native public routing and bearer resource boundary
   dependencies/                 # PostgreSQL / Valkey / Chromium
-  hands/                        # 12 independently built optional MCP services
+  hands/                        # 13 independently built optional MCP services
 shared/                         # focused consumer-imported capabilities
 deploy/templates/               # shared MCP Compose inputs
 docs/{core,services,hands,operations,history}/

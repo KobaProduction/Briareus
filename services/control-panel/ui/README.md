@@ -175,6 +175,23 @@ Service logos are generated SVG exports from the repository brand owner
 the UI renders them without renaming. Discovery IDs and public paths remain
 unchanged.
 
+### Skills Manager administration
+
+The Development / Skills Manager route uses the authenticated registry API.
+Sources may be local libraries or explicitly pinned GitHub marketplace
+repositories. Source, package and skill switches apply to the active
+revision. Disabling suspends applicable mandatory rules without deleting
+them. The editor loads a complete file at its exact revision, verifies byte
+offsets and SHA-256, and preserves text separately from binary files. Saving
+creates a candidate; approval/activation is a separate confirmed action.
+Source and revision removal use the common ConfirmationHost. Mutations
+carry the expected source generation, and unconfirmed writes require a
+registry reload before another write. File content and drafts remain in
+memory and are never interpreted as HTML or executed. The existing library
+icon is used until a separately approved branded asset is available.
+No private repository integration, anonymous serving, native client
+installation or live ChatGPT acceptance is implied by the page.
+
 ### Frontend telemetry contract
 
 The browser must never receive an OTLP/Bearer secret. When telemetry is enabled it sends sanitized events to the same-origin endpoint configured by `CONTROL_PANEL_UI_TELEMETRY_ENDPOINT` (default `/api/telemetry`) using the existing authenticated browser session.

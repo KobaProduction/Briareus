@@ -10,7 +10,9 @@ use crate::database::Database;
 const BASELINE: &str = "0001_initial";
 const NO_MCP_TIMEOUT: &str = "0002_remove_mcp_timeout";
 const ANALYZER_R: &str = "0003_analyzer_r_identity";
-pub const HEAD: &str = "0004_git_commit_identity";
+const GIT_IDENTITY: &str = "0004_git_commit_identity";
+pub const HEAD: &str = "0005_skills_registry";
+const CREATE_SKILLS: &str = include_str!("../migrations/0005_skills_registry.sql");
 const ADD_COMMIT_IDENTITY: &str = include_str!("../migrations/0004_git_commit_identity.sql");
 const RENAME_ANALYZER_R: &str = include_str!("../migrations/0003_analyzer_r_identity.sql");
 const REMOVE_MCP_TIMEOUT: &str = include_str!("../migrations/0002_remove_mcp_timeout.sql");
@@ -23,14 +25,14 @@ const SQLITE_SQL: &str = include_str!("../migrations/sqlite/0001_initial.sql");
 const CREATE_MARKER: &str =
     "CREATE TABLE control_panel_schema (version VARCHAR(32) NOT NULL PRIMARY KEY)";
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 struct Table {
     name: String,
     columns: Vec<Column>,
     indexes: Vec<Index>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 struct Column {
     name: String,
     kind: String,
@@ -40,7 +42,7 @@ struct Column {
     serial: bool,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct Index {
     name: String,
     columns: Vec<String>,
@@ -286,9 +288,9 @@ pub async fn run(db: &Database) -> Result<()> {
     let baseline = expected_with(marker(MARKER, "version"))?;
     let mut native = expected_with(marker(MARKER, "version"))?;
     native.retain(|table| table.name != "mcp_runtime_settings");
-    let mut current = expected_with(marker(MARKER, "version"))?;
-    current.retain(|table| table.name != "mcp_runtime_settings");
-    for table in &mut current {
+    let mut git_identity = expected_with(marker(MARKER, "version"))?;
+    git_identity.retain(|table| table.name != "mcp_runtime_settings");
+    for table in &mut git_identity {
         if matches!(
             table.name.as_str(),
             "github_runtime_settings" | "gitlab_runtime_settings"
@@ -306,6 +308,11 @@ pub async fn run(db: &Database) -> Result<()> {
             table.columns.sort_by(|a, b| a.name.cmp(&b.name));
         }
     }
+    let mut current = git_identity.clone();
+    current.extend(serde_json::from_str::<Vec<Table>>(include_str!(
+        "../migrations/skills-schema.json"
+    ))?);
+    current.sort_by(|a, b| a.name.cmp(&b.name));
     let predecessor = expected_with(marker(PREVIOUS_MARKER, "version_num"))?;
     match db {
         Database::Postgres(pool) => {
@@ -315,7 +322,7 @@ pub async fn run(db: &Database) -> Result<()> {
                 .execute(&mut *tx)
                 .await?;
             let tables: Vec<String> = sqlx::query_scalar(PG_TABLES).fetch_all(&mut *tx).await?;
-            let (from_baseline, rename_analyzer) = match classify(&tables)? {
+            let (from_baseline, rename_analyzer, add_git_identity) = match classify(&tables)? {
                 Start::Existing => {
                     let versions: Vec<String> =
                         sqlx::query_scalar("SELECT version FROM control_panel_schema")
@@ -326,13 +333,15 @@ pub async fn run(db: &Database) -> Result<()> {
                         tx.commit().await?;
                         return Ok(());
                     }
-                    if versions.as_slice() == [ANALYZER_R] {
-                        (false, false)
+                    if versions.as_slice() == [GIT_IDENTITY] {
+                        (false, false, false)
+                    } else if versions.as_slice() == [ANALYZER_R] {
+                        (false, false, true)
                     } else if versions.as_slice() == [NO_MCP_TIMEOUT] {
-                        (false, true)
+                        (false, true, true)
                     } else {
                         require_version(versions, BASELINE)?;
-                        (true, true)
+                        (true, true, true)
                     }
                 }
                 Start::Fresh => {
@@ -342,7 +351,7 @@ pub async fn run(db: &Database) -> Result<()> {
                         .bind(BASELINE)
                         .execute(&mut *tx)
                         .await?;
-                    (true, true)
+                    (true, true, true)
                 }
                 Start::Adopt => {
                     // This is a one-time metadata conversion, not a replay of
@@ -362,7 +371,7 @@ pub async fn run(db: &Database) -> Result<()> {
                     sqlx::query("DROP TABLE alembic_version")
                         .execute(&mut *tx)
                         .await?;
-                    (true, true)
+                    (true, true, true)
                 }
             };
             // Validate the exact source revision before applying the forward migration.
@@ -370,11 +379,15 @@ pub async fn run(db: &Database) -> Result<()> {
                 pg_validate(&mut tx, &baseline).await?;
                 sqlx::raw_sql(REMOVE_MCP_TIMEOUT).execute(&mut *tx).await?;
             }
-            pg_validate(&mut tx, &native).await?;
-            if rename_analyzer {
-                sqlx::raw_sql(RENAME_ANALYZER_R).execute(&mut *tx).await?;
+            if add_git_identity {
+                pg_validate(&mut tx, &native).await?;
+                if rename_analyzer {
+                    sqlx::raw_sql(RENAME_ANALYZER_R).execute(&mut *tx).await?;
+                }
+                sqlx::raw_sql(ADD_COMMIT_IDENTITY).execute(&mut *tx).await?;
             }
-            sqlx::raw_sql(ADD_COMMIT_IDENTITY).execute(&mut *tx).await?;
+            pg_validate(&mut tx, &git_identity).await?;
+            sqlx::raw_sql(CREATE_SKILLS).execute(&mut *tx).await?;
             sqlx::query("UPDATE control_panel_schema SET version=$1")
                 .bind(HEAD)
                 .execute(&mut *tx)
@@ -387,7 +400,7 @@ pub async fn run(db: &Database) -> Result<()> {
             let tables: Vec<String> = sqlx::query_scalar(SQLITE_TABLES)
                 .fetch_all(&mut *tx)
                 .await?;
-            let (from_baseline, rename_analyzer) = match classify(&tables)? {
+            let (from_baseline, rename_analyzer, add_git_identity) = match classify(&tables)? {
                 Start::Existing => {
                     let versions: Vec<String> =
                         sqlx::query_scalar("SELECT version FROM control_panel_schema")
@@ -398,13 +411,15 @@ pub async fn run(db: &Database) -> Result<()> {
                         tx.commit().await?;
                         return Ok(());
                     }
-                    if versions.as_slice() == [ANALYZER_R] {
-                        (false, false)
+                    if versions.as_slice() == [GIT_IDENTITY] {
+                        (false, false, false)
+                    } else if versions.as_slice() == [ANALYZER_R] {
+                        (false, false, true)
                     } else if versions.as_slice() == [NO_MCP_TIMEOUT] {
-                        (false, true)
+                        (false, true, true)
                     } else {
                         require_version(versions, BASELINE)?;
-                        (true, true)
+                        (true, true, true)
                     }
                 }
                 Start::Fresh => {
@@ -414,7 +429,7 @@ pub async fn run(db: &Database) -> Result<()> {
                         .bind(BASELINE)
                         .execute(&mut *tx)
                         .await?;
-                    (true, true)
+                    (true, true, true)
                 }
                 Start::Adopt => {
                     sqlite_validate(&mut tx, &predecessor).await?;
@@ -432,7 +447,7 @@ pub async fn run(db: &Database) -> Result<()> {
                     sqlx::query("DROP TABLE alembic_version")
                         .execute(&mut *tx)
                         .await?;
-                    (true, true)
+                    (true, true, true)
                 }
             };
             // Validate the exact source revision before applying the forward migration.
@@ -440,11 +455,15 @@ pub async fn run(db: &Database) -> Result<()> {
                 sqlite_validate(&mut tx, &baseline).await?;
                 sqlx::raw_sql(REMOVE_MCP_TIMEOUT).execute(&mut *tx).await?;
             }
-            sqlite_validate(&mut tx, &native).await?;
-            if rename_analyzer {
-                sqlx::raw_sql(RENAME_ANALYZER_R).execute(&mut *tx).await?;
+            if add_git_identity {
+                sqlite_validate(&mut tx, &native).await?;
+                if rename_analyzer {
+                    sqlx::raw_sql(RENAME_ANALYZER_R).execute(&mut *tx).await?;
+                }
+                sqlx::raw_sql(ADD_COMMIT_IDENTITY).execute(&mut *tx).await?;
             }
-            sqlx::raw_sql(ADD_COMMIT_IDENTITY).execute(&mut *tx).await?;
+            sqlite_validate(&mut tx, &git_identity).await?;
+            sqlx::raw_sql(CREATE_SKILLS).execute(&mut *tx).await?;
             sqlx::query("UPDATE control_panel_schema SET version=?")
                 .bind(HEAD)
                 .execute(&mut *tx)

@@ -1,0 +1,436 @@
+//! SQLx repository: atomic compare-and-swap metadata and immutable revision rows.
+//! MCP reads load only the active revision; management can inspect candidates.
+use super::*;
+use crate::database::Database;
+use std::{collections::BTreeMap, sync::Arc};
+use tokio::sync::{Mutex, Semaphore};
+
+const MAX_SOURCES: i64 = 32;
+const MAX_METADATA: usize = 512 * 1024;
+const MAX_SNAPSHOT_JSON: usize = 24 * 1024 * 1024;
+type MetaRow = (i64, String, String);
+type ActiveRow = (i64, String, String, Option<String>);
+
+#[derive(Clone)]
+pub struct SkillStore {
+    db: Database,
+    writes: Arc<Mutex<()>>,
+    imports: Arc<Semaphore>,
+    reads: Arc<Semaphore>,
+}
+fn storage(_: sqlx::Error) -> SkillError {
+    SkillError::Storage
+}
+fn id(value: &str) -> Result<&str> {
+    if slug(value) {
+        Ok(value)
+    } else {
+        Err(SkillError::InvalidSource)
+    }
+}
+fn digest_key(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+fn metadata(row: MetaRow, source: &str) -> Result<SourceInfo> {
+    let (generation, active, json) = row;
+    if json.len() > MAX_METADATA {
+        return Err(SkillError::Integrity);
+    }
+    let info: SourceInfo = serde_json::from_str(&json).map_err(|_| SkillError::Integrity)?;
+    if info.source.id != source
+        || i64::try_from(info.generation).ok() != Some(generation)
+        || info.active.as_deref().unwrap_or("") != active
+        || info.revisions.len() > 4
+        || info.revisions.iter().any(|r| !digest_key(&r.digest))
+    {
+        return Err(SkillError::Integrity);
+    }
+    info.source.validate()?;
+    Ok(info)
+}
+fn serialize_meta(info: &SourceInfo) -> Result<String> {
+    let json = serde_json::to_string(info).map_err(|_| SkillError::Integrity)?;
+    if json.len() > MAX_METADATA {
+        return Err(SkillError::Limit);
+    }
+    Ok(json)
+}
+fn serialize_snapshot(snapshot: &Snapshot) -> Result<String> {
+    let json = serde_json::to_string(snapshot).map_err(|_| SkillError::Integrity)?;
+    if json.len() > MAX_SNAPSHOT_JSON {
+        return Err(SkillError::Limit);
+    }
+    Ok(json)
+}
+fn parse_snapshot(json: &str) -> Result<Snapshot> {
+    if json.len() > MAX_SNAPSHOT_JSON {
+        return Err(SkillError::Integrity);
+    }
+    serde_json::from_str(json).map_err(|_| SkillError::Integrity)
+}
+fn generation(info: &SourceInfo) -> Result<i64> {
+    i64::try_from(info.generation).map_err(|_| SkillError::Limit)
+}
+const META: &str = "SELECT generation,active_revision,metadata_json FROM skill_sources WHERE id=$1";
+const ACTIVE: &str = "SELECT s.generation,s.active_revision,s.metadata_json,r.snapshot_json FROM skill_sources s LEFT JOIN skill_revisions r ON r.id=(s.id || ':' || s.active_revision) WHERE s.id=$1";
+const SNAPSHOT: &str = "SELECT snapshot_json FROM skill_revisions WHERE id=$1";
+const UPDATE: &str = "UPDATE skill_sources SET generation=$1,active_revision=$2,metadata_json=$3 WHERE id=$4 AND generation=$5";
+enum Change {
+    Stage(Snapshot),
+    Draft {
+        parent: Option<String>,
+        edit: DraftEdit,
+    },
+    Activate(String),
+    Configure(Settings),
+    RemoveRevision(String),
+    RemoveSource,
+}
+impl SkillStore {
+    pub fn new(db: Database) -> Self {
+        Self {
+            db,
+            writes: Arc::new(Mutex::new(())),
+            imports: Arc::new(Semaphore::new(1)),
+            reads: Arc::new(Semaphore::new(4)),
+        }
+    }
+    pub async fn create(&self, spec: SourceSpec) -> Result<SourceInfo> {
+        let _lock = self.writes.lock().await;
+        let info = SourceState::new(spec)?.info();
+        let json = serialize_meta(&info)?;
+        macro_rules! create{($pool:expr)=>{{
+            let mut tx=$pool.begin().await.map_err(storage)?;
+            let count:i64=sqlx::query_scalar("SELECT count(*) FROM skill_sources").fetch_one(&mut *tx).await.map_err(storage)?;
+            if count>=MAX_SOURCES{return Err(SkillError::Limit);}
+            let rows=sqlx::query("INSERT INTO skill_sources(id,generation,active_revision,metadata_json) VALUES($1,0,'',$2) ON CONFLICT(id) DO NOTHING")
+                .bind(&info.source.id).bind(&json).execute(&mut *tx).await.map_err(storage)?.rows_affected();
+            if rows!=1{return Err(SkillError::Conflict);}
+            tx.commit().await.map_err(storage)?;
+        }}}
+        match &self.db {
+            Database::Postgres(p) => create!(p),
+            Database::Sqlite(p) => create!(p),
+        }
+        Ok(info)
+    }
+    pub async fn sources(&self) -> Result<Vec<SourceInfo>> {
+        let _slot = self
+            .reads
+            .try_acquire()
+            .map_err(|_| SkillError::Unavailable)?;
+        let sql = "SELECT id,generation,active_revision,metadata_json FROM skill_sources ORDER BY id LIMIT 33";
+        macro_rules! list {
+            ($p:expr) => {
+                sqlx::query_as::<_, (String, i64, String, String)>(sql)
+                    .fetch_all($p)
+                    .await
+                    .map_err(storage)?
+            };
+        }
+        let rows = match &self.db {
+            Database::Postgres(p) => list!(p),
+            Database::Sqlite(p) => list!(p),
+        };
+        if rows.len() > MAX_SOURCES as usize {
+            return Err(SkillError::Integrity);
+        }
+        rows.into_iter()
+            .map(|(id, g, a, j)| metadata((g, a, j), &id))
+            .collect()
+    }
+    pub async fn info(&self, source: &str) -> Result<SourceInfo> {
+        id(source)?;
+        macro_rules! meta {
+            ($p:expr) => {
+                sqlx::query_as::<_, MetaRow>(META)
+                    .bind(source)
+                    .fetch_optional($p)
+                    .await
+                    .map_err(storage)?
+            };
+        }
+        metadata(
+            match &self.db {
+                Database::Postgres(p) => meta!(p),
+                Database::Sqlite(p) => meta!(p),
+            }
+            .ok_or(SkillError::NotFound)?,
+            source,
+        )
+    }
+    async fn stored_snapshot(&self, source: &str, digest: &str) -> Result<Snapshot> {
+        if !digest_key(digest) {
+            return Err(SkillError::InvalidSource);
+        }
+        let key = format!("{source}:{digest}");
+        macro_rules! snap {
+            ($p:expr) => {
+                sqlx::query_scalar::<_, String>(SNAPSHOT)
+                    .bind(&key)
+                    .fetch_optional($p)
+                    .await
+                    .map_err(storage)?
+            };
+        }
+        let json = match &self.db {
+            Database::Postgres(p) => snap!(p),
+            Database::Sqlite(p) => snap!(p),
+        }
+        .ok_or(SkillError::NotFound)?;
+        let snapshot = parse_snapshot(&json)?;
+        if snapshot.source.id != source || snapshot.digest()? != digest {
+            return Err(SkillError::Integrity);
+        }
+        Ok(snapshot)
+    }
+    async fn full(&self, source: &str) -> Result<SourceState> {
+        let info = self.info(source).await?;
+        let mut snapshots = BTreeMap::new();
+        for r in &info.revisions {
+            snapshots.insert(
+                r.digest.clone(),
+                self.stored_snapshot(source, &r.digest).await?,
+            );
+        }
+        SourceState::restore(info, snapshots, false)
+    }
+    async fn active(&self, source: &str) -> Result<SourceState> {
+        id(source)?;
+        macro_rules! active {
+            ($p:expr) => {
+                sqlx::query_as::<_, ActiveRow>(ACTIVE)
+                    .bind(source)
+                    .fetch_optional($p)
+                    .await
+                    .map_err(storage)?
+            };
+        }
+        let (g, a, j, snapshot) = match &self.db {
+            Database::Postgres(p) => active!(p),
+            Database::Sqlite(p) => active!(p),
+        }
+        .ok_or(SkillError::NotFound)?;
+        let info = metadata((g, a, j), source)?;
+        let mut snapshots = BTreeMap::new();
+        match (info.active.as_deref(), snapshot) {
+            (Some(d), Some(j)) => {
+                snapshots.insert(d.to_owned(), parse_snapshot(&j)?);
+            }
+            (None, None) => {}
+            _ => return Err(SkillError::Integrity),
+        }
+        SourceState::restore(info, snapshots, true)
+    }
+    async fn edit(&self, source: &str, expected: u64, change: Change) -> Result<SourceInfo> {
+        let _lock = self.writes.lock().await;
+        let mut state = self.full(source).await?;
+        let before = state.info();
+        if before.generation != expected {
+            return Err(SkillError::Conflict);
+        }
+        let mut insert = None;
+        let mut remove = None;
+        let remove_source = matches!(change, Change::RemoveSource);
+        // Build a candidate under the same generation check as every mutation.
+        let change = match change {
+            Change::Draft { parent, edit } => Change::Stage(state.draft(parent.as_deref(), edit)?),
+            other => other,
+        };
+        match change {
+            Change::Draft { .. } => unreachable!(),
+            Change::Stage(snapshot) => {
+                let digest = state.stage(expected, snapshot)?;
+                if state.info().generation == expected {
+                    return Ok(before);
+                }
+                insert = Some((
+                    format!("{source}:{digest}"),
+                    digest.clone(),
+                    serialize_snapshot(state.snapshot(&digest)?)?,
+                ));
+            }
+            Change::Activate(digest) => state.activate(expected, &digest)?,
+            Change::Configure(settings) => state.configure(expected, settings)?,
+            Change::RemoveRevision(digest) => {
+                state.remove_revision(expected, &digest)?;
+                remove = Some(format!("{source}:{digest}"));
+            }
+            Change::RemoveSource => {
+                if before.settings.enabled || !before.settings.mandatory.is_empty() {
+                    return Err(SkillError::Policy);
+                }
+            }
+        }
+        let info = state.info();
+        let json = serialize_meta(&info)?;
+        let next = generation(&info)?;
+        let old = generation(&before)?;
+        macro_rules! edit{($p:expr)=>{{
+            let mut tx=$p.begin().await.map_err(storage)?;
+            let n=if remove_source{
+                sqlx::query("DELETE FROM skill_sources WHERE id=$1 AND generation=$2").bind(source).bind(old).execute(&mut *tx).await.map_err(storage)?.rows_affected()
+            }else{
+                sqlx::query(UPDATE).bind(next).bind(info.active.as_deref().unwrap_or("")).bind(&json).bind(source).bind(old).execute(&mut *tx).await.map_err(storage)?.rows_affected()
+            };
+            if n!=1{return Err(SkillError::Conflict);}
+            if let Some((key,digest,snapshot))=&insert{
+                sqlx::query("INSERT INTO skill_revisions(id,source_id,digest,snapshot_json) VALUES($1,$2,$3,$4)").bind(key).bind(source).bind(digest).bind(snapshot).execute(&mut *tx).await.map_err(storage)?;
+            }
+            if let Some(key)=&remove{
+                let n=sqlx::query("DELETE FROM skill_revisions WHERE id=$1").bind(key).execute(&mut *tx).await.map_err(storage)?.rows_affected();
+                if n!=1{return Err(SkillError::Integrity);}
+            }
+            if remove_source{
+                sqlx::query("DELETE FROM skill_revisions WHERE source_id=$1").bind(source).execute(&mut *tx).await.map_err(storage)?;
+            }
+            tx.commit().await.map_err(storage)?;
+        }}}
+        match &self.db {
+            Database::Postgres(p) => edit!(p),
+            Database::Sqlite(p) => edit!(p),
+        }
+        Ok(info)
+    }
+    pub async fn stage_github(
+        &self,
+        source: &str,
+        expected: u64,
+        commit: String,
+    ) -> Result<SourceInfo> {
+        let _slot = self
+            .imports
+            .try_acquire()
+            .map_err(|_| SkillError::Unavailable)?;
+        let info = self.info(source).await?;
+        if info.generation != expected {
+            return Err(SkillError::Conflict);
+        }
+        let snapshot = fetch_github_archive(info.source, commit).await?;
+        self.stage_snapshot(source, expected, snapshot).await
+    }
+    pub async fn stage_snapshot(
+        &self,
+        source: &str,
+        expected: u64,
+        snapshot: Snapshot,
+    ) -> Result<SourceInfo> {
+        self.edit(source, expected, Change::Stage(snapshot)).await
+    }
+    pub async fn stage_edit(
+        &self,
+        source: &str,
+        expected: u64,
+        parent: Option<String>,
+        edit: DraftEdit,
+    ) -> Result<SourceInfo> {
+        self.edit(source, expected, Change::Draft { parent, edit })
+            .await
+    }
+    pub async fn activate(
+        &self,
+        source: &str,
+        expected: u64,
+        digest: String,
+    ) -> Result<SourceInfo> {
+        self.edit(source, expected, Change::Activate(digest)).await
+    }
+    pub async fn configure(
+        &self,
+        source: &str,
+        expected: u64,
+        settings: Settings,
+    ) -> Result<SourceInfo> {
+        self.edit(source, expected, Change::Configure(settings))
+            .await
+    }
+    pub async fn remove_revision(
+        &self,
+        source: &str,
+        expected: u64,
+        digest: String,
+    ) -> Result<SourceInfo> {
+        self.edit(source, expected, Change::RemoveRevision(digest))
+            .await
+    }
+    pub async fn remove_source(&self, source: &str, expected: u64) -> Result<()> {
+        self.edit(source, expected, Change::RemoveSource)
+            .await
+            .map(|_| ())
+    }
+    pub async fn bootstrap(&self, source: &str, service: Option<&str>) -> Result<Bootstrap> {
+        let _slot = self
+            .reads
+            .try_acquire()
+            .map_err(|_| SkillError::Unavailable)?;
+        self.active(source).await?.bootstrap(service)
+    }
+    pub async fn list_files(
+        &self,
+        source: &str,
+        revision: &str,
+        key: &SkillKey,
+    ) -> Result<Vec<FileInfo>> {
+        let _slot = self
+            .reads
+            .try_acquire()
+            .map_err(|_| SkillError::Unavailable)?;
+        self.active(source).await?.list_files(revision, key)
+    }
+    pub async fn read(
+        &self,
+        source: &str,
+        revision: &str,
+        key: &SkillKey,
+        path: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<ReadChunk> {
+        let _slot = self
+            .reads
+            .try_acquire()
+            .map_err(|_| SkillError::Unavailable)?;
+        self.active(source)
+            .await?
+            .read(revision, key, path, offset, limit)
+    }
+    pub async fn review(&self, source: &str, revision: &str) -> Result<Vec<SkillSummary>> {
+        let _slot = self
+            .reads
+            .try_acquire()
+            .map_err(|_| SkillError::Unavailable)?;
+        self.full(source).await?.review(revision)
+    }
+    pub async fn review_files(
+        &self,
+        source: &str,
+        revision: &str,
+        key: &SkillKey,
+    ) -> Result<Vec<FileInfo>> {
+        let _slot = self
+            .reads
+            .try_acquire()
+            .map_err(|_| SkillError::Unavailable)?;
+        self.full(source).await?.review_files(revision, key)
+    }
+    pub async fn review_read(
+        &self,
+        source: &str,
+        revision: &str,
+        key: &SkillKey,
+        path: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<ReadChunk> {
+        let _slot = self
+            .reads
+            .try_acquire()
+            .map_err(|_| SkillError::Unavailable)?;
+        self.full(source)
+            .await?
+            .review_read(revision, key, path, offset, limit)
+    }
+}

@@ -279,6 +279,7 @@ pub fn router(s: AdminState) -> Router {
         .route("/admin/api/files/download", get(file_download))
         .merge(crate::admin_settings::routes())
         .merge(crate::admin_hands::routes())
+        .merge(crate::skills::routes::admin_routes())
         .route(
             "/admin/api/telemetry",
             post(crate::frontend_telemetry::ingest).layer(DefaultBodyLimit::max(128 * 1024)),

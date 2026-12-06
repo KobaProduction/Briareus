@@ -43,6 +43,7 @@ Use the node HTTPS origin followed by the provider path:
 | Ghidra adapter | `/analysis/ghidra/mcp` |
 | SigNoz | `/observability/signoz/mcp` |
 | Coolify | `/infrastructure/coolify/mcp` |
+| Skills Manager (source contract; deployment pending) | `/development/skills-manager/mcp` |
 
 There is no root `/mcp` connector or aggregate Web/Observability MCP. Playwright's
 internal and external connections are modes of that one provider, not separate

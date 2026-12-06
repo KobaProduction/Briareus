@@ -40,6 +40,7 @@ SVG рядом с PNG предназначен для использования
 | Briareus V1 / SigNoz | Inspect application logs, traces, and metrics through SigNoz. | [signoz.png](../assets/brand/services/signoz.png) |
 | Briareus V1 / Grafana | Inspect Grafana dashboards, datasources, metrics, logs, traces and alert rules, and perform authorized configuration changes. | [grafana.png](../assets/brand/services/grafana.png) |
 | Briareus V1 / Coolify | Inspect Coolify applications and redacted runtime logs, confirm scoped variable reads, and request authorized deployment or restart actions. | [coolify.png](../assets/brand/services/coolify.png) |
+| Briareus V1 / Skills Manager | Discover and read approved agent workflows, mandatory policies, and versioned supporting files. | Existing library icon in Control Panel |
 | Briareus V1 / Serena | Navigate and refactor code with semantic tools across projects in the shared Server workspace. | [serena.png](../assets/brand/services/serena.png) |
 | Briareus V1 / radare2 | Inspect executable files, machine instructions, and program structure with radare2 tools in the shared Server workspace. | [radare2.png](../assets/brand/services/radare2.png) |
 | Briareus V1 / Analyzer-R | Inspect program modules, machine instructions, control flow, and dependencies through a unified analysis interface. | [analysis-r.png](../assets/brand/services/analysis-r.png) |
@@ -79,6 +80,13 @@ program analysis, machine instructions, C pseudocode, behavior contracts.
 точный текст ошибки. Регистрация OAuth-клиентов на сервере авторизации — настройка
 оператора; пользовательский логотип или описание её не заменяют. Настройки
 провайдера описаны в [документации OIDC](oidc.md).
+
+## Skills Manager — новый Hand (развёртывание ожидается)
+
+Проектный путь: `/development/skills-manager/mcp`. После развёртывания
+используйте публичный HTTPS-адрес ноды из панели и обычный OAuth.
+Импорт и утверждение источников принадлежат административному API,
+не инструментам агента. См. [контракт Skills Manager](hands/skills.md).
 
 ## Server — инфраструктурный MCP
 
