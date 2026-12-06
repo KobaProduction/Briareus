@@ -1289,6 +1289,28 @@ async fn static_tab_gets_first_frame_and_navigation_does_not_block_stream() {
             .count(),
         streams_before + 1
     );
+    {
+        let requests = fixture.state.requests.lock().unwrap();
+        let stream_commands: Vec<_> = requests
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r["method"].as_str(),
+                    Some("Emulation.setFocusEmulationEnabled" | "Page.startScreencast")
+                )
+            })
+            .collect();
+        assert_eq!(stream_commands.len(), (streams_before + 1) * 2);
+        for pair in stream_commands.chunks_exact(2) {
+            assert_eq!(pair[0]["method"], "Emulation.setFocusEmulationEnabled");
+            assert_eq!(pair[0]["params"]["enabled"], true);
+            assert_eq!(pair[1]["method"], "Page.startScreencast");
+            // Both belong to the dedicated page socket, not the shared
+            // browser-wide flattened input session.
+            assert!(pair[0].get("sessionId").is_none());
+            assert!(pair[1].get("sessionId").is_none());
+        }
+    }
     assert_eq!(
         fixture
             .state

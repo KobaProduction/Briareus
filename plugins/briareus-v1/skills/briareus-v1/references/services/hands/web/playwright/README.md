@@ -85,7 +85,13 @@ an optional restore `request_id` is echoed in success/error responses.
 ## Operator frame delivery
 
 The operator uses a dedicated page CDP socket per selected tab, separate from
-the shared browser control connection. A bounded latest-frame channel keeps
+the shared browser control connection. It enables focus/visibility emulation
+on that stream before starting the screencast: hidden Chromium renderers can
+otherwise delay pointer acknowledgements and subsequent frames despite a
+successful initial screenshot. Closing the stream connection releases its
+emulation; this does not physically activate tabs, change the browser profile
+or require a Chromium restart. Concurrent streams retain their own leases.
+A bounded latest-frame channel keeps
 frame delivery independent of serialized input/navigation commands. If a
 static tab does not produce a screencast event promptly, capture one viewport
 JPEG and then continue the normal stream. The fallback runs concurrently

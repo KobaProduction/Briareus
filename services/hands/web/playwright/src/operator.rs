@@ -443,6 +443,12 @@ async fn screencast(
         let mut events=client.frame_events();
         let outcome=async {
             client.call("Page.enable",json!({}),FRAME_DEADLINE).await?;
+            // A hidden Chromium renderer can stop acknowledging mouse input
+            // and producing frames even though the initial screenshot succeeds.
+            // Scope focus/visibility emulation to this dedicated stream session:
+            // closing its CDP connection releases it without activating a
+            // physical tab or disrupting another operator's stream.
+            client.call("Emulation.setFocusEmulationEnabled",json!({"enabled":true}),FRAME_DEADLINE).await?;
             client.call("Page.startScreencast",json!({"format":"jpeg","quality":72,"maxWidth":crate::launch::VIEWPORT_WIDTH,"maxHeight":crate::launch::VIEWPORT_HEIGHT,"everyNthFrame":1}),FRAME_DEADLINE).await?;
             // The screenshot fallback may stall on a background renderer.
             // Poll it alongside the live frame channel, never ahead of it.

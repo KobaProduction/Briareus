@@ -24,6 +24,8 @@ const HTML: &str = r#"<!doctype html><html><head><title>Native Playwright fixtur
 <div id="result">waiting</div><div id="file"></div>
 <div style="position:relative;width:200px;height:40px"><button id="blocked" style="width:200px;height:40px" onclick="document.getElementById('result').textContent='unexpected'">Blocked</button><div style="position:absolute;inset:0;z-index:5;background:rgba(0,0,0,0.2)">Overlay</div></div>
 <a href="/download" download>Download fixture</a>
+<button id="operator-probe" style="position:fixed;left:480px;top:50px;width:180px;height:60px" onclick="this.dataset.clicks=String(Number(this.dataset.clicks||0)+1);this.textContent='Clicked '+this.dataset.clicks;this.style.background=Number(this.dataset.clicks)%2?'lime':'red'">Operator probe</button>
+<input id="operator-edit" aria-label="Operator edit" style="position:fixed;left:480px;top:130px;width:180px;height:60px" onfocus="this.style.background='yellow'" oninput="this.style.background='cyan'">
 </body></html>"#;
 
 fn reference(snapshot: &Value, name: &str) -> String {
@@ -203,6 +205,19 @@ async fn real_chromium_native_interactions_and_transfers() {
         .await
         .unwrap();
     let second_id = second["page_id"].as_str().unwrap().to_owned();
+    {
+        let (_activity, page) = browser.page_session(&second_id, true).await.unwrap();
+        page.call("Page.bringToFront", serde_json::json!({}))
+            .await
+            .unwrap();
+    }
+    {
+        let (_activity, page) = browser.page_session(&id, true).await.unwrap();
+        assert_eq!(
+            page.evaluate("document.visibilityState").await.unwrap(),
+            "hidden"
+        );
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("ws://{}/operator/ws", listener.local_addr().unwrap());
     let app = briareus_playwright::operator::router(browser.clone(), "fixture-operator".into());
@@ -224,6 +239,7 @@ async fn real_chromium_native_interactions_and_transfers() {
     })
     .await
     .unwrap();
+    let mut operator_clicks = 0;
     for target in [&second_id, &id, &second_id, &id] {
         let start = tokio::time::Instant::now();
         socket
@@ -264,6 +280,54 @@ async fn real_chromium_native_interactions_and_transfers() {
             // Exact CSS coordinate mapping matters independently of JPEG DPR.
             assert_eq!(frame["metadata"]["deviceWidth"].as_f64(), Some(1024.));
             assert_eq!(frame["metadata"]["deviceHeight"].as_f64(), Some(768.));
+            // An initial JPEG alone is insufficient: exercise subsequent
+            // pointer acknowledgements, focus, editing and a changed frame.
+            operator_clicks += 1;
+            let edit = format!("operator-{operator_clicks}");
+            let barrier = format!("input-barrier:{operator_clicks}");
+            let started = tokio::time::Instant::now();
+            let mut commands = Vec::new();
+            for y in [80, 160] {
+                for (event, button, buttons) in [
+                    ("mouseMoved", "none", 0),
+                    ("mousePressed", "left", 1),
+                    ("mouseReleased", "left", 0),
+                ] {
+                    commands.push(serde_json::json!({"type":"mouse","page_id":id,"event":event,"x":570,"y":y,"button":button,"buttons":buttons,"click_count":1}));
+                }
+            }
+            commands.push(serde_json::json!({"type":"key","page_id":id,"key":"Control+a"}));
+            commands.push(serde_json::json!({"type":"text","page_id":id,"text":edit}));
+            commands.push(serde_json::json!({"type":"refresh_state","request_id":barrier}));
+            tokio::time::timeout(Duration::from_secs(3), async {
+                for command in commands {
+                    socket.send(Message::Text(command.to_string().into())).await.unwrap();
+                }
+                let mut acknowledged = false;
+                let mut updated = false;
+                while !acknowledged || !updated {
+                    if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
+                        let v: Value = serde_json::from_str(&text).unwrap();
+                        assert!(!matches!(v["type"].as_str(), Some("error" | "state_unavailable" | "stream_unavailable")), "operator input failed: {v}");
+                        if v["type"] == "state" && v["request_id"] == barrier {
+                            acknowledged = true;
+                        }
+                        if v["type"] == "frame" && v["page_id"] == id
+                            && v["stream_id"] == frame["stream_id"] && v["data"] != frame["data"] {
+                            updated = true;
+                        }
+                    }
+                }
+                let (_activity, page) = browser.page_session(&id, true).await.unwrap();
+                let actual = page.evaluate("({clicks:Number(document.querySelector('#operator-probe').dataset.clicks||0),focused:document.activeElement?.id,value:document.querySelector('#operator-edit').value})").await.unwrap();
+                assert_eq!(actual["clicks"], operator_clicks);
+                assert_eq!(actual["focused"], "operator-edit");
+                assert_eq!(actual["value"], edit);
+            }).await.expect("background operator input or frame stalled");
+            eprintln!(
+                "operator click, focus, editing and changed JPEG: {} ms",
+                started.elapsed().as_millis()
+            );
         }
     }
     // Rapid A/B/A selection with inventory refreshes queued between commands.
