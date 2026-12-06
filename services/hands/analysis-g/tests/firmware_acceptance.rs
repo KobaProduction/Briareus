@@ -402,7 +402,7 @@ async fn existing_firmware_acceptance(full: bool) {
             .await;
             output.push_str(v["output"].as_str().unwrap());
             let next = v["next_cursor"].as_u64().unwrap();
-            assert!(next >= cursor && next <= 2 * 1024 * 1024);
+            assert!(next >= cursor && next <= 6 * 1024 * 1024);
             cursor = next;
             if v["eof"] == true {
                 break;

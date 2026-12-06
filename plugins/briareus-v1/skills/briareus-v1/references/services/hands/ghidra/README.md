@@ -119,8 +119,10 @@ Use `job_status(job_id)`, `job_read(job_id, cursor, max_bytes)` and
 `job_cancel(job_id)`. Java returns output after execution, not live stdout.
 Results retain native JSON, including explicit native failures. Successful
 RPC completion does not prove that every batch item succeeded. Read each
-item. The journal retains up to 2 MiB of UTF-8 output per record, reports
-truncation and the original size/hash, and admits at most 256 non-discarded records.
+item. One-shot records retain up to 2 MiB of UTF-8 output, with original
+size/hash and explicit truncation. Project jobs retain up to 6 MiB of structured
+checkpoints without truncation. Admission reserves the corresponding capacity
+within the existing 512 MiB total output budget and 256-record limit.
 Retention maintenance is explicit; there is no automatic replay or deletion.
 A running record from a previous router process becomes `outcome_unknown`,
 not succeeded or cancelled. An unconfirmed worker must be recovered explicitly;
@@ -440,8 +442,8 @@ Use `job_list(project_id, offset, limit)` to inspect records and capacity.
 `job_discard_output(job_id, output_sha256)` explicitly removes the retained
 output of a confirmed terminal job. It preserves the UUID, request
 fingerprint, state and original result digest. Old UUIDs cannot be
-replayed. The journal allows 256 non-discarded records and 16,384 total
-identities; no automatic deletion occurs. Archive needed results before
+replayed. The journal allows 256 non-discarded records within the reserved
+output budget and 16,384 total identities; no automatic deletion occurs. Archive needed results before
 discarding them.
 
 ## Worker recovery and shutdown

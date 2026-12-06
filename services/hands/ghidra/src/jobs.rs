@@ -28,7 +28,12 @@ use uuid::Uuid;
 const MAX_JOBS: usize = 256;
 const MAX_IDENTITIES: usize = 16384;
 const MAX_RECORD: u64 = 16 * 1024 * 1024;
+// One-shot RPC results retain their existing contract. Project jobs keep
+// structured evidence for up to 512 programs and need a larger checkpoint
+// budget. Reserve capacity at admission, rather than silently dropping rows.
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
+const MAX_PROJECT_OUTPUT: usize = 6 * 1024 * 1024;
+const MAX_RETAINED_OUTPUT_BUDGET: usize = MAX_JOBS * MAX_OUTPUT;
 const MAX_INPUT: usize = 256 * 1024;
 const MAX_READ: usize = 64 * 1024;
 
@@ -78,6 +83,36 @@ struct Record {
     error: Option<String>,
 }
 impl Record {
+    fn output_budget(&self) -> usize {
+        if self.output_discarded {
+            0
+        } else if self.project_spec.is_some() {
+            MAX_PROJECT_OUTPUT
+        } else {
+            MAX_OUTPUT
+        }
+    }
+
+    fn append_project_event(&mut self, event: &Value) -> Result<(), EngineError> {
+        let text = serde_json::to_string(event).map_err(|_| storage())?;
+        if self
+            .output
+            .len()
+            .saturating_add(text.len())
+            .saturating_add(1)
+            > MAX_PROJECT_OUTPUT
+        {
+            return Err(EngineError::Rejected(
+                "Project checkpoint output capacity reached; prior records retained".into(),
+            ));
+        }
+        self.output.push_str(&text);
+        self.output.push('\n');
+        self.output_bytes = self.output.len();
+        self.output_sha256 = format!("{:x}", Sha256::digest(self.output.as_bytes()));
+        Ok(())
+    }
+
     fn public(&self) -> Value {
         let mut result = serde_json::to_value(self).expect("serializable record");
         let object = result.as_object_mut().expect("record object");
@@ -756,7 +791,10 @@ impl Jobs {
         Ok(
             json!({"project_id":project,"count":count,"offset":offset,"returned":jobs.len(),"next_offset":if offset.saturating_add(jobs.len())<count{Some(offset+jobs.len())}else{None},"jobs":jobs,
             "retained_record_count":journal.records.values().filter(|r|!r.output_discarded).count(),
-            "retained_record_limit":MAX_JOBS,"identity_count":journal.records.len(),"identity_limit":MAX_IDENTITIES}),
+            "retained_record_limit":MAX_JOBS,"identity_count":journal.records.len(),"identity_limit":MAX_IDENTITIES,
+            "retained_output_budget_reserved_bytes":journal.records.values().map(Record::output_budget).sum::<usize>(),
+            "retained_output_budget_limit_bytes":MAX_RETAINED_OUTPUT_BUDGET,
+            "project_output_limit_bytes":MAX_PROJECT_OUTPUT}),
         )
     }
 
@@ -1130,6 +1168,17 @@ impl Jobs {
                     .filter(|r| !r.output_discarded)
                     .count()
                     >= MAX_JOBS
+                || journal
+                    .records
+                    .values()
+                    .map(Record::output_budget)
+                    .sum::<usize>()
+                    .saturating_add(if work.project_analysis.is_some() {
+                        MAX_PROJECT_OUTPUT
+                    } else {
+                        MAX_OUTPUT
+                    })
+                    > MAX_RETAINED_OUTPUT_BUDGET
             {
                 return Err(EngineError::Rejected(
                     "Job journal capacity reached; explicit retention maintenance required".into(),
@@ -1391,22 +1440,7 @@ impl Jobs {
         {
             record.durable_export = None;
         }
-        let text = serde_json::to_string(&event).map_err(|_| storage())?;
-        if record
-            .output
-            .len()
-            .saturating_add(text.len())
-            .saturating_add(1)
-            > MAX_OUTPUT
-        {
-            return Err(EngineError::Rejected(
-                "Project checkpoint output capacity reached; prior records retained".into(),
-            ));
-        }
-        record.output.push_str(&text);
-        record.output.push('\n');
-        record.output_bytes = record.output.len();
-        record.output_sha256 = format!("{:x}", Sha256::digest(record.output.as_bytes()));
+        record.append_project_event(&event)?;
         record.project_progress = Some(progress.clone());
         record.updated_at_ms = now();
         journal.put(record)
@@ -1449,5 +1483,76 @@ impl Jobs {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod corpus_journal_tests {
+    use super::*;
+
+    #[test]
+    fn corpus_checkpoint_budget_and_cursor_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let mut record: Record = serde_json::from_value(json!({
+            "job_id":id, "fingerprint":"fixture", "project_id":"corpus-fixture",
+            "program":"", "operation":"project_analysis","state":"succeeded",
+            "created_at_ms":0,"updated_at_ms":0,"worker_index":null,"worker_pid":null,
+            "output":"","output_bytes":0,"output_sha256":"",
+            "output_truncated":false,"output_discarded":false,
+            "native_termination_confirmed":true,"error":null,
+            "project_spec":{"job_id":id,"project_id":"corpus-fixture","export_c":true}
+        }))
+        .unwrap();
+        assert_eq!(record.output_budget(), MAX_PROJECT_OUTPUT);
+        for index in 0..265 {
+            // Generated evidence, not a real firmware artifact or a native
+            // success claim. Exercise NDJSON escaping and the corpus scale.
+            record
+                .append_project_event(&json!({
+                    "event":"program_analysis_verified","path":format!("/fixture/{index}"),
+                    "evidence":"quoted \"GUID\" \\ path; ".repeat(440)
+                }))
+                .unwrap();
+        }
+        assert!(record.output.len() > MAX_OUTPUT);
+        assert!(record.output.len() < MAX_PROJECT_OUTPUT);
+        let expected = record.output.clone();
+        let digest = record.output_sha256.clone();
+        let too_large = json!({"event":"oversized","evidence":"x".repeat(MAX_PROJECT_OUTPUT)});
+        assert!(record.append_project_event(&too_large).is_err());
+        assert_eq!(record.output, expected);
+        {
+            let mut journal = Journal::open(dir.path()).unwrap();
+            journal.put(record).unwrap();
+        }
+        let jobs = Jobs::open(dir.path(), None, false).unwrap();
+        let mut cursor = 0;
+        let mut collected = String::new();
+        loop {
+            let page = jobs.read(&id.to_string(), cursor, MAX_READ).unwrap();
+            collected.push_str(page["output"].as_str().unwrap());
+            let next = page["next_cursor"].as_u64().unwrap() as usize;
+            if page["eof"] == true {
+                break;
+            }
+            assert!(next > cursor);
+            cursor = next;
+        }
+        assert_eq!(collected, expected);
+        assert_eq!(
+            jobs.status(&id.to_string()).unwrap()["output_sha256"],
+            digest
+        );
+        let capacity = jobs.list("corpus-fixture", 0, 10).unwrap();
+        assert_eq!(
+            capacity["retained_output_budget_reserved_bytes"],
+            MAX_PROJECT_OUTPUT
+        );
+        jobs.discard_output(&id.to_string(), &digest).unwrap();
+        assert_eq!(
+            jobs.list("corpus-fixture", 0, 10).unwrap()["retained_output_budget_reserved_bytes"],
+            0
+        );
     }
 }
