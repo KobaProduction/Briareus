@@ -51,7 +51,13 @@ The consolidated public operations are:
 
 - `add_issue_comment` handles top-level comments on issues and pull requests.
 - `account_capabilities` optionally accepts a repository; repository-effective
-  rights and history policy are returned under its `repository` field.
+  rights and history policy are returned under its `repository` field. For an authenticated
+  GitHub App installation, `repository.permissions` also reports
+  `repository_creation` and `administration` as observed in the installation
+  token response (`unknown` when absent or unrecognized). These are separate
+  from the App-wide `provider_permissions` ceiling and do not guarantee that
+  the owner permits a new repository. Public fallback and user-token reads
+  do not infer installation grants.
 - `get_file` and `put_file` accept `encoding="utf-8"` (default) or
   `encoding="base64"`. Reads return `content` or `content_base64`;
   writes use `content` for either encoding.
