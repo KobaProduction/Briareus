@@ -224,8 +224,16 @@ impl Fixture {
         let audit = Audit::new(db.clone(), policies.clone());
         let snapshots = Snapshots::new(db.clone());
         let files = Files::new(root.path().join("workspace"), 1024 * 1024).unwrap();
-        let telemetry =
-            Telemetry::new(String::new(), zeroize::Zeroizing::new(String::new())).unwrap();
+        let telemetry = Telemetry::new(&briareus_telemetry::TelemetryConfig {
+            endpoint: String::new(),
+            bearer_token: String::new(),
+            environment: "test".into(),
+            service_name: "briareus-control-panel-api".into(),
+            scope: "control-panel-api".into(),
+            namespace: "briareus".into(),
+            metric_interval: Duration::from_secs(30),
+        })
+        .unwrap();
         let events = Events::local();
         let admin = AdminState::new(
             InternalState {
@@ -369,6 +377,41 @@ async fn realtime_lag_requires_reconnect_and_authoritative_snapshot() {
             .iter()
             .any(|e| e["tool"] == "lag_recovery")
     );
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn frontend_telemetry_requires_authorized_principal_and_origin() {
+    let f = Fixture::start().await;
+    let url = format!("{}{API}/telemetry", f.base);
+    let batch = json!({"events":[{"id":"fixture","name":"app.start","level":"info",
+        "occurredAt":"2026-01-01T00:00:00Z","route":"dashboard"}]});
+    for (token, origin, status) in [
+        (None, Some(ORIGIN), StatusCode::UNAUTHORIZED),
+        (Some("invalid"), Some(ORIGIN), StatusCode::UNAUTHORIZED),
+        (Some("denied"), Some(ORIGIN), StatusCode::FORBIDDEN),
+        (Some(SERVICE), Some(ORIGIN), StatusCode::UNAUTHORIZED),
+        (Some(TOKEN), None, StatusCode::FORBIDDEN),
+        (
+            Some(TOKEN),
+            Some("https://foreign.fixture.test"),
+            StatusCode::FORBIDDEN,
+        ),
+        (Some(TOKEN), Some(ORIGIN), StatusCode::OK),
+    ] {
+        let mut req = f.http.post(&url).json(&batch);
+        if let Some(token) = token {
+            req = req.bearer_auth(token);
+        }
+        if let Some(origin) = origin {
+            req = req.header("Origin", origin);
+        }
+        let response = req.send().await.unwrap();
+        assert_eq!(response.status(), status);
+        if status == StatusCode::OK {
+            assert_eq!(response.json::<Value>().await.unwrap()["accepted"], 1);
+        }
+    }
     f.db.close().await;
 }
 

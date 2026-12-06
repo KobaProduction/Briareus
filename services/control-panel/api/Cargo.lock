@@ -286,6 +286,8 @@ dependencies = [
  "jsonwebtoken",
  "mime_guess",
  "opentelemetry",
+ "opentelemetry-proto",
+ "prost",
  "redis",
  "regex",
  "reqwest",

@@ -105,10 +105,6 @@ impl Runtime {
             PathBuf::from(env("SERVER_MOUNT_PATH", "/workspace")),
             max_upload,
         )?;
-        let telemetry = Telemetry::new(
-            env("CONTROL_PANEL_FRONTEND_TELEMETRY_UPSTREAM_URL", ""),
-            secret("CONTROL_PANEL_FRONTEND_TELEMETRY_BEARER_TOKEN"),
-        )?;
         let otel = TelemetryConfig {
             endpoint: env("OTEL_ENDPOINT", ""),
             bearer_token: secret("OTEL_BEARER_TOKEN").to_string(),
@@ -118,6 +114,7 @@ impl Runtime {
             namespace: env("OTEL_NAMESPACE", "briareus"),
             metric_interval: Duration::from_secs(30),
         };
+        let telemetry = Telemetry::new(&otel)?;
         let telemetry_providers = tokio::task::spawn_blocking(move || {
             TelemetryProviders::start(otel, env!("CARGO_PKG_VERSION"), vec![])
         })
