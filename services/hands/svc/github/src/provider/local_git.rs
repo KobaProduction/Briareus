@@ -98,7 +98,7 @@ impl GitHub {
             )
             .await?;
         result["git_identity"]["source"] = json!(if identity.configured().is_some() {
-            "admin_policy"
+            "account_settings"
         } else {
             "provider_account"
         });
@@ -165,6 +165,7 @@ impl GitHub {
             }
             LocalOperation::Authorize(v) => {
                 let account = account.ok_or(HandError::Forbidden)?;
+                identity.require_account(&account.id)?;
                 self.authorize_checkout(
                     &local,
                     &account,
@@ -177,6 +178,7 @@ impl GitHub {
             }
             LocalOperation::Push(v) => {
                 let account = account.ok_or(HandError::Forbidden)?;
+                identity.require_account(&account.id)?;
                 if !v.branch.trim().is_empty() {
                     require_branch(&v.branch, &self.protected_branches)?;
                 }

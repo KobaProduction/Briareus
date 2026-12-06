@@ -2,7 +2,7 @@
 
 The immutable native baseline is `0001_initial`. PostgreSQL and explicitly
 selected SQLite use dialect-specific baseline SQL and the same logical
-schema in `schema.json`. The current head is `0004_git_commit_identity`. Revision
+schema in `schema.json`. The current head is `0005_account_commit_identity`. Revision
 `0002_remove_mcp_timeout` drops only the retired `mcp_runtime_settings` table.
 Revision 0003 changes the retired invocation module ID `analysis` to
 `analysis-r` without modifying IDs, timestamps, payloads or other modules.
@@ -15,6 +15,12 @@ account-derived identity (both columns NULL). The preceding native schema
 is validated before the additive transition, and the resulting schema is
 validated before the transaction commits. A rollback to a prior binary
 requires reviewed schema/data restoration; do not merely change the marker.
+Revision 0005 adds nullable commit name/email columns to GitHub and GitLab
+account tables and copies a previously configured provider-wide pair to existing
+accounts once. It preserves credentials, account IDs, timestamps and other
+settings. Newly created accounts default to automatic; legacy provider columns
+remain available for compatibility during the rollout. Both the exact 0004
+schema and the new head are validated inside the migration transaction.
 
 Existing native databases must match the exact baseline before that forward
 transition. Adoption of the deployed Python predecessor requires its sole

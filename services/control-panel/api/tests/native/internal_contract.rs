@@ -120,6 +120,23 @@ pub async fn exercise(db: Database) {
         .await
         .unwrap();
     assert_eq!(resolved["credential"], "second-fixture");
+    // The global legacy pair is configured above but the selected account
+    // is automatic. It must not inherit the global pair at runtime.
+    let scoped: Value = get(
+        "/internal/runtime-settings/github?include_commit_identity=true&account_id=authenticated",
+    )
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(
+        scoped["commit_identity"],
+        json!({"name":"","email":"","account_id":account["id"]})
+    );
+    assert_eq!(get("/internal/runtime-settings/gitlab?include_commit_identity=true&account_id=authenticated").send().await.unwrap().status(),StatusCode::NOT_FOUND);
+
     assert_eq!(
         get("/internal/accounts/unknown/resolve?provider=github")
             .send()

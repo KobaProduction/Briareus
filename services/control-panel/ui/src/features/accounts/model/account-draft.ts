@@ -1,4 +1,5 @@
 import type { AccountPayload } from "@/shared/api/accounts"
+import { normalizedCommitIdentity } from "./commit-identity"
 
 export interface NormalizedAccountDraft {
   alias: string
@@ -10,6 +11,7 @@ export interface NormalizedAccountDraft {
   ca_cert_pem: string
   enabled: boolean
   credential_changed: boolean
+  commit_identity: { name: string; email: string }
 }
 
 export function normalizeAccountDraft(payload: AccountPayload): NormalizedAccountDraft {
@@ -23,6 +25,7 @@ export function normalizeAccountDraft(payload: AccountPayload): NormalizedAccoun
     ca_cert_pem: (payload.ca_cert_pem ?? "").trim(),
     enabled: Boolean(payload.enabled),
     credential_changed: Boolean(payload.credential?.trim()),
+    commit_identity: normalizedCommitIdentity(payload.commit_identity ?? { name: "", email: "" }),
   }
 }
 

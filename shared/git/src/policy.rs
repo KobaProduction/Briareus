@@ -8,12 +8,36 @@ use crate::domain::Provider;
 pub struct CommitIdentity {
     pub name: String,
     pub email: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 impl CommitIdentity {
+    /// The account metadata and credential selection must identify the same
+    /// immutable account, including when a selector was an alias.
+    pub fn require_account(&self, id: &str) -> Result<(), briareus_hand_core::HandError> {
+        if self
+            .account_id
+            .as_deref()
+            .is_some_and(|selected| selected != id)
+        {
+            Err(briareus_hand_core::HandError::Invalid(
+                "account changed while resolving commit identity; retry authorization".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
     pub fn configured(&self) -> Option<(&str, &str)> {
         (!self.name.is_empty()).then_some((&self.name, &self.email))
     }
     fn validate(&self) -> Result<(), briareus_hand_core::HandError> {
+        if self
+            .account_id
+            .as_ref()
+            .is_some_and(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control))
+        {
+            return Err(briareus_hand_core::HandError::InvalidResponse);
+        }
         if (self.name.is_empty() && self.email.is_empty())
             || (self.name.len() <= 256
                 && self.email.len() <= 320
@@ -229,21 +253,37 @@ impl PolicyClient {
     pub async fn current(
         &self,
         provider: Provider,
+        account_id: Option<&str>,
     ) -> Result<RuntimePolicy, briareus_hand_core::HandError> {
         // Request the extended projection explicitly. Older Panels return the
         // legacy flags and therefore retain automatic identity during rollout.
+        let mut query = vec![("include_commit_identity", "true")];
+        if let Some(id) = account_id {
+            query.push(("account_id", id));
+        }
         let data = self
             .http
             .json(
                 reqwest::Method::GET,
                 &["internal", "runtime-settings", provider.id()],
-                &[("include_commit_identity", "true")],
+                &query,
                 None,
             )
             .await?;
         let policy: RuntimePolicy = serde_json::from_value(data)
             .map_err(|_| briareus_hand_core::HandError::InvalidResponse)?;
         policy.commit_identity.validate()?;
+        // During rolling upgrades the old API may return a provider-wide
+        // pair. Never apply a nonempty unbound identity to an account.
+        if account_id.is_some_and(|id| !id.is_empty())
+            && policy.commit_identity.account_id.is_none()
+            && policy.commit_identity.configured().is_some()
+        {
+            return Err(briareus_hand_core::HandError::Invalid(
+                "account-specific commit identity unavailable; retry after Control Panel update"
+                    .into(),
+            ));
+        }
         Ok(policy)
     }
 }

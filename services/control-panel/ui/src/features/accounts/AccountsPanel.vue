@@ -22,6 +22,7 @@ import { statusLabelKey } from "@/shared/i18n/status-labels"
 import { formatDate } from "@/shared/lib/format"
 import { notifications } from "@/shared/notifications/bus"
 import { accountConnectionChanged, accountDraftDirty } from "./model/account-draft"
+import { normalizedCommitIdentity, validCommitIdentity } from "./model/commit-identity"
 import { useAccountVerification } from "./model/use-account-verification"
 import AccountFields from "./AccountFields.vue"
 import { credentialInputError, normalizePrivateKey, providerAuthTypes, requiresReplacementCredential, usesGitHubPrivateKey } from "./model/provider-auth"
@@ -73,11 +74,13 @@ const form = reactive<AccountPayload>({
   ca_cert_pem: "",
   enabled: true,
   credential: "",
+  commit_identity: undefined,
 })
 
 const draftRevision = computed(() => `${draftSession.value}:${draftGeneration.value}`)
 
 function currentPayload(): AccountPayload {
+  const pair = form.commit_identity ? normalizedCommitIdentity(form.commit_identity) : undefined
   return {
     alias: form.alias,
     provider: form.provider,
@@ -88,6 +91,7 @@ function currentPayload(): AccountPayload {
     ca_cert_pem: form.ca_cert_pem ?? "",
     enabled: Boolean(form.enabled),
     credential: usesGitHubPrivateKey(form) ? normalizePrivateKey(form.credential ?? "") : form.credential ?? "",
+    ...(pair && (editing.value?.commit_identity !== undefined || pair.name || pair.email) ? { commit_identity: pair } : {}),
   }
 }
 
@@ -98,7 +102,9 @@ const connectionChanged = computed(() => {
 })
 const requiresDraftVerification = computed(() => !editing.value || connectionChanged.value)
 const replacementRequired = computed(() => requiresReplacementCredential(currentPayload(), editing.value ? draftBaseline.value : null))
-const inputError = computed(() => credentialInvalid.value ? "accounts.invalidPrivateKeyFile" : credentialInputError(currentPayload(), replacementRequired.value))
+const inputError = computed(() => credentialInvalid.value ? "accounts.invalidPrivateKeyFile"
+  : form.commit_identity && !validCommitIdentity(form.commit_identity) ? "git.commitIdentityInvalid"
+  : credentialInputError(currentPayload(), replacementRequired.value))
 const currentDraftVerified = computed(() => !requiresDraftVerification.value || (
   modalVerified.value && verifiedDraftRevision.value === draftRevision.value
 ))
@@ -154,6 +160,7 @@ function defaults(provider: AccountRecord["provider"]): void {
     form.base_url = ""
     form.ca_cert_pem = ""
     form.verify_tls = true
+    form.commit_identity = ["github", "gitlab"].includes(provider) ? { name: "", email: "" } : undefined
   }
   form.provider = provider
   form.auth_type = providerAuthTypes[provider][0]
@@ -178,6 +185,7 @@ function newAccount(): void {
     ca_cert_pem: "",
     enabled: true,
     credential: "",
+    commit_identity: ["github", "gitlab"].includes(initialProvider) ? { name: "", email: "" } : undefined,
   })
   defaults(initialProvider)
   draftHydrating = false
@@ -200,6 +208,7 @@ function editAccount(record: AccountRecord): void {
     ca_cert_pem: record.ca_cert_pem || "",
     enabled: record.enabled,
     credential: "",
+    commit_identity: record.commit_identity ? { ...record.commit_identity } : undefined,
   })
   draftHydrating = false
   beginDraft()
@@ -212,7 +221,7 @@ function resetDraft(): void {
   const baseline = draftBaseline.value
   if (!baseline) return
   draftHydrating = true
-  Object.assign(form, { ...baseline, credential: "" })
+  Object.assign(form, { ...baseline, credential: "", commit_identity: baseline.commit_identity ? { ...baseline.commit_identity } : !editing.value && ["github", "gitlab"].includes(baseline.provider) ? { name: "", email: "" } : undefined })
   draftHydrating = false
   beginDraft()
 }

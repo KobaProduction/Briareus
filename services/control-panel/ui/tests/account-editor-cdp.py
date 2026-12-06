@@ -1,6 +1,7 @@
 """Exercise the isolated account editor with actual Chromium input and synthetic files."""
 
 import json
+import sys
 import time
 import urllib.request
 from collections.abc import Callable
@@ -125,6 +126,59 @@ def button(text: str, dialog: bool = False) -> str:
     )
 
 
+def identity_checks(d: Driver, initial_count: int) -> None:
+    # Actual edit dialogs: each account owns its own commit identity.
+    def edit_account(alias: str) -> None:
+        d.click(
+            "Array.from(document.querySelectorAll('.ts-table-row .truncate.font-medium'))"
+            f".find(el => el.textContent.trim() === {json.dumps(alias)})"
+        )
+        until(
+            lambda: d.js(f"{query(DIALOG)}?.innerText.includes('Commit identity')"),
+            "account identity editor missing",
+        )
+
+    name = DIALOG + ' input[placeholder="From this account"]:not([inputmode])'
+    email = DIALOG + ' input[placeholder="From this account"][inputmode="email"]'
+    for alias, author, addr, count in [
+        ("existing-app", "GitHub Fixture", "github@example.test", initial_count + 1),
+        ("existing-gitlab", "GitLab Fixture", "gitlab@example.test", initial_count + 2),
+    ]:
+        edit_account(alias)
+        assert d.js(f"{query(name)}?.value === '' && {query(email)}?.value === ''")
+        d.enter(name, author)
+        until(
+            lambda: d.js(f"({button('Save', True)})?.disabled === true"),
+            "partial identity allowed",
+        )
+        d.enter(email, addr)
+        until(
+            lambda: d.js(f"({button('Save', True)})?.disabled === false"),
+            "metadata-only edit blocked",
+        )
+        assert not d.js(f"!!({button('Test', True)})"), (
+            "identity-only change required credentials verification"
+        )
+        d.click(button("Save", True))
+        saved = (
+            f"accountEditorFixture.saved === {count} "
+            "&& accountEditorFixture.savedCredentialBlank "
+            f"&& accountEditorFixture.savedAccount === {json.dumps(alias)} "
+            f"&& accountEditorFixture.savedIdentity.name === {json.dumps(author)} "
+            f"&& accountEditorFixture.savedIdentity.email === {json.dumps(addr)}"
+        )
+        until(lambda expression=saved: d.js(expression), "identity save payload mismatch")
+        until(lambda: d.js(f"!{query(DIALOG)}"), "identity editor did not close")
+        edit_account(alias)
+        assert d.js(
+            f"{query(name)}?.value === {json.dumps(author)} "
+            f"&& {query(email)}?.value === {json.dumps(addr)}"
+        ), "saved identity missing on reopen"
+        d.click(button("Exit", True))
+        until(lambda: d.js(f"!{query(DIALOG)}"), "reopened editor did not close")
+    print("PASS account identity: save, reopen, isolation, credential retention")
+
+
 def main() -> None:
     d = Driver()
     try:
@@ -133,6 +187,10 @@ def main() -> None:
             {"width": 1024, "height": 768, "deviceScaleFactor": 1, "mobile": False},
         )
         until(lambda: d.js(f"!!({button('Add account')})"), "account panel missing")
+        if "--identity-only" in sys.argv[1:]:
+            identity_checks(d, 0)
+            print("ALL ACCOUNT IDENTITY CHECKS PASSED")
+            return
         d.click(button("Add account"))
         until(lambda: d.js(f"!!{query(DIALOG + ' select')}"), "editor missing")
         # The provider and authentication selectors are native controls in distinct labels.
@@ -228,6 +286,8 @@ def main() -> None:
         )
         until(lambda: d.js(f"!{query(DIALOG)}"), "edit dialog not closed")
         print("PASS edit App: auth replacement, reset, invalid file, enable-only key retention")
+
+        identity_checks(d, 2)
         d.call(
             "Emulation.setDeviceMetricsOverride",
             {"width": 390, "height": 640, "deviceScaleFactor": 1, "mobile": False},

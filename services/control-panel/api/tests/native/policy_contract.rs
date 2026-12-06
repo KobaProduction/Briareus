@@ -44,6 +44,10 @@ pub async fn exercise(db: Database) {
     macro_rules! previous_head {
         ($pool:expr) => {{
             for sql in [
+                "ALTER TABLE github_accounts DROP COLUMN commit_name",
+                "ALTER TABLE github_accounts DROP COLUMN commit_email",
+                "ALTER TABLE gitlab_accounts DROP COLUMN commit_name",
+                "ALTER TABLE gitlab_accounts DROP COLUMN commit_email",
                 "ALTER TABLE github_runtime_settings DROP COLUMN commit_name",
                 "ALTER TABLE github_runtime_settings DROP COLUMN commit_email",
                 "ALTER TABLE gitlab_runtime_settings DROP COLUMN commit_name",

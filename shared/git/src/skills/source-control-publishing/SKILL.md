@@ -26,8 +26,8 @@ the selected provider's tool contracts and the operator's explicit policy.
 5. For local Git changes, use the shared Server checkout and the corresponding
    provider's `authorize_local_git` helper before creating commits, including
    when a checkout already has credentials. Use the returned `git_identity`;
-   the Control Panel's configured commit name/email take precedence over the
-   selected account's default metadata. Do not invent or manually override the
+   the selected account's configured commit name/email in Control Panel take
+   precedence over that account's provider-derived metadata. Do not invent or manually override the
    commit identity. Reauthorize after an administrator changes this policy.
    Never print or persist credentials in repository files or tool results.
 6. Prefer a validated non-force, fast-forward direct push when the selected

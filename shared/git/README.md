@@ -68,10 +68,10 @@ directories are retained unchanged when no additional reserved-branch policy
 is required; otherwise explicit integration is necessary. Linked worktrees
 reuse their checked common Git directory and shared credential binding.
 `authorize_local_git` pins `user.name`/`user.email` and the explicit author
-and committer defaults to the administrator-configured provider commit identity when present, or
+and committer defaults to the administrator-configured selected-account commit identity when present, or
 the identity resolved from the selected provider account otherwise, enables `user.useConfigOnly`, and checks both `git var` identities
 before reporting `authorized=true`. The result includes `git_identity` with
-name, email, verified author/committer flags, source (`admin_policy` or `provider_account`)
+name, email, verified author/committer flags, source (`account_settings` or `provider_account`)
 and common-directory scope.
 It does not alter global Git configuration or existing commits. Explicit Git
 command/environment overrides remain the caller's responsibility. Different
@@ -81,8 +81,10 @@ overrides are rejected rather than overwritten. Concurrent authorizations in
 one Hand are serialized; separate arbitrary Git configuration edits are not
 part of this transaction. The policy is read on each authorization/refresh;
 no MCP argument can override it. The private policy endpoint supports an
-opt-in extended projection (`include_commit_identity=true`), preserving the
-legacy three-flag response for old Hands. A policy fetch/validation failure
+opt-in account-scoped projection (`include_commit_identity=true&account_id=<selector>`),
+with the immutable account ID checked against credential resolution. A nonempty
+legacy provider-wide pair without an account binding is rejected by new Hands.
+The legacy three-flag response remains available for old Hands. A policy fetch/validation failure
 blocks local authorization and managed push rather than guessing identity.
 Authorize before committing; settings do not rewrite previous commits or
 provide a cryptographic signature, and do not alter provider permissions.

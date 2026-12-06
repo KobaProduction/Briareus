@@ -5,7 +5,7 @@ use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::{crypto::CredentialCipher, database::Database};
+use crate::{crypto::CredentialCipher, database::Database, policies::CommitIdentity};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -18,6 +18,10 @@ pub enum Provider {
 }
 
 impl Provider {
+    pub fn supports_commit_identity(self) -> bool {
+        matches!(self, Self::Github | Self::Gitlab)
+    }
+
     pub const ALL: [Self; 5] = [
         Self::Coolify,
         Self::Github,
@@ -115,6 +119,8 @@ pub struct AccountPayload {
     pub enabled: bool,
     #[serde(default)]
     pub credential: Zeroizing<String>,
+    #[serde(default)]
+    pub commit_identity: Option<CommitIdentity>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -130,6 +136,8 @@ pub struct AccountPublic {
     pub enabled: bool,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_identity: Option<CommitIdentity>,
 }
 #[derive(Serialize)]
 pub struct ResolvedAccount {
@@ -156,6 +164,7 @@ struct Account {
     enabled: bool,
     created_at: NaiveDateTime,
     updated_at: NaiveDateTime,
+    commit_identity: Option<CommitIdentity>,
 }
 impl Account {
     fn normalize(
@@ -235,6 +244,16 @@ impl Account {
             }
             external_id.clear();
         }
+        let commit_identity = if payload.provider.supports_commit_identity() {
+            Some(payload.commit_identity.unwrap_or_default().normalized().map_err(|_| AccountError::Invalid("commit identity requires both a valid name and email, or two empty fields"))?)
+        } else {
+            if payload.commit_identity.is_some() {
+                return Err(AccountError::Invalid(
+                    "commit identity is only supported for GitHub and GitLab",
+                ));
+            }
+            None
+        };
         Ok((
             Self {
                 id,
@@ -248,6 +267,7 @@ impl Account {
                 enabled: payload.enabled,
                 created_at,
                 updated_at,
+                commit_identity,
             },
             payload.credential,
         ))
@@ -282,6 +302,7 @@ impl Account {
             enabled: self.enabled,
             created_at: ts(self.created_at),
             updated_at: ts(self.updated_at),
+            commit_identity: self.commit_identity.clone(),
         }
     }
 }
@@ -299,6 +320,8 @@ type Row = (
     NaiveDateTime,
     String,
     String,
+    Option<String>,
+    Option<String>,
 );
 struct Stored {
     account: Account,
@@ -320,6 +343,8 @@ impl Stored {
             updated_at,
             encrypted,
             updated_text,
+            commit_name,
+            commit_email,
         ) = row;
         let payload = AccountPayload {
             alias,
@@ -331,6 +356,10 @@ impl Stored {
             ca_cert_pem,
             enabled,
             credential: Zeroizing::new(String::new()),
+            commit_identity: provider.supports_commit_identity().then(|| CommitIdentity {
+                name: commit_name.unwrap_or_default(),
+                email: commit_email.unwrap_or_default(),
+            }),
         };
         let (account, _) = Account::normalize(payload, id, created_at, updated_at)?;
         Ok(Self {
@@ -386,11 +415,14 @@ impl Accounts {
     ) -> Result<Vec<Stored>, AccountError> {
         let sql = match provider {
             Provider::Github => {
-                "SELECT id,alias,auth_type,'https://api.github.com',app_id,TRUE,'',enabled,created_at,updated_at,encrypted_credential,CAST(updated_at AS TEXT) FROM github_accounts WHERE ($1='' OR id=$1 OR alias=$2) AND (enabled OR NOT $3) ORDER BY alias"
+                "SELECT id,alias,auth_type,'https://api.github.com',app_id,TRUE,'',enabled,created_at,updated_at,encrypted_credential,CAST(updated_at AS TEXT),commit_name,commit_email FROM github_accounts WHERE ($1='' OR id=$1 OR alias=$2) AND (enabled OR NOT $3) ORDER BY alias"
+            }
+            Provider::Gitlab => {
+                "SELECT id,alias,auth_type,base_url,'',verify_tls,ca_cert_pem,enabled,created_at,updated_at,encrypted_credential,CAST(updated_at AS TEXT),commit_name,commit_email FROM gitlab_accounts WHERE ($1='' OR id=$1 OR alias=$2) AND (enabled OR NOT $3) ORDER BY alias"
             }
             p => external_sql!(
                 p,
-                "SELECT id,alias,auth_type,base_url,'',verify_tls,ca_cert_pem,enabled,created_at,updated_at,encrypted_credential,CAST(updated_at AS TEXT) FROM ",
+                "SELECT id,alias,auth_type,base_url,'',verify_tls,ca_cert_pem,enabled,created_at,updated_at,encrypted_credential,CAST(updated_at AS TEXT),CAST(NULL AS TEXT),CAST(NULL AS TEXT) FROM ",
                 " WHERE ($1='' OR id=$1 OR alias=$2) AND (enabled OR NOT $3) ORDER BY alias"
             ),
         };
@@ -486,7 +518,7 @@ impl Accounts {
     }
     pub async fn candidate(
         &self,
-        payload: AccountPayload,
+        mut payload: AccountPayload,
         selector: &str,
     ) -> Result<ResolvedAccount, AccountError> {
         let existing = if selector.is_empty() {
@@ -499,6 +531,11 @@ impl Accounts {
             .as_ref()
             .map(|s| s.account.id.clone())
             .unwrap_or_else(|| Uuid::new_v4().to_string());
+        if payload.commit_identity.is_none() {
+            payload.commit_identity = existing
+                .as_ref()
+                .and_then(|s| s.account.commit_identity.clone());
+        }
         let (account, secret) = Account::normalize(payload, id, now, now)?;
         let credential = if secret.trim().is_empty() {
             let existing = existing.ok_or(AccountError::Invalid(
@@ -532,10 +569,17 @@ impl Accounts {
             return Err(AccountError::Invalid("credential is required"));
         }
         let encrypted = self.cipher.encrypt(secret);
+        let identity = a.commit_identity.as_ref();
+        let name = identity
+            .filter(|i| !i.name.is_empty())
+            .map(|i| i.name.as_str());
+        let email = identity
+            .filter(|i| !i.email.is_empty())
+            .map(|i| i.email.as_str());
         if a.provider == Provider::Github {
             execute!(
                 &self.db,
-                "INSERT INTO github_accounts (id,alias,auth_type,app_id,enabled,encrypted_credential,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+                "INSERT INTO github_accounts (id,alias,auth_type,app_id,enabled,encrypted_credential,created_at,updated_at,commit_name,commit_email) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
                 &a.id,
                 &a.alias,
                 a.auth_type.as_str(),
@@ -543,7 +587,26 @@ impl Accounts {
                 a.enabled,
                 &encrypted,
                 a.created_at,
-                a.updated_at
+                a.updated_at,
+                name,
+                email
+            )?;
+        } else if a.provider == Provider::Gitlab {
+            execute!(
+                &self.db,
+                "INSERT INTO gitlab_accounts (id,alias,auth_type,base_url,verify_tls,ca_cert_pem,enabled,encrypted_credential,created_at,updated_at,commit_name,commit_email) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+                &a.id,
+                &a.alias,
+                a.auth_type.as_str(),
+                &a.base_url,
+                a.verify_tls,
+                &a.ca_cert_pem,
+                a.enabled,
+                &encrypted,
+                a.created_at,
+                a.updated_at,
+                name,
+                email
             )?;
         } else {
             let sql = external_sql!(
@@ -572,7 +635,7 @@ impl Accounts {
         &self,
         provider: Provider,
         selector: &str,
-        payload: AccountPayload,
+        mut payload: AccountPayload,
         expected: Option<NaiveDateTime>,
     ) -> Result<AccountPublic, AccountError> {
         if payload.provider != provider {
@@ -583,6 +646,9 @@ impl Accounts {
             return Err(AccountError::Conflict);
         }
         let updated = now().max(prior.account.updated_at + chrono::Duration::microseconds(1));
+        if payload.commit_identity.is_none() {
+            payload.commit_identity = prior.account.commit_identity.clone();
+        }
         let (a, secret) = Account::normalize(
             payload,
             prior.account.id.clone(),
@@ -597,10 +663,17 @@ impl Accounts {
         let encrypted = (!secret.trim().is_empty()).then(|| self.cipher.encrypt(secret.trim()));
         // Use the exact database text representation as the compare-and-swap
         // token. This preserves legacy SQLite timestamps with trailing zeros.
+        let identity = a.commit_identity.as_ref();
+        let name = identity
+            .filter(|i| !i.name.is_empty())
+            .map(|i| i.name.as_str());
+        let email = identity
+            .filter(|i| !i.email.is_empty())
+            .map(|i| i.email.as_str());
         let changed = if provider == Provider::Github {
             execute!(
                 &self.db,
-                "UPDATE github_accounts SET alias=$1,auth_type=$2,app_id=$3,enabled=$4,encrypted_credential=COALESCE($5,encrypted_credential),updated_at=$6 WHERE id=$7 AND CAST(updated_at AS TEXT)=$8",
+                "UPDATE github_accounts SET alias=$1,auth_type=$2,app_id=$3,enabled=$4,encrypted_credential=COALESCE($5,encrypted_credential),updated_at=$6,commit_name=$9,commit_email=$10 WHERE id=$7 AND CAST(updated_at AS TEXT)=$8",
                 &a.alias,
                 a.auth_type.as_str(),
                 &a.external_id,
@@ -608,7 +681,26 @@ impl Accounts {
                 encrypted.as_deref(),
                 a.updated_at,
                 &a.id,
-                &prior.updated_text
+                &prior.updated_text,
+                name,
+                email
+            )?
+        } else if provider == Provider::Gitlab {
+            execute!(
+                &self.db,
+                "UPDATE gitlab_accounts SET alias=$1,auth_type=$2,base_url=$3,verify_tls=$4,ca_cert_pem=$5,enabled=$6,encrypted_credential=COALESCE($7,encrypted_credential),updated_at=$8,commit_name=$11,commit_email=$12 WHERE id=$9 AND CAST(updated_at AS TEXT)=$10",
+                &a.alias,
+                a.auth_type.as_str(),
+                &a.base_url,
+                a.verify_tls,
+                &a.ca_cert_pem,
+                a.enabled,
+                encrypted.as_deref(),
+                a.updated_at,
+                &a.id,
+                &prior.updated_text,
+                name,
+                email
             )?
         } else {
             let sql = external_sql!(
@@ -664,6 +756,7 @@ impl Accounts {
             ca_cert_pem: String::new(),
             enabled: true,
             credential: token,
+            commit_identity: None,
         };
         match existing {
             Some(value) => {

@@ -147,6 +147,7 @@ impl SourceControlProvider for ProviderFixture {
         let account = briareus_git::read::selected_account(directory, operation.account_id())
             .await?
             .ok_or(HandError::AccountUnavailable)?;
+        identity.require_account(&account.id)?;
         let (name, email) = identity
             .configured()
             .unwrap_or(("Provider Fixture", "provider@example.test"));
@@ -388,10 +389,12 @@ async fn commit_identity_policy_is_read_from_panel_not_tool_arguments() {
         let mut value = json!({"local_first_guidance":true,"local_git_transport_enabled":true,"remote_source_mutations_enabled":false});
         let status = match mode.load(Ordering::SeqCst) {
             0 => StatusCode::OK, // previous API / automatic mode
-            1 => { value["commit_identity"] = json!({"name":"Configured Agent","email":"configured@example.test"}); StatusCode::OK },
+            1 => { assert_eq!(q.get("account_id").map(String::as_str), Some("fixture")); value["commit_identity"] = json!({"name":"Configured Agent","email":"configured@example.test","account_id":"fixture"}); StatusCode::OK },
             2 => { value["commit_identity"] = json!({"name":"Invalid","email":""}); StatusCode::OK },
             3 => StatusCode::SERVICE_UNAVAILABLE,
-            _ => { value["commit_identity"] = json!({"name":"","email":""}); StatusCode::OK }
+            4 => { value["commit_identity"] = json!({"name":"","email":"","account_id":"fixture"}); StatusCode::OK },
+            5 => { value["commit_identity"] = json!({"name":"Wrong account","email":"other@example.test","account_id":"other"}); StatusCode::OK },
+            _ => { value["commit_identity"] = json!({"name":"Old global","email":"legacy@example.test"}); StatusCode::OK }
         };
         (status,Json(value))
     })).with_state(state.clone());
@@ -442,7 +445,7 @@ async fn commit_identity_policy_is_read_from_panel_not_tool_arguments() {
             .await
             .unwrap();
         let args = json!({"account_id":"fixture","repository":"source/repo","destination":"projects/repo"});
-        for mode in [0, 1, 2, 3, 4] {
+        for mode in [0, 1, 2, 3, 4, 5, 6] {
             state.store(mode, Ordering::SeqCst);
             let response = client
                 .call_tool(
@@ -451,8 +454,11 @@ async fn commit_identity_policy_is_read_from_panel_not_tool_arguments() {
                 )
                 .await
                 .unwrap();
-            assert_eq!(response.is_error.unwrap_or(false), matches!(mode, 2 | 3));
-            if !matches!(mode, 2 | 3) {
+            assert_eq!(
+                response.is_error.unwrap_or(false),
+                matches!(mode, 2 | 3 | 5 | 6)
+            );
+            if !matches!(mode, 2 | 3 | 5 | 6) {
                 let value = response.structured_content.unwrap();
                 assert_eq!(value["account_id"], "fixture");
                 assert_eq!(
@@ -465,7 +471,7 @@ async fn commit_identity_policy_is_read_from_panel_not_tool_arguments() {
                 );
             }
         }
-        assert_eq!(resolves.load(Ordering::Relaxed), 3);
+        assert_eq!(resolves.load(Ordering::Relaxed), 4);
         state.store(1, Ordering::SeqCst);
         let mut bad = args.clone();
         bad["commit_identity"] = json!({"name":"Injected","email":"wrong@example.test"});

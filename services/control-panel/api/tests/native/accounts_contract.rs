@@ -207,6 +207,198 @@ pub async fn exercise(db: Database) {
     );
     accounts.delete(Provider::Github, &app.id).await.unwrap();
 
+    // Per-account overrides must not select a different credential or leak
+    // to another account, even within the same provider.
+    use briareus_control_panel_api::policies::CommitIdentity;
+    for (provider, auth) in [
+        (Provider::Github, AuthType::GithubToken),
+        (Provider::Gitlab, AuthType::PrivateToken),
+    ] {
+        let first = accounts
+            .create(payload(provider, auth, "identity-first", "first-secret"))
+            .await
+            .unwrap();
+        let second = accounts
+            .create(payload(provider, auth, "identity-second", "second-secret"))
+            .await
+            .unwrap();
+        assert_eq!(first.commit_identity, Some(CommitIdentity::default()));
+        let configured = CommitIdentity {
+            name: "First Agent".into(),
+            email: "first@example.test".into(),
+        };
+        let mut edit = payload(provider, auth, "identity-first", "");
+        edit.commit_identity = Some(configured.clone());
+        let saved = accounts
+            .update(provider, &first.id, edit, None)
+            .await
+            .unwrap();
+        assert_eq!(saved.commit_identity, Some(configured.clone()));
+        let legacy = payload(provider, auth, "identity-first", "");
+        let candidate = accounts.candidate(legacy.clone(), &first.id).await.unwrap();
+        assert_eq!(candidate.account.commit_identity, Some(configured.clone()));
+        assert_eq!(&*candidate.credential, "first-secret");
+        let saved = accounts
+            .update(provider, &first.id, legacy, None)
+            .await
+            .unwrap();
+        assert_eq!(saved.commit_identity, Some(configured.clone()));
+        assert_eq!(
+            accounts
+                .resolve(provider, &second.id)
+                .await
+                .unwrap()
+                .account
+                .commit_identity,
+            Some(CommitIdentity::default())
+        );
+        assert_eq!(
+            &*accounts
+                .resolve(provider, &second.id)
+                .await
+                .unwrap()
+                .credential,
+            "second-secret"
+        );
+        let mut invalid = payload(provider, auth, "identity-first", "");
+        invalid.commit_identity = Some(CommitIdentity {
+            name: "Incomplete".into(),
+            email: "".into(),
+        });
+        assert!(
+            accounts
+                .update(provider, &first.id, invalid, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            accounts
+                .public(provider, &first.id)
+                .await
+                .unwrap()
+                .commit_identity,
+            Some(configured)
+        );
+        let mut reset = payload(provider, auth, "identity-first", "");
+        reset.commit_identity = Some(CommitIdentity::default());
+        assert_eq!(
+            accounts
+                .update(provider, &first.id, reset, None)
+                .await
+                .unwrap()
+                .commit_identity,
+            Some(CommitIdentity::default())
+        );
+        assert_eq!(
+            &*accounts
+                .resolve(provider, &first.id)
+                .await
+                .unwrap()
+                .credential,
+            "first-secret"
+        );
+        accounts.delete(provider, &first.id).await.unwrap();
+        accounts.delete(provider, &second.id).await.unwrap();
+    }
+    let mut invalid_other = payload(
+        Provider::Grafana,
+        AuthType::GrafanaServiceToken,
+        "invalid-identity",
+        "fixture",
+    );
+    invalid_other.commit_identity = Some(CommitIdentity::default());
+    assert!(accounts.create(invalid_other).await.is_err());
+
+    // Reproduce revision 0004 exactly and preserve any former global pair
+    // in the existing account once, while new accounts start automatic.
+    let github = accounts
+        .create(payload(
+            Provider::Github,
+            AuthType::GithubToken,
+            "migration-gh",
+            "gh-secret",
+        ))
+        .await
+        .unwrap();
+    let gitlab = accounts
+        .create(payload(
+            Provider::Gitlab,
+            AuthType::PrivateToken,
+            "migration-gl",
+            "gl-secret",
+        ))
+        .await
+        .unwrap();
+    macro_rules! previous_head {
+        ($pool:expr) => {{
+            for sql in ["ALTER TABLE github_accounts DROP COLUMN commit_name", "ALTER TABLE github_accounts DROP COLUMN commit_email", "ALTER TABLE gitlab_accounts DROP COLUMN commit_name", "ALTER TABLE gitlab_accounts DROP COLUMN commit_email", "UPDATE control_panel_schema SET version='0004_git_commit_identity'", "INSERT INTO github_runtime_settings(id,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled,commit_name,commit_email) VALUES(1,TRUE,TRUE,FALSE,'Legacy GH','legacy-gh@example.test') ON CONFLICT(id) DO UPDATE SET commit_name=excluded.commit_name,commit_email=excluded.commit_email", "INSERT INTO gitlab_runtime_settings(id,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled,commit_name,commit_email) VALUES(1,TRUE,TRUE,FALSE,'Legacy GL','legacy-gl@example.test') ON CONFLICT(id) DO UPDATE SET commit_name=excluded.commit_name,commit_email=excluded.commit_email"] {
+                sqlx::query(sql).execute($pool).await.unwrap();
+            }
+        }};
+    }
+    match &db {
+        Database::Postgres(pool) => previous_head!(pool),
+        Database::Sqlite(pool) => previous_head!(pool),
+    }
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+    for (provider, account, name, email, secret, auth) in [
+        (
+            Provider::Github,
+            github,
+            "Legacy GH",
+            "legacy-gh@example.test",
+            "gh-secret",
+            AuthType::GithubToken,
+        ),
+        (
+            Provider::Gitlab,
+            gitlab,
+            "Legacy GL",
+            "legacy-gl@example.test",
+            "gl-secret",
+            AuthType::PrivateToken,
+        ),
+    ] {
+        let restored = accounts.resolve(provider, &account.id).await.unwrap();
+        assert_eq!(
+            restored.account.commit_identity,
+            Some(CommitIdentity {
+                name: name.into(),
+                email: email.into()
+            })
+        );
+        assert_eq!(&*restored.credential, secret);
+        assert_eq!(restored.account.updated_at, account.updated_at);
+        let fresh = accounts
+            .create(payload(
+                provider,
+                auth,
+                "new-after-migration",
+                "fresh-secret",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(fresh.commit_identity, Some(CommitIdentity::default()));
+        accounts.delete(provider, &account.id).await.unwrap();
+        accounts.delete(provider, &fresh.id).await.unwrap();
+    }
+    // These are fixture rows; later shared-DB contracts expect defaults.
+    macro_rules! clear_legacy {
+        ($pool:expr) => {{
+            for sql in [
+                "DELETE FROM github_runtime_settings WHERE id=1",
+                "DELETE FROM gitlab_runtime_settings WHERE id=1",
+            ] {
+                sqlx::query(sql).execute($pool).await.unwrap();
+            }
+        }};
+    }
+    match &db {
+        Database::Postgres(pool) => clear_legacy!(pool),
+        Database::Sqlite(pool) => clear_legacy!(pool),
+    }
+
     let mut invalid = payload(
         Provider::Grafana,
         AuthType::GrafanaServiceToken,

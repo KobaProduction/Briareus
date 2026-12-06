@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { normalizedCommitIdentity, validCommitIdentity } from "../src/features/vcs-policy/commit-identity"
+import { normalizedCommitIdentity, validCommitIdentity } from "../src/features/accounts/model/commit-identity"
 import { settingsUpdatePayload } from "../src/shared/settings/payload"
 import type { SettingsState } from "../src/shared/api/settings"
 
@@ -32,4 +32,15 @@ test("other settings saves preserve both provider identities; explicit reset doe
   const legacy = settingsUpdatePayload({ ...state, github: flags, gitlab: flags })
   expect("github_commit_identity" in legacy).toBe(false)
   expect("gitlab_commit_identity" in legacy).toBe(false)
+})
+
+import { accountDraftDirty, accountConnectionChanged } from "../src/features/accounts/model/account-draft"
+import type { AccountPayload } from "../src/shared/api/accounts"
+test("account identity edits are dirty but do not require new credentials", () => {
+  const baseline: AccountPayload = { alias: "fixture", provider: "github", auth_type: "github_app", external_id: "123", enabled: true, credential: "", commit_identity: empty }
+  const edited = { ...baseline, commit_identity: custom }
+  expect(accountDraftDirty(edited, baseline)).toBe(true)
+  expect(accountConnectionChanged(edited, baseline)).toBe(false)
+  expect(accountDraftDirty(baseline, edited)).toBe(true)
+  expect(accountConnectionChanged(baseline, edited)).toBe(false)
 })
