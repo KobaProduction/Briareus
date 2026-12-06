@@ -45,6 +45,11 @@ struct Model {
     firmware_stage_calls: usize,
     firmware_cleanup_calls: usize,
     firmware_import_calls: usize,
+    firmware_match_calls: usize,
+    firmware_bind_calls: usize,
+    firmware_bound: BTreeMap<String, bool>,
+    firmware_bad_match: bool,
+    firmware_missing_mapping: bool,
     firmware_stage: Value,
     firmware_content: Vec<u8>,
     firmware_files: BTreeMap<String, String>,
@@ -111,7 +116,7 @@ async fn setup(
         .route("/list_project_files",get(|State(s):State<Arc<Fixture>>,Query(q):Query<BTreeMap<String,String>>|async move{
             let folder=&q["folder"];
             let m=s.model.lock().await;
-            Json(if folder.starts_with("/firmware/") {
+            Json(if folder.starts_with("/firmware/") || folder.starts_with("/legacy") {
                 let prefix=format!("{folder}/");
                 let mut folders=std::collections::BTreeSet::new();
                 let mut files=Vec::new();
@@ -161,6 +166,31 @@ async fn setup(
                 {"path":"/ffs/b.te","sha256":"b".repeat(64),"size_bytes":10,"kind":"native_executable_section_candidate","section_type":"TE Image Section"},
                 {"path":"/ffs/depex","sha256":"c".repeat(64),"size_bytes":2,"kind":"dispatch_expression","section_type":"DXE Dependency Section"}
             ]}))
+        }))
+        .route("/match_firmware_existing",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move{
+            let mut m=s.model.lock().await;
+            m.firmware_match_calls+=1;
+            assert_eq!(args["folder"],"/legacy");
+            assert_eq!(args["sha256"],m.firmware_stage["sha256"]);
+            Json(json!({"success":true,"complete":true,"container_sha256":args["sha256"],"count":2,"matches":[
+                {"section_path":"/ffs/a.pe","section_sha256":"a".repeat(64),"path":"/legacy/a.elf",
+                 "domain_file_id":"/legacy/a.elf","language":"x86:LE:64:default","native_mapping_verified":true},
+                {"section_path":"/ffs/b.te","section_sha256":"b".repeat(64),
+                 "path":if m.firmware_bad_match {"/other/b.elf"}else{"/legacy/b.elf"},
+                 "domain_file_id":"/legacy/b.elf","language":"x86:LE:64:default","native_mapping_verified":!m.firmware_missing_mapping}
+            ]}))
+        }))
+        .route("/bind_firmware_existing_section",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move{
+            let mut m=s.model.lock().await;
+            m.firmware_bind_calls+=1;
+            let path=args["program_path"].as_str().unwrap().to_owned();
+            assert_eq!(args["domain_file_id"],path);
+            assert_eq!(m.firmware_files.get(&path).unwrap(),args["section_sha256"].as_str().unwrap());
+            let changed=m.firmware_bound.insert(path.clone(),true).is_none();
+            Json(json!({"success":true,"verified":true,"corpus_complete":false,"path":path,
+                "source_sha256":args["section_sha256"],"domain_file_id":path,"language":"x86:LE:64:default",
+                "reused":true,"existing_binding":true,"provenance_changed":changed,"native_inventory_reused":true,
+                "native_mapping_verified":!m.firmware_missing_mapping || path=="/legacy/a.elf"}))
         }))
         .route("/import_firmware_section",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move{
             let mut m=s.model.lock().await;
@@ -453,6 +483,7 @@ fn spec(id: &str, project: &str) -> ProjectAnalysisJob {
         resume_from: None,
         firmware_workspace_path: None,
         firmware_sha256: None,
+        firmware_existing_folder: None,
     }
 }
 async fn terminal(jobs: &Jobs, id: &str) -> Value {
@@ -1601,4 +1632,111 @@ async fn integrated_uefi_stages_run_under_one_job() {
     assert_eq!(status["project_progress"]["uefi_table_verified"], 2);
     assert_eq!(state.model.lock().await.table_calls.len(), 4);
     server.abort();
+}
+
+fn existing_firmware_model(bad_match: bool) -> Model {
+    Model {
+        firmware_files: BTreeMap::from([
+            ("/legacy/a.elf".into(), "a".repeat(64)),
+            ("/legacy/b.elf".into(), "b".repeat(64)),
+        ]),
+        saved: BTreeMap::from([
+            ("/legacy/a.elf".into(), true),
+            ("/legacy/b.elf".into(), true),
+        ]),
+        firmware_bad_match: bad_match,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn existing_firmware_job_never_imports_and_rebinds_idempotently() {
+    let (dir, fixture, pool, project, _task) = setup(existing_firmware_model(false)).await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let (mut args, transfer) = firmware_spec(&dir, &Uuid::new_v4().to_string(), &project);
+    args.firmware_existing_folder = Some("/legacy".into());
+    for repeat in [false, true] {
+        jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfer.clone()))
+            .await
+            .unwrap();
+        let result = terminal(&jobs, &args.job_id).await;
+        assert_eq!(result["state"], "succeeded", "{result}");
+        assert_eq!(result["project_progress"]["firmware_bound_existing"], 2);
+        assert_eq!(
+            result["project_progress"]["firmware_provenance_changed"],
+            if repeat { 0 } else { 2 }
+        );
+        assert_eq!(result["project_progress"]["verified"], 2);
+        assert!(
+            events(&jobs, &args.job_id)
+                .iter()
+                .any(|e| e["event"] == "firmware_existing_preflight" && e["matched_programs"] == 2)
+        );
+        args.job_id = Uuid::new_v4().to_string();
+    }
+    let m = fixture.model.lock().await;
+    assert_eq!(m.firmware_match_calls, 2);
+    assert_eq!(m.firmware_bind_calls, 4);
+    assert_eq!(m.firmware_import_calls, 0);
+    assert_eq!(m.firmware_files.len(), 2);
+    assert!(m.analyze_calls.is_empty());
+}
+
+#[tokio::test]
+async fn existing_firmware_preflight_rejects_out_of_scope_before_binding() {
+    let (dir, fixture, pool, project, _task) = setup(existing_firmware_model(true)).await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let (mut args, transfer) = firmware_spec(&dir, &Uuid::new_v4().to_string(), &project);
+    args.firmware_existing_folder = Some("/legacy".into());
+    jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfer))
+        .await
+        .unwrap();
+    let result = terminal(&jobs, &args.job_id).await;
+    assert_ne!(result["state"], "succeeded");
+    let m = fixture.model.lock().await;
+    assert_eq!(m.firmware_match_calls, 1);
+    assert_eq!(m.firmware_bind_calls, 0);
+    assert_eq!(m.firmware_import_calls, 0);
+    assert!(m.analyze_calls.is_empty());
+}
+
+#[tokio::test]
+async fn existing_firmware_folder_without_source_is_rejected() {
+    let (dir, _fixture, pool, project, _task) = setup(Model::default()).await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let mut args = spec(&Uuid::new_v4().to_string(), &project);
+    args.firmware_existing_folder = Some("/legacy".into());
+    assert!(jobs.start_project_analysis(&pool, args).await.is_err());
+}
+
+#[tokio::test]
+async fn existing_firmware_missing_mapping_is_accounted_without_claiming_analysis() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        firmware_missing_mapping: true,
+        ..existing_firmware_model(false)
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let (mut args, transfer) = firmware_spec(&dir, &Uuid::new_v4().to_string(), &project);
+    args.firmware_existing_folder = Some("/legacy".into());
+    jobs.start_project_analysis_with_export(&pool, args.clone(), Some(transfer))
+        .await
+        .unwrap();
+    let result = terminal(&jobs, &args.job_id).await;
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(result["project_progress"]["firmware_bound_existing"], 2);
+    assert_eq!(
+        result["project_progress"]["firmware_mapping_unavailable"],
+        1
+    );
+    assert_eq!(result["project_progress"]["verified"], 1);
+    assert!(
+        events(&jobs, &args.job_id)
+            .iter()
+            .any(|e| e["event"] == "program_skipped"
+                && e["reason"] == "no_initialized_executable_mapping")
+    );
+    let m = fixture.model.lock().await;
+    assert_eq!(m.firmware_import_calls, 0);
+    assert!(m.analyze_calls.is_empty());
 }

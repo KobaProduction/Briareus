@@ -64,6 +64,8 @@ pub struct ProjectAnalysisJob {
     pub firmware_workspace_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firmware_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware_existing_folder: Option<String>,
 }
 
 fn disabled(value: &bool) -> bool {
@@ -83,11 +85,15 @@ fn default_timeout() -> u64 {
 impl ProjectAnalysisJob {
     pub(crate) fn validate(&self) -> Result<(), EngineError> {
         let firmware = match (&self.firmware_workspace_path, &self.firmware_sha256) {
-            (None, None) => true,
+            (None, None) => self.firmware_existing_folder.is_none(),
             (Some(path), Some(sha)) => {
                 !path.trim().is_empty()
                     && path.len() <= 4096
                     && crate::firmware_job::valid_sha(sha)
+                    && self
+                        .firmware_existing_folder
+                        .as_deref()
+                        .is_none_or(valid_path)
                     && self.folder == "/"
                     && self.program_paths.is_empty()
             }
@@ -126,7 +132,7 @@ fn valid_component(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-fn valid_path(path: &str) -> bool {
+pub(crate) fn valid_path(path: &str) -> bool {
     path.len() <= MAX_PATH
         && path.starts_with('/')
         && (path == "/" || path[1..].split('/').all(valid_component))
@@ -218,6 +224,12 @@ pub(crate) struct Progress {
     pub(crate) firmware_failed: usize,
     #[serde(default)]
     pub(crate) firmware_reused: usize,
+    #[serde(default)]
+    pub(crate) firmware_bound_existing: usize,
+    #[serde(default)]
+    pub(crate) firmware_provenance_changed: usize,
+    #[serde(default)]
+    pub(crate) firmware_mapping_unavailable: usize,
     #[serde(default)]
     pub(crate) export_complete: usize,
     #[serde(default)]
@@ -952,7 +964,10 @@ pub(crate) async fn run(
             checkpoint(&progress, summary.clone())?;
             return Ok(summary);
         }
-        scoped.folder = crate::firmware_job::folder(digest);
+        scoped.folder = spec
+            .firmware_existing_folder
+            .clone()
+            .unwrap_or_else(|| crate::firmware_job::folder(digest));
         scoped.program_paths = paths.keys().cloned().collect();
         imported = paths;
     }
@@ -1033,6 +1048,20 @@ pub(crate) async fn run(
         // continue independent programs after verified close/reopen.
         if let Some(identity) = imported.get(&file.path) {
             identity.verify(lease, &file.path, &name).await?;
+        }
+        if imported
+            .get(&file.path)
+            .is_some_and(|i| !i.native_mapping_verified)
+        {
+            close(lease, &file.path).await?;
+            progress.firmware_mapping_unavailable += 1;
+            progress.skipped += 1;
+            checkpoint(
+                &progress,
+                json!({"event":"program_skipped","path":file.path,
+                "reason":"no_initialized_executable_mapping","provenance_verified":true}),
+            )?;
+            continue;
         }
         let before = status(lease, &name).await?;
         let ran = spec.reanalyze || !before.analyzed;

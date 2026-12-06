@@ -197,6 +197,22 @@ impl Ghidra {
                                 "Managed firmware import is unavailable",
                             ));
                         }
+                        if args.contains_key("firmware_existing_folder")
+                            && !self.catalog.get("start_project_analysis_job").is_some_and(
+                                |entry| {
+                                    entry
+                                        .tool
+                                        .input_schema
+                                        .get("properties")
+                                        .and_then(Value::as_object)
+                                        .is_some_and(|p| p.contains_key("firmware_existing_folder"))
+                                },
+                            )
+                        {
+                            return Err(EngineError::Invalid(
+                                "Managed existing firmware binding is unavailable",
+                            ));
+                        }
                         jobs.start_project_analysis_with_export(
                             &self.projects,
                             serde_json::from_value(Value::Object(args)).map_err(decode)?,

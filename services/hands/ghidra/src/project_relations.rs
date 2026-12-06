@@ -271,11 +271,31 @@ async fn collect_services(
     {
         return Err(EngineError::InvalidResponse);
     }
+    // Optional on older compatible engines. These counts describe the
+    // bounded scan, not completeness of runtime interface recovery.
+    let diagnostics = match result.get("diagnostics") {
+        None => json!({}),
+        Some(value) => {
+            let entries = value.as_object().ok_or(EngineError::InvalidResponse)?;
+            if entries.len() > 64
+                || entries.iter().any(|(key, count)| {
+                    key.is_empty()
+                        || key.len() > 128
+                        || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        || count.as_u64().is_none_or(|n| n > 250_000)
+                })
+            {
+                return Err(EngineError::InvalidResponse);
+            }
+            value.clone()
+        }
+    };
     if result["complete"] != true || result["persisted"] != true {
         checkpoint(
             progress,
             json!({"event":"service_evidence_incomplete","path":path,
-            "bounded":result["bounded"],"decompile_failures":result["decompile_failures"]}),
+            "bounded":result["bounded"],"decompile_failures":result["decompile_failures"],
+            "diagnostics":diagnostics}),
         )?;
         return Ok(None);
     }
@@ -324,7 +344,8 @@ async fn collect_services(
     checkpoint(
         progress,
         json!({"event":"service_evidence_verified","path":path,
-        "evidence_sha256":hash,"observations":count,"kind":"typed_static_service_call"}),
+        "evidence_sha256":hash,"observations":count,"kind":"typed_static_service_call",
+        "diagnostics":diagnostics}),
     )?;
     Ok(Some(hash.to_owned()))
 }

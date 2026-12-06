@@ -810,6 +810,7 @@ impl Jobs {
                         s.export_c
                             && s.folder == args.folder
                             && s.firmware_sha256 == args.firmware_sha256
+                            && s.firmware_existing_folder == args.firmware_existing_folder
                     })
                 {
                     return Err(EngineError::Invalid(

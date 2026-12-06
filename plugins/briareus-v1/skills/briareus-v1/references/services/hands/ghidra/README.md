@@ -182,6 +182,13 @@ GUID in independent native maps. FFS ordering requirements and DEPEX
 predicate/producer candidates are separate records, restricted to the same
 verified container. Complete postfix predicates are retained, including
 NOT/OR and SOR; a candidate is not a mandatory or satisfied dependency.
+Canonical, statically addressed InstallPpi descriptor lists must terminate
+within the native bound; each descriptor is a separate observation, including
+null-interface marker PPIs. A referenced pointer-data run preserves native
+DATA references to existing function entries as same-address-space RVAs.
+Overlapping runs may contain adjacent data: neither their extent nor target ABI
+is asserted. Exact public PCD/PI PCD archive declarations are recorded
+separately where the observed slots support the layout.
 The restricted static interface pass records exact typed table slots and
 native method signatures, and a same-block LocatePpi/LocateProtocol
 output-to-computed-call trace. Compatible signatures yield conditional
@@ -277,7 +284,9 @@ unsupported MM foundation/standalone modules and ambiguous combined
 PEI/DXE entry points remain unresolved without additional evidence.
 With the additional opt-in `discover_uefi_guids=true`, after function
 recovery the job examines known GUID bytes at existing native data
-reference destinations in initialized non-executable memory. It uses
+reference destinations in initialized memory, including embedded data in
+executable sections only when it does not overlap decoded instructions,
+function bodies, defined data, or native entry/flow targets. It uses
 the installed firmware-utils GUID database and a verified EFI_GUID
 type. It does not scan all bytes, clear existing data/instructions,
 rename symbols, or infer a service call. Protected or overlapping data
@@ -289,6 +298,9 @@ Counts cover only this bounded candidate scope, not all GUIDs in a
 firmware image. With `propagate_uefi_tables=true`, the pass additionally
 uses native SSA and verified entry parameter storage to type previously
 undefined writable globals holding PEI/system/boot/runtime table pointers.
+For verified IA32 PEI, this also recognizes restricted leaf PEI Services
+accessors using native instruction dataflow, and refines only eligible
+return signatures. Counts and readback digests include both categories.
 Only exact pointer-width loads and native write references are accepted.
 Conflicting data or multiple known writes block the candidate. A bounded
 scan with no eligible candidates is not proof of full propagation.
@@ -349,6 +361,23 @@ a new UUID revalidates the source and native saved provenance before
 reusing imports. C-export resume additionally requires an identical
 verified program scope. A new job without export resume can recheck
 imports after a previously confirmed partial failure.
+
+For an existing annotated firmware project, additionally specify the advertised
+`firmware_existing_folder` with the exact existing folder. The source path
+and SHA-256 are still mandatory; this replaces import, not the existing
+managed job/lease. Native preflight requires a bijective match of all source
+executable sections and the saved programs under that folder, no read-only
+or versioned programs, and exact original native FileBytes digests. It rejects
+duplicate/ambiguous hashes, mismatched provenance or a different program
+identity before modifying any program. Each bound program retains its original
+DomainFile ID, path, name, functions, types and annotations. Save/reopen
+verifies provenance; a repeated binding performs no new write. The two
+private native endpoints are not public standalone mutation tools.
+An existing program whose native mapping has no initialized executable
+memory can still have verified source provenance. The job reports it as
+`no_initialized_executable_mapping`, increments the explicit mapping-unavailable
+and skipped counters, and continues independent programs without claiming
+complete native analysis. This does not establish that the source is data-only.
 
 A successful job only verifies the selected native scope, not full
 firmware coverage. Nested/compressed corpus acceptance, complete dispatch

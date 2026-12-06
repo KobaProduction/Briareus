@@ -108,6 +108,72 @@ fn plan(
     Ok(modules)
 }
 
+#[derive(Debug)]
+struct ExistingMatch {
+    path: String,
+    file_id: String,
+    language: String,
+    native_mapping_verified: bool,
+}
+fn existing_plan(
+    response: &Value,
+    modules: &BTreeMap<String, String>,
+    digest: &str,
+    folder: &str,
+) -> Result<BTreeMap<String, ExistingMatch>, EngineError> {
+    let rows = response["matches"]
+        .as_array()
+        .ok_or(EngineError::InvalidResponse)?;
+    if response["success"] != true
+        || response["complete"] != true
+        || response["container_sha256"] != digest
+        || response["count"].as_u64() != Some(modules.len() as u64)
+        || rows.len() != modules.len()
+    {
+        return Err(EngineError::InvalidResponse);
+    }
+    let mut result = BTreeMap::new();
+    let mut paths = BTreeSet::new();
+    let mut file_ids = BTreeSet::new();
+    for row in rows {
+        let field = |key: &str, max: usize| {
+            row[key]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control))
+                .ok_or(EngineError::InvalidResponse)
+        };
+        let section = field("section_path", 4096)?;
+        let sha = field("section_sha256", 64)?;
+        let path = field("path", 4096)?;
+        let id = field("domain_file_id", 1024)?;
+        let language = field("language", 1024)?;
+        let mapping = row["native_mapping_verified"]
+            .as_bool()
+            .ok_or(EngineError::InvalidResponse)?;
+        if modules.get(section).map(String::as_str) != Some(sha)
+            || !crate::project_analysis::valid_path(path)
+            || path == "/"
+            || (folder != "/" && !path.starts_with(&format!("{folder}/")))
+            || !paths.insert(path)
+            || !file_ids.insert(id)
+            || result
+                .insert(
+                    section.to_owned(),
+                    ExistingMatch {
+                        path: path.to_owned(),
+                        file_id: id.to_owned(),
+                        language: language.to_owned(),
+                        native_mapping_verified: mapping,
+                    },
+                )
+                .is_some()
+        {
+            return Err(EngineError::InvalidResponse);
+        }
+    }
+    Ok(result)
+}
+
 async fn post(
     lease: &mut ProjectLease<'_>,
     path: &str,
@@ -130,6 +196,7 @@ pub(crate) struct ModuleIdentity {
     pub(crate) section_sha256: String,
     pub(crate) domain_file_id: String,
     pub(crate) language: String,
+    pub(crate) native_mapping_verified: bool,
 }
 
 impl ModuleIdentity {
@@ -200,11 +267,19 @@ pub(crate) async fn import(
         if *cancel.borrow() { return Ok(BTreeMap::new()); }
         let inventory = post(lease,"/inventory_firmware_container",json!({"file_path":native_path,"sha256":digest}), 180).await?;
         let modules = plan(&inventory, &digest, spec.max_programs)?;
+        let existing = if let Some(folder)=&spec.firmware_existing_folder {
+            let response=post(lease,"/match_firmware_existing",json!({"file_path":native_path,"sha256":digest,"folder":folder}),180).await?;
+            let plan=existing_plan(&response,&modules,&digest,folder)?;
+            if !project_analysis::no_open_programs(lease).await? {return Err(EngineError::InvalidResponse);}
+            checkpoint(progress,json!({"event":"firmware_existing_preflight","folder":folder,"matched_programs":plan.len(),"container_sha256":digest}))?;
+            Some(plan)
+        } else {None};
+
         let inventory_sha = format!("{:x}",Sha256::digest(serde_json::to_vec(&inventory).map_err(|_| EngineError::InvalidResponse)?));
         progress.firmware_total = modules.len();
         progress.stage = "firmware_import".into();
         let planned: Vec<_> = modules.iter().map(|(section,sha)| json!({
-            "path":program_path(&digest,section),"section_sha256":sha
+            "path":existing.as_ref().and_then(|p|p.get(section)).map(|m|m.path.clone()).unwrap_or_else(||program_path(&digest,section)),"section_sha256":sha
         })).collect();
         checkpoint(progress,json!({"event":"firmware_inventory","container_sha256":digest,"inventory_sha256":inventory_sha,
             "executable_sections":modules.len(),"section_count":inventory["section_count"],"ffs_records_seen":inventory["ffs_records_seen"],
@@ -212,9 +287,15 @@ pub(crate) async fn import(
         let mut imported = BTreeMap::new();
         for (section, sha) in modules {
             if *cancel.borrow() { break; }
-            let path = program_path(&digest, &section);
-            checkpoint(progress,json!({"event":"firmware_section_started","path":path,"section_sha256":sha}))?;
-            let result = post(lease,"/import_firmware_section",json!({"file_path":native_path,"sha256":digest,"section_path":section,"section_sha256":sha}),180).await;
+            let binding=existing.as_ref().and_then(|p|p.get(&section));
+            let path=binding.map(|m|m.path.clone()).unwrap_or_else(||program_path(&digest,&section));
+            checkpoint(progress,json!({"event":"firmware_section_started","path":path,"section_sha256":sha,"existing_binding":binding.is_some()}))?;
+            let result = if let Some(m)=binding {
+                post(lease,"/bind_firmware_existing_section",json!({"file_path":native_path,"sha256":digest,"section_path":section,
+                    "section_sha256":sha,"program_path":path,"domain_file_id":m.file_id}),180).await
+            } else {
+                post(lease,"/import_firmware_section",json!({"file_path":native_path,"sha256":digest,"section_path":section,"section_sha256":sha}),180).await
+            };
             let response = match result {
                 Ok(response) => response,
                 Err(EngineError::Rejected(reason)) if lease.confirmed() => {
@@ -234,15 +315,27 @@ pub(crate) async fn import(
                 || !project_analysis::no_open_programs(lease).await? {
                 return Err(EngineError::InvalidResponse);
             }
+            if let Some(m)=binding {
+                if response["existing_binding"]!=true || response["reused"]!=true ||
+                    response["domain_file_id"]!=m.file_id || response["language"]!=m.language ||
+                    response["provenance_changed"].as_bool().is_none() ||
+                    response["native_mapping_verified"]!=m.native_mapping_verified {
+                    return Err(EngineError::InvalidResponse);
+                }
+                progress.firmware_bound_existing+=1;
+                if response["provenance_changed"]==true {progress.firmware_provenance_changed+=1;}
+            }
             progress.firmware_imported += 1;
             if response["reused"] == true { progress.firmware_reused += 1; }
             checkpoint(progress,json!({"event":"firmware_section_verified","path":path,"section_sha256":sha,
                 "domain_file_id":response["domain_file_id"],"language":response["language"],"reused":response["reused"],
-                "native_inventory_reused":response["native_inventory_reused"]}))?;
+                "native_inventory_reused":response["native_inventory_reused"],"existing_binding":binding.is_some(),
+                "provenance_changed":response["provenance_changed"],"native_mapping_verified":binding.is_none_or(|m|m.native_mapping_verified)}))?;
             imported.insert(path, ModuleIdentity {
                 section_sha256:sha,
                 domain_file_id:response["domain_file_id"].as_str().expect("verified string").to_owned(),
                 language:response["language"].as_str().expect("verified string").to_owned(),
+                native_mapping_verified:binding.is_none_or(|m|m.native_mapping_verified),
             });
         }
         Ok(imported)

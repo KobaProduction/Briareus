@@ -69,3 +69,7 @@ entries; native regression tests exercise stock disassembly of a
 referenced undefined x86 entry, protected data and transaction rollback
 on a missing body boundary. Real firmware-utils inventory is additionally
 tested on 265 synthetic executable sections, not the AAX99018 corpus.
+
+Existing-firmware binding tests verify a complete preflight, exact scope and
+native identities, preservation of existing program paths, idempotent binding,
+and an explicit incomplete-analysis outcome for missing executable mappings.

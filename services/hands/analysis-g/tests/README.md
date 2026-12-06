@@ -111,3 +111,17 @@ It asserts public capability gating, private mutation endpoint exclusion,
 native import and entry ABI evidence, matching saved signature digests,
 reused DomainFile identities, and no repeated entry typing on a new UUID.
 This is not acceptance of service-call ABI or full firmware coverage.
+
+### Existing annotated firmware corpus
+
+The ignored `real_existing_firmware_job` test uses only an isolated loopback
+stack and a pre-restored disposable project named with the
+`analyzer_g_acceptance_` prefix. In addition to the loopback MCP URL and
+workspace, set `ANALYZER_G_TEST_PROJECT`, `ANALYZER_G_TEST_EXISTING_FOLDER`,
+`ANALYZER_G_TEST_EXISTING_COUNT`, `ANALYZER_G_TEST_FIRMWARE` (workspace-relative)
+and `ANALYZER_G_TEST_FIRMWARE_SHA256` (expected source digest). An independently
+established missing-executable-mapping count can be supplied as
+`ANALYZER_G_TEST_EXISTING_MISSING_MAPPING` (default zero); the test then
+requires an explicitly incomplete job rather than successful analysis of
+those programs. This verifies corpus accounting, not complete UEFI semantics
+or C coverage. Do not use a production or original analyst project.
