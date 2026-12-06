@@ -1,5 +1,6 @@
 const states = {
   call: ["success", "error"],
+  job: ["running", "cancelling", "completed", "failed", "interrupted", "cancelled", "timed_out"],
   delivery: ["disabled", "idle", "sending", "delivered", "retrying", "error"],
   level: ["debug", "info", "warn", "error"],
   connection: ["idle", "connecting", "connected", "reconnecting", "mock", "disabled", "error", "partial"],

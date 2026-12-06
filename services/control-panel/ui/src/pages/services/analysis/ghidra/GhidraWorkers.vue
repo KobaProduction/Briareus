@@ -100,7 +100,7 @@ onMounted(() => {
       class="setting-row flex-wrap gap-3"
     >
       <span
-        ><b>Worker {{ worker.worker_index }}</b
+        ><b>{{ t("analysis.worker") }} {{ worker.worker_index }}</b
         ><small
           >{{
             worker.error ||
@@ -134,21 +134,21 @@ onMounted(() => {
           size="sm"
           :disabled="ghidraBusy !== null"
           @click="runGhidra(Number(worker.worker_index), 'stop')"
-          >Hard Stop</Button
+          >{{ t("panelMessages.hardStop") }}</Button
         >
         <Button
           variant="outline"
           size="sm"
           :disabled="ghidraBusy !== null"
           @click="runGhidra(Number(worker.worker_index), 'start')"
-          >Start</Button
+          >{{ t("panelMessages.startWorker") }}</Button
         >
         <Button
           variant="outline"
           size="sm"
           :disabled="ghidraBusy !== null"
           @click="runGhidra(Number(worker.worker_index), 'restart')"
-          >Restart</Button
+          >{{ t("panelMessages.restartWorker") }}</Button
         >
       </div>
     </div>
