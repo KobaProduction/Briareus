@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
 import { nextTick } from "vue"
+// Load the i18n environment detector before installing the temporary browser globals.
+import "vue-i18n"
 import { MemoryStorage } from "./browser-storage"
 
 test("unfocused open tab receives realtime and recovers silent socket failure", async () => {

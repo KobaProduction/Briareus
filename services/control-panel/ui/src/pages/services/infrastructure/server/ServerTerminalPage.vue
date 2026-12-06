@@ -10,7 +10,8 @@ import {
   type TerminalJobState,
   type TerminalState,
 } from "@/shared/api/control-panel"
-import { formatBytes, formatDate, textValue } from "@/shared/lib/format"
+import { statusLabelKey } from "@/shared/i18n/status-labels"
+import { formatBytes, formatDate, formatDuration, textValue } from "@/shared/lib/format"
 import { notifications } from "@/shared/notifications/bus"
 import { settingsUpdatePayload } from "@/shared/settings/payload"
 import { pageActivity } from "@/shared/lib/page-activity"
@@ -294,8 +295,9 @@ onBeforeUnmount(() => clearInterval(poll))
                     ? 'red'
                     : 'default'
               "
-              >{{ record.state }}</Tag
+              >{{ t(statusLabelKey("job", record.state)) }}</Tag
             ></template
+          ><template v-else-if="column.key === 'duration_seconds'">{{ formatDuration(record.duration_seconds, "second") }}</template
           ><template v-else-if="column.key === 'job_id'"
             ><button
               class="font-mono text-xs underline"
@@ -340,7 +342,7 @@ onBeforeUnmount(() => clearInterval(poll))
         <div class="grid gap-3 sm:grid-cols-3">
           <div>
             <span class="text-muted-foreground">{{ t("terminal.state") }}</span>
-            <div>{{ textValue(selected.job.state) }}</div>
+            <div>{{ t(statusLabelKey("job", selected.job.state)) }}</div>
           </div>
           <div>
             <span class="text-muted-foreground">{{
