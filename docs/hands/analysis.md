@@ -1,10 +1,10 @@
 # Analysis Hands — radare2 and Ghidra
 
-**Catalog:** `analysis` (Analyzer-R), `analysis-g` (Analyzer-G), `radare2`, `ghidra`. The four names are four distinct deployable Hands, not one legacy analysis service.
+**Catalog:** `analysis-r` (Analyzer-R), `analysis-g` (Analyzer-G), `radare2`, `ghidra`. The four names are four distinct deployable Hands, not one legacy analysis service.
 
 | Hand | Responsibility | Source |
 | --- | --- | --- |
-| Analyzer-R (`analysis`) | Proxy/unified analysis interface over native radare2 | [README](../../services/hands/analysis-r/README.md) |
+| Analyzer-R (`analysis-r`) | Proxy/unified analysis interface over native radare2 | [README](../../services/hands/analysis-r/README.md) |
 | Analyzer-G (`analysis-g`) | Semantic decorator of Ghidra Hand MCP | [README](../../services/hands/analysis-g/README.md) |
 | radare2 (`radare2`) | Thin Rust MCP client of the independently deployed native radare2 engine | [README](../../services/hands/radare2/README.md) |
 | Ghidra (`ghidra`) | Native Rust owner of Java Ghidra workers, projects, jobs and transfers | [README](../../services/hands/ghidra/README.md) |

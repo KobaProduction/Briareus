@@ -9,7 +9,7 @@ Each Hand is an **independently packaged, optionally deployed MCP application** 
 | Files, terminal, jobs | `server` | [Server](server.md) |
 | Browser | `playwright` | [Browser](browser.md) |
 | Source control | `github`, `gitlab` | [Source control](source-control.md) |
-| Program analysis | `analysis` (Analyzer-R), `analysis-g`, `ghidra`, `radare2` | [Analysis](analysis.md) |
+| Program analysis | `analysis-r` (Analyzer-R), `analysis-g`, `ghidra`, `radare2` | [Analysis](analysis.md) |
 | Observability and controlled infrastructure | `signoz`, `grafana`, `coolify` | [Telemetry & infrastructure](telemetry.md) |
 | Semantic code tools | `serena` | [Serena](semantic.md) |
 

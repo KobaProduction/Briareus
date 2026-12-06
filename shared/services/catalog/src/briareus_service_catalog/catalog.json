@@ -35,7 +35,7 @@
     "group": "infrastructure"
   },
   {
-    "id": "analysis",
+    "id": "analysis-r",
     "name": "Analyzer-R",
     "group": "analysis"
   },

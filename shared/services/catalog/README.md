@@ -6,6 +6,8 @@ Each entry carries a stable service ID, display name and MCP route group.
 Python's `ServiceDefinition` and the native `briareus-service-catalog` crate
 validate this same file, including reserved route groups and unique IDs.
 There is no Gateway-local copy and no generated runtime inventory.
+The unsuffixed Analyzer-R identity is retired; inventory consumers exclude it
+so a persistent old discovery entry cannot recreate the old MCP endpoint.
 
 Gateway, Control Panel API and native Hand consumers depend on this owner; Python catalog consumers support development tooling and compatibility tests. Runtime
 leases and private readiness probes still determine which Hands are available.

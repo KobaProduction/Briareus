@@ -273,7 +273,7 @@ struct Worker {
 }
 
 pub async fn overview(h: &Hands) -> Result<Value, ProviderError> {
-    let mut raw = h.call("analysis", "list_projects", json!({})).await?;
+    let mut raw = h.call("analysis-g", "list_projects", json!({})).await?;
     let parsed: Overview =
         serde_json::from_value(raw.clone()).map_err(|_| ProviderError::Failed)?;
     let projects = raw["projects"]
@@ -313,7 +313,7 @@ pub fn analysis_summary(v: Value) -> Value {
 pub async fn coverage(h: &Hands, p: &CoverageParameters) -> Result<Value, ProviderError> {
     let count = h
         .call(
-            "analysis",
+            "analysis-g",
             "get_action_count",
             json!({"project_id":p.project_id,"program":p.program}),
         )
@@ -321,7 +321,7 @@ pub async fn coverage(h: &Hands, p: &CoverageParameters) -> Result<Value, Provid
     let total = count["action_count"]
         .as_u64()
         .ok_or(ProviderError::Failed)?;
-    let listing=h.call("analysis","list_actions_enhanced",json!({"project_id":p.project_id,"program":p.program,"offset":0,"limit":total.max(10000)})).await?;
+    let listing=h.call("analysis-g","list_actions_enhanced",json!({"project_id":p.project_id,"program":p.program,"offset":0,"limit":total.max(10000)})).await?;
     let actions = listing["actions"].as_array().ok_or(ProviderError::Failed)?;
     let addresses: Vec<_> = actions
         .iter()
@@ -341,7 +341,7 @@ pub async fn coverage(h: &Hands, p: &CoverageParameters) -> Result<Value, Provid
     };
     let mut results = Vec::new();
     for batch in selected.chunks(20) {
-        let v=h.call("analysis","measure_action_documentation",json!({"project_id":p.project_id,"program":p.program,"addresses":batch.join(","),"compact":true})).await?;
+        let v=h.call("analysis-g","measure_action_documentation",json!({"project_id":p.project_id,"program":p.program,"addresses":batch.join(","),"compact":true})).await?;
         results.extend(
             v["results"]
                 .as_array()

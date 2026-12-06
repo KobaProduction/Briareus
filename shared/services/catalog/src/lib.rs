@@ -22,6 +22,11 @@ fn parse_catalog(source: &str) -> Result<Vec<ServiceIdentity>, CatalogError> {
     Ok(entries)
 }
 
+/// The retired Analyzer-R identity must not be reintroduced by stale discovery inventory.
+pub fn is_retired_service_id(id: &str) -> bool {
+    id == "analysis"
+}
+
 pub fn builtin_services() -> Result<Vec<ServiceIdentity>, CatalogError> {
     parse_catalog(include_str!("briareus_service_catalog/catalog.json"))
 }
@@ -29,6 +34,20 @@ pub fn builtin_services() -> Result<Vec<ServiceIdentity>, CatalogError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn analyzers_have_explicit_distinct_identities() {
+        let services = builtin_services().unwrap();
+        assert!(!services.iter().any(|s| is_retired_service_id(&s.id)));
+        for (id, name) in [("analysis-r", "Analyzer-R"), ("analysis-g", "Analyzer-G")] {
+            let service = services.iter().find(|s| s.id == id).unwrap();
+            assert_eq!(service.name, name);
+            assert_eq!(service.mcp_path(), format!("/analysis/{id}/mcp"));
+        }
+        assert!(is_retired_service_id("analysis"));
+        assert!(!is_retired_service_id("analysis-r"));
+        assert!(!is_retired_service_id("custom-provider"));
+    }
+
     #[test]
     fn malformed_catalog_fails_closed() {
         for input in [

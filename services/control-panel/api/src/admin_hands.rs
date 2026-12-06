@@ -221,18 +221,25 @@ async fn project(
     valid_id(&id)?;
     let session = object(
         s.hands
-            .call("analysis", "project_session_info", json!({"project_id":id}))
+            .call(
+                "analysis-g",
+                "project_session_info",
+                json!({"project_id":id}),
+            )
             .await?,
     )?;
     let (files, programs) = if session["session"] == "active" {
         let (files, p) = tokio::try_join!(
             s.hands.call(
-                "analysis",
+                "analysis-g",
                 "list_project_files",
                 json!({"project_id":id,"folder":q.folder})
             ),
-            s.hands
-                .call("analysis", "list_active_programs", json!({"project_id":id}))
+            s.hands.call(
+                "analysis-g",
+                "list_active_programs",
+                json!({"project_id":id})
+            )
         )?;
         let programs = if p.is_array() {
             p
@@ -267,7 +274,7 @@ async fn create_project(
     }
     change(
         &s,
-        "analysis",
+        "analysis-g",
         "create_project",
         json!({"name":p.name,"parent_dir":p.parent_dir}),
         "management.events",
@@ -282,7 +289,7 @@ async fn open_project(
     valid_id(&id)?;
     change(
         &s,
-        "analysis",
+        "analysis-g",
         "open_project",
         json!({"project_id":id}),
         "management.events",
@@ -297,7 +304,7 @@ async fn release_project(
     valid_id(&id)?;
     change(
         &s,
-        "analysis",
+        "analysis-g",
         "release_project_session",
         json!({"project_id":id,"close_project":true}),
         "management.events",
@@ -312,7 +319,7 @@ async fn delete_project(
     valid_id(&id)?;
     change(
         &s,
-        "analysis",
+        "analysis-g",
         "delete_project",
         json!({"project_id":id}),
         "management.events",
@@ -356,7 +363,7 @@ async fn set_worker(
 ) -> Result<Json<Value>, ApiError> {
     change(
         &s,
-        "analysis",
+        "analysis-g",
         "set_worker_enabled",
         json!({"worker_index":index,"enabled":p.enabled,"close_project":!p.enabled}),
         "management.events",
@@ -371,7 +378,7 @@ async fn heap(
     Ok(Json(object(
         s.hands
             .call(
-                "analysis",
+                "analysis-g",
                 "worker_heap_settings",
                 json!({"worker_index":index}),
             )
@@ -393,7 +400,7 @@ async fn set_heap(
     }
     change(
         &s,
-        "analysis",
+        "analysis-g",
         "set_worker_max_heap_mb",
         json!({"worker_index":index,"max_heap_mb":p.max_heap_mb}),
         "management.events",
@@ -407,7 +414,7 @@ async fn hard_stop(
 ) -> Result<Json<Value>, ApiError> {
     change(
         &s,
-        "analysis",
+        "analysis-g",
         "hard_stop_worker",
         json!({"worker_index":index}),
         "management.events",
@@ -421,7 +428,7 @@ async fn start_worker(
 ) -> Result<Json<Value>, ApiError> {
     change(
         &s,
-        "analysis",
+        "analysis-g",
         "start_worker",
         json!({"worker_index":index}),
         "management.events",
@@ -436,7 +443,7 @@ async fn worker_operation(
     tool: &str,
     args: Value,
 ) -> Result<Json<Value>, ApiError> {
-    let result = object(s.hands.call("analysis", tool, args).await?)?;
+    let result = object(s.hands.call("analysis-g", tool, args).await?)?;
     let worker = worker_state(s, index).await?;
     let response = json!({"operation":op,"result":result,"worker":worker});
     s.publish(

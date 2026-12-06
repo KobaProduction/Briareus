@@ -60,7 +60,7 @@ class McpDeploymentTemplateContracts(unittest.TestCase):
 
     def test_template_dependency_is_separate_from_directory_watch(self) -> None:
         owners = {owner.name: owner for owner in discover_services(ROOT)}
-        self.assertIn("deploy/templates/**", dependency_paths(owners["analysis"]))
+        self.assertIn("deploy/templates/**", dependency_paths(owners["analysis-r"]))
         for name in ("signoz", "dependencies"):
             self.assertNotIn("deploy/templates/**", dependency_paths(owners[name]))
         for owner in owners.values():

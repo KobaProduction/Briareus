@@ -6,7 +6,7 @@ const props = defineProps<{ serviceId: string }>()
 // These SVGs are generated exports of the repository brand owner.
 const assets = import.meta.glob<string>("../assets/services/*.svg", { eager: true, query: "?url", import: "default" })
 const url = computed(() => {
-  const name = props.serviceId === "analysis" ? "analysis-r" : props.serviceId
+  const name = props.serviceId
   return assets[`../assets/services/${name}.svg`]
 })
 </script>

@@ -157,7 +157,7 @@ async fn wire_error_and_proxy_audit_deduplication() {
                 .header("MCP-Protocol-Version", "2025-11-25");
         }
         if proxy {
-            builder = builder.header("x-koba-proxy-origin", "analysis");
+            builder = builder.header("x-koba-proxy-origin", "analysis-r");
         }
         let response = router
             .clone()

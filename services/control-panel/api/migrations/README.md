@@ -2,9 +2,13 @@
 
 The immutable native baseline is `0001_initial`. PostgreSQL and explicitly
 selected SQLite use dialect-specific baseline SQL and the same logical
-schema in `schema.json`. The current head is `0002_remove_mcp_timeout`,
-which drops only the retired `mcp_runtime_settings` table. Fresh databases
-apply both revisions within one transaction.
+schema in `schema.json`. The current head is `0003_analyzer_r_identity`. Revision
+`0002_remove_mcp_timeout` drops only the retired `mcp_runtime_settings` table.
+Revision 0003 changes the retired invocation module ID `analysis` to
+`analysis-r` without modifying IDs, timestamps, payloads or other modules.
+Fresh databases apply all revisions within one transaction; the prior native
+head upgrades directly after exact schema validation. Incoming audit records
+from the former Hand identity are canonicalized during a rolling deployment.
 
 Existing native databases must match the exact baseline before that forward
 transition. Adoption of the deployed Python predecessor requires its sole
@@ -17,9 +21,10 @@ lock and SQLite immediate transaction.
 
 Before cutover, preserve the database and configured encryption key. Stop
 previous API writers before changing the schema. Gateway must already be on
-the independent MCP relay implementation. Rollback to the previous native
-image requires reviewed restoration of the retired table and its version
-metadata (or a database restore); an image rollback alone is insufficient.
+the independent MCP relay implementation. Rollback from revision 0003 requires a reviewed database/version restoration;
+an image rollback alone is insufficient. Rollback across revision 0002 also
+requires restoration of the retired table. The forward identity migration
+does not delete any invocation.
 Do not start a retired Python API against converted metadata. See
 [database and recovery](../../../../docs/operations/database-and-recovery.md).
 

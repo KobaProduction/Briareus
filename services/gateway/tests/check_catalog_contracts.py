@@ -25,12 +25,13 @@ class GatewayCatalogContract(unittest.TestCase):
         self.assertEqual(actual, expected)
         self.assertEqual(len(actual), len({service["id"] for service in actual}))
 
-    def test_analyzer_names_are_canonical_without_changing_transport(self) -> None:
+    def test_analyzer_identities_and_paths_are_explicit(self) -> None:
         services = {service.id: service for service in BUILTIN_SERVICES}
+        self.assertNotIn("analysis", services)
         self.assertEqual(services["analysis-g"].name, "Analyzer-G")
-        self.assertEqual(services["analysis"].name, "Analyzer-R")
+        self.assertEqual(services["analysis-r"].name, "Analyzer-R")
         self.assertEqual(services["analysis-g"].mcp_path, "/analysis/analysis-g/mcp")
-        self.assertEqual(services["analysis"].mcp_path, "/analysis/mcp")
+        self.assertEqual(services["analysis-r"].mcp_path, "/analysis/analysis-r/mcp")
 
     def test_server_uses_infrastructure_namespace_without_renaming_identity(self) -> None:
         services = {service.id: service for service in BUILTIN_SERVICES}

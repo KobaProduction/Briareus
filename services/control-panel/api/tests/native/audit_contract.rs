@@ -155,4 +155,66 @@ pub async fn exercise(db: Database) {
     );
     assert_eq!(audit.summary().await.unwrap().total, 100);
     audit.clear().await.unwrap();
+
+    // Simulate the former native head on a disposable DB, including an old
+    // Analyzer-R row and a distinct Analyzer-G row. Exercise both SQL dialects.
+    let mut r = event("list_decompilers", Status::Success);
+    r.module = "analysis".into();
+    let mut g = event("list_projects", Status::Success);
+    g.module = "analysis-g".into();
+    let saved = audit.record_many(vec![r, g]).await.unwrap();
+    assert_eq!(saved[0].event.module, "analysis-r");
+    assert_eq!(saved[1].event.module, "analysis-g");
+    macro_rules! previous_head {
+        ($pool:expr) => {{
+            sqlx::query("UPDATE invocations SET module='analysis' WHERE id=$1")
+                .bind(&saved[0].id)
+                .execute($pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE control_panel_schema SET version='0002_remove_mcp_timeout'")
+                .execute($pool)
+                .await
+                .unwrap();
+        }};
+    }
+    match &db {
+        Database::Postgres(pool) => previous_head!(pool),
+        Database::Sqlite(pool) => previous_head!(pool),
+    }
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+    let r = audit
+        .query(Filter {
+            module: "analysis-r".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let g = audit
+        .query(Filter {
+            module: "analysis-g".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let old = audit
+        .query(Filter {
+            module: "analysis".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(r.count, 1);
+    assert_eq!(g.count, 1);
+    assert_eq!(old.count, 0);
+    assert_eq!(
+        serde_json::to_value(&r.events[0]).unwrap(),
+        serde_json::to_value(&saved[0]).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&g.events[0]).unwrap(),
+        serde_json::to_value(&saved[1]).unwrap()
+    );
+    audit.clear().await.unwrap();
 }

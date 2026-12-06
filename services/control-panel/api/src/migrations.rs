@@ -8,7 +8,9 @@ use sqlx::{PgConnection, Row, SqliteConnection};
 use crate::database::Database;
 
 const BASELINE: &str = "0001_initial";
-pub const HEAD: &str = "0002_remove_mcp_timeout";
+const NO_MCP_TIMEOUT: &str = "0002_remove_mcp_timeout";
+pub const HEAD: &str = "0003_analyzer_r_identity";
+const RENAME_ANALYZER_R: &str = include_str!("../migrations/0003_analyzer_r_identity.sql");
 const REMOVE_MCP_TIMEOUT: &str = include_str!("../migrations/0002_remove_mcp_timeout.sql");
 const LOCK: i64 = 7_109_453_619_238;
 const MARKER: &str = "control_panel_schema";
@@ -291,7 +293,7 @@ pub async fn run(db: &Database) -> Result<()> {
                 .execute(&mut *tx)
                 .await?;
             let tables: Vec<String> = sqlx::query_scalar(PG_TABLES).fetch_all(&mut *tx).await?;
-            match classify(&tables)? {
+            let from_baseline = match classify(&tables)? {
                 Start::Existing => {
                     let versions: Vec<String> =
                         sqlx::query_scalar("SELECT version FROM control_panel_schema")
@@ -302,7 +304,12 @@ pub async fn run(db: &Database) -> Result<()> {
                         tx.commit().await?;
                         return Ok(());
                     }
-                    require_version(versions, BASELINE)?;
+                    if versions.as_slice() == [NO_MCP_TIMEOUT] {
+                        false
+                    } else {
+                        require_version(versions, BASELINE)?;
+                        true
+                    }
                 }
                 Start::Fresh => {
                     sqlx::raw_sql(PG_SQL).execute(&mut *tx).await?;
@@ -311,6 +318,7 @@ pub async fn run(db: &Database) -> Result<()> {
                         .bind(BASELINE)
                         .execute(&mut *tx)
                         .await?;
+                    true
                 }
                 Start::Adopt => {
                     // This is a one-time metadata conversion, not a replay of
@@ -330,11 +338,16 @@ pub async fn run(db: &Database) -> Result<()> {
                     sqlx::query("DROP TABLE alembic_version")
                         .execute(&mut *tx)
                         .await?;
+                    true
                 }
+            };
+            // Validate the exact source revision before applying the forward migration.
+            if from_baseline {
+                pg_validate(&mut tx, &baseline).await?;
+                sqlx::raw_sql(REMOVE_MCP_TIMEOUT).execute(&mut *tx).await?;
             }
-            // Validate the entire source schema before deleting the retired table.
-            pg_validate(&mut tx, &baseline).await?;
-            sqlx::raw_sql(REMOVE_MCP_TIMEOUT).execute(&mut *tx).await?;
+            pg_validate(&mut tx, &native).await?;
+            sqlx::raw_sql(RENAME_ANALYZER_R).execute(&mut *tx).await?;
             sqlx::query("UPDATE control_panel_schema SET version=$1")
                 .bind(HEAD)
                 .execute(&mut *tx)
@@ -347,7 +360,7 @@ pub async fn run(db: &Database) -> Result<()> {
             let tables: Vec<String> = sqlx::query_scalar(SQLITE_TABLES)
                 .fetch_all(&mut *tx)
                 .await?;
-            match classify(&tables)? {
+            let from_baseline = match classify(&tables)? {
                 Start::Existing => {
                     let versions: Vec<String> =
                         sqlx::query_scalar("SELECT version FROM control_panel_schema")
@@ -358,7 +371,12 @@ pub async fn run(db: &Database) -> Result<()> {
                         tx.commit().await?;
                         return Ok(());
                     }
-                    require_version(versions, BASELINE)?;
+                    if versions.as_slice() == [NO_MCP_TIMEOUT] {
+                        false
+                    } else {
+                        require_version(versions, BASELINE)?;
+                        true
+                    }
                 }
                 Start::Fresh => {
                     sqlx::raw_sql(SQLITE_SQL).execute(&mut *tx).await?;
@@ -367,6 +385,7 @@ pub async fn run(db: &Database) -> Result<()> {
                         .bind(BASELINE)
                         .execute(&mut *tx)
                         .await?;
+                    true
                 }
                 Start::Adopt => {
                     sqlite_validate(&mut tx, &predecessor).await?;
@@ -384,11 +403,16 @@ pub async fn run(db: &Database) -> Result<()> {
                     sqlx::query("DROP TABLE alembic_version")
                         .execute(&mut *tx)
                         .await?;
+                    true
                 }
+            };
+            // Validate the exact source revision before applying the forward migration.
+            if from_baseline {
+                sqlite_validate(&mut tx, &baseline).await?;
+                sqlx::raw_sql(REMOVE_MCP_TIMEOUT).execute(&mut *tx).await?;
             }
-            // Validate the entire source schema before deleting the retired table.
-            sqlite_validate(&mut tx, &baseline).await?;
-            sqlx::raw_sql(REMOVE_MCP_TIMEOUT).execute(&mut *tx).await?;
+            sqlite_validate(&mut tx, &native).await?;
+            sqlx::raw_sql(RENAME_ANALYZER_R).execute(&mut *tx).await?;
             sqlx::query("UPDATE control_panel_schema SET version=?")
                 .bind(HEAD)
                 .execute(&mut *tx)
