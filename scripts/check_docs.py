@@ -15,6 +15,9 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = frozenset({"control-panel-ui", "control-panel-api", "gateway", "dependencies"})
+# Reviewed deployment catalog includes Skills Manager; owner docs agree.
+EXPECTED_HANDS = 13
+EXPECTED_RESOURCES = len(CORE) + EXPECTED_HANDS
 DOCS = (
     "AGENTS.md",
     "README.md",
@@ -90,7 +93,7 @@ def catalog_failures() -> list[str]:
         failures.append("Duplicate deployment resource names")
     if not CORE.issubset(names):
         failures.append("Missing core deployment directory")
-    if len(names) != 16 or len(hands) != 12:
+    if len(names) != EXPECTED_RESOURCES or len(hands) != EXPECTED_HANDS:
         failures.append(
             f"deployment count changed to {len(names)} resources/{len(hands)} Hands; "
             "update the owner documentation and deployment contract"
@@ -117,7 +120,8 @@ def main() -> int:
         return 1
     print(
         "Documentation OK: all relative Markdown links resolve; "
-        "16 source resources, 4 core services and 12 documented Hands."
+        f"{EXPECTED_RESOURCES} source resources, {len(CORE)} core services "
+        f"and {EXPECTED_HANDS} documented Hands."
     )
     return 0
 
