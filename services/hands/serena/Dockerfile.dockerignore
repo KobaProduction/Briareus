@@ -20,8 +20,6 @@
 !services/
 !services/hands/
 !services/hands/serena/
-!services/hands/serena/system-packages.txt
-!services/hands/serena/upstream-build-wheels.txt
 !services/hands/serena/Cargo.toml
 !services/hands/serena/Cargo.lock
 !services/hands/serena/src/

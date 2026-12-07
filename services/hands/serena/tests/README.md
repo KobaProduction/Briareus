@@ -5,10 +5,12 @@ updates, catalog filtering and precise expected edit rejection classification.
 
 The Rust integration suite and its isolated stdio fixture are built with
 the test-only `contract-fixture` feature. They exercise the real private
-HTTP listener and child process transport, project isolation, persistence,
+HTTP listener, Unix-socket engine supervisor and child process transport, project isolation, persistence,
 path and symlink rejection, MCP schemas and result shape, blocked tools,
 busy and unlimited process limits, idle reaping, no replay after transport
-loss, upstream errors and descendant cleanup.
+loss, upstream errors and descendant cleanup. Independent restart tests verify that
+Hand replacement does not replace the Engine and Engine replacement refreshes
+the catalog without losing the Hand registry.
 
 From the repository root, with the protected operator-owned fixture
 workspace provisioned:
@@ -16,6 +18,14 @@ workspace provisioned:
 ```sh
 cargo test --locked --features contract-fixture --manifest-path services/hands/serena/Cargo.toml
 cargo clippy --locked --all-targets --features contract-fixture --manifest-path services/hands/serena/Cargo.toml -- -D warnings
+```
+
+The tests run the same Python supervisor as the Engine, with only the
+operator-controlled executable replaced by a Rust stdio fixture. The engine
+admission tests run with:
+
+```sh
+python3 -m unittest discover -s engines/serena/tests -v
 ```
 
 Set `SERENA_TEST_WORKSPACE` (defaults to `/workspace`) and, optionally,
@@ -27,13 +37,13 @@ Tests create disposable projects and private state, never real provider
 credentials or live Serena state. The fixture feature is not enabled
 in the production image.
 
-A build of the actual owner image checks the frozen upstream dependency
-recipe. Separate real Serena/LSP acceptance requires a pinned upstream
+The Hand and Engine images build independently. The Engine image checks the
+frozen upstream dependency recipe. Separate real Serena/LSP acceptance requires a pinned upstream
 executable, disposable project, isolated state directory and approved
 operator configuration; do not reuse the production state volume.
 
 For the real upstream acceptance, install the exact upstream revision and
-frozen dependencies specified by the owner Dockerfile outside the runtime
+frozen dependencies specified by the Engine Dockerfile outside the runtime
 state volume. Use the existing operator-provisioned Rust Analyzer and
 Pyright. Run from the repository root:
 

@@ -12,7 +12,7 @@ This is an **ownership map**, not a copy of real Coolify variable values.
 | Dependencies + API + Skills Manager | `POSTGRES_DATABASE`, `POSTGRES_USERNAME`, `POSTGRES_PASSWORD` | Existing node database and shared runtime-only password; Skills Manager owns its own schema, not a new credential |
 | Dependencies + consumers | Valkey ACL credentials and private URLs | Cache/discovery, not user authority |
 | Dependencies | `CHROMIUM_MEMORY_LIMIT`, `CHROMIUM_SHM_SIZE` (default `4g`) and configured swap policy | Container cgroup memory limit and shared-memory tmpfs capacity; live changes require separate verification |
-| Serena | `SERENA_MAX_PROCESSES` (default `0` = unlimited), `SERENA_MEMORY_LIMIT`, idle cleanup | Optional project-session cap and container memory budget |
+| Serena Hand + Engine | `SERENA_MAX_PROCESSES` (default `0` = unlimited), `SERENA_MEMORY_LIMIT` (Engine), `SERENA_HAND_MEMORY_LIMIT` (Hand), idle cleanup (Hand) | Shared project-session cap, separate memory budgets; required `SERENA_STATE_VOLUME` selects the same existing state volume on both applications; workspace uses the node-scoped name |
 | Playwright | `BROWSER_CLICK_TIMEOUT_MS`, CDP connect/reconnect and idle cleanup settings | Runtime behavior, not Chromium cgroup |
 | radare2 Hand + external engine | `RADARE2_ENGINE_TOKEN` (dedicated protected credential), private `RADARE2_ENGINE_URL`; engine-only `RADARE2_WORKSPACE_VOLUME`, `RADARE2_STATE_VOLUME` | Actual existing external volumes; no engine mounts in Hand |
 | Hands | Provider account selectors, scoped policies and upstream URLs | Provider credentials are stored encrypted in Control Panel API |

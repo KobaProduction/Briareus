@@ -27,6 +27,7 @@ FULL_TRIGGERS = (
     ".githooks/",
     "tests/run_briareus_contracts.py",
     "tests/support/",
+    "engines/",
 )
 
 
@@ -201,8 +202,8 @@ def full_plan() -> dict[str, object]:
         "full": True,
         "compose": True,
         "areas": ["full"],
-        "mypy_paths": list(source_roots()),
-        "ruff_paths": ["services", "shared", "scripts", "tests"],
+        "mypy_paths": [*source_roots(), "engines/serena/supervisor.py"],
+        "ruff_paths": ["services", "shared", "scripts", "tests", "engines"],
         "contract_modules": list(all_contracts()),
     }
 

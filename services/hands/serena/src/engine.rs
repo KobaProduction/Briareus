@@ -1,167 +1,174 @@
-//! Native stdio MCP session. The upstream Python Serena distribution stays external.
+//! Private, same-UID Unix socket transport to the independently deployed
+//! Serena engine. The Hand owns no Python child or language-server process.
 use crate::config::{Project, Rejected, Settings};
 use anyhow::{Context, Result, ensure};
 use rmcp::{RoleClient, ServiceExt, service::RunningService};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use serde::Deserialize;
+use serde_json::{Value, json};
 use std::{
-    fs,
+    os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
-use tokio::process::{Child, Command};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UnixStream,
+};
+
+const SOCKET_NAME: &str = ".engine.sock";
+const MAX_HEADER: usize = 8192;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ack {
+    ok: bool,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    instance: Option<String>,
+}
+
+async fn connect(path: &Path) -> Result<UnixStream> {
+    let metadata = std::fs::symlink_metadata(path).context("Serena engine socket unavailable")?;
+    ensure!(
+        metadata.file_type().is_socket()
+            // SAFETY: geteuid has no pointer arguments or side effects.
+            && metadata.uid() == unsafe { libc::geteuid() }
+            && metadata.mode() & 0o777 == 0o600,
+        "untrusted Serena engine socket"
+    );
+    let stream = tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(path)).await??;
+    ensure!(
+        stream.peer_cred()?.uid() == metadata.uid(),
+        "unexpected Serena engine peer"
+    );
+    Ok(stream)
+}
+
+async fn handshake(stream: &mut UnixStream, request: Value, deadline: Duration) -> Result<Ack> {
+    let mut payload = serde_json::to_vec(&request)?;
+    ensure!(
+        payload.len() < MAX_HEADER,
+        "Serena engine request too large"
+    );
+    payload.push(b'\n');
+    let ack: Ack = tokio::time::timeout(deadline, async {
+        stream.write_all(&payload).await?;
+        // Do not prefetch the first upstream MCP frame while consuming the
+        // small transport header.
+        let mut bytes = Vec::new();
+        loop {
+            let byte = stream.read_u8().await?;
+            if byte == b'\n' {
+                break;
+            }
+            ensure!(bytes.len() < 1024, "Serena engine response too large");
+            bytes.push(byte);
+        }
+        Ok::<Ack, anyhow::Error>(serde_json::from_slice(&bytes)?)
+    })
+    .await??;
+    if ack.ok && ack.reason.is_none() {
+        return Ok(ack);
+    }
+    let rejection = match ack.reason.as_deref() {
+        Some("tools_unprovisioned") => {
+            Some("Shared Serena tools are not provisioned; ask the operator")
+        }
+        Some("tools_unprotected") => Some("Shared toolchains must be operator-owned and read-only"),
+        Some("invalid_folder") => {
+            Some("Project folder must be an existing directory inside Server workspace")
+        }
+        Some("busy") => Some("Serena engine project session is busy; no operation was dispatched"),
+        Some("invalid_project") => Some("invalid project_id or project folder"),
+        _ => None,
+    };
+    if let Some(message) = rejection {
+        return Err(Rejected(message).into());
+    }
+    anyhow::bail!("Serena engine request failed")
+}
+
+async fn wait_closed(path: &Path, session: &str) -> Result<()> {
+    let mut stream = connect(path).await?;
+    handshake(
+        &mut stream,
+        json!({"v":1,"op":"wait","session":session}),
+        Duration::from_secs(12),
+    )
+    .await
+    .map(|_| ())
+}
+
+fn instance(ack: Ack) -> Result<String> {
+    let value = ack.instance.context("missing engine instance")?;
+    ensure!(
+        value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid engine instance"
+    );
+    Ok(value)
+}
+
+pub async fn health(settings: &Settings) -> Result<String> {
+    let mut stream = connect(&settings.state.join(SOCKET_NAME)).await?;
+    instance(handshake(&mut stream, json!({"v":1,"op":"health"}), CONNECT_TIMEOUT).await?)
+}
 
 pub struct Engine {
-    group: ProcessGroup,
-    child: Child,
-    client: RunningService<RoleClient, ()>,
-    usable: bool,
-}
-fn operator_config(workspace: &Path, home: &Path, required: bool) -> Result<bool> {
-    let source = workspace.join("toolchains/serena/serena_config.yml");
-    if !source.is_file() {
-        ensure!(
-            !required,
-            Rejected("Shared Serena tools are not provisioned; ask the operator")
-        );
-        return Ok(false);
-    }
-    let root = fs::metadata(workspace)?;
-    ensure!(
-        root.uid() == 0 && root.mode() & 0o1000 != 0,
-        Rejected("Server workspace must have root ownership and a sticky bit")
-    );
-    for path in [
-        workspace.join("toolchains"),
-        workspace.join("toolchains/bin"),
-        workspace.join("toolchains/serena"),
-        source.clone(),
-    ] {
-        let metadata = fs::symlink_metadata(&path)?;
-        ensure!(
-            !metadata.file_type().is_symlink()
-                && metadata.uid() == 0
-                && metadata.mode() & 0o022 == 0,
-            Rejected("Shared toolchains must be operator-owned and read-only")
-        );
-    }
-    let target = home.join("serena_config.yml");
-    // Replace instead of following a pre-existing symlink in the private HOME.
-    let temporary = home.join(format!(".config-{}", uuid::Uuid::new_v4()));
-    fs::copy(source, &temporary)?;
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
-    fs::rename(temporary, target)?;
-    Ok(true)
+    socket: PathBuf,
+    session: String,
+    instance: String,
+    client: Option<RunningService<RoleClient, ()>>,
 }
 impl Engine {
     pub async fn start(settings: &Settings, project: Option<&Project>) -> Result<Self> {
-        let home = settings
-            .state
-            .join(project.map_or(".catalog", |p| p.project_id.as_str()));
-        fs::create_dir_all(&home)?;
-        ensure!(
-            !fs::symlink_metadata(&home)?.file_type().is_symlink()
-                && home.canonicalize()?.starts_with(&settings.state),
-            "invalid private Serena home"
-        );
-        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
-        let provisioned = operator_config(&settings.workspace, &home, project.is_some())?;
-        let mut path = Vec::new();
-        if provisioned {
-            path.push(settings.workspace.join("toolchains/bin"));
-        }
-        path.extend(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into()),
-        ));
-        let mut command = Command::new(&settings.command);
-        command
-            .args([
-                "start-mcp-server",
-                "--transport",
-                "stdio",
-                "--context",
-                "desktop-app",
-                "--agent-interface",
-                "tools",
-                "--enable-web-dashboard",
-                "false",
-            ])
-            .current_dir(&settings.workspace)
-            .env_clear()
-            .env("PATH", std::env::join_paths(path)?)
-            .env("HOME", &home)
-            .env("SERENA_HOME", &home)
-            .env("SERENA_DOCKER", "1")
-            .env("GOTOOLCHAIN", "local")
-            .env("LANG", "C.UTF-8")
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .env("PYTHONUNBUFFERED", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .process_group(0);
-        if let Some(project) = project {
-            command.arg("--project").arg(&project.folder);
-        }
-        let mut child = command.spawn().context("cannot start Serena child")?;
-        let mut group = ProcessGroup(child.id().context("missing Serena child id")? as i32);
-        let stdout = child.stdout.take().context("missing child stdout")?;
-        let stdin = child.stdin.take().context("missing child stdin")?;
-        // A failed initialize must not leave the child or its LSP descendants alive.
+        let socket = settings.state.join(SOCKET_NAME);
+        let session = uuid::Uuid::new_v4().simple().to_string();
+        let mut stream = connect(&socket).await?;
+        let instance = instance(
+            handshake(
+                &mut stream,
+                json!({"v":1,"op":"start","session":session,"project":project}),
+                Duration::from_secs(15),
+            )
+            .await?,
+        )?;
+        let (reader, writer) = stream.into_split();
         let initialized =
-            tokio::time::timeout(Duration::from_secs(60), ().serve((stdout, stdin))).await;
+            tokio::time::timeout(Duration::from_secs(60), ().serve((reader, writer))).await;
         let client = match initialized {
             Ok(Ok(client)) => client,
             _ => {
-                group.kill()?;
-                child.wait().await?;
-                group.0 = 0;
-                anyhow::bail!("Serena child initialization failed or timed out")
+                wait_closed(&socket, &session).await?;
+                anyhow::bail!("Serena engine initialization failed or timed out")
             }
         };
         Ok(Self {
-            child,
-            client,
-            group,
-            usable: true,
+            socket,
+            session,
+            instance,
+            client: Some(client),
         })
     }
+    pub fn instance(&self) -> &str {
+        &self.instance
+    }
     pub fn client(&self) -> &RunningService<RoleClient, ()> {
-        &self.client
+        self.client.as_ref().expect("active engine session")
     }
     pub fn usable(&self) -> bool {
-        self.usable && !self.client.is_closed()
+        self.client
+            .as_ref()
+            .is_some_and(|client| !client.is_closed())
     }
     pub async fn stop(&mut self) -> Result<()> {
-        self.usable = false;
-        // The group guard survives interruption of the MCP handshake or close.
-        let _ = self.client.close_with_timeout(Duration::from_secs(3)).await;
-        self.group.kill()?;
-        tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await??;
-        self.group.0 = 0;
-        Ok(())
-    }
-}
-struct ProcessGroup(i32);
-impl ProcessGroup {
-    fn kill(&self) -> Result<()> {
-        if self.0 <= 0 {
-            return Ok(());
+        if let Some(mut client) = self.client.take() {
+            let _ = client.close_with_timeout(Duration::from_secs(3)).await;
         }
-        // SAFETY: group was obtained from our own child created with process_group(0).
-        if unsafe { libc::kill(-self.0, libc::SIGKILL) } != 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
-                return Err(error.into());
-            }
-        }
-        Ok(())
-    }
-}
-impl Drop for ProcessGroup {
-    fn drop(&mut self) {
-        let _ = self.kill();
+        // Confirm that the engine has actually terminated the child group.
+        // Retain the session identity on failure and never replay a tool call.
+        wait_closed(&self.socket, &self.session).await
     }
 }
 pub fn resolve_folder(workspace: &Path, folder: &Path) -> Result<PathBuf> {

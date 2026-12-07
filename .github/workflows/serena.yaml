@@ -9,6 +9,7 @@ on:
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
       - 'services/hands/serena/**'
+      - 'engines/serena/**'
       - '.github/workflows/serena.yaml'
   push:
     branches: [v1]
@@ -18,6 +19,7 @@ on:
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
       - 'services/hands/serena/**'
+      - 'engines/serena/**'
       - '.github/workflows/serena.yaml'
   workflow_dispatch:
 
@@ -52,5 +54,7 @@ jobs:
           cargo clippy --locked --all-targets --features contract-fixture --manifest-path services/hands/serena/Cargo.toml -- -D warnings
           cargo test --locked --features contract-fixture --manifest-path services/hands/serena/Cargo.toml
           cargo build --locked --manifest-path services/hands/serena/Cargo.toml
-      - name: Build owner image with pinned upstream Serena
+      - name: Verify the private engine supervisor
+        run: python3 -m unittest discover -s engines/serena/tests -v
+      - name: Build Rust-only Hand image
         run: docker build -f services/hands/serena/Dockerfile -t briareus-serena-contract .

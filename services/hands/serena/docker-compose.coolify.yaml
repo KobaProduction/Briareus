@@ -30,6 +30,7 @@ services:
       SERENA_MAX_PROCESSES: "${SERENA_MAX_PROCESSES:-0}"
       SERENA_PROJECTS: "${SERENA_PROJECTS:-[]}"
       SERENA_REAP_INTERVAL_SECONDS: "${SERENA_REAP_INTERVAL_SECONDS:-15}"
+      SERENA_STATE_VOLUME: "${SERENA_STATE_VOLUME:?}"
       SERVER_MOUNT_PATH: /workspace
       TZ: "${TZ:-Europe/Moscow}"
       VALKEY_NAMESPACE: "briareus:v1"
@@ -41,17 +42,12 @@ services:
       retries: 20
       start_period: 10s
       test:
-        - CMD
-        - nc
-        - "-z"
-        - "-w"
-        - "1"
-        - 127.0.0.1
-        - "8000"
+        - CMD-SHELL
+        - nc -z -w 1 127.0.0.1 8000 && briareus-serena --check-engine
       timeout: 3s
     image: "briareus-v1-serena:local"
     init: true
-    mem_limit: "${SERENA_MEMORY_LIMIT:-3g}"
+    mem_limit: "${SERENA_HAND_MEMORY_LIMIT:-512m}"
     networks:
       - default
     restart: unless-stopped
@@ -60,7 +56,8 @@ services:
     stop_grace_period: 35s
     user: "1000:1000"
     volumes:
-      - source: workspace
+      - read_only: true
+        source: workspace
         target: /workspace
         type: volume
       - source: serena-state
@@ -68,7 +65,8 @@ services:
         type: volume
 volumes:
   serena-state:
-    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-serena-state"
+    external: true
+    name: "${SERENA_STATE_VOLUME}"
   workspace:
     external: true
     name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-workspace"
