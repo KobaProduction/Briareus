@@ -166,8 +166,10 @@ onMounted(() => {
     ><SectionTabs
       :model-value="section"
       :items="sections"
+      :label="t('settings.title')"
       @update:model-value="select"
-    />
+    >
+      <div class="space-y-5">
     <p
       v-if="error"
       role="alert"
@@ -184,5 +186,7 @@ onMounted(() => {
       :cleanup-disabled="dirty"
       @cleanup="cleanup"
     />
+      </div>
+    </SectionTabs>
   </div>
 </template>

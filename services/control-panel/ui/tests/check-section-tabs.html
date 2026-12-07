@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Briareus SectionTabs regression</title>
+<style>
+  body { margin: 12px; font: 13px system-ui, sans-serif; }
+  pre { white-space: pre-wrap; }
+  iframe { display: block; width: 390px; height: 680px; border: 1px solid #888; }
+</style>
+<pre id="result" role="status">RUNNING</pre>
+<iframe id="preview" title="Isolated Control Panel preview"></iframe>
+<script type="module">
+const frame = document.querySelector("#preview")
+const output = document.querySelector("#result")
+const lines = []
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const assert = (condition, message) => { if (!condition) throw new Error(message) }
+const report = message => { lines.push(message); output.textContent = lines.join("\n") }
+const doc = () => frame.contentDocument
+async function until(test, message) {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    if (test()) return
+    await sleep(50)
+  }
+  throw new Error(message)
+}
+const selected = list => [...list.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-selected") === "true")
+const keys = (element, key) => element.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }))
+async function navigate(path, label) {
+  frame.contentWindow.location.hash = path
+  await until(() => {
+    const list = doc()?.querySelector('.section-tabs[role="tablist"]')
+    return list && list.getAttribute("aria-label") === label
+  }, "No tablist for " + path + " / " + label)
+  return doc().querySelector('.section-tabs[role="tablist"]')
+}
+function checkSemantics(list, expectedCount) {
+  const tabs = [...list.querySelectorAll('[role="tab"]')]
+  assert(tabs.length === expectedCount, "Unexpected number of tabs")
+  const activeStops = tabs.filter(tab => tab.tabIndex === 0).length
+  assert(activeStops === 1 || (activeStops === 0 && list.tabIndex === 0), "Tabs must have a Reka keyboard entry point")
+  const active = selected(list)
+  assert(active, "No selected tab")
+  const panel = doc().getElementById(active.getAttribute("aria-controls"))
+  assert(panel?.getAttribute("role") === "tabpanel", "Selected tab must control the active panel")
+  assert(panel.getAttribute("aria-labelledby") === active.id, "Panel does not identify its tab")
+  assert(panel.getAttribute("tabindex") === "0", "Active panel must be keyboard reachable")
+  return tabs
+}
+async function inspect(path, label, count, afterArrow, expectedHash) {
+  const list = await navigate(path, label)
+  const tabs = checkSemantics(list, count)
+  tabs[0].focus()
+  keys(tabs[0], "ArrowRight")
+  await until(() => selected(list) === tabs[1], "ArrowRight did not activate second tab: " + label)
+  assert(doc().activeElement === tabs[1], "ArrowRight did not move focus: " + label)
+  checkSemantics(list, count)
+  if (expectedHash) assert(frame.contentWindow.location.hash === "#" + expectedHash, "Wrong route after ArrowRight: " + label)
+  keys(tabs[1], "Home")
+  await until(() => selected(list) === tabs[0], "Home did not select the first tab: " + label)
+  assert(doc().activeElement === tabs[0], "Home did not focus the first tab: " + label)
+  keys(tabs[0], "End")
+  await until(() => selected(list) === tabs[count - 1], "End did not select the last tab: " + label)
+  checkSemantics(list, count)
+  keys(tabs[count - 1], "Home")
+  await until(() => selected(list) === tabs[0], "Home failed to restore the initial tab: " + label)
+  report("PASS Reka Tab/Panel, ArrowRight/Home/End, focus — " + label)
+}
+try {
+  localStorage.setItem("briareus:ui:v1", JSON.stringify({ theme: "dark", locale: "en", density: "compact" }))
+  localStorage.removeItem("briareus:playwright-ui:v1")
+  frame.src = "/admin/#connections"
+  await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }))
+  await until(() => doc()?.querySelector(".app-shell"), "Preview app did not mount")
+  assert(frame.contentWindow.__BRIAREUS_CONTROL_PANEL_UI_CONFIG__?.preview === true, "Must use isolated preview")
+  await inspect("services/server/files", "Server", 2, "terminal", "services/server/terminal")
+  await inspect("services/ghidra/projects", "Ghidra", 2, "workers", "services/ghidra/workers")
+  await inspect("settings/interface", "Settings", 3, "telemetry", "settings/telemetry")
+  await inspect("services/github/accounts", "GitHub", 2, "parameters", "services/github/parameters")
+  await inspect("services/playwright", "Playwright", 2, "external", null)
+  await inspect("services/skills-manager", "Skills Manager", 4, "library", null)
+  frame.contentWindow.location.hash = "services/coolify/accounts"
+  await until(() => doc()?.querySelector(".app-main")?.textContent.includes("Coolify") && !doc().querySelector('.section-tabs[role="tablist"]'), "Single-section provider did not mount without tabs")
+  assert(!doc().querySelector('.section-tabs[role="tablist"]'), "Single-section provider must not render inert tabs")
+  report("PASS single-section provider without orphan tabs")
+  frame.style.width = "320px"
+  await inspect("services/server/files", "Server", 2, "terminal", "services/server/terminal")
+  localStorage.setItem("briareus:ui:v1", JSON.stringify({ theme: "light", locale: "ru", density: "compact" }))
+  const reloaded = new Promise(resolve => frame.addEventListener("load", resolve, { once: true }))
+  frame.contentWindow.location.reload()
+  await reloaded
+  await until(() => doc()?.querySelector(".app-shell"), "RU preview did not boot")
+  assert(!doc().documentElement.classList.contains("dark"), "Light theme was not restored")
+  await inspect("settings/interface", "Настройки", 3, "telemetry", "settings/telemetry")
+  await inspect("services/skills-manager", "Менеджер навыков", 4, "library", null)
+  report("ALL CHECKS PASSED")
+  document.title = "PASS — SectionTabs"
+} catch (error) {
+  report("FAIL: " + error.message)
+  document.title = "FAIL — SectionTabs"
+}
+</script>
+</html>

@@ -23,8 +23,9 @@ function select(value: string): void {
     <div class="flex items-center gap-2 text-sm font-medium">
       <ServiceLogo service-id="server" />Server
     </div>
-    <SectionTabs :model-value="section" :items="tabs" @update:model-value="select" />
-    <FilesPage v-if="section === 'files'" />
-    <TerminalPage v-else />
+    <SectionTabs :model-value="section" :items="tabs" label="Server" @update:model-value="select">
+      <FilesPage v-if="section === 'files'" />
+      <TerminalPage v-else />
+    </SectionTabs>
   </div>
 </template>

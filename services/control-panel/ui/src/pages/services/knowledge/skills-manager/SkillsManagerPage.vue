@@ -158,7 +158,7 @@ function removePolicy(index: number): void {
       <Tooltip :label="t('skills.connection')"><Button size="icon" variant="ghost" :aria-label="t('skills.connection')" @click="navigation.navigate('connections')"><Link2 class="size-4" /></Button></Tooltip>
       <Tooltip v-if="section !== 'permissions'" :label="t('skills.refresh')"><Button size="icon" variant="ghost" :aria-label="t('skills.refresh')" :disabled="m.busy || m.preview" @click="m.refresh()"><RefreshCw class="size-4" :class="m.busy && 'animate-spin'" /></Button></Tooltip>
     </PageHeader>
-    <SectionTabs v-model="section" :items="tabs" />
+    <SectionTabs v-model="section" :items="tabs" :label="t('skills.title')">
     <SkillPermissionsPanel v-if="permissionsVisited && !m.preview" v-show="section === 'permissions'" :sources="m.sources" :skills="m.skills" :current-source="m.sourceId" />
     <div v-show="section !== 'permissions'" class="space-y-3">
       <p v-if="m.preview" class="text-sm text-muted-foreground">{{ t('skills.preview') }}</p>
@@ -346,5 +346,6 @@ function removePolicy(index: number): void {
       </template>
       <p v-else-if="!m.busy && !m.preview" class="text-sm text-muted-foreground">{{ t('skills.emptySources') }}</p>
     </div>
+    </SectionTabs>
   </div>
 </template>

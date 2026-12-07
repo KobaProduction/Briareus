@@ -31,20 +31,24 @@ function select(value: string): void {
 <template>
   <div class="space-y-5">
     <SectionTabs
-      v-if="parameters"
       :model-value="section"
       :items="tabs"
+      :label="name"
       @update:model-value="select"
-    /><AccountsPanel
-      v-if="section === 'accounts'"
-      :title="name"
-      :description="t('git.accountsHint', { provider: name })"
-      :providers="[provider]"
-      :default-provider="provider"
-    /><VcsPolicyPanel
-      v-else-if="provider === 'github' || provider === 'gitlab'"
-      :provider="provider"
-    /><GrafanaPolicyPanel v-else-if="provider === 'grafana'" />
-    <SignozPolicyPanel v-else-if="provider === 'signoz'" />
+    >
+      <AccountsPanel
+        v-if="section === 'accounts'"
+        :title="name"
+        :description="t('git.accountsHint', { provider: name })"
+        :providers="[provider]"
+        :default-provider="provider"
+      />
+      <VcsPolicyPanel
+        v-else-if="provider === 'github' || provider === 'gitlab'"
+        :provider="provider"
+      />
+      <GrafanaPolicyPanel v-else-if="provider === 'grafana'" />
+      <SignozPolicyPanel v-else-if="provider === 'signoz'" />
+    </SectionTabs>
   </div>
 </template>

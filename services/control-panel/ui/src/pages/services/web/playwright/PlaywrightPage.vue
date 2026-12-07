@@ -30,9 +30,11 @@ function select(value: string): void {
     <SectionTabs
       :model-value="mode.mode"
       :items="modes"
+      label="Playwright"
       @update:model-value="select"
-    />
-    <BrowserOperator v-if="mode.mode !== 'external'" />
-    <ExternalBrowserSettings v-else />
+    >
+      <BrowserOperator v-if="mode.mode !== 'external'" />
+      <ExternalBrowserSettings v-else />
+    </SectionTabs>
   </div>
 </template>

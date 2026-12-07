@@ -22,7 +22,11 @@ function select(value: string): void {
     <SectionTabs
       :model-value="section"
       :items="sections"
+      label="Ghidra"
       @update:model-value="select"
-    /><GhidraProjects v-if="section === 'projects'" /><GhidraWorkers v-else />
+    >
+      <GhidraProjects v-if="section === 'projects'" />
+      <GhidraWorkers v-else />
+    </SectionTabs>
   </div>
 </template>
