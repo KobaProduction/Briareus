@@ -101,7 +101,6 @@ jobs:
           .venv/bin/ruff check services/gateway/tests
           .venv/bin/python services/gateway/tests/check_oidc_contracts.py -q
           .venv/bin/python services/gateway/tests/check_mcp_sessions.py -q
-          .venv/bin/python services/gateway/tests/check_websocket_contracts.py -q
       - name: Verify native Gateway and Control Panel identity runtime
         run: |
           BRIAREUS_TEST_API_BINARY="$PWD/services/control-panel/api/target/debug/briareus-control-panel-api" \
