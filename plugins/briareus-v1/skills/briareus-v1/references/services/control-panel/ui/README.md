@@ -329,11 +329,13 @@ field may retain an existing credential only for the unchanged auth identity.
 
 The isolated `tests/account-editor.fixture.html` mounts the real account panel
 with synthetic provider responses and blocks production HTTP. Build with
-`bun x vite build --config tests/account-editor.vite.ts`. Serve the ignored
-`.local/account-editor-fixture` directory on loopback port 4188, and use a
-disposable Chromium with CDP on loopback port 9223 (no production profile).
-The CDP test `tests/account-editor-cdp.py` requires `websocket-client`; supply
-only synthetic PEM files named `fixture.pem` and `invalid.pem` in the fixture
+`bun x vite build --config tests/account-editor.vite.ts`, then serve it with
+`bun x vite preview --config tests/account-editor.vite.ts --host 127.0.0.1 --port 4188 --strictPort`.
+Use a disposable Chromium with CDP on loopback port 9223 (no production profile).
+Run `bun tests/account-editor-cdp.ts` using the existing frontend Bun
+runtime. The CDP transport uses the exact local fixture URL and does not
+require Python, `websocket-client`, or additional packages. Supply only
+synthetic PEM files named `fixture.pem` and `invalid.pem` in the disposable
 browser's `/fixture` directory. The valid-format fixture contains a deliberately
 non-cryptographic base64 payload (`Zml4dHVyZQ==`) between RSA PRIVATE KEY
 markers. It tests input handling, not provider authentication. Expect
@@ -354,7 +356,7 @@ without a backend or production session. From the UI owner directory:
 preview_dir=$(mktemp -d)
 ln -s "$PWD/dist" "$preview_dir/admin"
 cp tests/check-sidebar-layout.html "$preview_dir/index.html"
-python3 -m http.server 4187 --bind 127.0.0.1 --directory "$preview_dir"
+bun x vite preview --host 127.0.0.1 --port 4187 --strictPort --base / --outDir "$preview_dir"
 ```
 
 Open `http://127.0.0.1:4187/` and verify that the fixture reports
@@ -376,15 +378,16 @@ UI owner directory:
 
 ```sh
 bun x vite build --config tests/browser-connection.vite.ts
-python3 -m http.server 4187 --bind 127.0.0.1 \
-  --directory ../../../.local/browser-connection-fixture
+bun x vite preview --config tests/browser-connection.vite.ts \
+  --host 127.0.0.1 --port 4187 --strictPort
 ```
 
 In a disposable Chromium profile, expose CDP only on loopback port 9222 and
 open `http://127.0.0.1:4187/tests/browser-connection.fixture.html`. Run
-`python3 tests/browser-connection-cdp.py` with the optional test-runner
-`websocket-client` package available. The fixture supplies a synthetic session
-and certificate response; it does not contact production or validate real TLS.
+`bun tests/browser-connection-cdp.ts` using the existing Bun toolchain.
+The shared test-only CDP client validates exact loopback fixture identity;
+there is no Python or third-party WebSocket client dependency. The fixture
+supplies a synthetic session and certificate response; it does not contact production or validate real TLS.
 It is built into an ignored `.local` directory, never the deployed UI bundle.
 Expect `ALL CONNECTION CHECKS PASSED` after the wide/narrow hover, click,
 certificate arrival, stable icon, refresh, geometry, focus, dismissal,

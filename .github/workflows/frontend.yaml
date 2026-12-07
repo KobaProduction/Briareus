@@ -34,4 +34,10 @@ jobs:
           bun-version: '1.4.2'
       - run: bun install --frozen-lockfile
       - run: bun test
+      - name: Typecheck isolated native CDP browser fixtures
+        run: >-
+          ./node_modules/.bin/tsc --noEmit --strict --target ES2022
+          --module ESNext --moduleResolution bundler --lib ES2022,DOM
+          --skipLibCheck tests/cdp-driver.ts tests/browser-connection-cdp.ts
+          tests/account-editor-cdp.ts
       - run: bun run --bun build
