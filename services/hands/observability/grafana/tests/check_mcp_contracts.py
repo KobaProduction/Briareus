@@ -1395,64 +1395,6 @@ class GrafanaContracts(unittest.TestCase):
         ]
         return spans, logs, metrics
 
-    def test_dynamic_policy(self) -> None:
-        asyncio.run(self.dynamic_policy())
-
-    async def dynamic_policy(self) -> None:
-        policy = {
-            "enabled_categories": CORE_CATEGORIES.copy(),
-            "writes_enabled": False,
-            "revision": 1,
-        }
-        with fixture(policy=policy) as (url, requests):
-            async with Client(url, timeout=8) as c:
-                a = {"account_id": "test-id"}
-                names = {t.name for t in await c.list_tools()}
-                self.assertIn("grafana_query_prometheus", names)
-                self.assertIn("grafana_run_panel_query", names)
-                panel = await c.call_tool(
-                    "grafana_run_panel_query", {**a, "dashboardUid": "cpu", "panelIds": [1]}
-                )
-                self.assertFalse(panel.is_error)
-                requests.clear()
-                self.assertIn("grafana_alerting_rules_read", names)
-                self.assertIn("grafana_query_loki_logs", names)
-                self.assertIn("grafana_alerting_routing_write", names)
-                self.assertIn("grafana_ask_assistant", names)
-                args = {
-                    **a,
-                    "operation": "delete_contact_point",
-                    "uid": "receiver",
-                    "confirm": True,
-                }
-                denied = await c.call_tool(
-                    "grafana_alerting_routing_write", args, raise_on_error=False
-                )
-                self.assertTrue(denied.is_error)
-                self.assertIn("disabled in Briareus Control Panel", str(denied.content))
-                self.assertFalse(requests)
-                policy.update(writes_enabled=True, revision=2)
-                self.assertIn(
-                    "grafana_alerting_routing_write", {t.name for t in await c.list_tools()}
-                )
-                saved = await c.call_tool("grafana_alerting_routing_write", args)
-                self.assertFalse(saved.is_error)
-                policy["enabled_categories"].remove("Alerting")
-                policy["revision"] = 3
-                before = len(requests)
-                denied = await c.call_tool(
-                    "grafana_alerting_routing_write", args, raise_on_error=False
-                )
-                self.assertTrue(denied.is_error)
-                self.assertIn("disabled in Briareus Control Panel", str(denied.content))
-                self.assertEqual(len(requests), before)
-                self.assertEqual({t.name for t in await c.list_tools()}, names)
-                policy["unavailable"] = True
-                denied = await c.call_tool("grafana_list_datasources", a, raise_on_error=False)
-                self.assertTrue(denied.is_error)
-                self.assertEqual(len(requests), before)
-                self.assertIn("policy is unavailable", str(denied.content))
-                self.assertEqual({t.name for t in await c.list_tools()}, names)
 
     def test_rule_group_interval(self) -> None:
         asyncio.run(self.rule_group_interval())

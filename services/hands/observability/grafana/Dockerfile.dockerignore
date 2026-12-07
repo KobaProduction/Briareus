@@ -1,6 +1,11 @@
 # Only the Grafana Hand and its shared Rust dependencies may enter the image.
 **
 !shared/
+!shared/contracts/
+!shared/contracts/grafana/
+!shared/contracts/grafana/Cargo.toml
+!shared/contracts/grafana/src/
+!shared/contracts/grafana/src/**
 !shared/telemetry/
 !shared/telemetry/Cargo.toml
 !shared/telemetry/src/

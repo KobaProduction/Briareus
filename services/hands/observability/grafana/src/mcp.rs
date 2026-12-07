@@ -109,7 +109,7 @@ pub struct GrafanaHand {
     audit: AuditReporter,
     telemetry: Telemetry,
     tool_router: ToolRouter<Self>,
-    policy: crate::policy::PolicyClient,
+    policy: crate::policy_store::PolicyStore,
 }
 
 #[tool_router(router = tool_router)]
@@ -118,7 +118,7 @@ impl GrafanaHand {
         api: GrafanaApi<PanelAccountDirectory>,
         audit: AuditReporter,
         telemetry: Telemetry,
-        policy: crate::policy::PolicyClient,
+        policy: crate::policy_store::PolicyStore,
     ) -> Result<Self, HandError> {
         let tool_router = Self::tool_router();
         crate::policy::validate_inventory(&tool_router.list_all())?;
@@ -2806,7 +2806,7 @@ impl GrafanaHand {
     ) -> Result<Json<OutputEnvelope>, String> {
         let started = Instant::now();
         let result = self.execute("grafana_run_panel_query", &p.account_id, started, async { match self.policy.read().await {
-            Ok(policy) if policy.enabled("RunPanelQuery") && policy.enabled("Dashboard") => {
+            Ok(policy) if policy.allows_name("grafana_run_panel_query") => {
                 self.api.run_panel(&p, &policy).await
             }
             Ok(_) => Err(HandError::Invalid("Grafana tool is disabled in Briareus Control Panel (Grafana → Parameters).".into())),
@@ -3673,7 +3673,7 @@ impl ServerHandler for GrafanaHand {
             .await
             .map_err(|_| HandError::Configuration)
             .and_then(|policy| {
-                if policy.allows_call(tool, request.arguments.as_ref()) {
+                if crate::policy::allows_call(&policy, tool, request.arguments.as_ref()) {
                     Ok(())
                 } else {
                     Err(HandError::Invalid("Grafana tool is disabled in Briareus Control Panel (Grafana → Parameters).".into()))
@@ -3689,7 +3689,7 @@ impl ServerHandler for GrafanaHand {
             let message = if matches!(error, HandError::Invalid(_)) {
                 "Grafana tool is disabled in Briareus Control Panel (Grafana → Parameters)."
             } else {
-                "Briareus Control Panel policy is unavailable; Grafana tool execution denied."
+                "Grafana policy is unavailable; tool execution denied."
             };
             self.audit_rejection(tool.name.as_ref(), account, started, error);
             return Ok(
@@ -3706,8 +3706,16 @@ impl ServerHandler for GrafanaHand {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        let policy = self.policy.read().await.map_err(|_| {
+            rmcp::ErrorData::internal_error("Grafana tool policy unavailable", None)
+        })?;
         let mut result = rmcp::model::ListToolsResult {
-            tools: self.tool_router.list_all(),
+            tools: self
+                .tool_router
+                .list_all()
+                .into_iter()
+                .filter(|t| policy.allows_name(t.name.as_ref()))
+                .collect(),
             ..Default::default()
         };
         if context
@@ -3726,7 +3734,12 @@ impl ServerHandler for GrafanaHand {
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
         let mut result = rmcp::model::ListResourcesResult::default();
-        result.resources.push(crate::app::resource());
+        let policy = self.policy.read().await.map_err(|_| {
+            rmcp::ErrorData::internal_error("Grafana tool policy unavailable", None)
+        })?;
+        if policy.allows_name("grafana_render_grafana_app") {
+            result.resources.push(crate::app::resource());
+        }
         Ok(result)
     }
     async fn read_resource(
@@ -3740,13 +3753,22 @@ impl ServerHandler for GrafanaHand {
                 None,
             ));
         }
+        let policy = self.policy.read().await.map_err(|_| {
+            rmcp::ErrorData::internal_error("Grafana tool policy unavailable", None)
+        })?;
+        if !policy.allows_name("grafana_render_grafana_app") {
+            return Err(rmcp::ErrorData::resource_not_found(
+                "Grafana App is disabled",
+                None,
+            ));
+        }
         Ok(rmcp::model::ReadResourceResult::new(vec![crate::app::contents()]).into())
     }
 
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(Implementation::new("grafana", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Grafana Hand; use an explicit account_id. Mutations require explicit confirmation and provider permissions; All tools remain listed. Control Panel runtime policy is enforced at invocation; disabled tools return an explicit error.")
+            .with_instructions("Grafana Hand; use an explicit account_id. Mutations require explicit confirmation and provider permissions; Only tools admitted by the current policy are listed. Each invocation independently rechecks policy; disabled tools return an explicit error. Refresh your client tool catalog after policy changes.")
     }
 }
 
@@ -3810,7 +3832,8 @@ pub async fn run() -> anyhow::Result<()> {
     // Initialize it off Tokio worker threads to avoid a blocking-runtime drop panic.
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??;
-    let policy = crate::policy::PolicyClient::new(&panel_url, &token)?;
+    let policy = crate::policy_store::PolicyStore::from_env().await?;
+    let management = policy.router(&token)?;
     let server = GrafanaHand::new(api, audit.clone(), telemetry.clone(), policy)?;
 
     let port = env::var("PORT")
@@ -3830,7 +3853,8 @@ pub async fn run() -> anyhow::Result<()> {
         server,
         settings,
         env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
-    );
+    )
+    .merge(management);
     let discovery_enabled = matches!(
         env::var("RUST_MCP_DISCOVERY_ENABLED").as_deref(),
         Ok("true")
@@ -3885,4 +3909,64 @@ async fn shutdown_signal() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod catalog_policy_contracts {
+    use super::*;
+    use briareus_grafana_policy::{Policy, PolicyUpdate};
+
+    #[test]
+    fn registered_tool_catalog_tracks_owner_policy_and_rejects_stale_callers() {
+        let tools = GrafanaHand::tool_router().list_all();
+        assert_eq!(tools.len(), 145);
+        let mut policy = Policy::core_read_only();
+        let published = |p: &Policy| {
+            tools
+                .iter()
+                .filter(|t| p.allows_name(t.name.as_ref()))
+                .map(|t| t.name.as_ref())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let initial = published(&policy);
+        assert_eq!(initial.len(), 24);
+        assert!(initial.contains("grafana_query_prometheus"));
+        assert!(!initial.contains("grafana_query_loki_logs"));
+        assert!(!initial.contains("grafana_alerting_routing_write"));
+        let stale_tool = tools
+            .iter()
+            .find(|t| t.name == "grafana_query_prometheus")
+            .unwrap();
+        policy = PolicyUpdate {
+            revision: policy.revision,
+            enabled_categories: policy.enabled_categories.clone(),
+            writes_enabled: false,
+            disabled_tools: Some(vec!["grafana_query_prometheus".to_owned()]),
+        }
+        .apply(&policy)
+        .unwrap();
+        assert!(!published(&policy).contains("grafana_query_prometheus"));
+        assert!(!published(&policy).contains("grafana_run_panel_query"));
+        assert!(!crate::policy::allows_call(&policy, stale_tool, None));
+        assert!(
+            PolicyUpdate {
+                revision: 1,
+                enabled_categories: policy.enabled_categories.clone(),
+                writes_enabled: true,
+                disabled_tools: None,
+            }
+            .apply(&policy)
+            .is_err()
+        );
+        policy = PolicyUpdate {
+            revision: policy.revision,
+            enabled_categories: policy.enabled_categories.clone(),
+            writes_enabled: false,
+            disabled_tools: Some(vec![]),
+        }
+        .apply(&policy)
+        .unwrap();
+        assert!(published(&policy).contains("grafana_query_prometheus"));
+        assert!(published(&policy).contains("grafana_run_panel_query"));
+    }
 }

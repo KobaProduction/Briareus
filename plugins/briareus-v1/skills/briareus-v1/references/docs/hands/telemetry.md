@@ -56,4 +56,4 @@ audit persistence independently of MCP availability.
 
 ## Grafana
 
-The [Grafana Hand](../../services/hands/observability/grafana/README.md) provides dashboard and datasource inspection, PromQL/LogQL, alert-rule reads and native dashboard/folder, annotation and snapshot operations. The Rust upstream port is incomplete; administrator runtime controls must be implemented before deployment. No provider-specific environment flags are used.
+The [Grafana Hand](../../services/hands/observability/grafana/README.md) provides dashboard and datasource inspection, PromQL/LogQL, alert-rule reads and native dashboard/folder, annotation and snapshot operations. The Rust upstream port is incomplete. Administrator policy controls the published catalog and invocation admission by category, individual exclusion and write permission; see the linked Hand contract. The Grafana Hand owns policy in the existing node PostgreSQL; see the linked cutover and configuration contract.

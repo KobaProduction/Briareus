@@ -2,10 +2,14 @@
 name = "briareus-grafana"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 publish = false
 
 [dependencies]
+sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "sqlite"] }
+subtle = "2.6"
+zeroize = "1"
+briareus-grafana-policy = { path = "../../../../shared/contracts/grafana" }
 briareus-hand-core = { path = "../../../../shared/hand-core" }
 briareus-mcp-runtime = { path = "../../../../shared/mcp-runtime" }
 rmcp = { version = "=3.10.0", default-features = false, features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
@@ -20,6 +24,9 @@ anyhow = "1"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
 
 [profile.dev]
 debug = 0

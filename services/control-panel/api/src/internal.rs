@@ -24,6 +24,7 @@ pub struct InternalState {
     pub policies: Policies,
     pub audit: Audit,
     pub skills: crate::skills::SkillsClient,
+    pub grafana_policy: crate::grafana_policy::GrafanaPolicyClient,
     pub token: ServiceToken,
     pub events: crate::events::Events,
 }

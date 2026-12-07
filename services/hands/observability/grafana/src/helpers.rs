@@ -259,11 +259,11 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             .as_str()
             .ok_or_else(|| invalid("datasource type required"))?;
         let data = match kind {
-            "prometheus" if policy.enabled("Prometheus") => {
+            "prometheus" if policy.allows_name("grafana_query_prometheus") => {
                 let q:PrometheusQuery=serde_json::from_value(json!({"account_id":p.account_id,"datasourceUid":ds,"expr":expr,"queryType":"range","startTime":start,"endTime":end,"stepSeconds":60})).map_err(|_|HandError::Configuration)?;
                 self.prometheus_query(&q).await?
             }
-            "loki" if policy.enabled("Loki") => {
+            "loki" if policy.allows_name("grafana_query_loki_logs") => {
                 let q:LokiQuery=serde_json::from_value(json!({"account_id":p.account_id,"datasourceUid":ds,"logql":expr,"startRfc3339":start,"endRfc3339":end,"limit":100})).map_err(|_|HandError::Configuration)?;
                 self.loki_query(&q).await?
             }

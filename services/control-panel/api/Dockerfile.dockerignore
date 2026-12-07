@@ -1,5 +1,10 @@
 **
 !shared/
+!shared/contracts/
+!shared/contracts/grafana/
+!shared/contracts/grafana/Cargo.toml
+!shared/contracts/grafana/src/
+!shared/contracts/grafana/src/**
 !shared/telemetry/
 !shared/telemetry/Cargo.toml
 !shared/telemetry/src/
@@ -19,7 +24,6 @@
 !shared/services/catalog/src/lib.rs
 !shared/services/catalog/src/briareus_service_catalog/
 !shared/services/catalog/src/briareus_service_catalog/catalog.json
-!shared/contracts/
 !shared/contracts/skills/
 !shared/contracts/skills/Cargo.toml
 !shared/contracts/skills/src/

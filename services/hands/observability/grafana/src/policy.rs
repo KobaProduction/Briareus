@@ -1,6 +1,5 @@
-//! Control Panel is the durable authority. Never cache an authorization decision.
-use briareus_hand_core::{HandError, JsonHttp};
-use reqwest::Method;
+//! Native catalog validation and parameter-dependent admission.
+use briareus_hand_core::HandError;
 use rmcp::model::Tool;
 use serde::Deserialize;
 use serde_json::Value;
@@ -43,85 +42,34 @@ fn categories() -> &'static BTreeMap<String, String> {
         result
     })
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Policy {
-    enabled_categories: BTreeSet<String>,
-    writes_enabled: bool,
-    revision: u64,
-}
-impl Policy {
-    pub(crate) fn enabled(&self, category: &str) -> bool {
-        self.enabled_categories.contains(category)
+pub use briareus_grafana_policy::Policy;
+use briareus_grafana_policy::{catalog, rule};
+
+pub fn allows_call(
+    policy: &Policy,
+    tool: &Tool,
+    args: Option<&serde_json::Map<String, Value>>,
+) -> bool {
+    if !policy.allows_name(tool.name.as_ref()) {
+        return false;
     }
-    pub fn allows(&self, tool: &Tool) -> bool {
-        let own = categories()
-            .get(tool.name.as_ref())
-            .is_some_and(|c| self.enabled(c));
-        let write = self.writes_enabled
-            || tool.annotations.as_ref().and_then(|a| a.read_only_hint) == Some(true);
-        let deps = match tool.name.as_ref() {
-            "grafana_render_grafana_app" => self.enabled("Prometheus") || self.enabled("Loki"),
-            "grafana_run_panel_query" => {
-                self.enabled("Dashboard") && (self.enabled("Prometheus") || self.enabled("Loki"))
+    let arg = |key: &str| args.and_then(|a| a.get(key)).and_then(Value::as_str);
+    match tool.name.as_ref() {
+        "grafana_render_grafana_app" => match arg("toolName") {
+            Some("query_prometheus") => policy.allows_name("grafana_query_prometheus"),
+            Some("query_loki_logs") => policy.allows_name("grafana_query_loki_logs"),
+            _ => false,
+        },
+        "grafana_api_request" => match arg("endpoint") {
+            Some(p) if p.starts_with("/api/datasources/") => {
+                policy.allows_name("grafana_get_datasource")
+            }
+            Some(p) if p.starts_with("/api/folders/") => {
+                policy.enabled("Dashboard") && policy.allows_name("grafana_search_folders")
             }
             _ => true,
-        };
-        own && write && deps
-    }
-    pub fn allows_call(&self, tool: &Tool, args: Option<&serde_json::Map<String, Value>>) -> bool {
-        if !self.allows(tool) {
-            return false;
-        }
-        let arg = |key: &str| args.and_then(|a| a.get(key)).and_then(Value::as_str);
-        match tool.name.as_ref() {
-            "grafana_render_grafana_app" => match arg("toolName") {
-                Some("query_prometheus") => self.enabled("Prometheus"),
-                Some("query_loki_logs") => self.enabled("Loki"),
-                _ => false,
-            },
-            // Stored panels can select either datasource without caller knowledge.
-            "grafana_run_panel_query" => {
-                self.enabled("Dashboard") && (self.enabled("Prometheus") || self.enabled("Loki"))
-            }
-            "grafana_api_request" => match arg("endpoint") {
-                Some(p) if p.starts_with("/api/datasources/") => self.enabled("Datasources"),
-                Some(p) if p.starts_with("/api/folders/") => self.enabled("Dashboard"),
-                _ => true,
-            },
-            _ => true,
-        }
-    }
-}
-#[derive(Clone)]
-pub struct PolicyClient {
-    http: JsonHttp,
-}
-impl PolicyClient {
-    pub fn new(url: &str, token: &str) -> Result<Self, HandError> {
-        Ok(Self {
-            http: JsonHttp::new(url, "Authorization", &format!("Bearer {token}"), true, None)?,
-        })
-    }
-    pub async fn read(&self) -> Result<Policy, HandError> {
-        let value = self
-            .http
-            .json(
-                Method::GET,
-                &["internal", "runtime-settings", "grafana"],
-                &[],
-                None,
-            )
-            .await?;
-        let p: Policy = serde_json::from_value(value).map_err(|_| HandError::InvalidResponse)?;
-        if p.revision == 0
-            || p.enabled_categories
-                .iter()
-                .any(|c| !categories().values().any(|v| v == c))
-        {
-            return Err(HandError::InvalidResponse);
-        }
-        Ok(p)
+        },
+        _ => true,
     }
 }
 pub fn validate_inventory(tools: &[Tool]) -> Result<(), HandError> {
@@ -129,7 +77,17 @@ pub fn validate_inventory(tools: &[Tool]) -> Result<(), HandError> {
         .iter()
         .map(|t| t.name.as_ref())
         .collect::<BTreeSet<_>>();
-    if names != categories().keys().map(String::as_str).collect() {
+    if tools.len() != catalog().len()
+        || names != categories().keys().map(String::as_str).collect()
+        || tools.iter().any(|t| {
+            let name = t.name.as_ref();
+            rule(name).is_none_or(|r| {
+                categories().get(name) != Some(&r.category)
+                    || r.read_only
+                        != (t.annotations.as_ref().and_then(|a| a.read_only_hint) == Some(true))
+            })
+        })
+    {
         return Err(HandError::Configuration);
     }
     Ok(())
