@@ -28,10 +28,45 @@ or signoz_hand. Grafana's existing tool-policy tables are not replaced.
 
 ## Current implementation boundary
 
-The private transfer HTTP routes, Panel write fence, administration proxy,
-and per-provider cutover are separate unimplemented steps. PostgreSQL
-transaction and recovery acceptance runs in the dedicated owner CI workflow
-against an isolated Unix-socket cluster; this is not live-data acceptance.
+The owner-local private transfer routes are implemented and tested but not
+mounted into active Hands. The legacy Panel write fence, authenticated Panel
+client and admin proxy, actual lossless data transfer, scoped PostgreSQL role
+grants and per-provider runtime cutover remain separate unimplemented steps.
+PostgreSQL transaction and recovery acceptance uses an isolated Unix-socket
+CI cluster; that is not acceptance of production data.
 Do not select this store in a live Hand or turn off
 the Panel until each stage is verified. This library introduces no
 legacy fallback, process feature toggle or implicit production migration.
+
+## Private management HTTP contract (not yet mounted in active Hands)
+
+The library exports `owner_accounts_router(store, service_token)`, intended
+for **only** the existing Hand's private listener with its canonical Host and
+network protections, never the Gateway public MCP router. It reuses the
+private bearer identity boundary with constant-time comparison, rejects
+missing/duplicate/invalid Authorization headers, and marks responses
+`Cache-Control: no-store`. JSON bodies are limited to 256 KiB; the HTTP
+service never returns plaintext or encrypted credentials.
+
+| Method | Path (`/internal/owner-accounts/v1` prefix) | Result |
+| --- | --- | --- |
+| GET | `/state` | Whether the Hand has an activated owner store and its generation |
+| GET | `/manifest` | Current staged account count and SHA-256 digest of complete public metadata; no credential |
+| POST | `/stage` | Stage one typed account before activation; HTTP 204, identical retries allowed |
+| POST | `/activate` | Atomically accept a matching `{count,digest}`; HTTP 204 |
+| GET | `/accounts` | Active owner account public metadata; HTTP 503 before activation |
+| PUT | `/accounts/{id}` | Revision-checked update/create, exact path ID, no credential in response |
+| POST | `/accounts/{id}/revoke` | Revision-checked durable revocation, retains ID and history |
+
+Provider URLs, keys, credentials and SQL errors are never copied into error
+bodies. Invalid changes fail 422, stale writes or aliases fail 409, absent
+accounts return 404, and unavailable/unencrypted state fails 503. All routes
+require private service authorization, including state and manifest readers.
+The authentication requirement is **not** an authorization to expose these
+endpoints on the public Gateway or to bypass operator approval and Panel write
+fencing. Activation is an explicit single-shot maintenance operation and does
+not itself prove the legacy Panel was frozen.
+
+The existing PostgreSQL CI acceptance fixture now exercises the HTTP contract
+in a disposable Unix-socket cluster with a loopback-only HTTP listener;
+production databases, real credentials and live account mutations are not used.

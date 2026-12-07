@@ -1,6 +1,7 @@
 //! Explicit disposable PostgreSQL acceptance. Never accepts a production DSN.
 use briareus_owner_accounts::{
-    AccountMutation, AccountPublic, ImportAccount, Owner, OwnerError, OwnerStore,
+    AccountMutation, AccountPublic, ImportAccount, OWNER_ACCOUNTS_PATH, Owner, OwnerError,
+    OwnerStore, owner_accounts_router,
 };
 use sqlx::{
     PgPool,
@@ -134,13 +135,108 @@ async fn owner_handoff_durability_cas_revocation_and_namespace_isolation() {
     ));
     OwnerStore::prepare_empty(&pool, owner).await.unwrap();
     let store = OwnerStore::new(pool.clone(), owner, &key).await.unwrap();
+    let router = owner_accounts_router(store.clone(), "fixture-owner-service").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!(
+        "http://{}{}",
+        listener.local_addr().unwrap(),
+        OWNER_ACCOUNTS_PATH
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let private = |method: reqwest::Method, route: &str| {
+        client
+            .request(method, format!("{base}/{route}"))
+            .bearer_auth("fixture-owner-service")
+    };
+    assert_eq!(
+        client
+            .get(format!("{base}/state"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/state"))
+            .bearer_auth("wrong-token")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    let mut duplicated = reqwest::header::HeaderMap::new();
+    duplicated.append(
+        "Authorization",
+        "Bearer fixture-owner-service".parse().unwrap(),
+    );
+    duplicated.append(
+        "Authorization",
+        "Bearer fixture-owner-service".parse().unwrap(),
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/state"))
+            .headers(duplicated)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    let status = private(reqwest::Method::GET, "state").send().await.unwrap();
+    assert_eq!(status.status(), reqwest::StatusCode::OK);
+    assert_eq!(status.headers()["cache-control"], "no-store");
+    let status: serde_json::Value = status.json().await.unwrap();
+    assert_eq!(status["active"], false);
+    assert_eq!(status["generation"], 0);
+    assert_eq!(
+        private(reqwest::Method::GET, "accounts")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::SERVICE_UNAVAILABLE
+    );
     assert!(matches!(
         store.resolve("missing").await,
         Err(OwnerError::NotActive)
     ));
+    // Bounded before a credential-bearing JSON body enters the store.
+    let oversized = "fixture-secret".repeat(25_000);
+    let response = private(reqwest::Method::POST, "stage")
+        .json(&serde_json::json!({"public":account(owner,"huge").public,"credential":oversized}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(!response.text().await.unwrap().contains("fixture-secret"));
 
     let first = account(owner, "fixture-one");
     let first_id = first.public.id.clone();
+    let first_response = private(reqwest::Method::POST, "stage")
+        .json(&serde_json::json!({
+            "public":first.public,
+            "credential":first.credential.as_str(),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first_response.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(first_response.headers()["cache-control"], "no-store");
+    assert!(first_response.bytes().await.unwrap().is_empty());
+    assert_eq!(
+        private(reqwest::Method::POST, "stage")
+            .json(&serde_json::json!({"malformed":"body"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    );
     store.stage(account(owner, "fixture-two")).await.unwrap();
     let second = account(owner, "fixture-three");
     let second_id = second.public.id.clone();
@@ -156,6 +252,15 @@ async fn owner_handoff_durability_cas_revocation_and_namespace_isolation() {
     assert_eq!(store.stage(conflicting).await, Err(OwnerError::Conflict));
 
     let (count, digest) = store.manifest().await.unwrap();
+    let manifest = private(reqwest::Method::GET, "manifest")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(manifest.status(), reqwest::StatusCode::OK);
+    let public_manifest: serde_json::Value = manifest.json().await.unwrap();
+    assert_eq!(public_manifest["count"], count);
+    assert_eq!(public_manifest["digest"], digest);
+    assert!(!public_manifest.to_string().contains("credential"));
     assert_eq!(count, 3);
     assert_eq!(digest.len(), 64);
     assert_eq!(
@@ -169,7 +274,42 @@ async fn owner_handoff_durability_cas_revocation_and_namespace_isolation() {
         wrong.activate(count, &digest).await,
         Err(OwnerError::Credential)
     );
-    store.activate(count, &digest).await.unwrap();
+    assert_eq!(
+        private(reqwest::Method::POST, "activate")
+            .json(&serde_json::json!({"count":count-1, "digest":digest}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    assert_eq!(
+        private(reqwest::Method::POST, "activate")
+            .json(&serde_json::json!({"count":count, "digest":digest}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NO_CONTENT
+    );
+    let accounts_response = private(reqwest::Method::GET, "accounts")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accounts_response.status(), reqwest::StatusCode::OK);
+    let accounts_body = accounts_response.text().await.unwrap();
+    assert!(!accounts_body.contains("disposable-provider-secret"));
+    assert!(!accounts_body.contains("encrypted_credential"));
+    assert_eq!(
+        private(reqwest::Method::GET, "state")
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()["active"],
+        true
+    );
     assert_eq!(
         store.activate(count, &digest).await,
         Err(OwnerError::Conflict)
@@ -315,6 +455,100 @@ async fn owner_handoff_durability_cas_revocation_and_namespace_isolation() {
         Some(OwnerError::Credential)
     );
 
+    // The administrative HTTP boundary runs against the same authoritative
+    // owner state; it never exposes the underlying credential in any reply.
+    let created = account(owner, "fixture-http-created");
+    let created_id = created.public.id.clone();
+    let upsert_response = private(reqwest::Method::PUT, &format!("accounts/{created_id}"))
+        .json(&serde_json::json!({
+            "public":created.public,
+            "credential":created.credential.as_str(),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upsert_response.status(), reqwest::StatusCode::OK);
+    let response_body = upsert_response.text().await.unwrap();
+    assert!(!response_body.contains("disposable-provider-secret"));
+    assert!(!response_body.contains("encrypted_credential"));
+    let saved: serde_json::Value = serde_json::from_str(&response_body).unwrap();
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(
+        private(reqwest::Method::PUT, "accounts/wrong-id")
+            .json(&serde_json::json!({
+                "public":saved,
+                "expected_revision":1
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        private(reqwest::Method::PUT, &format!("accounts/{created_id}"))
+            .json(&serde_json::json!({
+                "public":saved,
+                "expected_revision":1,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    assert_eq!(
+        private(
+            reqwest::Method::POST,
+            &format!("accounts/{created_id}/revoke")
+        )
+        .json(&serde_json::json!({"expected_revision":1}))
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        reopened.resolve(&created_id).await.err(),
+        Some(OwnerError::Unavailable)
+    );
+    assert_eq!(
+        private(
+            reqwest::Method::POST,
+            &format!("accounts/{created_id}/revoke")
+        )
+        .json(&serde_json::json!({"expected_revision":1}))
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    assert_eq!(
+        private(reqwest::Method::POST, "stage")
+            .json(&serde_json::json!({
+                "public":created.public,
+                "credential":"disposable-provider-secret"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    assert_eq!(
+        private(reqwest::Method::GET, "accounts")
+            .send()
+            .await
+            .unwrap()
+            .json::<Vec<serde_json::Value>>()
+            .await
+            .unwrap()
+            .len(),
+        4
+    );
+
     let gh_pool = fixture.pool(Owner::Github).await;
     OwnerStore::prepare_empty(&gh_pool, Owner::Github)
         .await
@@ -338,6 +572,7 @@ async fn owner_handoff_durability_cas_revocation_and_namespace_isolation() {
         github.resolve("fixture-renamed").await.err(),
         Some(OwnerError::Unavailable)
     );
+    server.abort();
     gh_pool.close().await;
     pool.close().await;
 }

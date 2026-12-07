@@ -159,6 +159,12 @@ impl OwnerStore {
         Ok(())
     }
 
+    /// Operator inspection only: this never infers activation from whether the
+    /// schema or some accounts happen to exist.
+    pub async fn ownership_state(&self) -> Result<(bool, i64), OwnerError> {
+        self.state().await
+    }
+
     async fn state(&self) -> Result<(bool, i64), OwnerError> {
         sqlx::query_as(STATE)
             .fetch_one(&self.pool)
