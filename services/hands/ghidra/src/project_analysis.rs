@@ -58,6 +58,13 @@ pub struct ProjectAnalysisJob {
     pub reanalyze: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub program_paths: Vec<String>,
+    /// Confirmed earlier relation job used to select a historical directed closure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency_job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependency_roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "disabled")]
+    pub include_conditional_dependencies: bool,
     #[serde(default)]
     pub resume_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,6 +116,25 @@ impl ProjectAnalysisJob {
             || (self.link_service_evidence && !self.link_guid_candidates)
             || ((self.discover_uefi_guids || self.propagate_uefi_tables) && !self.apply_uefi_types)
             || self.program_paths.len() > self.max_programs
+            || self.dependency_roots.len() > self.max_programs
+            || (self.dependency_job_id.is_some() == self.dependency_roots.is_empty())
+            || (self.dependency_job_id.is_none() && self.include_conditional_dependencies)
+            || (self.dependency_job_id.is_some()
+                && (!self.program_paths.is_empty()
+                    || self.firmware_workspace_path.is_some()
+                    || self.firmware_existing_folder.is_some()
+                    || self.repair_compact_pe_mappings))
+            || self
+                .dependency_job_id
+                .as_ref()
+                .is_some_and(|id| Uuid::parse_str(id).is_err())
+            || self.dependency_roots.iter().collect::<BTreeSet<_>>().len()
+                != self.dependency_roots.len()
+            || self.dependency_roots.iter().any(|path| {
+                !valid_path(path)
+                    || path == "/"
+                    || (self.folder != "/" && !path.starts_with(&format!("{}/", self.folder)))
+            })
             || self.program_paths.iter().collect::<BTreeSet<_>>().len() != self.program_paths.len()
             || self.program_paths.iter().any(|path| {
                 !valid_path(path)

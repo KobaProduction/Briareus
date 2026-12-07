@@ -55,6 +55,7 @@ class GatewayCatalogContract(unittest.TestCase):
             {
                 "services/gateway/**",
                 "shared/oidc-verifier/**",
+                "shared/contracts/skills/**",
                 "shared/service-discovery/**",
                 "shared/services/catalog/**",
                 "shared/telemetry/**",

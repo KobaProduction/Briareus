@@ -17,6 +17,7 @@ on:
       - 'tests/support/machine_assertion_fixture.py'
       - 'tests/support/zitadel_test_support.py'
       - 'shared/contracts/identity/**'
+      - 'shared/contracts/skills/**'
       - 'services/control-panel/api/**'
       - 'services/control-panel/ui/**'
       - 'tests/integration/contracts/test_briareus_gateway_runtime.py'
@@ -38,6 +39,7 @@ on:
       - 'tests/support/machine_assertion_fixture.py'
       - 'tests/support/zitadel_test_support.py'
       - 'shared/contracts/identity/**'
+      - 'shared/contracts/skills/**'
       - 'services/control-panel/api/**'
       - 'services/control-panel/ui/**'
       - 'tests/integration/contracts/test_briareus_gateway_runtime.py'
@@ -80,6 +82,7 @@ jobs:
           cargo test --manifest-path shared/oidc-verifier/Cargo.toml
           cargo test --manifest-path shared/services/catalog/Cargo.toml
           cargo test --locked --manifest-path services/gateway/Cargo.toml -p briareus-telemetry
+          cargo test --locked --manifest-path services/gateway/Cargo.toml -p briareus-skills-contracts
       - name: Verify Gateway binary and lints
         run: |
           cargo test --locked --manifest-path services/gateway/Cargo.toml

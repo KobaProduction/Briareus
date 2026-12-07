@@ -491,6 +491,9 @@ fn spec(id: &str, project: &str) -> ProjectAnalysisJob {
         link_service_evidence: false,
         reanalyze: false,
         program_paths: Vec::new(),
+        dependency_job_id: None,
+        dependency_roots: Vec::new(),
+        include_conditional_dependencies: false,
         resume_from: None,
         firmware_workspace_path: None,
         firmware_sha256: None,
@@ -1227,6 +1230,222 @@ async fn static_service_dependencies_are_independently_verified_before_export() 
                 .unwrap()
     );
     assert_eq!(state.model.lock().await.service_readbacks, 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn dependency_closure_is_selected_inside_managed_job_and_frozen_for_resume() {
+    let (dir, state, pool, project, server) = setup(Model {
+        guid_overlap: true,
+        ..Default::default()
+    })
+    .await;
+    let transfers = exports(&dir);
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let source = Uuid::new_v4().to_string();
+    let mut relation = spec(&source, &project);
+    relation.link_guid_candidates = true;
+    relation.link_service_evidence = true;
+    jobs.start_project_analysis(&pool, relation).await.unwrap();
+    assert_eq!(terminal(&jobs, &source).await["state"], "succeeded");
+
+    // Explicit native imports alone do not include the conditional PPI
+    // consumer; the stored graph and root produce a one-program scope.
+    let explicit = Uuid::new_v4().to_string();
+    let mut selected = spec(&explicit, &project);
+    selected.dependency_job_id = Some(source.clone());
+    selected.dependency_roots = vec!["/a.elf".into()];
+    let accepted = jobs.start_project_analysis(&pool, selected).await.unwrap();
+    let paths = &accepted["dependency_selection"]["program_paths"];
+    assert_eq!(paths, &json!(["/a.elf"]));
+    assert_eq!(accepted["dependency_selection"]["source_job_id"], source);
+    let status = terminal(&jobs, &explicit).await;
+    assert_eq!(status["state"], "succeeded", "{status}");
+    assert_eq!(status["project_progress"]["total"], 1);
+    assert_eq!(status["project_progress"]["verified"], 1);
+
+    // Caller explicitly includes conditionally evidenced edges.
+    let derived = Uuid::new_v4().to_string();
+    let mut selected = spec(&derived, &project);
+    selected.dependency_job_id = Some(source.clone());
+    selected.dependency_roots = vec!["/a.elf".into()];
+    selected.include_conditional_dependencies = true;
+    selected.export_c = true;
+    let accepted = jobs
+        .start_project_analysis_with_export(&pool, selected.clone(), Some(transfers.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        accepted["dependency_selection"]["program_paths"],
+        json!(["/a.elf", "/nested/b.elf"])
+    );
+    assert_eq!(
+        accepted["dependency_selection"]["include_conditional_dependencies"],
+        true
+    );
+    assert_eq!(
+        accepted["dependency_selection"]["source_scope_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(
+        accepted["dependency_selection"]["source_journal_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(
+        terminal(&jobs, &derived).await["project_progress"]["export_complete"],
+        2
+    );
+    let calls = state.model.lock().await.decompile_calls;
+
+    // Original relation journal is now deliberately unavailable. Identical
+    // UUID retries and derived resume must use saved snapshot, not recompute.
+    let digest = jobs.status(&source).unwrap()["output_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        jobs.discard_output(&source, &digest).unwrap()["output_discarded"],
+        true
+    );
+    assert!(
+        jobs.firmware_dependency_closure(&project, &source, &["/a.elf".into()])
+            .is_err()
+    );
+    let identical = jobs
+        .start_project_analysis_with_export(&pool, selected.clone(), Some(transfers.clone()))
+        .await
+        .unwrap();
+    assert_eq!(identical["job_id"], derived);
+    assert_eq!(
+        identical["dependency_selection"]["program_paths"],
+        json!(["/a.elf", "/nested/b.elf"])
+    );
+    let resume = Uuid::new_v4().to_string();
+    selected.job_id = resume.clone();
+    selected.resume_from = Some(derived.clone());
+    let accepted = jobs
+        .start_project_analysis_with_export(&pool, selected.clone(), Some(transfers.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        accepted["dependency_selection"]["program_paths"],
+        json!(["/a.elf", "/nested/b.elf"])
+    );
+    let resumed = terminal(&jobs, &resume).await;
+    assert_eq!(resumed["state"], "succeeded", "{resumed}");
+    assert_eq!(resumed["project_progress"]["reused"], 2);
+    assert_eq!(state.model.lock().await.decompile_calls, calls);
+    let persisted = std::fs::read_to_string(
+        dir.path()
+            .join("analyzer-jobs")
+            .join(format!("{resume}.json")),
+    )
+    .unwrap();
+    let persisted: Value = serde_json::from_str(&persisted).unwrap();
+    assert_eq!(
+        persisted["dependency_selection"]["program_paths"],
+        json!(["/a.elf", "/nested/b.elf"])
+    );
+    assert_eq!(persisted["dependency_selection"]["source_job_id"], source);
+
+    // Mutated selection cannot be applied to a verified resume.
+    let mut wrong = selected;
+    wrong.job_id = Uuid::new_v4().to_string();
+    wrong.dependency_roots = vec!["/nested/b.elf".into()];
+    assert!(
+        jobs.start_project_analysis_with_export(&pool, wrong, Some(transfers))
+            .await
+            .is_err()
+    );
+    server.abort();
+    drop(jobs);
+    let reopened = Jobs::open(dir.path(), None, false).unwrap();
+    assert_eq!(
+        reopened.status(&resume).unwrap()["dependency_selection"]["program_paths"],
+        json!(["/a.elf", "/nested/b.elf"])
+    );
+}
+
+#[tokio::test]
+async fn dependency_closure_selection_rejects_unverified_scope_before_dispatch() {
+    let (dir, state, pool, project, server) = setup(Model {
+        guid_overlap: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let source = Uuid::new_v4().to_string();
+    let mut original = spec(&source, &project);
+    original.link_guid_candidates = true;
+    original.link_service_evidence = true;
+    jobs.start_project_analysis(&pool, original).await.unwrap();
+    assert_eq!(terminal(&jobs, &source).await["state"], "succeeded");
+
+    let mut candidate = spec(&Uuid::new_v4().to_string(), &project);
+    candidate.dependency_job_id = Some(source.clone());
+    candidate.dependency_roots = vec!["/a.elf".into()];
+    candidate.include_conditional_dependencies = true;
+    candidate.max_programs = 1;
+    assert!(
+        jobs.start_project_analysis(&pool, candidate.clone())
+            .await
+            .is_err()
+    );
+
+    candidate.max_programs = 4;
+    candidate.project_id = "unrelated-project".into();
+    assert!(
+        jobs.start_project_analysis(&pool, candidate.clone())
+            .await
+            .is_err()
+    );
+    candidate.project_id = project.clone();
+    candidate.dependency_roots = vec!["/missing.elf".into()];
+    assert!(
+        jobs.start_project_analysis(&pool, candidate.clone())
+            .await
+            .is_err()
+    );
+    candidate.dependency_roots = vec!["/a.elf".into()];
+    candidate.folder = "/nested".into();
+    assert!(
+        jobs.start_project_analysis(&pool, candidate.clone())
+            .await
+            .is_err()
+    );
+    candidate.folder = "/".into();
+    candidate.program_paths = vec!["/a.elf".into()];
+    assert!(
+        jobs.start_project_analysis(&pool, candidate.clone())
+            .await
+            .is_err()
+    );
+    candidate.program_paths.clear();
+    candidate.dependency_roots.push("/a.elf".into());
+    assert!(
+        jobs.start_project_analysis(&pool, candidate.clone())
+            .await
+            .is_err()
+    );
+    candidate.dependency_roots = vec!["/a.elf".into()];
+    candidate.dependency_job_id = Some(Uuid::new_v4().to_string());
+    assert!(
+        jobs.start_project_analysis(&pool, candidate.clone())
+            .await
+            .is_err()
+    );
+    candidate.dependency_job_id = Some(source);
+    candidate.firmware_existing_folder = Some("/firmware".into());
+    assert!(jobs.start_project_analysis(&pool, candidate).await.is_err());
+    // No negative selection may acquire an analysis lease or rewrite modules.
+    let m = state.model.lock().await;
+    assert!(m.opened.is_none() && m.target_open.is_none());
     server.abort();
 }
 
