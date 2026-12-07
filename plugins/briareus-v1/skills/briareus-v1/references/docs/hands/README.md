@@ -1,6 +1,6 @@
 # MCP Hands — V1 capabilities
 
-Each Hand is an **independently packaged, optionally deployed MCP application** under `services/hands/`. All Hands share the node's Gateway, externally verified user authority, typed discovery and private Control Panel account resolution as required. Each Hand has its own build/Compose/lock and owner-focused tests.
+Each Hand is an **independently packaged, optionally deployed MCP application** under `services/hands/`. All Hands share the node's Gateway, externally verified user authority and typed discovery. The [runtime independence contract](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) requires every Hand to operate without Control Panel UI/API; existing private panel account resolution, policy and audit paths are migration debt under #594. Each Hand has its own build/Compose/lock and owner-focused tests.
 
 **Current catalog: 13 Hands**, grouped by responsibility:
 

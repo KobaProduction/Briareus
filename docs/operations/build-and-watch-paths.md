@@ -28,6 +28,31 @@ Configure each Coolify resource using its own directory:
 
 Do not watch other services, shared directories or the repository root. CI separately derives the actual dependency closure from Python imports, Cargo path dependencies and Compose template references. Shared library/template changes do not trigger directory-only Coolify watches: validate affected consumers, regenerate their owner inputs if necessary, and explicitly deploy only the consumers that need the change. Do not copy shared implementation into each service to trigger builds.
 
+### Mandatory deployment isolation verification — operator decision 2026-12-07
+
+[Issue #595](https://github.com/KobaProduction/Briareus/issues/595) tracks
+enforcement and production acceptance. For every installed application on
+each V1 node, compare the actual saved repository, branch, Base Directory,
+Compose Location, Auto Deploy and Watch Paths with its independent owner
+contract. Discover owners from source and live resources; do not introduce
+a duplicate deployment registry. Independent engines have their own repository
+or directory contract.
+
+For each release compare the full pushed commit range and real changed paths
+(including merges, renames, deletions and generated inputs) with the expected
+affected owner/dependency closure and actual deploy triggers. A source
+filter check alone does not establish correct webhook behavior; correlate
+deployment revision, cause and affected resource. Check single-owner,
+docs-only, multi-owner, shared-library, and engine-only/Hand-only changes.
+Shared library changes may legitimately affect many consumers; deploy exactly
+those requiring the change, never use broad watches as a shortcut.
+
+An acceptance run must verify both positive and negative cases: intended
+applications update and unaffected applications retain their container/image
+identity. Do not disable automatic deployments or skip CI/CD to hide false
+triggers. Fix verified mismatches without unrelated restarts. Administrative
+availability (#588) and runtime independence (#594) are distinct contracts.
+
 Use the correct source Build/Base Directory and service-owned generated `docker-compose.coolify.yaml` for Coolify; actual saved values and parser behavior are independently verified. The public Gateway is one receiver; all internal resources attach to the same node's private Destination/network, not a host-level bridge with exposed PostgreSQL/CDP ports.
 
 The operator may export a private Watch Path handout with:

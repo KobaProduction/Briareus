@@ -1,6 +1,6 @@
 # ADR 0003: V1 core services and optional MCP Hands
 
-**Status: Accepted for the V1 source contract.** Live deployment/consumer acceptance remains a separate check.
+**Status: Accepted for the V1 source contract; decision 3 is superseded as the target architecture by [ADR 0004](0004-v1-runtime-independence.md).** Its legacy ownership remains a description of the transitional implementation until #594 is accepted. Live deployment/consumer acceptance remains a separate check.
 
 ## Context
 

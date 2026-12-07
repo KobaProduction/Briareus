@@ -29,6 +29,8 @@ The independent [service directories](https://github.com/KobaProduction/Briareus
 
 There is **no independent Management container, local OAuth issuer, legacy root MCP Bridge, separate Files/Terminal/Curl MCP, or aggregate Web/Observability MCP**. System `curl` can still be used as a Server terminal command. Serena is an optional semantic code-navigation and refactoring Hand; verify its live availability through the [owner contract](docs/hands/semantic.md).
 
+The binding [runtime independence contract](docs/core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) requires Gateway and Hands to operate with both Control Panel applications absent. Existing account/policy/audit coupling is transitional migration debt (#594); the current implementation is not yet certified against that requirement.
+
 ## MCP connections
 
 Configure each Hand independently with its public Streamable HTTP endpoint and

@@ -13,16 +13,54 @@ Core services:
 
 Hands implement MCP capabilities (source control, files/jobs, browser, analysis, telemetry and infrastructure). Their per-resource details are in [Hands](../hands/README.md); public URLs are defined by [the service catalog](../../shared/services/catalog/), and the panel exposes actual connected endpoints.
 
+## Mandatory runtime independence — operator decision 2026-12-07
+
+**Accepted target architecture, implementation tracked by [#594](https://github.com/KobaProduction/Briareus/issues/594).** Control Panel UI and API are optional administration clients. Neither is required to start, discover, authenticate, authorize, execute or recover an already configured MCP capability. The contract applies to Gateway and every enabled Hand, including future Hands. Both panel applications may be absent from the deployment; their own administrative routes may then be unavailable, but this must not disable or degrade unrelated MCP operations.
+
+The runtime dependency direction is:
+
+- MCP clients -> Gateway -> selected Hand -> its owned provider, engine and storage.
+- Gateway -> external identity authority and node discovery.
+- Control Panel UI -> Control Panel API -> authenticated, owner-scoped management contracts.
+
+A Hand owns its domain state, credential resolution, runtime policies and
+execution audit; shared libraries provide reusable implementation, not a
+mandatory management runtime. Where persistent storage is required, the owner
+accesses its own schema/tables directly through existing node PostgreSQL or
+appropriate owned storage. Do not introduce a database server per Hand, a
+generic Management service or unrestricted access to another owner's tables.
+Keep schema/migration ownership, credentials and access grants explicit.
+The panel administers the owners and reads their state; it is not the
+required data path. Gateway remains the public identity/routing boundary.
+
+The authoritative runtime policy must be available independently of the
+panel, including current revocations. Panel removal must not be simulated
+with indefinite cached permissions, disabled auditing or fail-open access.
+Actual authorization/storage/provider outages retain their explicit,
+fail-closed or owner-defined safe behavior. Audit collection/persistence
+must be independent of administration availability, with bounded resources
+and explicit delivery/overload semantics; neither silent loss nor an
+unbounded buffer is acceptable.
+
+**Migration boundary:** the implementation still contains the account,
+policy and audit dependencies described below and in existing owner
+contracts. They are transitional, not permission to extend the coupling.
+Do not declare compliance until cold startup, authenticated reads/writes,
+policy enforcement, audit and independent service recovery have passed
+with both panel applications absent. See [ADR 0004](../decisions/0004-v1-runtime-independence.md)
+and [acceptance](../operations/testing.md). Administrative API rolling
+availability remains [#588](https://github.com/KobaProduction/Briareus/issues/588).
+
 ## Trust and routing
 
 Clients authenticate with the **external OIDC provider**. Gateway alone validates access-token issuer, audience, lifetime, node role and signatures; explicitly configured token introspection is an alternative. API uses the authenticated private identity contract. Gateway also owns browser OAuth and node-role provisioning. Gateway publishes the resource metadata and routes independently to available Hands. There is no local user/password authority, local OAuth issuer, standalone Management service, root aggregate `/mcp`, separate Files MCP, Terminal MCP, Curl MCP, or Chrome DevTools MCP.
 
-The shared Valkey holds discovery leases and bounded caches, **not user authorization authority**. Each Hand resolves selected provider credentials through Control Panel API rather than opening its database. A Hand being registered, connected, enabled and callable are distinct states. Missing optional Hands must not prevent healthy providers from serving callers.
+The shared Valkey holds discovery leases and bounded caches, **not user authorization authority**. In the current transitional implementation, provider Hands resolve selected credentials through Control Panel API rather than opening its database. This runtime dependency must be removed under #594; do not make Hands read the legacy panel-owned schema as a shortcut. A Hand being registered, connected, enabled and callable are distinct states. Missing optional Hands must not prevent healthy providers from serving callers.
 
 ## Persistence and failure isolation
 
-Control Panel API owns account, audit and configuration data and their native
-schema updates. Skills Manager owns its domain data in the `skills_manager`
+Until #594 is implemented and accepted, Control Panel API owns legacy account, audit and configuration data and their native
+schema updates. Migrate their authority and data losslessly to the appropriate owners; the panel remains their management client. Skills Manager owns its domain data in the `skills_manager`
 schema of the existing PostgreSQL database, using the common node connection
 settings; the panel is its management client. Production defaults to PostgreSQL; **SQLite is an explicit lightweight local/test backend**, never an implicit production fallback or migration mechanism. See [API database tests](../../services/control-panel/api/tests/README.md). Server and authorized consumers share the configured persistent workspace; Chromium's browser profile and transfer storage are separately owned. Ghidra native project data is external and does not become a shared Files directory.
 

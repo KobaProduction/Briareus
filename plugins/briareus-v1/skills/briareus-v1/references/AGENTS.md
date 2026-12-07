@@ -15,7 +15,7 @@ Read any adjacent owner domain required by the change; never substitute a histor
 ## Version and runtime boundaries
 
 - V1 has **four core services** and **optional MCP Hands** (discover owners by their own `docker-compose.yaml` under `services/`). Source presence does not mean deployed or healthy.
-- **Control Panel API** owns account administration; no independent Management service. **Server Hand** owns files, terminal and jobs; no separate Files/Terminal/Curl MCP services. `curl` is only an optional terminal utility. The external identity provider owns human sign-in/tokens.
+- **Control Panel UI/API must be removable from the runtime.** Follow the binding [runtime independence contract](docs/core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) and [ADR 0004](docs/decisions/0004-v1-runtime-independence.md). Existing account/policy/audit coupling is migration debt (#594), not a pattern for new Hands. No independent Management service. **Server Hand** owns files, terminal and jobs; no separate Files/Terminal/Curl MCP services. `curl` is only an optional terminal utility. The external identity provider owns human sign-in/tokens.
 - V2 Node/Infrastructure/Cedar/grant architecture must not be silently mixed into V1. Live deployment details need independent Coolify/consumer verification.
 
 ## Native analysis integration scope

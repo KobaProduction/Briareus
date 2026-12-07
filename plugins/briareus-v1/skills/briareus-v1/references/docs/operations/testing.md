@@ -40,6 +40,24 @@ Do not skip the full suite merely because native checks succeed.
 
 See [test README](https://github.com/KobaProduction/Briareus/blob/v1/tests/README.md), [API database modes](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/tests/README.md), [source workflows](https://github.com/KobaProduction/Briareus/blob/v1/.github/workflows/ci.yaml), and [deployment](deployment.md). Do not claim CI checks or a running container prove browser login or database contents.
 
+### Runtime independence and deployment isolation
+
+For the [mandatory runtime independence contract](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07),
+acceptance must include an isolated cold start with both Control Panel
+applications absent (not merely a short outage with warm caches).
+Exercise Gateway authentication and discovery, every enabled Hand's
+authenticated reads and authorized fixture mutations, denied/revoked
+operations, independent durable state/audit, extended absence and independent
+restarts. Confirm administration recovery without data loss or permission
+bypass. Test real PostgreSQL migrations and owner-scoped access before
+claiming production compliance. Do not stop production resources merely to
+perform an isolated test. Track implementation in #594 and coordinated
+administrative cutover in #588.
+
+For #595, validate expected versus observed deployment triggers and
+unaffected image/container identities on both nodes using the
+[Watch Paths owner contract](build-and-watch-paths.md#mandatory-deployment-isolation-verification--operator-decision-2026-12-07).
+
 **Documentation-only changes** should additionally validate all tracked relative links, owner targets, active terminology and consistency with discovered service-owned Compose entrypoints. Avoid deploying services solely to check a documentation update.
 
 

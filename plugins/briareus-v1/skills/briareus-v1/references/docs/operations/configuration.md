@@ -15,7 +15,7 @@ This is an **ownership map**, not a copy of real Coolify variable values.
 | Serena Hand + Engine | `SERENA_MAX_PROCESSES` (default `0` = unlimited), `SERENA_MEMORY_LIMIT` (Engine), `SERENA_HAND_MEMORY_LIMIT` (Hand), idle cleanup (Hand) | Shared project-session cap, separate memory budgets; required `SERENA_STATE_VOLUME` selects the same existing state volume on both applications; workspace uses the node-scoped name |
 | Playwright | `BROWSER_CLICK_TIMEOUT_MS`, CDP connect/reconnect and idle cleanup settings | Runtime behavior, not Chromium cgroup |
 | radare2 Hand + external engine | `RADARE2_ENGINE_TOKEN` (dedicated protected credential), private `RADARE2_ENGINE_URL`; engine-only `RADARE2_WORKSPACE_VOLUME`, `RADARE2_STATE_VOLUME` | Actual existing external volumes; no engine mounts in Hand |
-| Hands | Provider account selectors, scoped policies and upstream URLs | Provider credentials are stored encrypted in Control Panel API |
+| Hands | Provider account selectors, scoped policies and upstream URLs | Current legacy encrypted credentials in Control Panel API are transitional (#594); follow [runtime ownership](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) for secure owner-scoped migration |
 
 For a shared external OIDC provider, put the **non-secret** `OIDC_ISSUER_URL` in
 Team Shared Variables and supply it to each explicitly authorized consuming

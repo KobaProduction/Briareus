@@ -13,7 +13,7 @@ The `shared/` tree is a **library tree**, not a fourth runtime subsystem or a se
 
 ## Reuse boundaries
 
-Common transport, caching, telemetry, typed JSON/accounts and HTTP/MCP contracts belong to focused shared packages. Account persistence, provider secrets and caller audit remain owned by Control Panel API, not by a generic shared database module. A Hand never imports another Hand's source implementation or opens Control Panel persistence directly.
+Common transport, caching, telemetry, typed JSON/accounts and HTTP/MCP contracts belong to focused shared packages. Current account persistence, provider secrets and caller audit in Control Panel API are transitional coupling, tracked by [#594](https://github.com/KobaProduction/Briareus/issues/594). Follow the binding [runtime independence contract](runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07): move authority to its capability owners and use focused shared libraries, not a generic management runtime. A Hand never imports another Hand's source implementation or opens another owner's private persistence directly.
 
 Runtime variables and special policies belong to the capability that uses them; no omnibus `common` package or root-level runtime that makes independent owners rebuild together. A high-level group name such as `shared/contracts` is a **category**, not permission to Watch/COPY all children.
 

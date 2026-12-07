@@ -6,7 +6,8 @@ ADRs explain *why* decisions were made; they do not replace current service owne
 | --- | --- | --- |
 | [0001: Legacy Management SQLite ownership](0001-account-management.md) | **Superseded** | [Control Panel API](../services/control-panel.md) |
 | [0002: Separate Terminal MVP](0002-terminal-workspaces.md) | **Superseded** | [Server Hand](../hands/server.md) |
-| [0003: Independent V1 core and Hands](0003-v1-service-ownership.md) | **Accepted** | [Core runtime](../core/runtime.md) |
+| [0003: Independent V1 core and Hands](0003-v1-service-ownership.md) | **Accepted; decision 3 superseded as target** | [Core runtime](../core/runtime.md) |
+| [0004: Runtime independence from Control Panel](0004-v1-runtime-independence.md) | **Accepted target; migration pending** | [Core runtime](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) |
 
 The previous ADRs are retained **only for rationale and provenance**. Their old component names, database rules and routes must not be used for implementation or deployment.
 

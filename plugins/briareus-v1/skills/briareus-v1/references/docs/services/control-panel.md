@@ -8,6 +8,8 @@ The static Vue SPA is served at `/admin/*` through Gateway. It consumes the Gate
 
 ## API
 
+The [mandatory runtime independence contract](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) makes UI/API optional administration clients. The account, credential, policy and audit ownership described here is the **current transitional implementation** pending #594, except for already independent domain owners such as Skills Manager. New code must not add an operational dependency on the panel. Keep administration authenticated and owner-scoped; use the owners' management contracts, not cross-owner database access.
+
 Gateway forwards `/api/*` to Control Panel API and routes realtime and Browser Operator WebSockets. API obtains a verified identity from the private Gateway contract and checks the returned node role and expiry, manages selected GitHub/GitLab/SigNoz/Grafana/Coolify accounts and encrypted credentials, records bounded invocation audit, and owns application data.
 
 The API **defaults to PostgreSQL**, with SQLx and the native schema baseline. SQLite can be **explicitly selected for local/test** with its own migration path; it is not a silent fallback in production. Failed migrations must not silently drop or reset application tables. See [database and tests](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/tests/README.md).
