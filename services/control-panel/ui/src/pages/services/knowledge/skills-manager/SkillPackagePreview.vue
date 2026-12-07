@@ -4,10 +4,11 @@ import { useI18n } from "vue-i18n"
 import { ChevronDown } from "lucide-vue-next"
 import { PopoverRoot, PopoverAnchor, PopoverTrigger, PopoverPortal, PopoverContent } from "reka-ui"
 import Tooltip from "@/shared/ui/Tooltip.vue"
-import { skillLabel } from "./skill-presentation"
+import { skillCountForm, skillLabel } from "./skill-presentation"
 
 const props = defineProps<{ name: string; skills: { name: string; description: string }[] }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const countLabel = computed(() => t("skills.skillCountForm." + skillCountForm(props.skills.length, locale.value), { count: props.skills.length }))
 const open = ref(false)
 const hint = computed(() => {
   const labels = props.skills.slice(0, 8).map(s => skillLabel(s.name))
@@ -22,7 +23,7 @@ const hint = computed(() => {
         <Tooltip :label="hint" :disabled="open" side="bottom">
           <PopoverTrigger as-child>
             <button type="button" class="inline-flex min-h-8 items-center gap-1 rounded-md px-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring" :aria-label="t('skills.packageContents', { name: skillLabel(name) })">
-              {{ t('skills.skillCount', { count: skills.length }) }}<ChevronDown class="size-3 shrink-0" />
+              {{ countLabel }}<ChevronDown class="size-3 shrink-0" />
             </button>
           </PopoverTrigger>
         </Tooltip>

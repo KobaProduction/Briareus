@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { SourceInfo } from "../src/shared/api/skills"
-import { skillLabel, normalizeSkillSearch, upstreamStatus, versionKind, versionPosition } from "../src/pages/services/knowledge/skills-manager/skill-presentation"
+import { skillCountForm, skillLabel, normalizeSkillSearch, upstreamStatus, versionKind, versionPosition } from "../src/pages/services/knowledge/skills-manager/skill-presentation"
 
 const active = "a".repeat(64)
 const draft = "b".repeat(64)
@@ -21,7 +21,14 @@ describe("Skills Manager human-friendly presentation", () => {
     expect(skillLabel("context-engineering")).toBe("Context Engineering")
     expect(skillLabel("ai-agent-workflow")).toBe("AI Agent Workflow")
     expect(skillLabel("scientific_literature")).toBe("Scientific Literature")
+    expect(skillLabel("arthur-koba-devops")).toBe("Arthur Koba DevOps")
+    expect(skillLabel("openipc-porting")).toBe("OpenIPC Porting")
     expect(normalizeSkillSearch("Context Engineering")).toBe(normalizeSkillSearch("context-engineering"))
+  })
+  test("uses grammatical plural categories, not numeric thresholds", () => {
+    expect([0, 1, 2, 4, 5, 11, 21, 22, 25, 101].map(n => skillCountForm(n, "ru")))
+      .toEqual(["many", "one", "few", "few", "many", "many", "one", "few", "many", "one"])
+    expect([0, 1, 2].map(n => skillCountForm(n, "en"))).toEqual(["other", "one", "other"])
   })
   test("revision statuses never infer chronology or expose digest by default", () => {
     const s = source()

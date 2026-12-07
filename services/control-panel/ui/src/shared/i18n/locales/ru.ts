@@ -1,5 +1,6 @@
 export default {
   skills: {
+    "skillCountForm": {"one":"{count} навык","few":"{count} навыка","many":"{count} навыков","other":"{count} навыка"},
     "activeVersionOnly": "Включение и отключение доступно только для активной версии.",
     "showAllPackages": "Все пакеты",
     "chooseSkill": "Навык",

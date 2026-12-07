@@ -1,5 +1,6 @@
 export default {
   skills: {
+    "skillCountForm": {"one":"{count} skill","few":"{count} skills","many":"{count} skills","other":"{count} skills"},
     "activeVersionOnly": "Enable or disable skills in the active version.",
     "showAllPackages": "Show all",
     "chooseSkill": "Skill",
