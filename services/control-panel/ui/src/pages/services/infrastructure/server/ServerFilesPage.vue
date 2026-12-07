@@ -149,11 +149,13 @@ onMounted(() => load(""))
         ><template v-if="column.key === 'name'"
           ><button
             v-if="record.type === 'directory'"
-            class="font-medium underline underline-offset-4"
+            class="block min-w-0 max-w-full truncate whitespace-nowrap text-left font-medium underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            :title="record.name + '/'"
+            style="overflow: hidden"
             @click="load(record.path)"
           >
             {{ record.name }}/</button
-          ><span v-else>{{ record.name }}</span></template
+          ><span v-else class="block min-w-0 max-w-full truncate whitespace-nowrap" :title="record.name" style="overflow: hidden">{{ record.name }}</span></template
         ><template v-else-if="column.key === 'size_bytes'">{{
           record.type === "file" ? formatBytes(record.size_bytes) : "—"
         }}</template

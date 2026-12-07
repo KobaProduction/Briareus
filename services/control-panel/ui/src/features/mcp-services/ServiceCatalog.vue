@@ -53,11 +53,36 @@ async function copy(service: McpServiceDescriptor): Promise<void> {
       <div class="flex min-h-14 flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
         <h2 id="mcp-services-heading" class="text-sm font-semibold">{{ t("services.title") }}</h2>
         <label class="inline-flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
-          <Switch v-model="catalog.showUnavailable" />{{ t("services.showUnavailable") }}
+          <Switch v-model="catalog.showUnavailable" :aria-label="t('services.showUnavailable')" />{{ t("services.showUnavailable") }}
         </label>
       </div>
       <p v-if="catalog.error" role="status" class="border-b border-border px-4 py-3 text-sm text-amber-700 dark:text-amber-300">{{ t("services.discoveryUnavailable") }}</p>
-      <div class="h-[min(62vh,560px)] min-h-72 overflow-hidden">
+      <div class="md:hidden">
+        <p v-if="catalog.loading && !rows.length" role="status" class="p-4 text-sm text-muted-foreground">{{ t("common.loading") }}</p>
+        <p v-else-if="!rows.length" class="p-4 text-sm text-muted-foreground">{{ t("services.empty") }}</p>
+        <ul v-else class="divide-y divide-border/70" :aria-label="t('services.title')">
+          <li v-for="record in rows" :key="record.id" class="min-w-0 p-3">
+            <div class="flex min-w-0 items-start gap-3">
+              <ServiceLogo :service-id="record.id" />
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-sm font-medium" :title="record.name">{{ record.name }}</p>
+                <p class="truncate text-xs text-muted-foreground" :title="groupLabel(record.group)">{{ groupLabel(record.group) }}</p>
+                <span class="mt-1 inline-flex items-center gap-1.5 text-xs" :class="record.connected ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'">
+                  <span class="size-1.5 shrink-0 rounded-full" :class="record.connected ? 'bg-emerald-500' : 'bg-muted-foreground/50'" />
+                  {{ t(record.connected ? "common.connected" : "common.disconnected") }}
+                </span>
+              </div>
+            </div>
+            <div class="mt-2 flex min-w-0 gap-2">
+              <Button variant="outline" size="sm" class="min-w-0 flex-1" :disabled="!record.connected || !url(record)" @click="selectedId = record.id">
+                <Cable class="mr-2 size-3.5 shrink-0" />{{ t("services.connect") }}
+              </Button>
+              <Button variant="ghost" size="icon" class="size-8 shrink-0" :title="t('services.copyAddress', { name: record.name })" :aria-label="t('services.copyAddress', { name: record.name })" :disabled="!record.connected || !url(record)" @click="copy(record)"><Copy class="size-3.5" /></Button>
+            </div>
+          </li>
+        </ul>
+      </div>
+      <div class="hidden h-[min(62vh,560px)] min-h-72 overflow-hidden md:block">
         <DataTable :columns="columns" :data-source="rows" :loading="catalog.loading" row-key="id" :framed="false" fill-height class="h-full">
           <template #bodyCell="{column, record}">
             <span v-if="column.key === 'name'" class="inline-flex min-w-0 items-center gap-2 font-medium"><ServiceLogo :service-id="record.id" /><span class="truncate">{{ record.name }}</span></span>
