@@ -28,6 +28,8 @@ Create a GitHub source with a stable ID, owner/repository, and optional
 repository-relative marketplace root, or an explicitly local library with no
 repository or commit. For the selected source:
 
+- GET `/upstream?generation=...`: resolve public GitHub HEAD to an exact
+  commit without changing the source or staging a revision.
 - POST `/stage`: fetch an explicit 40-hex commit from GitHub and store a
   candidate; does not change the active revision.
 - GET `/review`, `/review/files`, `/review/read`: inspect candidate metadata
@@ -40,6 +42,9 @@ repository or commit. For the selected source:
   retained revision. Approval and source enablement are separate.
 - PUT `/settings`: enable the source, disable packages or individual skills,
   set mandatory rules and publication intent. Reject incompatible settings.
+- POST `/export`: download a bounded ZIP for a selected skill, package or
+  marketplace in the active approved revision. The request binds the source
+  generation and digest and requires explicit private-content consent.
 - DELETE `/revision`: remove an inactive revision. DELETE the source only
   while disabled and without mandatory rules.
 
@@ -142,6 +147,39 @@ whose target no longer exists; reconcile those settings before activating a
 revision that removes skills. This is
 advisory workflow data, not a permission grant or proof that a model has read,
 obeyed or reconciled instructions. No gate on unrelated Hands is introduced.
+
+## Marketplace and native export
+
+The panel Marketplace view lists packages in the selected source and supports
+an explicit upstream check. Import still stages an exact commit; approval
+and activation remain separate. The Hand builds ZIP archives from verified
+original files of enabled skills, never drafts or disabled skills. Export
+does not alter the registry or publication intent. Private skills require
+explicit consent, including in a mixed package. The generation and active
+revision must still match after assembly. Downloads are bounded to 32 MiB,
+with path collision and traversal checks, and are not retained on the server.
+
+- Skill: one named skill directory containing SKILL.md and its supporting files.
+- Package: a skill-only plugin ZIP with root plugin.json, Codex compatibility
+  manifest, and skills/ directories.
+- Marketplace: an extractable local marketplace root with
+  .agents/plugins/marketplace.json and plugin directories.
+
+Each archive carries _briareus-export.json with the source commit, revision,
+generation, original package versions, and file hashes. Manifests are
+generated for the exported skills; upstream hooks, MCP configuration, apps
+and package resources outside the recorded skill directories are not copied.
+
+Native installation remains a separate user action. In a ChatGPT client with
+the Skills upload feature, upload the individual skill ZIP and complete its
+review. Eligible workspace administrators can separately upload a package
+ZIP through plugin administration. For Codex, extract the marketplace ZIP
+into a local directory and register that directory as a local marketplace
+using the documented client workflow. No native installation API, automatic
+publication, private GitHub adapter or automatic update schedule is introduced.
+See [Skills in ChatGPT](https://help.openai.com/en/articles/20001066-skills-in-chatgpt)
+and the [Codex plugin documentation](https://developers.openai.com/codex/plugins).
+Client eligibility and successful installation must be checked independently.
 
 ## Deployment and acceptance
 

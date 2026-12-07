@@ -97,3 +97,8 @@ PostgreSQL/SQLite persistence remain independent of Valkey availability.
 Transport outage/recovery diagnostics use bounded OTLP attributes and stderr;
 sustained failures warn after 15 seconds, with reminders no more often than
 every 300 seconds.
+
+The authenticated Skills Manager proxy also forwards explicit upstream checks
+and local ZIP exports to the Hand. Only the export route accepts a bounded
+32 MiB binary response with ZIP media type and signature; other management
+responses retain their JSON limits. Export responses are non-cacheable.

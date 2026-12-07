@@ -26,6 +26,7 @@ tokio-util = { version = "0.7", features = ["io"] }
 async-stream = "0.3"
 rmcp = { version = "=3.10.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
 briareus-service-discovery-rs = { path = "../../../shared/service-discovery" }
+briareus-skills-contracts = { path = "../../../shared/contracts/skills" }
 briareus-service-catalog = { path = "../../../shared/services/catalog" }
 briareus-telemetry = { path = "../../../shared/telemetry" }
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }

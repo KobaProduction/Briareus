@@ -350,3 +350,53 @@ pub async fn fetch_github_archive(source: SourceSpec, commit: String) -> Result<
         .await
         .map_err(|_| SkillError::Unavailable)?
 }
+
+/// Read the default branch HEAD through GitHub's fixed raw-SHA representation.
+/// No user-supplied host/ref, redirects, credentials or automatic import.
+pub(super) async fn fetch_github_head(source: &SourceSpec) -> Result<String> {
+    source.validate()?;
+    if source.kind != SourceKind::Github {
+        return Err(SkillError::InvalidSource);
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| SkillError::Unavailable)?;
+    let mut response = client
+        .get(format!(
+            "https://api.github.com/repos/{}/commits/HEAD",
+            source.repository
+        ))
+        .header("User-Agent", "Briareus-Skills-Manager")
+        .header("Accept", "application/vnd.github.sha")
+        .send()
+        .await
+        .map_err(|_| SkillError::Unavailable)?;
+    if !response.status().is_success() {
+        return Err(SkillError::Unavailable);
+    }
+    if response.content_length().is_some_and(|n| n > 128) {
+        return Err(SkillError::Limit);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| SkillError::Unavailable)?
+    {
+        if chunk.len() > 128usize.saturating_sub(body.len()) {
+            return Err(SkillError::Limit);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let sha = std::str::from_utf8(&body)
+        .map_err(|_| SkillError::Unavailable)?
+        .trim();
+    if !git_commit(sha) {
+        return Err(SkillError::Unavailable);
+    }
+    Ok(sha.to_owned())
+}

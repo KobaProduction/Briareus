@@ -189,8 +189,13 @@ carry the expected source generation, and unconfirmed writes require a
 registry reload before another write. File content and drafts remain in
 memory and are never interpreted as HTML or executed. The Skills Manager service logo is the canonical generated Briareus SVG,
 shared with the connection guide's upload PNG.
-No private repository integration, anonymous serving, native client
-installation or live ChatGPT acceptance is implied by the page.
+The Marketplace tab browses packages in the selected source, checks upstream
+HEAD explicitly, and downloads skill, package or marketplace ZIPs. Export
+requires the active approved revision and explicit confirmation of private
+content. The bounded binary download uses the authenticated session transport
+and aborts when the page or account changes. Native upload and installation
+remain separate client actions; no automatic publication, private repository
+integration or anonymous serving is implied.
 
 ### SigNoz alert permissions
 

@@ -1368,6 +1368,63 @@ async fn skills_admin_and_private_reader_boundary() {
         .await
         .unwrap();
     assert_eq!(r.json::<Value>().await.unwrap()[0]["source"], "fixture");
+    // The binary export remains a protected, explicit route; no public writer.
+    let export_path = "/skills/sources/fixture/export";
+    let mut export =
+        json!({"generation":3,"revision":digest,"target":{"kind":"package","package":"fixture"}});
+    let unauth = f
+        .http
+        .post(format!("{}{API}{export_path}", f.base))
+        .json(&export)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    let refused = f
+        .req(reqwest::Method::POST, export_path)
+        .json(&export)
+        .send()
+        .await
+        .unwrap();
+    assert!(refused.status().is_client_error());
+    assert_ne!(
+        refused
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("application/zip")
+    );
+    export["allow_private"] = json!(true);
+    let downloaded = f
+        .req(reqwest::Method::POST, export_path)
+        .json(&export)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(downloaded.status(), StatusCode::OK);
+    assert_eq!(downloaded.headers()["content-type"], "application/zip");
+    assert_eq!(downloaded.headers()["cache-control"], "no-store");
+    let archive = downloaded.bytes().await.unwrap();
+    assert!(archive.starts_with(b"PK\x03\x04"));
+    assert!(
+        archive
+            .windows(b"Approved instructions.".len())
+            .any(|w| w == b"Approved instructions.")
+    );
+    assert!(
+        archive
+            .windows(b"plugin.json".len())
+            .any(|w| w == b"plugin.json")
+    );
+    export["generation"] = json!(2);
+    f.mutate(
+        reqwest::Method::POST,
+        export_path,
+        export,
+        StatusCode::CONFLICT,
+    )
+    .await;
+
     let url =
         format!("{private}/fixture/read?revision={digest}&package=fixture&name=demo&path=SKILL.md");
     let r = f.http.get(&url).bearer_auth(SERVICE).send().await.unwrap();

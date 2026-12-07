@@ -10,3 +10,7 @@ with Control Panel migration 0006. The owner uses the existing PostgreSQL connec
 `skills_manager` schema and an atomic first-start transfer. It authenticates
 its private management router independently of the panel. See the [owner cutover procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
 The separate Cargo lock supports reproducible native domain tests.
+
+The owner also builds bounded local skill-only ZIP exports from active
+approved snapshots, with generation checks, explicit private-content consent
+and original file SHA-256 verification. Export has no publication side effect.

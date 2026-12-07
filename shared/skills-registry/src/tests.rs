@@ -321,6 +321,34 @@ fn real_workflow_archive() {
         )
         .unwrap();
     assert!(r.data.contains("literature") || r.data.contains("Literature"));
+    let mut state = SourceState::new(source()).unwrap();
+    let revision = state.stage(0, snapshot.clone()).unwrap();
+    state.activate(1, &revision).unwrap();
+    state
+        .configure(
+            2,
+            Settings {
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let request = ExportRequest {
+        generation: 3,
+        revision,
+        target: ExportTarget::Marketplace,
+        allow_private: true,
+    };
+    let exported = state.export_archive(&request).unwrap();
+    let restored = import_files(source(), "b".repeat(40), unzip(&exported)).unwrap();
+    assert_eq!(restored.packages.len(), packages);
+    for (name, package) in &snapshot.packages {
+        assert_eq!(restored.packages[name].skills, package.skills);
+    }
+    println!(
+        "marketplace roundtrip: {count} skills, {files} original files, {} ZIP bytes",
+        exported.len()
+    );
 }
 
 #[test]
@@ -478,4 +506,125 @@ fn local_library_creation_and_reference_edits() {
     let third = state.stage(4, snapshot).unwrap();
     assert_eq!(state.review_files(&third, &key()).unwrap().len(), 1);
     assert_eq!(state.review_files(&second, &key()).unwrap().len(), 2);
+}
+
+fn unzip(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    use std::io::{Cursor, Read};
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut files = BTreeMap::new();
+    for index in 0..zip.len() {
+        let mut item = zip.by_index(index).unwrap();
+        assert!(item.enclosed_name().is_some());
+        assert!(!item.is_dir());
+        let name = item.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        item.read_to_end(&mut data).unwrap();
+        assert!(files.insert(name, data).is_none());
+    }
+    files
+}
+
+#[test]
+fn export_all_formats_preserve_exact_bytes_and_provenance() {
+    let (state, digest) = ready();
+    let mut request = ExportRequest {
+        generation: 3,
+        revision: digest.clone(),
+        target: ExportTarget::Skill {
+            package: "example".into(),
+            name: "demo".into(),
+        },
+        allow_private: false,
+    };
+    assert_eq!(
+        state.export_archive(&request),
+        Err(SkillError::PrivateExport)
+    );
+    request.allow_private = true;
+    let original = snapshot('a', "First");
+    let skill = original.skill("example", "demo").unwrap();
+    for (target, prefix, metadata) in [
+        (
+            request.target.clone(),
+            "demo/",
+            "demo/_briareus-export.json",
+        ),
+        (
+            ExportTarget::Package {
+                package: "example".into(),
+            },
+            "skills/demo/",
+            "_briareus-export.json",
+        ),
+        (
+            ExportTarget::Marketplace,
+            "plugins/example/skills/demo/",
+            "_briareus-export.json",
+        ),
+    ] {
+        request.target = target;
+        let bytes = state.export_archive(&request).unwrap();
+        let files = unzip(&bytes);
+        for (path, blob) in &skill.files {
+            assert_eq!(
+                files[&format!("{prefix}{path}")],
+                blob.verified_bytes().unwrap()
+            );
+        }
+        let provenance: serde_json::Value = serde_json::from_slice(&files[metadata]).unwrap();
+        assert_eq!(provenance["revision"], digest);
+        assert_eq!(provenance["generation"], 3);
+        assert_eq!(provenance["commit"], "a".repeat(40));
+        assert_eq!(provenance["publication"], "local-download-only");
+        assert_eq!(
+            provenance["skills"][0]["files"].as_array().unwrap().len(),
+            skill.files.len()
+        );
+        assert_eq!(provenance["skills"][0]["public_intent"], false);
+        assert_eq!(provenance["skills"][0]["package_version"], "1");
+        assert_eq!(bytes, state.export_archive(&request).unwrap());
+        if matches!(request.target, ExportTarget::Marketplace) {
+            let restored = import_files(source(), "b".repeat(40), files).unwrap();
+            assert_eq!(
+                restored.skill("example", "demo").unwrap().files,
+                skill.files
+            );
+        } else if matches!(request.target, ExportTarget::Package { .. }) {
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&files["plugin.json"]).unwrap();
+            assert_eq!(manifest["name"], "example");
+            assert!(semver::Version::parse(manifest["version"].as_str().unwrap()).is_ok());
+            assert!(files.contains_key(".codex-plugin/plugin.json"));
+            assert!(!files.contains_key("mcp.json"));
+        }
+    }
+}
+
+#[test]
+fn export_rejects_drafts_stale_generations_disabled_and_private_skills() {
+    let (mut state, digest) = ready();
+    let mut request = ExportRequest {
+        generation: 3,
+        revision: digest.clone(),
+        target: ExportTarget::Marketplace,
+        allow_private: true,
+    };
+    let next = state.stage(3, snapshot('b', "Candidate")).unwrap();
+    assert_eq!(state.export_archive(&request), Err(SkillError::Conflict));
+    request.generation = 4;
+    request.revision = next;
+    assert_eq!(state.export_archive(&request), Err(SkillError::Conflict));
+    request.revision = digest;
+    let mut settings = state.info().settings;
+    settings.public_skills.insert("example/demo".into());
+    state.configure(4, settings.clone()).unwrap();
+    request.generation = 5;
+    request.allow_private = false;
+    assert!(state.export_archive(&request).is_ok());
+    settings.disabled_skills.insert("example/demo".into());
+    state.configure(5, settings).unwrap();
+    request.generation = 6;
+    assert_eq!(state.export_archive(&request), Err(SkillError::Disabled));
+    request.allow_private = true;
+    assert_eq!(state.export_archive(&request), Err(SkillError::Disabled));
 }

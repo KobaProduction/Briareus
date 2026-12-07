@@ -2,6 +2,7 @@
 //! Imported files are data, never executed or treated as server instructions.
 pub mod database;
 mod editor;
+mod export;
 mod import;
 mod registry;
 pub mod routes;
@@ -48,6 +49,10 @@ pub enum SkillError {
     Disabled,
     #[error("invalid read offset or chunk size")]
     Range,
+    #[error("private skill export requires explicit consent")]
+    PrivateExport,
+    #[error("skill paths cannot be represented safely in a portable archive")]
+    ExportPath,
     #[error("mandatory policy references an unavailable skill")]
     Policy,
 }

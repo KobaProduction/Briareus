@@ -19,6 +19,8 @@ pub(crate) fn admin_routes() -> Router<AdminState> {
             get(admin).delete(admin),
         )
         .route("/admin/api/skills/sources/{source}/stage", post(admin))
+        .route("/admin/api/skills/sources/{source}/upstream", get(admin))
+        .route("/admin/api/skills/sources/{source}/export", post(admin))
         .route("/admin/api/skills/sources/{source}/draft", post(admin))
         .route("/admin/api/skills/sources/{source}/activate", post(admin))
         .route("/admin/api/skills/sources/{source}/settings", put(admin))

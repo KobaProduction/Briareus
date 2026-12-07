@@ -1,7 +1,8 @@
 import { computed, onMounted, onBeforeUnmount, ref } from "vue"
 import { useI18n } from "vue-i18n"
-import { skillsApi, type DraftEdit, type SkillFileInfo, type SkillKey, type SkillSettings, type SkillSummary, type SourceInfo, type SourceSpec } from "@/shared/api/skills"
+import { skillsApi, type DraftEdit, type ExportTarget, type SkillFileInfo, type SkillKey, type SkillSettings, type SkillSummary, type SourceInfo, type SourceSpec } from "@/shared/api/skills"
 import { MAX_SKILL_FILE_BYTES, readCompleteSkillFile, validSkillPath, validSkillSlug } from "@/shared/lib/skill-file"
+import { planSkillExport, saveSkillArchive } from "@/shared/lib/skill-archive"
 import { confirmAction, requestConfirmation } from "@/shared/ui/confirmation"
 import { runtimeConfig } from "@/shared/config/runtime"
 
@@ -57,7 +58,18 @@ export function useSkillsManager() {
     && (!addingFile.value || (validSkillPath(newPath.value) && !files.value.some(f => f.path === newPath.value)))
     && new TextEncoder().encode(fileText.value).length <= MAX_SKILL_FILE_BYTES)
   let alive = true
-  onBeforeUnmount(() => { alive = false })
+  let exportAbort: AbortController | null = null
+  const cancelExport = () => exportAbort?.abort()
+  onMounted(() => {
+    window.addEventListener("briareus:account-changed", cancelExport)
+    window.addEventListener("briareus:auth-expired", cancelExport)
+  })
+  onBeforeUnmount(() => {
+    alive = false
+    cancelExport()
+    window.removeEventListener("briareus:account-changed", cancelExport)
+    window.removeEventListener("briareus:auth-expired", cancelExport)
+  })
 
   function fail(e: unknown, mutation: boolean): void {
     if (!alive) return
@@ -174,6 +186,48 @@ export function useSkillsManager() {
       await loadRevision(candidate.digest, preferredSkill, preferredFile)
       notice.value = t("skills.draftSaved")
     } else notice.value = t("skills.noNewRevision")
+  }
+  async function checkUpstream(): Promise<string | null> {
+    let commit: string | null = null
+    await run(async () => {
+      const current = source.value
+      if (!current || current.source.kind !== "github") return
+      const result = await skillsApi.upstream(current)
+      if (!alive || sourceId.value !== current.source.id || result.generation !== current.generation) return
+      if (!/^[a-f0-9]{40}$/.test(result.commit)) throw new Error(t("skills.failed"))
+      commit = result.commit
+      const active = current.revisions.find(r => r.digest === current.active)
+      notice.value = t(active?.commit === commit ? "skills.upstreamCurrent" : "skills.upstreamCandidate")
+    })
+    return commit
+  }
+  function exportPlan(target: ExportTarget) {
+    return source.value ? planSkillExport(source.value, revisionId.value, skills.value, target) : null
+  }
+  function canExport(target: ExportTarget): boolean {
+    return writable.value && !dirty.value && !!exportPlan(target)
+  }
+  function exportArchive(target: ExportTarget): Promise<void> {
+    if (!canExport(target)) return Promise.resolve()
+    return run(async () => {
+      const plan = exportPlan(target)
+      if (!plan) return
+      if (!await requestConfirmation(t("skills.confirmExport", {
+        count: plan.count, privateCount: plan.privateCount, revision: plan.request.revision.slice(0, 12),
+      })) || !alive) return
+      const controller = new AbortController()
+      exportAbort = controller
+      try {
+        const archive = await skillsApi.export(plan.source, {
+          ...plan.request, allow_private: plan.privateCount > 0,
+        }, controller.signal)
+        if (!alive || controller.signal.aborted) return
+        saveSkillArchive(archive, plan.filename)
+        notice.value = t("skills.exportReady")
+      } finally {
+        if (exportAbort === controller) exportAbort = null
+      }
+    })
   }
   function stage(commit: string): Promise<void> {
     return run(async () => {
@@ -301,7 +355,7 @@ export function useSkillsManager() {
     t, sources, sourceId, source, revisionId, revision, skills, skillId, skill, packages, files, filePath, selectedFile, fileText,
     binaryFile, addingFile, newPath, filter, visibleSkills, dirty, busy, error, notice, refreshRequired,
     writable, canDraft, canSave, selectedIsActive, preview: runtimeConfig.preview,
-    refresh, selectSource, selectRevision, selectSkill, selectFile, createSource, stage, createSkill, startFile, saveFile,
+    refresh, selectSource, selectRevision, selectSkill, selectFile, createSource, stage, checkUpstream, canExport, exportArchive, createSkill, startFile, saveFile,
     activate, removeRevision, removeSource, removeSkill, removeFile, configure, packageEnabled, skillEnabled, effective, setPackage,
     setSkill, setPublic, addPolicy, keyOf, validSkillSlug,
   }

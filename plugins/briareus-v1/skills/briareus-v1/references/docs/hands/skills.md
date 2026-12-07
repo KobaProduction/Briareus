@@ -33,6 +33,9 @@ startup, with exact source and snapshot preservation, according to
 the [owner cutover procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
 This source contract alone does not certify that a deployed node has migrated.
 
-Source contracts do not certify live availability or authenticated consumer
-acceptance. Private repository adapters and native client export remain
-follow-up work.
+The Marketplace view adds an explicit upstream check, package browsing and
+local ZIP export of enabled, approved skills with exact provenance. See the
+[owner export contract](../../services/hands/skills-manager/README.md#marketplace-and-native-export).
+Native installation and publication remain separate user actions. Private
+repository adapters remain follow-up work. Source contracts do not certify
+live availability or authenticated consumer acceptance.

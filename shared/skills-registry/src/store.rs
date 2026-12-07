@@ -17,6 +17,7 @@ pub struct SkillStore {
     writes: Arc<Mutex<()>>,
     imports: Arc<Semaphore>,
     reads: Arc<Semaphore>,
+    exports: Arc<Semaphore>,
 }
 fn storage(_: sqlx::Error) -> SkillError {
     SkillError::Storage
@@ -271,6 +272,7 @@ impl SkillStore {
             writes: Arc::new(Mutex::new(())),
             imports: Arc::new(Semaphore::new(1)),
             reads: Arc::new(Semaphore::new(4)),
+            exports: Arc::new(Semaphore::new(1)),
         }
     }
     pub async fn create(&self, spec: SourceSpec) -> Result<SourceInfo> {
@@ -470,6 +472,53 @@ impl SkillStore {
         }
         Ok(info)
     }
+    /// Resolve HEAD only on explicit request; staging still requires an exact SHA.
+    pub async fn upstream_commit(&self, source: &str, expected: u64) -> Result<UpstreamCommit> {
+        let _slot = self
+            .imports
+            .try_acquire()
+            .map_err(|_| SkillError::Unavailable)?;
+        let info = self.info(source).await?;
+        if info.generation != expected {
+            return Err(SkillError::Conflict);
+        }
+        let commit = super::import::fetch_github_head(&info.source).await?;
+        if self.info(source).await?.generation != expected {
+            return Err(SkillError::Conflict);
+        }
+        Ok(UpstreamCommit {
+            generation: expected,
+            commit,
+        })
+    }
+
+    /// Keep a single bounded export in flight; no persistent archive or publication.
+    pub async fn export(&self, source: &str, request: ExportRequest) -> Result<Vec<u8>> {
+        let slot = self
+            .exports
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| SkillError::Unavailable)?;
+        let active = self.active(source).await?;
+        let generation = request.generation;
+        let revision = request.revision.clone();
+        let settings = active.info().settings;
+        let (_slot, bytes) = tokio::task::spawn_blocking(move || {
+            let bytes = active.export_archive(&request)?;
+            Ok::<_, SkillError>((slot, bytes))
+        })
+        .await
+        .map_err(|_| SkillError::Unavailable)??;
+        let current = self.info(source).await?;
+        if current.generation != generation
+            || current.active.as_deref() != Some(&revision)
+            || current.settings != settings
+        {
+            return Err(SkillError::Conflict);
+        }
+        Ok(bytes)
+    }
+
     pub async fn stage_github(
         &self,
         source: &str,

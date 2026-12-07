@@ -323,6 +323,37 @@ impl SourceState {
         }
         snapshot.skill(&key.package, &key.name)
     }
+    /// One authoritative active snapshot and matching generation; never export a draft.
+    pub(super) fn export_archive(&self, request: &ExportRequest) -> Result<Vec<u8>> {
+        if self.generation != request.generation {
+            return Err(SkillError::Conflict);
+        }
+        let (revision, snapshot) = self.active_snapshot()?.ok_or(SkillError::Disabled)?;
+        if revision != request.revision {
+            return Err(SkillError::Conflict);
+        }
+        self.settings.validate(Some(snapshot))?;
+        let bootstrap = self.bootstrap(None)?;
+        let selected = bootstrap
+            .skills
+            .into_iter()
+            .filter(|skill| match &request.target {
+                ExportTarget::Skill { package, name } => {
+                    &skill.package == package && &skill.name == name
+                }
+                ExportTarget::Package { package } => &skill.package == package,
+                ExportTarget::Marketplace => true,
+            })
+            .collect::<Vec<_>>();
+        if selected.is_empty() {
+            return Err(SkillError::Disabled);
+        }
+        if !request.allow_private && selected.iter().any(|skill| !skill.public) {
+            return Err(SkillError::PrivateExport);
+        }
+        super::export::build(snapshot, request, &selected)
+    }
+
     pub fn list_files(&self, revision: &str, key: &SkillKey) -> Result<Vec<FileInfo>> {
         Ok(self.selected(revision, key)?.list_files())
     }

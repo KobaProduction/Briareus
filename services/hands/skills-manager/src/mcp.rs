@@ -100,7 +100,9 @@ fn registry_error(e: SkillError) -> HandError {
         | SkillError::Conflict
         | SkillError::InvalidSource
         | SkillError::Range
-        | SkillError::Limit => HandError::Invalid(e.to_string()),
+        | SkillError::Limit
+        | SkillError::PrivateExport
+        | SkillError::ExportPath => HandError::Invalid(e.to_string()),
         SkillError::Metadata | SkillError::Manifest | SkillError::Integrity => {
             HandError::InvalidResponse
         }

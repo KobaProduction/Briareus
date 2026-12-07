@@ -7,7 +7,7 @@ import { i18n } from "@/shared/i18n"
 
 export interface RequestOptions { notifyErrors?: boolean }
 
-export async function request<T>(path: string, init: RequestInit = {}, options: RequestOptions = {}): Promise<T> {
+export async function requestResponse(path: string, init: RequestInit = {}, options: RequestOptions = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json")
   const method = init.method ?? "GET"
@@ -64,6 +64,11 @@ export async function request<T>(path: string, init: RequestInit = {}, options: 
     )
     throw error
   }
+  return response
+}
+
+export async function request<T>(path: string, init: RequestInit = {}, options: RequestOptions = {}): Promise<T> {
+  const response = await requestResponse(path, init, options)
   const contentType = response.headers.get("content-type") || ""
   return (contentType.includes("application/json") ? await response.json() : await response.text()) as T
 }

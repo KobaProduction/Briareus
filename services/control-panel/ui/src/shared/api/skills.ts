@@ -1,4 +1,5 @@
-import { jsonBody, request } from "./transport"
+import { jsonBody, request, requestResponse } from "./transport"
+import { readSkillArchive } from "@/shared/lib/skill-archive"
 
 export type SourceKind = "github" | "local"
 export interface SourceSpec {
@@ -52,6 +53,17 @@ export interface SkillReadChunk {
   encoding: "utf8" | "base64"
   data: string
 }
+export type ExportTarget =
+  | { kind: "skill"; package: string; name: string }
+  | { kind: "package"; package: string }
+  | { kind: "marketplace" }
+export interface ExportRequest {
+  generation: number
+  revision: string
+  target: ExportTarget
+  allow_private: boolean
+}
+export interface UpstreamCommit { generation: number; commit: string }
 export type DraftEdit =
   | { operation: "create_skill"; package: string; name: string; description: string; body: string }
   | { operation: "put_text"; skill: SkillKey; path: string; text: string }
@@ -67,6 +79,12 @@ const quiet = { notifyErrors: false }
 export const skillsApi = {
   list: () => request<SourceInfo[]>(root, {}, quiet),
   create: (source: SourceSpec) => request<SourceInfo>(root, { method: "POST", body: jsonBody(source) }, quiet),
+  upstream: (source: SourceInfo) => request<UpstreamCommit>(sourcePath(source.source.id) + "/upstream?" + query({ generation: source.generation }), {}, quiet),
+  export: async (source: string, payload: ExportRequest, signal: AbortSignal): Promise<Blob> => readSkillArchive(
+    await requestResponse(sourcePath(source) + "/export", {
+      method: "POST", body: jsonBody(payload), signal,
+    }, quiet), signal,
+  ),
   stage: (source: SourceInfo, commit: string) => request<SourceInfo>(sourcePath(source.source.id) + "/stage", {
     method: "POST", body: jsonBody({ generation: source.generation, commit }),
   }, quiet),

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
-import { BookOpen, FileText, GitBranch, LibraryBig, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-vue-next"
+import { BookOpen, Download, FileText, GitBranch, LibraryBig, Package, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-vue-next"
 import { useServiceCatalog } from "@/shared/services/store"
 import { navigation } from "@/shared/navigation/router"
 import { type SourceSpec } from "@/shared/api/skills"
@@ -16,6 +16,7 @@ const { t } = useI18n()
 const m = reactive(useSkillsManager())
 const catalog = useServiceCatalog()
 const section = ref("library")
+const marketplaceFilter = ref("")
 const createSourceOpen = ref(false)
 const createSkillOpen = ref(false)
 const sourceDraft = reactive<SourceSpec>({ id: "", kind: "github", repository: "", marketplace_root: "" })
@@ -30,15 +31,37 @@ const skillValid = computed(() => m.validSkillSlug(skillDraft.package) && m.vali
   && skillDraft.description.trim().length > 0 && [...skillDraft.description].length <= 1024
   && new TextEncoder().encode(skillDraft.body).length <= MAX_SKILL_FILE_BYTES - 8192)
 const visiblePackages = computed(() => [...new Set(m.visibleSkills.map(s => s.package))])
+const marketplacePackages = computed(() => {
+  const q = marketplaceFilter.value.trim().toLowerCase()
+  return m.packages.map(name => {
+    const skills = m.skills.filter(s => s.package === name)
+    const enabled = m.selectedIsActive ? skills.filter(m.effective) : []
+    return { name, skills, enabled, version: skills[0]?.package_version || "—" }
+  }).filter(pkg => !q || [pkg.name, ...pkg.skills.flatMap(s => [s.name, s.description])].some(s => s.toLowerCase().includes(q)))
+})
 const tabs = computed(() => [
   { id: "library", label: t("skills.library"), badge: m.skills.length },
+  { id: "marketplace", label: t("skills.marketplace"), badge: m.packages.length },
   { id: "policies", label: t("skills.policies"), badge: m.source?.settings.mandatory.length ?? 0 },
 ])
 const publicIntent = computed(() => !!m.skill && !!m.source?.settings.public_skills.includes(m.keyOf(m.skill)))
 // Retain the form text, but require explicitly reopening it after changing its target.
-watch(() => m.sourceId, () => { commit.value = ""; scope.value = ""; createSkillOpen.value = false })
+watch(() => m.sourceId, () => { commit.value = ""; scope.value = ""; marketplaceFilter.value = ""; createSkillOpen.value = false })
 watch(() => m.revisionId, () => { createSkillOpen.value = false })
 
+async function checkUpstream(): Promise<void> {
+  const sha = await m.checkUpstream()
+  if (sha) commit.value = sha
+}
+async function openPackage(name: string): Promise<void> {
+  const first = m.skills.find(s => s.package === name)
+  if (!first) return
+  await m.selectSkill(m.keyOf(first))
+  if (m.skill?.package === name) {
+    m.filter = name
+    section.value = "library"
+  }
+}
 async function submitSource(): Promise<void> {
   if (!m.writable || !sourceValid.value) return
   const spec = { ...sourceDraft }
@@ -114,6 +137,7 @@ function removePolicy(index: number): void {
           </div>
           <form v-if="m.source.source.kind === 'github'" class="flex flex-wrap items-end gap-2" @submit.prevent="m.stage(commit)">
             <label class="min-w-[180px] flex-1 space-y-1 text-xs"><span>{{ t('skills.commit') }}</span><input v-model.trim="commit" :class="inputClass" placeholder="40-character Git commit" maxlength="40" :disabled="!m.writable" /></label>
+            <Button type="button" size="sm" variant="outline" :disabled="!m.writable" @click="checkUpstream()"><RefreshCw class="mr-1 size-3.5" />{{ t('skills.checkUpstream') }}</Button>
             <Button type="submit" size="sm" :disabled="!m.writable || !/^[a-f0-9]{40}$/.test(commit) || m.source.revisions.length >= 4">{{ t('skills.stageImport') }}</Button>
           </form>
           <div v-if="m.source.revisions.length" class="space-y-2">
@@ -177,7 +201,10 @@ function removePolicy(index: number): void {
             <div v-if="m.skill" class="min-w-0 space-y-3 rounded-lg border border-border p-3">
               <div class="flex flex-wrap items-start justify-between gap-2">
                 <div class="min-w-0"><h3 class="flex items-center gap-1.5 break-all font-medium"><BookOpen class="size-4 shrink-0" />{{ m.skill.name }}</h3><p class="mt-1 break-words text-xs text-muted-foreground">{{ m.skill.description }}</p></div>
+                <div class="flex flex-wrap gap-1.5">
+                  <Button size="sm" variant="outline" :disabled="!m.canExport({ kind: 'skill', package: m.skill.package, name: m.skill.name })" @click="m.exportArchive({ kind: 'skill', package: m.skill.package, name: m.skill.name })"><Download class="mr-1 size-3.5" />{{ t('skills.exportSkill') }}</Button>
                 <Button size="sm" variant="outline" :disabled="!m.writable || !m.canDraft" @click="m.removeSkill()">{{ t('skills.removeSkill') }}</Button>
+                </div>
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <h4 class="text-xs font-medium text-muted-foreground">{{ t('skills.files') }}</h4>
@@ -199,6 +226,47 @@ function removePolicy(index: number): void {
               </div>
               <p class="text-xs text-muted-foreground">{{ t('skills.editorHint') }}</p>
             </div>
+          </div>
+        </div>
+
+        <div v-show="section === 'marketplace'" class="min-w-0 space-y-3">
+          <div class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border p-3">
+            <div class="min-w-0 space-y-1">
+              <h3 class="flex items-center gap-2 font-medium"><Package class="size-4 shrink-0" />{{ t('skills.marketplace') }}</h3>
+              <p class="max-w-3xl text-sm text-muted-foreground">{{ t('skills.marketplaceHint') }}</p>
+              <p v-if="!m.selectedIsActive || !m.source.settings.enabled" class="text-xs text-muted-foreground">{{ t('skills.exportRequiresActive') }}</p>
+            </div>
+            <Button size="sm" variant="outline" :disabled="!m.canExport({ kind: 'marketplace' })" @click="m.exportArchive({ kind: 'marketplace' })"><Download class="mr-1 size-3.5" />{{ t('skills.exportMarketplace') }}</Button>
+          </div>
+          <input v-model="marketplaceFilter" :class="inputClass + ' max-w-sm'" :placeholder="t('skills.searchPackages')" :aria-label="t('skills.searchPackages')" />
+          <p v-if="!marketplacePackages.length" class="text-sm text-muted-foreground">{{ t('skills.emptySkills') }}</p>
+          <div class="grid min-w-0 gap-3 md:grid-cols-2 2xl:grid-cols-3">
+            <article v-for="pkg in marketplacePackages" :key="pkg.name" class="flex min-w-0 flex-col gap-3 rounded-lg border border-border p-3">
+              <div class="flex items-start gap-2">
+                <Package class="mt-0.5 size-5 shrink-0 text-muted-foreground" />
+                <div class="min-w-0 flex-1">
+                  <h4 class="break-words text-sm font-medium">{{ pkg.name }}</h4>
+                  <p class="break-words text-xs text-muted-foreground">{{ t('skills.packageVersion', { version: pkg.version }) }}</p>
+                  <p class="text-xs text-muted-foreground">{{ t('skills.packageInventory', { enabled: pkg.enabled.length, total: pkg.skills.length }) }}</p>
+                </div>
+                <Switch :model-value="m.packageEnabled(pkg.name)" :disabled="!m.writable || !m.selectedIsActive" :aria-label="t('skills.enablePackage', { name: pkg.name })" @update:model-value="value => m.setPackage(pkg.name, value)" />
+              </div>
+              <div class="min-w-0 flex-1 space-y-1 text-xs text-muted-foreground">
+                <p v-for="item in pkg.skills.slice(0, 4)" :key="item.name" class="break-words">{{ item.name }}<span v-if="m.selectedIsActive && !m.effective(item)"> · {{ t('skills.inactive') }}</span></p>
+                <p v-if="pkg.skills.length > 4">{{ t('skills.moreSkills', { count: pkg.skills.length - 4 }) }}</p>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" :disabled="m.busy" @click="openPackage(pkg.name)">{{ t('skills.openPackage') }}</Button>
+                <Button size="sm" variant="outline" :disabled="!m.canExport({ kind: 'package', package: pkg.name })" @click="m.exportArchive({ kind: 'package', package: pkg.name })"><Download class="mr-1 size-3.5" />{{ t('skills.exportPackage') }}</Button>
+              </div>
+            </article>
+          </div>
+          <div class="space-y-2 rounded-lg border border-border p-3 text-sm">
+            <h4 class="font-medium">{{ t('skills.nativeInstall') }}</h4>
+            <p class="text-muted-foreground">{{ t('skills.nativeSkillHint') }}</p>
+            <p class="text-muted-foreground">{{ t('skills.nativePluginHint') }}</p>
+            <p class="text-muted-foreground">{{ t('skills.nativeMarketplaceHint') }}</p>
+            <a class="text-primary underline underline-offset-2" href="https://developers.openai.com/plugins/build/plugins" target="_blank" rel="noopener noreferrer">{{ t('skills.nativeDocs') }}</a>
           </div>
         </div>
 

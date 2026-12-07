@@ -76,3 +76,32 @@ pub struct EnabledSource {
     pub revision: String,
     pub generation: u64,
 }
+
+/// Archive responses are allowed only on the explicit authenticated export route.
+pub const MAX_SKILL_EXPORT_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExportTarget {
+    Skill { package: String, name: String },
+    Package { package: String },
+    Marketplace,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ExportRequest {
+    pub generation: u64,
+    pub revision: String,
+    pub target: ExportTarget,
+    /// Explicit local download consent for any non-public skill. Does not publish.
+    #[serde(default)]
+    pub allow_private: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamCommit {
+    pub generation: u64,
+    pub commit: String,
+}

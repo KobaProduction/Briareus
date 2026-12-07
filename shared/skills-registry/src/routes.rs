@@ -27,7 +27,9 @@ impl IntoResponse for ApiError {
             | SkillError::Manifest
             | SkillError::Metadata
             | SkillError::Range
-            | SkillError::Limit => StatusCode::UNPROCESSABLE_ENTITY,
+            | SkillError::Limit
+            | SkillError::ExportPath => StatusCode::UNPROCESSABLE_ENTITY,
+            SkillError::PrivateExport => StatusCode::FORBIDDEN,
             SkillError::NotFound | SkillError::Disabled => StatusCode::NOT_FOUND,
             SkillError::Conflict | SkillError::Policy => StatusCode::CONFLICT,
             SkillError::Unavailable | SkillError::Storage | SkillError::Integrity => {
@@ -161,6 +163,8 @@ fn admin_routes() -> Router<SkillStore> {
             get(info).delete(remove_source),
         )
         .route("/private/skills/sources/{source}/stage", post(stage))
+        .route("/private/skills/sources/{source}/upstream", get(upstream))
+        .route("/private/skills/sources/{source}/export", post(export))
         .route(
             "/private/skills/sources/{source}/draft",
             post(draft).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
@@ -207,6 +211,30 @@ async fn info(
     Path(source): Path<String>,
 ) -> std::result::Result<Json<SourceInfo>, ApiError> {
     Ok(Json(s.info(&source).await?))
+}
+async fn upstream(
+    State(s): State<SkillStore>,
+    Path(source): Path<String>,
+    Query(q): Query<Generation>,
+) -> std::result::Result<Json<UpstreamCommit>, ApiError> {
+    Ok(Json(s.upstream_commit(&source, q.generation).await?))
+}
+async fn export(
+    State(s): State<SkillStore>,
+    Path(source): Path<String>,
+    Json(q): Json<ExportRequest>,
+) -> std::result::Result<Response, ApiError> {
+    let bytes = s.export(&source, q).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip"),
+            (header::CONTENT_DISPOSITION, "attachment"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 async fn stage(
     State(s): State<SkillStore>,
