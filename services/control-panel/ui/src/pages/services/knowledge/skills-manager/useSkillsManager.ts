@@ -5,6 +5,7 @@ import { MAX_SKILL_FILE_BYTES, readCompleteSkillFile, validSkillPath, validSkill
 import { planSkillExport, saveSkillArchive } from "@/shared/lib/skill-archive"
 import { confirmAction, requestConfirmation } from "@/shared/ui/confirmation"
 import { runtimeConfig } from "@/shared/config/runtime"
+import { normalizeSkillSearch } from "./skill-presentation"
 
 const keyOf = (skill: SkillKey): string => skill.package + "/" + skill.name
 const keyOnly = (skill: SkillKey): SkillKey => ({ package: skill.package, name: skill.name })
@@ -46,8 +47,8 @@ export function useSkillsManager() {
   const selectedFile = computed(() => files.value.find(f => f.path === filePath.value))
   const packages = computed(() => [...new Set(skills.value.map(s => s.package))])
   const visibleSkills = computed(() => {
-    const q = filter.value.trim().toLowerCase()
-    return skills.value.filter(s => !q || [s.package, s.name, s.description].some(v => v.toLowerCase().includes(q)))
+    const q = normalizeSkillSearch(filter.value)
+    return skills.value.filter(s => !q || [s.package, s.name, s.description].some(v => normalizeSkillSearch(v).includes(q)))
   })
   const dirty = computed(() => addingFile.value || fileText.value !== original.value)
   const selectedIsActive = computed(() => !!revisionId.value && source.value?.active === revisionId.value)
@@ -196,8 +197,7 @@ export function useSkillsManager() {
       if (!alive || sourceId.value !== current.source.id || result.generation !== current.generation) return
       if (!/^[a-f0-9]{40}$/.test(result.commit)) throw new Error(t("skills.failed"))
       commit = result.commit
-      const active = current.revisions.find(r => r.digest === current.active)
-      notice.value = t(active?.commit === commit ? "skills.upstreamCurrent" : "skills.upstreamCandidate")
+      notice.value = ""
     })
     return commit
   }

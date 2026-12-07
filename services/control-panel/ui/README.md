@@ -177,34 +177,57 @@ unchanged.
 
 ### Skills Manager administration
 
-The Knowledge / Skills Manager route uses the authenticated registry API.
-Sources may be local libraries or explicitly pinned GitHub marketplace
-repositories. Source, package and skill switches apply to the active
-revision. Disabling suspends applicable mandatory rules without deleting
-them. The editor loads a complete file at its exact revision, verifies byte
-offsets and SHA-256, and preserves text separately from binary files. Saving
-creates a candidate; approval/activation is a separate confirmed action.
-Source and revision removal use the common ConfirmationHost. Mutations
-carry the expected source generation, and unconfirmed writes require a
-registry reload before another write. File content and drafts remain in
-memory and are never interpreted as HTML or executed. The Skills Manager service logo is the canonical generated Briareus SVG,
-shared with the connection guide's upload PNG.
-The Marketplace tab browses packages in the selected source, checks upstream
-HEAD explicitly, and downloads skill, package or marketplace ZIPs. Export
-requires the active approved revision and explicit confirmation of private
-content. The bounded binary download uses the authenticated session transport
-and aborts when the page or account changes. Native upload and installation
-remain separate client actions; no automatic publication, private repository
-integration or anonymous serving is implied.
+The Knowledge / Skills Manager screen is organized around direct tasks rather
+than an API representation: **Marketplace**, **Library**, **Versions**,
+**Policies** and **Permissions**. The source and selected version are available
+in a compact toolbar; exact revision digests and file hashes are behind
+explicit Technical details, not shown in the normal browsing path. Readable
+package and skill titles are presentation-only; the API still receives exact
+identifiers. The selected active version controls availability switches.
+A retained draft can be inspected but cannot be served until separately
+approved. When selected, switch controls are disabled with a focusable
+explanation, not shown as newly revoked settings.
 
-The Skills Manager Permissions view lists verified subject/OAuth-client
-registrations. Use `get_skill_permissions` in the agent to appear in the list.
-The UI shows exact and inherited grants at global/source/package/skill scope,
-with explicit save/revoke/forget confirmation and a generation check. It
-preserves unsaved changes while switching between Registry and Permissions;
-a client/account change invalidates pending writes. The authoritative
-[delegation contract](../../hands/skills-manager/README.md#delegated-administration-591)
-and enforcement belong to Skills Manager.
+Marketplace has compact package cards with a hover/focus summary, a click/touch
+popover of every skill and description, a one-click navigation to the filtered
+Library, enabled counts and bounded ZIP export. GitHub **Check for updates**
+resolves the source's default HEAD explicitly; it is **not** automatic polling,
+nor a separate per-package update. When the source has a newer upstream commit,
+**Import update** stages that exact commit as an immutable draft and opens the
+Versions view for review; it never activates it. If that pinned upstream commit
+is already retained as an imported candidate, **Review update** selects the
+existing revision without re-import. When it matches the active revision,
+there is no new update. History limits and conflict failures remain explicit;
+manual pinned-commit import is still under Versions / Source settings. Native
+installation guidance is behind its own dialog rather than occupying card space.
+
+Library starts with compact, collapsible package groups. Filtering, package
+navigation and the selected editor keep their prior guards. A source/package
+can suspend a skill without resetting its own switch; a focusable pause hint
+explains the effective state. A file's exact SHA-256 and infrequent destructive
+operations live behind Details and actions. Saving text creates a candidate;
+activation, source/version deletion and export still use the existing
+confirmation/consent flows. Policies have their own task view and keep exact
+service IDs internally.
+
+Permissions shows human-readable agents and grouped actions, not OAuth hashes
+or transport labels. An explicit Connection details disclosure retains the
+verified OAuth identity for disambiguation (and a collision-safe confirmation
+uses the exact identity). The same owner-backed grants, scope hierarchy,
+revision check, revocation and invocation audit are preserved; the audit and
+removal of a registered client are secondary disclosures. The user can grant
+access at whole library, source, package or skill scope, with source-wide
+requirements still enforced by the Hand. No new runtime dependency on Control
+Panel is introduced.
+
+UI acceptance requires RU/EN, wide desktop and 320–390px mobile widths, keyboard
+and touch disclosure, source/package and skill disabled states, pending drafts,
+explicit checking/importing updates, revision switching, permissions editing,
+conflict handling and verified code-free horizontal fit. Isolated browser
+fixtures use synthetic API responses, not production credentials or source
+mutations. Real connected/browser acceptance remains a distinct gate after
+publication. Existing byte-verified editor, ZIP export and user/source data
+must remain intact.
 
 ### SigNoz alert permissions
 

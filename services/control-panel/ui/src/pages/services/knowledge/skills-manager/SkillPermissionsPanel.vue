@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from "vue"
+import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
-import { RefreshCw, ShieldCheck, Trash2 } from "lucide-vue-next"
+import { RefreshCw, Info, Trash2, UserRound, Link2 } from "lucide-vue-next"
 import { skillsApi, type DelegationState, type GrantScope, type SkillGrant, type SkillPermission, type SourceInfo, type SkillSummary } from "@/shared/api/skills"
 import { globalSkillScope, grantAllowedAt, grantState, sameGrantScope, setExactGrant, skillPermissions, validGrantScope } from "@/shared/lib/skill-permissions"
 import { confirmAction, requestConfirmation } from "@/shared/ui/confirmation"
 import Button from "@/shared/ui/Button.vue"
 import Switch from "@/shared/ui/Switch.vue"
+import Tooltip from "@/shared/ui/Tooltip.vue"
+import { skillLabel } from "./skill-presentation"
+import type { SkillClientAccess, DelegationEvent } from "@/shared/api/skills"
 
 const props = defineProps<{ sources: SourceInfo[]; skills: SkillSummary[]; currentSource: string }>()
 const { t } = useI18n()
@@ -15,6 +18,11 @@ const clientId = ref("")
 const draft = ref<SkillGrant[]>([])
 const level = ref<"source" | "package" | "skill" | "all">("source")
 const sourceId = ref(props.currentSource)
+watch(() => props.currentSource, source => {
+  // Registry loads asynchronously; do not overwrite a manually entered
+  // scope or a dirty grant form once the operator starts editing.
+  if (source && !sourceId.value) sourceId.value = source
+})
 const packageId = ref("")
 const skillId = ref("")
 const busy = ref(false)
@@ -39,7 +47,19 @@ const names = computed(() => props.skills.filter(s => s.source === sourceId.valu
 const writable = computed(() => !!selected.value && !!data.value && !busy.value && !stale.value)
 const events = computed(() => (data.value?.events ?? []).filter(e => e.actor === clientId.value || e.target_client === clientId.value).slice(-20).reverse())
 
-function scopeLabel(s: GrantScope): string { return [s.source, s.package, s.skill].filter(x => x !== null).join(" / ") || t("skills.grantAll") }
+function scopeLabel(s: GrantScope): string { return [s.source, s.package, s.skill].filter((x): x is string => x !== null).map(skillLabel).join(" / ") || t("skills.grantAll") }
+function clientLabel(row: SkillClientAccess): string {
+  const peers = data.value?.clients.filter(c => c.client.display_name === row.client.display_name) ?? []
+  return row.client.display_name + (peers.length > 1 ? " (" + (peers.findIndex(c => c.client.id === row.client.id) + 1) + ")" : "")
+}
+function auditLabel(event: DelegationEvent): string {
+  const known = ["set_grants", "forget_client", "create_source", "import", "draft", "activate", "set_enabled", "set_mandatory", "set_public_intent", "remove_revision", "remove_source"]
+  return known.includes(event.operation) ? t("skills.auditAction." + event.operation) : t("skills.auditOther")
+}
+function auditActor(event: DelegationEvent): string {
+  const row = data.value?.clients.find(c => c.client.id === event.actor)
+  return row ? clientLabel(row) : t(["set_grants", "forget_client"].includes(event.operation) ? "skills.operator" : "skills.unknownActor")
+}
 function permissionLabel(permission: SkillPermission): string { return t("skills.grant." + permission) }
 function status(permission: SkillPermission) {
   return scopeValid.value ? grantState(draft.value, permission, scope.value) : "none"
@@ -87,10 +107,14 @@ async function save(forget = false): Promise<void> {
   const grants = forget ? [] : clone(draft.value)
   const started = epoch
   busy.value = true; error.value = ""; notice.value = ""
-  const description = forget ? t("skills.forgetClientConfirm", { name: selected.value.client.display_name })
-    : t("skills.confirmGrants", { name: selected.value.client.display_name, count: grants.length })
+  const description = forget ? t("skills.forgetClientConfirm", { name: clientLabel(selected.value) })
+    : t("skills.confirmGrants", { name: clientLabel(selected.value), count: grants.length })
+  // Distinct registered identities can share a display name. Require exact
+  // disambiguation in the confirmation, not in every row of the overview.
+  const duplicates = data.value.clients.filter(c => c.client.display_name === selected.value?.client.display_name).length > 1
+  const exact = duplicates ? "\n" + t("skills.identityDetails") + ": " + selected.value.client.client_id + " / " + id : ""
   try {
-    await confirmAction(description, async () => {
+    await confirmAction(description + exact, async () => {
       if (!alive || started !== epoch || clientId.value !== id) return
       try {
         const next = await skillsApi.setPermissions(id, { generation, grants, forget })
@@ -121,77 +145,74 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <div class="space-y-3">
-    <div class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border p-3">
-      <div class="min-w-0 flex-1 space-y-1">
-        <h2 class="flex items-center gap-2 font-medium"><ShieldCheck class="size-4" />{{ t('skills.permissions') }}</h2>
-        <p class="text-sm text-muted-foreground">{{ t('skills.grantHint') }}</p>
-        <p class="text-xs text-muted-foreground">{{ t('skills.grantIdentityHint') }}</p>
-      </div>
-      <Button size="sm" variant="outline" :disabled="busy" @click="refresh()"><RefreshCw class="mr-1 size-3.5" />{{ t('skills.refresh') }}</Button>
+  <div class="min-w-0 space-y-3">
+    <div class="flex items-center justify-between gap-2">
+      <div class="flex min-w-0 items-center gap-2"><h2 class="text-sm font-medium">{{ t('skills.agentAccess') }}</h2><Tooltip :label="t('skills.grantIdentityHint')"><span tabindex="0" class="inline-flex text-muted-foreground" :aria-label="t('skills.grantIdentityHint')"><Info class="size-4" /></span></Tooltip></div>
+      <Tooltip :label="t('skills.refresh')"><Button size="icon" variant="ghost" :aria-label="t('skills.refresh')" :disabled="busy" @click="refresh()"><RefreshCw class="size-4" :class="busy && 'animate-spin'" /></Button></Tooltip>
     </div>
     <p v-if="error" role="alert" class="rounded-md border border-destructive/40 p-3 text-sm text-destructive">{{ error }}<span v-if="stale"> {{ t('skills.refreshRequired') }}</span></p>
-    <p v-if="notice" role="status" class="text-sm">{{ notice }}</p>
-    <p v-if="busy" role="status" class="text-xs text-muted-foreground">{{ t('skills.working') }}</p>
-    <p v-if="data && !data.clients.length" class="rounded-lg border border-border p-4 text-sm text-muted-foreground">{{ t('skills.noClients') }}</p>
-    <div v-if="data?.clients.length" class="grid min-w-0 gap-3 xl:grid-cols-[minmax(210px,260px)_minmax(0,1fr)]">
-      <aside class="min-w-0 space-y-1 rounded-lg border border-border p-3">
-        <h3 class="mb-2 text-sm font-medium">{{ t('skills.grantClients') }}</h3>
-        <button v-for="row in data.clients" :key="row.client.id" type="button" class="w-full min-w-0 rounded-md p-2 text-left hover:bg-muted" :class="clientId === row.client.id ? 'bg-muted ring-1 ring-border' : ''" :aria-pressed="clientId === row.client.id" :disabled="busy" @click="chooseClient(row.client.id)">
-          <span class="block break-words text-sm font-medium">{{ row.client.display_name }}</span>
-          <span class="block break-all text-xs text-muted-foreground">{{ row.client.client_id }} · {{ row.client.id.slice(0, 12) }}</span>
-          <span class="text-xs text-muted-foreground">{{ row.grants.length ? t('skills.grantCount', { count: row.grants.length }) : t('skills.grantReadOnly') }}</span>
+    <p v-if="notice" role="status" class="text-sm text-muted-foreground">{{ notice }}</p>
+    <p v-if="busy" role="status" class="sr-only">{{ t('skills.working') }}</p>
+    <div v-if="data && !data.clients.length" class="rounded-lg border border-dashed border-border p-5"><p class="text-sm font-medium">{{ t('skills.noAgents') }}</p><details class="mt-2 text-xs text-muted-foreground"><summary class="cursor-pointer">{{ t('skills.connectAgent') }}</summary><p class="mt-2">{{ t('skills.noClients') }}</p></details></div>
+    <div v-if="data?.clients.length" class="grid min-w-0 items-start gap-3 lg:grid-cols-[minmax(180px,230px)_minmax(0,1fr)]">
+      <aside class="min-w-0 rounded-lg border border-border p-2">
+        <h3 class="px-2 py-1 text-xs font-medium text-muted-foreground">{{ t('skills.grantClients') }}</h3>
+        <button v-for="row in data.clients" :key="row.client.id" type="button" class="flex w-full min-w-0 items-center gap-2 rounded-md p-2 text-left hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring" :class="clientId === row.client.id ? 'bg-muted' : ''" :aria-pressed="clientId === row.client.id" :disabled="busy" @click="chooseClient(row.client.id)">
+          <div class="grid size-8 shrink-0 place-items-center rounded-md bg-muted"><UserRound class="size-4 text-muted-foreground" /></div>
+          <div class="min-w-0 flex-1"><span class="block truncate text-sm font-medium" :title="clientLabel(row)">{{ clientLabel(row) }}</span><span class="block text-xs text-muted-foreground">{{ row.grants.length ? t('skills.grantCount', { count: row.grants.length }) : t('skills.grantReadOnly') }}</span></div>
         </button>
       </aside>
       <section v-if="selected" class="min-w-0 space-y-3">
-        <div class="space-y-2 rounded-lg border border-border p-3">
-          <h3 class="break-words font-medium">{{ selected.client.display_name }}</h3>
-          <p class="break-all font-mono text-xs text-muted-foreground">{{ selected.client.id }}</p>
-          <p class="text-sm text-muted-foreground">{{ t('skills.grantReadOnlyHint') }}</p>
+        <div class="space-y-3 rounded-lg border border-border p-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="min-w-0 break-words font-medium">{{ clientLabel(selected) }}</h3>
+            <details class="min-w-0 text-xs text-muted-foreground"><summary class="cursor-pointer rounded focus-visible:ring-2 focus-visible:ring-ring">{{ t('skills.identityDetails') }}</summary><dl class="mt-2 space-y-1"><dt>{{ t('skills.oauthClient') }}</dt><dd class="break-all font-mono">{{ selected.client.client_id }}</dd><dt>{{ t('skills.identityKey') }}</dt><dd class="break-all font-mono">{{ selected.client.id }}</dd></dl></details>
+          </div>
           <div class="grid gap-2 sm:grid-cols-2">
             <label class="space-y-1 text-xs"><span>{{ t('skills.grantScope') }}</span>
               <select v-model="level" :class="inputClass" :disabled="!writable">
-                <option value="source">{{ t('skills.grantSource') }}</option><option value="package">{{ t('skills.package') }}</option><option value="skill">{{ t('skills.skillName') }}</option><option value="all">{{ t('skills.grantAll') }}</option>
+                <option value="source">{{ t('skills.grantSource') }}</option><option value="package">{{ t('skills.grantPackage') }}</option><option value="skill">{{ t('skills.grantSkill') }}</option><option value="all">{{ t('skills.grantAll') }}</option>
               </select>
             </label>
-            <label v-if="level !== 'all'" class="space-y-1 text-xs"><span>{{ t('skills.sourceId') }}</span><input v-model.trim="sourceId" list="grant-source-options" :class="inputClass" maxlength="64" :disabled="!writable" /></label>
+            <label v-if="level !== 'all'" class="space-y-1 text-xs"><span>{{ t('skills.grantSource') }}</span><input v-model.trim="sourceId" list="grant-source-options" :class="inputClass" maxlength="64" :disabled="!writable" /></label>
             <datalist id="grant-source-options"><option v-for="s in sources" :key="s.source.id" :value="s.source.id" /></datalist>
-            <label v-if="level === 'package' || level === 'skill'" class="space-y-1 text-xs"><span>{{ t('skills.package') }}</span><input v-model.trim="packageId" list="grant-package-options" :class="inputClass" maxlength="64" :disabled="!writable" /></label>
+            <label v-if="level === 'package' || level === 'skill'" class="space-y-1 text-xs"><span>{{ t('skills.grantPackage') }}</span><input v-model.trim="packageId" list="grant-package-options" :class="inputClass" maxlength="64" :disabled="!writable" /></label>
             <datalist id="grant-package-options"><option v-for="p in packages" :key="p" :value="p" /></datalist>
-            <label v-if="level === 'skill'" class="space-y-1 text-xs"><span>{{ t('skills.skillName') }}</span><input v-model.trim="skillId" list="grant-skill-options" :class="inputClass" maxlength="64" :disabled="!writable" /></label>
+            <label v-if="level === 'skill'" class="space-y-1 text-xs"><span>{{ t('skills.grantSkill') }}</span><input v-model.trim="skillId" list="grant-skill-options" :class="inputClass" maxlength="64" :disabled="!writable" /></label>
             <datalist id="grant-skill-options"><option v-for="n in names" :key="n" :value="n" /></datalist>
           </div>
-          <p class="text-xs text-muted-foreground">{{ t('skills.grantScopeHint') }}</p>
-          <div v-for="permission in skillPermissions" :key="permission" class="flex min-w-0 items-center justify-between gap-3 border-t border-border py-2">
-            <div class="min-w-0"><p class="text-sm font-medium">{{ permissionLabel(permission) }}</p>
-              <p v-if="status(permission) === 'inherited'" class="text-xs text-muted-foreground">{{ t('skills.grantInherited') }}</p>
-              <p v-else-if="scopeValid && !grantAllowedAt(permission, scope)" class="text-xs text-muted-foreground">{{ t('skills.grantSourceWideOnly') }}</p>
+
+          <div class="flex items-center gap-2 text-xs text-muted-foreground">{{ t('skills.allowedActions') }}<Tooltip :label="t('skills.grantScopeHint')"><span tabindex="0" class="inline-flex" :aria-label="t('skills.grantScopeHint')"><Info class="size-3.5" /></span></Tooltip></div>
+          <div class="grid gap-x-4 sm:grid-cols-2">
+            <div v-for="permission in skillPermissions" :key="permission" class="flex min-h-11 min-w-0 items-center justify-between gap-2 border-t border-border py-2">
+              <div class="flex min-w-0 items-center gap-1.5">
+                <Tooltip :label="t('skills.grantDescription.' + permission)"><span tabindex="0" class="text-sm">{{ permissionLabel(permission) }}</span></Tooltip>
+                <Tooltip v-if="status(permission) === 'inherited'" :label="t('skills.grantInherited')"><span tabindex="0" class="inline-flex text-muted-foreground" :aria-label="t('skills.grantInherited')"><Link2 class="size-3.5" /></span></Tooltip>
+                <Tooltip v-else-if="scopeValid && !grantAllowedAt(permission, scope)" :label="t('skills.grantSourceWideOnly')"><span tabindex="0" class="inline-flex text-muted-foreground" :aria-label="t('skills.grantSourceWideOnly')"><Info class="size-3.5" /></span></Tooltip>
+              </div>
+              <Switch :aria-label="permissionLabel(permission)" :model-value="status(permission) !== 'none'" :disabled="!writable || !scopeValid || !grantAllowedAt(permission, scope) || status(permission) === 'inherited'" @update:model-value="enabled => toggle(permission, enabled)" />
             </div>
-            <Switch :aria-label="permissionLabel(permission)" :model-value="status(permission) !== 'none'" :disabled="!writable || !scopeValid || !grantAllowedAt(permission, scope) || status(permission) === 'inherited'" @update:model-value="enabled => toggle(permission, enabled)" />
           </div>
-        </div>
-        <div class="space-y-2 rounded-lg border border-border p-3">
-          <h3 class="text-sm font-medium">{{ t('skills.grantsList') }}</h3>
-          <p v-if="!draft.length" class="text-sm text-muted-foreground">{{ t('skills.grantReadOnly') }}</p>
-          <div v-for="grant in draft" :key="grant.permission + ':' + scopeLabel(grant.scope)" class="flex min-w-0 items-center gap-2 rounded-md border border-border p-2 text-sm">
-            <div class="min-w-0 flex-1"><p class="font-medium">{{ permissionLabel(grant.permission) }}</p><p class="break-all text-xs text-muted-foreground">{{ scopeLabel(grant.scope) }}</p></div>
-            <Button size="sm" variant="outline" :disabled="!writable" :aria-label="t('skills.removeGrant')" @click="remove(grant)"><Trash2 class="size-3.5" /></Button>
-          </div>
-          <div class="flex flex-wrap gap-2">
+          <div class="flex flex-wrap items-center gap-2 border-t border-border pt-3">
             <Button size="sm" :disabled="!writable || !dirty" @click="save()">{{ t('skills.saveGrants') }}</Button>
-            <Button size="sm" variant="outline" :disabled="!writable || !draft.length" @click="draft = []">{{ t('skills.revokeAll') }}</Button>
-            <Button size="sm" variant="outline" :disabled="!writable" @click="save(true)">{{ t('skills.forgetClient') }}</Button>
-          </div>
-          <p v-if="dirty" class="text-xs text-muted-foreground">{{ t('skills.unsaved') }}</p>
-        </div>
-        <div class="space-y-2 rounded-lg border border-border p-3">
-          <h3 class="text-sm font-medium">{{ t('skills.grantAudit') }}</h3>
-          <p v-if="!events.length" class="text-sm text-muted-foreground">{{ t('skills.noGrantEvents') }}</p>
-          <div v-for="(event, i) in events" :key="i" class="border-t border-border pt-2 text-xs">
-            <p class="break-all font-medium">{{ event.operation }} · {{ scopeLabel(event.scope) }}</p>
-            <p class="text-muted-foreground">{{ new Date(event.at * 1000).toLocaleString() }} · {{ event.actor.slice(0, 12) }}</p>
+            <Button size="sm" variant="ghost" :disabled="!writable || !draft.length" @click="draft = []">{{ t('skills.revokeAll') }}</Button>
+            <span v-if="dirty" class="text-xs text-muted-foreground">{{ t('skills.unsaved') }}</span>
           </div>
         </div>
+        <details class="rounded-lg border border-border p-3">
+          <summary class="cursor-pointer text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">{{ t('skills.grantsList') }} <span class="ml-1 text-xs font-normal text-muted-foreground">{{ draft.length }}</span></summary>
+          <p v-if="!draft.length" class="mt-2 text-sm text-muted-foreground">{{ t('skills.grantReadOnly') }}</p>
+          <div v-for="grant in draft" :key="grant.permission + ':' + JSON.stringify(grant.scope)" class="mt-2 flex min-w-0 items-center gap-2 border-t border-border pt-2 text-sm">
+            <div class="min-w-0 flex-1"><p class="font-medium">{{ permissionLabel(grant.permission) }}</p><p class="break-words text-xs text-muted-foreground">{{ scopeLabel(grant.scope) }}</p></div>
+            <Tooltip :label="t('skills.removeGrant')"><Button size="icon" variant="ghost" :disabled="!writable" :aria-label="t('skills.removeGrant')" @click="remove(grant)"><Trash2 class="size-3.5" /></Button></Tooltip>
+          </div>
+        </details>
+        <details class="rounded-lg border border-border p-3">
+          <summary class="cursor-pointer text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">{{ t('skills.grantAudit') }}</summary>
+          <p v-if="!events.length" class="mt-2 text-sm text-muted-foreground">{{ t('skills.noGrantEvents') }}</p>
+          <div v-for="(event, i) in events" :key="i" class="mt-2 border-t border-border pt-2 text-xs"><p class="break-words font-medium">{{ auditLabel(event) }} · {{ scopeLabel(event.scope) }}</p><p class="text-muted-foreground">{{ new Date(event.at * 1000).toLocaleString() }} · {{ auditActor(event) }}</p></div>
+        </details>
+        <details class="text-xs text-muted-foreground"><summary class="cursor-pointer">{{ t('skills.moreActions') }}</summary><Button class="mt-2" size="sm" variant="outline" :disabled="!writable" @click="save(true)">{{ t('skills.forgetClient') }}</Button></details>
       </section>
     </div>
   </div>
