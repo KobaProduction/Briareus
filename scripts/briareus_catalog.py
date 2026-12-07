@@ -95,9 +95,6 @@ def package_owner(path: Path) -> Path:
 @lru_cache
 def source_packages(owners: tuple[str, ...]) -> tuple[Path, ...]:
     pending = [ROOT / owner for owner in owners]
-    runtime = packages().get("briareus_service_runtime")
-    if pending and runtime is not None:
-        pending.append(runtime)
     result = set()
     while pending:
         package = pending.pop()

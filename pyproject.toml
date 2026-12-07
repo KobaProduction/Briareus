@@ -22,9 +22,6 @@ dependencies = [
   "valkey>=6.1,<7",
 ]
 
-[project.scripts]
-mcp-serve = "briareus_service_runtime.asgi:main"
-
 [dependency-groups]
 web = ["playwright>=1.55,<2"]
 dev = [
@@ -48,7 +45,6 @@ packages = [
   "shared/contracts/invocation-events/src/briareus_invocation_events",
   "shared/contracts/json-values/src/briareus_json_values",
   "shared/contracts/mcp-resources/src/briareus_mcp_resources",
-  "shared/contracts/tool-annotations/src/briareus_tool_annotations",
   "shared/policies/browser/src/briareus_browser_policy",
   "shared/policies/github/src/briareus_github_policy",
   "shared/policies/gitlab/src/briareus_gitlab_policy",
@@ -63,9 +59,7 @@ packages = [
   "shared/hand_runtime/src/briareus_hand_runtime",
   "shared/http_transport/src/briareus_http_transport",
   "shared/mcp_client/src/briareus_mcp_client",
-  "shared/service_runtime/src/briareus_service_runtime",
   "shared/telemetry/src/briareus_telemetry",
-  "shared/websocket_transport/src/briareus_websocket_transport",
   "shared/workspace/src/briareus_workspace",
 ]
 
@@ -123,7 +117,6 @@ mypy_path = [
   "shared/contracts/invocation-events/src",
   "shared/contracts/json-values/src",
   "shared/contracts/mcp-resources/src",
-  "shared/contracts/tool-annotations/src",
   "shared/control-panel/browser-policy-client/src",
   "shared/control_panel_client/src",
   "shared/hand_runtime/src",
@@ -136,9 +129,7 @@ mypy_path = [
   "shared/python/environment-models/src",
   "shared/python/environment-parsing/src",
   "shared/server/workspace-mount/src",
-  "shared/service_runtime/src",
   "shared/telemetry/src",
-  "shared/websocket_transport/src",
   "shared/workspace/src",
 ]
 python_version = "3.13"
@@ -171,17 +162,14 @@ module = [
   "briareus_json_values.*",
   "briareus_mcp_resources.*",
   "briareus_terminal_policy.*",
-  "briareus_tool_annotations.*",
   "briareus_cache.*",
   "briareus_control_panel_client.*",
   "briareus_hand_runtime.*",
   "briareus_http_transport.*",
   "briareus_mcp_client.*",
-  "briareus_service_runtime.*",
   "briareus_telemetry.*",
   "briareus_service_catalog.*",
   "briareus_service_discovery.*",
-  "briareus_websocket_transport.*",
   "briareus_workspace.*",
   "briareus_identity_contracts.*",
 ]
