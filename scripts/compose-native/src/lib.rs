@@ -411,8 +411,17 @@ pub fn owner_paths(directory: &Path) -> Result<Vec<PathBuf>> {
     result.sort();
     Ok(result)
 }
+fn deployment_owner_paths(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = owner_paths(&root.join("services"))?;
+    let engines = root.join("engines");
+    if engines.is_dir() {
+        paths.extend(owner_paths(&engines)?);
+    }
+    Ok(paths)
+}
+
 pub fn materialize(root: &Path, check: bool) -> Result<usize> {
-    let paths = owner_paths(&root.join("services"))?;
+    let paths = deployment_owner_paths(root)?;
     ensure!(!paths.is_empty(), "No deployment owners");
     let outputs = paths
         .iter()
@@ -444,7 +453,7 @@ pub fn materialize(root: &Path, check: bool) -> Result<usize> {
 /// Discover the root model, every owner pair and fixture, without walking caches.
 pub fn compose_paths(root: &Path) -> Result<Vec<PathBuf>> {
     let root = root.canonicalize()?;
-    let owners = owner_paths(&root.join("services"))?;
+    let owners = deployment_owner_paths(&root)?;
     ensure!(!owners.is_empty(), "No deployment owners");
     let mut paths = vec![root.join("docker-compose.yaml")];
     for generic in owners {

@@ -1,7 +1,7 @@
 //! Durable registry and serialized per-project sessions. No replay of mutations.
 use crate::{
     config::{Project, Rejected, Settings, validate_id},
-    engine::{Engine, resolve_folder},
+    engine::{Engine, health, resolve_folder},
 };
 use anyhow::{Context, Result, ensure};
 use rmcp::model::{CallToolRequestParams, CallToolResult, Tool};
@@ -67,7 +67,7 @@ struct State {
 pub struct Manager {
     pub settings: Settings,
     state: Mutex<State>,
-    catalog: Mutex<Option<Vec<Tool>>>,
+    catalog: Mutex<Option<(String, Vec<Tool>)>>,
     shutdown: CancellationToken,
 }
 impl Manager {
@@ -136,14 +136,21 @@ impl Manager {
         }
         result
     }
-    fn status(state: &State, p: &Project) -> Status {
+    fn status(state: &State, p: &Project, instance: Option<&str>) -> Status {
         let session = state.sessions.get(&p.project_id);
         let active = session.map_or(0, |s| s.count());
         Status {
             project: p.clone(),
             state: if active > 0 {
                 "busy"
-            } else if session.is_some_and(|s| s.running.load(Ordering::Acquire)) {
+            } else if session.is_some_and(|s| {
+                s.running.load(Ordering::Acquire)
+                    && s.engine.try_lock().is_ok_and(|e| {
+                        e.as_ref().is_some_and(|engine| {
+                            engine.usable() && instance == Some(engine.instance())
+                        })
+                    })
+            }) {
                 "running"
             } else {
                 "stopped"
@@ -155,6 +162,7 @@ impl Manager {
     pub async fn register(&self, mut project: Project) -> Result<Status> {
         validate_id(&project.project_id)?;
         project.folder = resolve_folder(&self.settings.workspace, &project.folder)?;
+        let instance = health(&self.settings).await.ok();
         let mut state = self.state.lock().await;
         ensure!(!state.closed, Rejected("Serena is shutting down"));
         for p in state.projects.values() {
@@ -177,14 +185,15 @@ impl Manager {
         next.insert(project.project_id.clone(), project.clone());
         self.save(&next)?;
         state.projects = next;
-        Ok(Self::status(&state, &project))
+        Ok(Self::status(&state, &project, instance.as_deref()))
     }
     pub async fn list(&self) -> Vec<Status> {
+        let instance = health(&self.settings).await.ok();
         let state = self.state.lock().await;
         state
             .projects
             .values()
-            .map(|p| Self::status(&state, p))
+            .map(|p| Self::status(&state, p, instance.as_deref()))
             .collect()
     }
     async fn stop_locked(state: &mut State, id: &str) -> Result<()> {
@@ -224,7 +233,10 @@ impl Manager {
     }
     pub async fn catalog(&self) -> Result<Vec<Tool>> {
         let mut cache = self.catalog.lock().await;
-        if let Some(tools) = cache.as_ref() {
+        let instance = health(&self.settings).await?;
+        if let Some((cached, tools)) = cache.as_ref()
+            && cached == &instance
+        {
             return Ok(tools.clone());
         }
         let mut engine = tokio::select! {
@@ -235,9 +247,10 @@ impl Manager {
             _ = self.shutdown.cancelled() => { engine.stop().await?; anyhow::bail!(Rejected("Serena is shutting down")); },
             result = tokio::time::timeout(Duration::from_secs(60), engine.client().list_all_tools()) => result,
         };
+        let instance = engine.instance().to_owned();
         engine.stop().await?;
         let tools = result??;
-        *cache = Some(tools.clone());
+        *cache = Some((instance, tools.clone()));
         Ok(tools)
     }
     async fn lease(&self, id: &str) -> Result<Lease> {
@@ -308,7 +321,8 @@ impl Manager {
             let lease = manager.lease(&id).await?;
             let mut slot = lease.0.engine.lock().await;
             ensure!(!manager.shutdown.is_cancelled(), Rejected("Serena is shutting down"));
-            if slot.as_ref().is_some_and(|e| !e.usable()) {
+            let instance = health(&manager.settings).await?;
+            if slot.as_ref().is_some_and(|e| !e.usable() || e.instance() != instance) {
                 slot.as_mut().unwrap().stop().await?;
                 *slot = None;
                 lease.0.running.store(false, Ordering::Release);
@@ -410,7 +424,6 @@ mod tests {
         let manager = Manager::new(Settings {
             workspace,
             state: state.clone(),
-            command: "/unused".into(),
             max_processes: 0,
             idle: Duration::from_secs(30),
             sweep: Duration::from_secs(1),

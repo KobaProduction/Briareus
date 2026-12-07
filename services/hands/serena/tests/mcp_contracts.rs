@@ -1,4 +1,4 @@
-//! Real native HTTP-to-stdio contracts over disposable synthetic projects.
+//! Real native HTTP-to-Unix-socket-to-stdio contracts over disposable projects.
 use rmcp::{
     RoleClient, ServiceExt,
     model::{CallToolRequestParams, CallToolResponse, CallToolResult},
@@ -39,6 +39,7 @@ struct Fixture {
     workspace: PathBuf,
     root: TempDir,
     process: Option<Child>,
+    engine_process: Option<Child>,
     port: u16,
 }
 
@@ -72,13 +73,52 @@ impl Fixture {
             workspace,
             root,
             process: None,
+            engine_process: None,
             port: 0,
         };
+        fixture.start_engine(limit, engine).await;
         fixture.start(limit, engine).await;
         fixture
     }
 
-    async fn start(&mut self, limit: usize, engine: &Path) {
+    async fn start_engine(&mut self, limit: usize, engine: &Path) {
+        assert!(self.engine_process.is_none());
+        let supervisor =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../engines/serena/supervisor.py");
+        assert!(supervisor.is_file());
+        self.engine_process = Some(
+            Command::new("python3")
+                .arg(supervisor)
+                .arg("--command")
+                .arg(engine)
+                .env("SERVER_MOUNT_PATH", &self.workspace)
+                .env("SERENA_STATE_ROOT", self.root.path().join("state"))
+                .env("SERENA_MAX_PROCESSES", limit.to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
+        timeout(Duration::from_secs(10), async {
+            while !self.folder("state/.engine.sock").exists() {
+                assert!(
+                    self.engine_process
+                        .as_mut()
+                        .unwrap()
+                        .try_wait()
+                        .unwrap()
+                        .is_none(),
+                    "engine exited before readiness"
+                );
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("engine did not start");
+    }
+
+    async fn start(&mut self, limit: usize, _engine: &Path) {
         assert!(self.process.is_none());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         self.port = listener.local_addr().unwrap().port();
@@ -87,7 +127,6 @@ impl Fixture {
             Command::new(binary("briareus-serena"))
                 .env("SERVER_MOUNT_PATH", &self.workspace)
                 .env("SERENA_STATE_ROOT", self.root.path().join("state"))
-                .env("SERENA_COMMAND", engine)
                 .env("SERENA_MAX_PROCESSES", limit.to_string())
                 .env("SERENA_IDLE_SECONDS", "30")
                 .env("SERENA_REAP_INTERVAL_SECONDS", "1")
@@ -165,19 +204,26 @@ impl Fixture {
     }
 }
 
+fn stop_owned_child(mut child: Child) {
+    // SAFETY: this PID belongs to our owned, unreaped child.
+    let _ = unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    for _ in 0..250 {
+        if child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
-        if let Some(mut child) = self.process.take() {
-            // SAFETY: owned child PID, still unreaped.
-            let _ = unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-            for _ in 0..100 {
-                if child.try_wait().ok().flatten().is_some() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(child) = self.process.take() {
+            stop_owned_child(child);
+        }
+        if let Some(child) = self.engine_process.take() {
+            stop_owned_child(child);
         }
     }
 }
@@ -347,8 +393,19 @@ async fn catalog_registry_paths_restart() {
         serde_json::from_slice(&fs::read(fixture.folder("state/projects.json")).unwrap()).unwrap();
     assert_eq!(saved["projects"].as_array().unwrap().len(), 2);
     drop(client);
+    let engine_pid = fixture.engine_process.as_ref().unwrap().id();
     fixture.stop().await;
+    assert!(
+        fixture
+            .engine_process
+            .as_mut()
+            .unwrap()
+            .try_wait()
+            .unwrap()
+            .is_none()
+    );
     fixture.start(2, &binary("serena-contract-engine")).await;
+    assert_eq!(fixture.engine_process.as_ref().unwrap().id(), engine_pid);
     let client = fixture.connect().await;
     assert!(
         states(&client)
@@ -521,6 +578,40 @@ async fn unlimited_sessions_idle_reaping_and_moved_folder() {
         "inside Server workspace",
     )
     .await;
+    drop(client);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn engine_restart_refreshes_catalog_and_preserves_registry() {
+    let mut fixture = Fixture::new(2).await;
+    let client = fixture.connect().await;
+    register(&client, "alpha", &fixture.folder("alpha")).await;
+    let first = marker(&client, "alpha").await;
+    let hand_pid = fixture.process.as_ref().unwrap().id();
+    let engine = fixture.engine_process.take().unwrap();
+    tokio::task::spawn_blocking(move || stop_owned_child(engine))
+        .await
+        .unwrap();
+    assert!(
+        client.list_all_tools().await.is_err(),
+        "stale catalog survived engine loss"
+    );
+    assert_eq!(states(&client).await["alpha"]["state"], "stopped");
+    fixture
+        .start_engine(2, &binary("serena-contract-engine"))
+        .await;
+    assert_eq!(fixture.process.as_ref().unwrap().id(), hand_pid);
+    assert!(
+        client
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|t| t.name == "marker")
+    );
+    assert_eq!(marker(&client, "alpha").await["marker"], "alpha");
+    assert_ne!(marker(&client, "alpha").await["pid"], first["pid"]);
     drop(client);
     fixture.stop().await;
 }

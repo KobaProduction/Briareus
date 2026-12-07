@@ -1,14 +1,14 @@
 services:
   serena-mcp-hand:
     init: true
-    mem_limit: ${SERENA_MEMORY_LIMIT:-3g}
+    mem_limit: ${SERENA_HAND_MEMORY_LIMIT:-512m}
     restart: unless-stopped
     stop_grace_period: 35s
     user: "1000:1000"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     healthcheck:
-      test: ["CMD", "nc", "-z", "-w", "1", "127.0.0.1", "8000"]
+      test: ["CMD-SHELL", "nc -z -w 1 127.0.0.1 8000 && briareus-serena --check-engine"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -48,6 +48,7 @@ services:
     - type: volume
       source: workspace
       target: ${SERVER_MOUNT_PATH:-/workspace}
+      read_only: true
     - type: volume
       source: serena-state
       target: /var/lib/briareus/serena
@@ -57,6 +58,7 @@ networks:
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-private
 volumes:
   serena-state:
-    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-serena-state
+    external: true
+    name: ${SERENA_STATE_VOLUME:?}
   workspace:
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-workspace

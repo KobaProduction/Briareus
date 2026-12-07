@@ -1,0 +1,31 @@
+name: Serena Engine Contracts
+
+on:
+  pull_request:
+    branches: [v1]
+    paths:
+      - 'engines/serena/**'
+      - '.github/workflows/serena-engine.yaml'
+  push:
+    branches: [v1]
+    paths:
+      - 'engines/serena/**'
+      - '.github/workflows/serena-engine.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: serena-engine-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise the private supervisor
+        run: python3 -m unittest discover -s engines/serena/tests -v
+      - name: Build the frozen upstream engine, independently of Rust Hand
+        run: docker build -t briareus-serena-engine-contract engines/serena

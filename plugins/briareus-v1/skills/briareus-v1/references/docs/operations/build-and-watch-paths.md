@@ -1,6 +1,6 @@
 # Build inputs, Compose and Watch Paths — V1
 
-Each directory under `services/` containing a canonical `docker-compose.yaml` is an independently deployable owner. There is no central deployment registry or per-owner descriptor. Discovery reads the existing Compose service identity and the owner's actual image recipe/manifests. There are currently four core resources and thirteen optional Hands. Hand images may consume `deploy/templates/mcp-service.yaml` as a build input, not as a deployment owner.
+Each directory under `services/` containing a canonical `docker-compose.yaml` is an independently deployable owner. There is no central deployment registry or per-owner descriptor. Discovery reads the existing Compose service identity and the owner's actual image recipe/manifests. There are currently four core resources and thirteen optional Hands. Hand images may consume `deploy/templates/mcp-service.yaml` as a build input, not as a deployment owner. Independently managed upstream utilities are outside the public service catalog; [Serena Engine](../../engines/serena/README.md) owns its separate `engines/serena/` image and Compose inputs.
 
 ## Generating and validating inputs
 

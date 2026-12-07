@@ -39,6 +39,7 @@ def _source_files() -> dict[str, bytes]:
     paths = {
         Path("AGENTS.md"),
         Path("README.md"),
+        Path("engines/serena/README.md"),
         *[
             p.relative_to(ROOT)
             for p in (ROOT / "docs").rglob("*.md")

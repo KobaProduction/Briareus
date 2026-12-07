@@ -232,6 +232,11 @@ class DeploymentIsolationContracts(unittest.TestCase):
                             if key == "ghidra-projects"
                             else "${GHIDRA_DATA_VOLUME}",
                         )
+                    elif unit.name == "serena" and key == "serena-state":
+                        self.assertIs(volume.get("external"), True)
+                        self.assertEqual(volume["name"], "${SERENA_STATE_VOLUME:?}")
+                        engine = load_model(ROOT / "engines/serena/docker-compose.yaml")
+                        self.assertEqual(mapping(engine["volumes"])[key], volume)
                     else:
                         self.assertIn("${DEPLOYMENT_ENVIRONMENT:?}", str(volume["name"]))
 
@@ -428,8 +433,24 @@ class DeploymentIsolationContracts(unittest.TestCase):
                 self.assertNotIn("FILE_WORKSPACE_ROOT", environment)
                 self.assertNotIn("TERMINAL_WORKSPACE_ROOT", environment)
                 self.assertIn(
-                    Mount("workspace", "${SERVER_MOUNT_PATH:-/workspace}"), service_mounts(service)
+                    Mount(
+                        "workspace",
+                        "${SERVER_MOUNT_PATH:-/workspace}",
+                        read_only=unit.name == "serena",
+                    ),
+                    service_mounts(service),
                 )
+                if unit.name == "serena":
+                    engine = load_model(ROOT / "engines/serena/docker-compose.yaml")
+                    worker = mapping(mapping(engine["services"])["serena-engine"])
+                    self.assertIn(
+                        Mount("workspace", "${SERVER_MOUNT_PATH:-/workspace}"),
+                        service_mounts(worker),
+                    )
+                    self.assertEqual(
+                        mapping(engine["volumes"])["workspace"],
+                        mapping(model["volumes"])["workspace"] | {"external": True},
+                    )
                 volumes.add(mapping(mapping(model["volumes"])["workspace"])["name"])
         self.assertEqual(volumes, {"briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-workspace"})
 
@@ -846,8 +867,13 @@ class DeploymentIsolationContracts(unittest.TestCase):
         mypy_paths, ruff_paths = full["mypy_paths"], full["ruff_paths"]
         assert isinstance(mypy_paths, list)
         assert isinstance(ruff_paths, list)
-        self.assertTrue(all((ROOT / path).is_dir() for path in mypy_paths))
+        engine_source = "engines/serena/supervisor.py"
+        self.assertIn(engine_source, mypy_paths)
+        self.assertTrue((ROOT / engine_source).is_file())
+        self.assertTrue(all((ROOT / path).is_dir() for path in mypy_paths if path != engine_source))
+        self.assertIn("engines", ruff_paths)
         self.assertIn("services", ruff_paths)
+        self.assertTrue(plan([engine_source])["full"])
         self.assertEqual(
             plan(["services/dependencies/chromium/Dockerfile"])["mypy_paths"],
             [],

@@ -35,7 +35,6 @@ pub fn validate_id(id: &str) -> Result<()> {
 pub struct Settings {
     pub workspace: PathBuf,
     pub state: PathBuf,
-    pub command: PathBuf,
     pub max_processes: usize,
     pub idle: Duration,
     pub sweep: Duration,
@@ -63,7 +62,6 @@ impl Settings {
         Ok(Self {
             workspace: read("SERVER_MOUNT_PATH", "/workspace").into(),
             state: read("SERENA_STATE_ROOT", "/var/lib/briareus/serena").into(),
-            command: read("SERENA_COMMAND", "/opt/serena/.venv/bin/serena").into(),
             max_processes: number("SERENA_MAX_PROCESSES", 0, 0, 64)? as usize,
             idle: Duration::from_secs(number("SERENA_IDLE_SECONDS", 300, 30, 86400)?),
             sweep: Duration::from_secs(number("SERENA_REAP_INTERVAL_SECONDS", 15, 1, 3600)?),

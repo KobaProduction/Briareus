@@ -2,18 +2,27 @@
 
 Semantic code navigation and refactoring over Server workspace folders. Register project_id and folder through MCP or SERENA_PROJECTS; each project receives its own stdio process and private Serena state. Process count and idle closure are configurable. No per-project container or network port is created.
 
-The Briareus Hand is native Rust: its private Streamable HTTP endpoint uses
-the shared MCP runtime, discovery, audit and telemetry. Gateway retains the
-external OIDC boundary. The pinned upstream Serena Python distribution and
-its stdio MCP interface remain independent dependencies; no Briareus Python
-facade is installed in the image.
+The Briareus Hand is native Rust and contains no Python, uv, upstream
+Serena distribution or language-server installation. Its private Streamable
+HTTP endpoint uses the shared MCP runtime, discovery, audit and telemetry.
+Gateway retains the external OIDC boundary.
+
+The independently deployed [Serena Engine](../../../engines/serena/README.md)
+owns the pinned Python distribution and its stdio MCP children. The Hand
+opens an authenticated-by-UID Unix socket in the existing private Serena
+state volume. No TCP listener, engine MCP identity, or new shared secret is
+introduced. The Hand's workspace mount is read-only; the Engine is the
+writer of project files and private HOME directories. The Hand alone writes
+the registry. Both keep the existing UID 1000 and internal paths.
 
 Each registered project has a serialized stdio session with a bounded
 300-second call deadline. A disconnected HTTP caller does not cause a possibly
-committed edit to be replayed. A lost child transport produces an explicit
-unknown-outcome error; a subsequent independent call may start a fresh child
-only after cleanup. Stop and idle eviction terminate the owned process group,
-including language-server descendants, without stopping another project.
+committed edit to be replayed. A lost engine transport produces an explicit
+unknown-outcome error. A new independent request can start a fresh session
+only after the previous session's cleanup is confirmed. Stop and idle eviction
+close the socket and wait for engine-owned process group termination.
+An engine restart invalidates the cached catalog by its boot identity;
+Hand health requires the independent engine's health handshake.
 The registry retains the existing `projects.json` format and state volume,
 and project HOME directories retain their identities. Registration and
 unregistration use atomic replacement of the registry; neither deletes
@@ -46,27 +55,25 @@ call is never evicted; when a positive process limit has been reached,
 a new request will evict the least recently used idle session. Existing project registrations and code files persist.
 Failures closing one project are logged and do not disable the next sweep.
 
-The container runs with `init: true` to reap exited orphaned descendants,
-and has a configurable `SERENA_MEMORY_LIMIT` (3 GiB default). This bounds
-memory but does not guarantee LSP memory fits; choose a node-specific
-memory budget and review cgroup pressure/OOM events when tuning concurrency. Docker memory limits count child language servers.
+The Engine container runs with `init: true` to reap orphaned descendants.
+The existing `SERENA_MEMORY_LIMIT` (3 GiB default) now limits the Engine and
+its LSP children. The independent Rust Hand uses
+`SERENA_HAND_MEMORY_LIMIT` (512 MiB default). Set both bounds according to
+measured usage. Project concurrency settings remain the Hand's operational
+policy; set the same `SERENA_MAX_PROCESSES` on both applications so the Engine
+also enforces the limit. The Engine is not rebuilt when the Hand changes.
 
 Language runtimes belong to Server's shared `<SERVER_MOUNT_PATH>/toolchains`.
 Each Serena child prepends `toolchains/bin` from that mount to its PATH, using
 the same Node.js, Bun and Go entry points as Server. Install and update those
-toolchains through Server; they are not bundled again in the Serena image.
-Python for Serena itself remains in its frozen environment. The image provides
-a named Unix account for UID 1000 and the system libraries needed by shared Node.
+toolchains through Server; they are not bundled again. Python for Serena
+itself remains in the Engine's frozen environment. Its pinned source and
+artifact recipe are owned by the independent Engine.
 
-The pinned upstream commit supplies its own frozen runtime lock. PEP 517
-build requirements for Serena's editable installation and `proxy-tools` are
-separately pinned by wheel URL and SHA-256 in `upstream-build-wheels.txt`.
-The Dockerfile downloads and checks those official PyPI artifacts, then uses
-`uv sync --frozen --no-dev --no-index --find-links` to keep build isolation
-without an unpinned index lookup. Locked runtime artifacts still use their
-original URLs and hashes. When changing `SERENA_COMMIT`, verify the build
-wheel set against upstream requirements and run a clean Python 3.13 sync.
-Do not substitute a mutable mirror or disable checksum/TLS checks.
+The Hand retains a read-only workspace view for canonical folder validation.
+The Engine validates the same path again, owns the private HOME and uses the
+operator-owned configuration below. The Engine is a private utility, not
+another public Hand.
 
 A monorepo must select its languages and workspace folders in
 `.serena/project.yml`; automatic initial setup may select only Python. For a
