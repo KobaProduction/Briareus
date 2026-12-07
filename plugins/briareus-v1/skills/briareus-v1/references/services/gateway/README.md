@@ -138,13 +138,11 @@ cargo build --locked --manifest-path services/gateway/Cargo.toml
 .venv/bin/python services/gateway/tests/check_http_contracts.py -q
 .venv/bin/python services/gateway/tests/check_oidc_contracts.py -q
 .venv/bin/python services/gateway/tests/check_introspection_contracts.py -q
-.venv/bin/python services/gateway/tests/check_discovery_contracts.py -q
 .venv/bin/python services/gateway/tests/check_mcp_sessions.py -q
 .venv/bin/python services/gateway/tests/check_mcp_relay.py -q
 cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
 .venv/bin/python services/gateway/tests/check_native_hand_relay.py -q
 .venv/bin/python services/gateway/tests/check_websocket_contracts.py -q
-.venv/bin/python services/gateway/tests/check_catalog_contracts.py -q
 .venv/bin/python services/gateway/tests/check_runtime_packaging.py -q
 .venv/bin/python services/gateway/tests/check_concurrent_mcp_sessions.py -q
 .venv/bin/python services/gateway/tests/check_telemetry.py -q

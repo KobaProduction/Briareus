@@ -26,10 +26,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "shared/python/environment-models/src"))
 sys.path.insert(0, str(ROOT / "shared/python/environment-parsing/src"))
-sys.path.insert(0, str(ROOT / "shared/contracts/json-values/src"))
-sys.path.insert(0, str(ROOT / "shared/contracts/identity/src"))
 sys.path.insert(0, str(ROOT / "tests/support"))
 from machine_assertion_fixture import MachineAssertionFixture  # noqa: E402
 

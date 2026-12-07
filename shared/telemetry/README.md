@@ -1,8 +1,8 @@
 # Briareus telemetry
 
 This leaf owns the native `briareus-telemetry` crate used by Gateway,
-Control Panel API and Hands through their explicit Cargo dependencies, plus
-the retained Python `briareus_telemetry` compatibility/test module. Follow
+Control Panel API and Hands through their explicit Cargo dependencies.
+Follow
 [shared dependency and Watch Path ownership](../../docs/operations/build-and-watch-paths.md);
 this library has no independent deployment watch.
 
@@ -13,8 +13,8 @@ lowercase letters, digits, dots, underscores and hyphens, starting with a letter
 MCP observability distinguishes application failures from rejected tool calls.
 An invalid request (for example a workspace-escaping `cwd`, an unrecognized
 account alias, or an unmatched Serena replacement) is still an MCP tool error
-to the agent and is retained as an `error` in the invocation audit. In the retained Python compatibility tests, explicitly
-classified FastMCP caller rejections log `WARNING` and increment
+to the agent and is retained as an `error` in the invocation audit. Classified native
+caller rejections log `WARNING` and increment
 `mcp.tool.rejections` instead of `mcp.tool.errors`. The regular call count and
 duration metrics still include them. Genuine service, network, and process
 failures remain `ERROR` and increment `mcp.tool.errors`. Rejections are marked

@@ -9,10 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "shared/python/environment-models/src"))
 sys.path.insert(0, str(ROOT / "shared/python/environment-parsing/src"))
-sys.path.insert(0, str(ROOT / "shared/contracts/json-values/src"))
-sys.path.insert(0, str(ROOT / "shared/contracts/identity/src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_mcp_sessions import provider_fixture  # noqa: E402
 from check_oidc_contracts import MachineAssertionFixture, issuer_fixture, rust_gateway  # noqa: E402

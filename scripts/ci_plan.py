@@ -51,26 +51,25 @@ AREAS = catalog_areas()
 CONTRACTS: dict[str, tuple[str, ...]] = {
     "gateway": ("test_briareus_gateway_runtime",),
     "control-panel-api": ("test_briareus_gateway_runtime",),
-    "server": ("test_briareus_operational_integrity",),
+    "server": ("test_briareus_deployment_boundaries",),
     "dependencies": ("test_briareus_deployment_boundaries", "test_briareus_image_packaging"),
     # Native Playwright's own workflow covers its CDP, operator and external MCP.
     "playwright": (),
     "skills-manager": ("test_briareus_gateway_runtime",),
-    "analysis-r": ("test_briareus_operational_integrity",),
-    "analysis-g": ("test_briareus_operational_integrity",),
-    "ghidra": ("test_briareus_operational_integrity",),
+    "analysis-r": ("test_briareus_deployment_boundaries",),
+    "analysis-g": ("test_briareus_deployment_boundaries",),
+    "ghidra": ("test_briareus_deployment_boundaries",),
     # GitHub/GitLab domain and wire tests are owned by their Rust workflow.
     "github": (),
     "gitlab": (),
     **dict.fromkeys(
         ("radare2", "serena", "signoz", "grafana", "coolify"),
-        ("test_briareus_operational_integrity",),
+        ("test_briareus_deployment_boundaries",),
     ),
 }
 DEPLOYMENT_CONTRACTS = (
     "test_briareus_deployment_boundaries",
     "test_briareus_image_packaging",
-    "test_briareus_mcp_templates",
 )
 
 
@@ -179,13 +178,6 @@ def selected_contracts(paths: list[str], areas: list[str], *, deployment: bool) 
         for prefix in AREAS[name].source_prefixes
         for test in (ROOT / prefix / "tests").glob("test_*.py")
     )
-    if any(
-        path.startswith(
-            ("shared/control-panel/", "shared/policies/", "shared/control_panel_client/")
-        )
-        for path in paths
-    ):
-        modules.append("test_briareus_policy_clients")
     modules.extend(
         Path(path).stem
         for path in paths

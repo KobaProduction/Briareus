@@ -295,6 +295,80 @@ mod tests {
     use std::convert::Infallible;
 
     #[tokio::test]
+    async fn known_routes_fail_closed_without_a_live_registry() {
+        let port = {
+            let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            socket.local_addr().unwrap().port()
+        };
+        let identity = ServiceIdentity::new("github", "GitHub", "svc").unwrap();
+        let directory = GatewayDirectory::new(
+            vec![identity.clone()],
+            DirectoryConfig {
+                environment: "test".into(),
+                discovery: Some(briareus_service_discovery_rs::DiscoveryConfig {
+                    enabled: true,
+                    valkey_url: format!("redis://127.0.0.1:{port}/0"),
+                    username: "default".into(),
+                    password: "fixture".into(),
+                    namespace: "briareus:v1".into(),
+                    environment: "test".into(),
+                }),
+                targets: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            directory.lookup_identity("/svc/github/mcp").await.unwrap(),
+            identity
+        );
+        assert_eq!(
+            directory.backend_mcp_url(&identity),
+            "http://github-mcp-hand:8000/mcp"
+        );
+        let available =
+            tokio::time::timeout(Duration::from_secs(6), directory.lookup("/svc/github/mcp"))
+                .await
+                .expect("registry outage must be bounded")
+                .unwrap();
+        assert_eq!(
+            available.failure,
+            Some(DiscoveryFailure::RegistryUnavailable)
+        );
+        assert!(directory.lookup("/svc/unknown/mcp").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn private_probe_cannot_substitute_another_service_identity() {
+        let identity = ServiceIdentity::new("github", "GitHub", "svc").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let provider = Router::new().route(
+            "/health/discovery",
+            get(|| async {
+                axum::Json(serde_json::json!({
+                    "service":{"id":"gitlab","name":"GitLab","group":"svc"},
+                    "environment":"test","ready":true
+                }))
+            }),
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+        let directory = GatewayDirectory::new(
+            vec![identity.clone()],
+            DirectoryConfig {
+                environment: "test".into(),
+                discovery: None,
+                targets: BTreeMap::from([("github".into(), Url::parse(&origin).unwrap())]),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            directory.probe(&identity).await,
+            Err(DiscoveryFailure::IdentityMismatch)
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
     async fn chunked_probe_stops_at_limit_without_waiting_for_eof() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());

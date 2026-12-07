@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import jwt
-from briareus_json_values import JsonObject, json_object
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
@@ -37,7 +36,7 @@ class ZitadelTokenFixture:
         self.jwks_uri: str | None = None
         self.introspection_requests = 0
         self.introspection_status = 200
-        self.introspection_payload: JsonObject = {"active": False}
+        self.introspection_payload: dict[str, object] = {"active": False}
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -64,7 +63,7 @@ class ZitadelTokenFixture:
                     ).encode()
                 elif self.path == fixture.jwks_path:
                     fixture.requests += 1
-                    key = json_object(RSAAlgorithm.to_jwk(fixture.key.public_key(), as_dict=True))
+                    key = RSAAlgorithm.to_jwk(fixture.key.public_key(), as_dict=True)
                     key.update({"kid": fixture.kid, "alg": "RS256", "use": "sig"})
                     content = json.dumps({"keys": [key]}).encode()
                 else:
@@ -86,9 +85,11 @@ class ZitadelTokenFixture:
             issuer_url=f"http://127.0.0.1:{self.server.server_port}",
         )
 
-    def token(self, overrides: JsonObject | None = None, *, omit: tuple[str, ...] = ()) -> str:
+    def token(
+        self, overrides: dict[str, object] | None = None, *, omit: tuple[str, ...] = ()
+    ) -> str:
         now = int(time.time())
-        payload: JsonObject = {
+        payload: dict[str, object] = {
             "iss": self.settings.issuer_url,
             "sub": "user-1",
             "client_id": "registered-public-client",

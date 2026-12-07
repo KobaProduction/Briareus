@@ -325,11 +325,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
             "telemetry",
         ):
             self.assertIn(f"shared/{shared}/**", dependency_paths(server))
-        from briareus_mcp_resources import MCP_SURFACE_PATHS
 
-        self.assertEqual(MCP_SURFACE_PATHS["server"], "/infrastructure/server/mcp")
-        self.assertNotIn("files", MCP_SURFACE_PATHS)
-        self.assertNotIn("terminal", MCP_SURFACE_PATHS)
         self.assertNotIn("auth", all_services)
         self.assertFalse(any(name.startswith("zitadel") for name in all_services))
         fixture = load_model(ROOT / "tests/fixtures/zitadel/docker-compose.yaml")
@@ -351,9 +347,6 @@ class DeploymentIsolationContracts(unittest.TestCase):
             if owner.name != "dependencies":
                 self.assertNotIn("services/dependencies/**", owner.watch_paths(ROOT))
         for path in (
-            "shared/contracts/json-values/src/briareus_json_values/__init__.py",
-            "shared/python/environment-models/src/briareus_environment_models/__init__.py",
-            "shared/server/workspace-mount/src/briareus_server_mount/__init__.py",
             "services/hands/web/playwright/src/control.rs",
         ):
             self.assertNotIn("dependencies", consumers(path))
@@ -377,19 +370,6 @@ class DeploymentIsolationContracts(unittest.TestCase):
                             self.assertFalse(source.startswith(("/", "../")), source)
                             self.assertTrue((context / source).is_file(), source)
 
-    def test_narrow_policy_modules_select_only_their_semantic_consumers(self) -> None:
-        expected = {capability: set() for capability in ("github", "gitlab", "terminal", "browser")}
-        for capability, owners in expected.items():
-            path = f"shared/policies/{capability}/src/briareus_{capability}_policy/__init__.py"
-            with self.subTest(capability=capability):
-                self.assertEqual(consumers(path), owners)
-                selected = plan([path])
-                self.assertEqual(set(selected["areas"]), owners or {"non-code"})
-                self.assertNotIn("dependencies", selected["areas"])
-        for unit in deployments():
-            self.assertNotIn("shared/contracts/**", unit.watchers)
-            self.assertNotIn("shared/policies/**", unit.watchers)
-            self.assertNotIn("shared/python/**", unit.watchers)
 
     def test_native_source_control_dependency_ownership(self) -> None:
         owners = {owner.name: owner for owner in discover_services(ROOT)}
@@ -412,9 +392,6 @@ class DeploymentIsolationContracts(unittest.TestCase):
             "ghidra",
             "serena",
         }
-        watched = consumers("shared/server/workspace-mount/src/briareus_server_mount/__init__.py")
-        # Native owners retain the mount contract without importing the Python package.
-        self.assertEqual(watched, set())
         self.assertEqual(consumers("shared/git/src/local_git.rs"), {"github", "gitlab"})
         volumes = set()
         for unit in deployments():
@@ -703,26 +680,6 @@ class DeploymentIsolationContracts(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(consumers(path), expected)
 
-    def test_common_mcp_template_selects_mcp_processes_without_restarting_dependencies(
-        self,
-    ) -> None:
-        from briareus_mcp_resources import MCP_SURFACE_PATHS
-
-        # Native Hands own their Compose and Rust image; they do not depend
-        # on the common Python MCP process template.
-        self.assertEqual(
-            consumers("deploy/templates/mcp-service.yaml"),
-            set(MCP_SURFACE_PATHS) - {"signoz", "grafana", "coolify", "serena", "playwright"},
-        )
-        self.assertNotIn("dependencies", consumers("deploy/templates/mcp-service.yaml"))
-        self.assertNotIn("control-panel-ui", consumers("deploy/templates/mcp-service.yaml"))
-        for unit in deployments():
-            self.assertFalse(
-                any(
-                    fnmatch.fnmatchcase("deploy/templates/mcp-service.yaml", p)
-                    for p in unit.watchers
-                )
-            )
 
     def test_operator_handout_is_private_and_all_watches_are_directory_globs(self) -> None:
         from briareus_catalog import EXPORT
@@ -803,15 +760,6 @@ class DeploymentIsolationContracts(unittest.TestCase):
             finally:
                 clear_caches()
 
-    def test_shared_identity_transport_only_selects_actual_identity_consumers(self) -> None:
-        self.assertEqual(
-            consumers("shared/contracts/identity/src/briareus_identity_contracts/gateway.py"),
-            set(),
-        )
-        self.assertEqual(
-            consumers("services/hands/web/playwright/src/main.rs"),
-            {"playwright"},
-        )
 
     def test_every_imported_local_source_is_owned_and_selected_by_ci(self) -> None:
         for service in discover_services(ROOT):
@@ -885,30 +833,12 @@ class DeploymentIsolationContracts(unittest.TestCase):
             {
                 "test_briareus_deployment_boundaries",
                 "test_briareus_image_packaging",
-                "test_briareus_mcp_templates",
             }.issubset(template["contract_modules"])
         )
         self.assertEqual(
             plan(["services/control-panel/ui/src/app/App.vue"])["contract_modules"], []
         )
 
-    def test_ci_shared_changes_select_disjoint_source_roots_without_test_fixtures(self) -> None:
-        owner = "shared/contracts/identity"
-        result = plan(
-            [
-                owner + "/src/briareus_identity_contracts/gateway.py",
-                "services/control-panel/api/tests/native_storage.rs",
-                "shared/cache/src/briareus_cache/cache.py",
-            ]
-        )
-        paths = result["mypy_paths"]
-        assert isinstance(paths, list)
-        self.assertEqual(paths.count(owner + "/src"), 1)
-        self.assertIn("shared/cache/src", paths)
-        self.assertTrue(all((ROOT / path).is_dir() for path in paths))
-        for path in paths:
-            self.assertFalse(any(path.startswith(other + "/") for other in paths if path != other))
-        self.assertTrue(result["postgres"])
 
     def test_signoz_native_owner_and_deployment_validation(self) -> None:
         source = "services/hands/observability/signoz/"

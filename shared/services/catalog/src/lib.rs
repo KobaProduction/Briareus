@@ -1,5 +1,4 @@
 //! Shared canonical service catalog for native consumers.
-//! Python validates the same embedded data file through ServiceDefinition.
 use briareus_service_discovery_rs::ServiceIdentity;
 use std::collections::BTreeSet;
 

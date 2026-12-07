@@ -1,6 +1,6 @@
 # Shared packages, discovery and dependency boundaries
 
-The `shared/` tree is a **library tree**, not a fourth runtime subsystem or a separate backend. Services import only the explicit packages they consume. Each image copies only its required owned build inputs; CI derives direct/transitive dependencies from imports and Cargo manifests. The remaining Python shared packages support development and compatibility tests, not deployed Python Hands. Coolify watches only the owner directory; changes in shared packages require explicit deployment of their consumers.
+The `shared/` tree is a **library tree**, not a fourth runtime subsystem or a separate backend. Services import only the explicit packages they consume. Each image copies only its required owned build inputs; CI derives direct/transitive dependencies from imports and Cargo manifests. All shared library implementations are now native Rust; legacy Python package sources have been retired. Transitional Python test fixtures outside `shared/` remain under #597. Coolify watches only the owner directory; changes in shared packages require explicit deployment of their consumers.
 
 ## Service catalog and discovery
 
