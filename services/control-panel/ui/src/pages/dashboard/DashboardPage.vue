@@ -210,6 +210,7 @@ onBeforeUnmount(() => { loadRun += 1; unsubscribe?.() })
       </div>
       <VirtualInfiniteTable
         :columns="recentCallColumns"
+        :table-label="t('nav.calls')"
         :data-source="recentCalls"
         :loading="callStore.state.recentLoading"
         :has-more="false"

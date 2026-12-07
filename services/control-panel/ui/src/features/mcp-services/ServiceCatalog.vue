@@ -83,7 +83,7 @@ async function copy(service: McpServiceDescriptor): Promise<void> {
         </ul>
       </div>
       <div class="hidden h-[min(62vh,560px)] min-h-72 overflow-hidden md:block">
-        <DataTable :columns="columns" :data-source="rows" :loading="catalog.loading" row-key="id" :framed="false" fill-height class="h-full">
+        <DataTable :columns="columns" :table-label="t('services.title')" :data-source="rows" :loading="catalog.loading" row-key="id" :framed="false" fill-height class="h-full">
           <template #bodyCell="{column, record}">
             <span v-if="column.key === 'name'" class="inline-flex min-w-0 items-center gap-2 font-medium"><ServiceLogo :service-id="record.id" /><span class="truncate">{{ record.name }}</span></span>
             <span v-else-if="column.key === 'group'" class="block truncate text-muted-foreground">{{ groupLabel(record.group) }}</span>

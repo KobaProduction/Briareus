@@ -14,6 +14,7 @@ const props = withDefaults(defineProps<{
   page: number
   pageSize: number
   totalRows: number
+  tableLabel?: string
   pageSizeOptions?: number[]
   loading?: boolean
   rowKey?: string | ((record: any) => string)
@@ -49,6 +50,9 @@ function setPageSize(value: string): void {
       class="border-0 shadow-none"
       :columns="columns"
       :data-source="dataSource"
+      :table-label="tableLabel"
+      :total-rows="totalRows"
+      :row-index-offset="(page - 1) * pageSize"
       :loading="loading"
       :row-key="rowKey"
       :scroll-y="scrollY"

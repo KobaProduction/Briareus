@@ -132,6 +132,7 @@ onBeforeUnmount(() => callStore.leaveView())
     <PaginatedTable
       v-if="callStore.state.mode === 'pagination'"
       :columns="columns"
+      :table-label="t('nav.calls')"
       :data-source="rows"
       :loading="loading"
       :page="callStore.state.page"
@@ -161,6 +162,7 @@ onBeforeUnmount(() => callStore.leaveView())
     <VirtualInfiniteTable
       v-else
       :columns="columns"
+      :table-label="t('nav.calls')"
       :data-source="rows"
       :loading="loading"
       :loading-more="callStore.state.loadingMore"

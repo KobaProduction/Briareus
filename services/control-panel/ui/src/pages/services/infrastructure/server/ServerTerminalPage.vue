@@ -255,6 +255,7 @@ onBeforeUnmount(() => clearInterval(poll))
       <h2 class="text-sm font-semibold">{{ t("terminal.workspaces") }}</h2>
       <DataTable
         :columns="workspaceColumns"
+        :table-label="t('terminal.workspaces')"
         :data-source="workspaces"
         :loading="loading && state === null"
         row-key="workspace_id"
@@ -279,6 +280,7 @@ onBeforeUnmount(() => clearInterval(poll))
       <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="text-sm font-semibold">{{ t("terminal.jobs") }}</h2><Select v-model:value="jobFilter" :aria-label="t('terminal.jobFilter')" class="w-48" :options="[{value:'all',label:t('terminal.allJobs')},{value:'active',label:t('terminal.activeJobs')},{value:'finished',label:t('terminal.finishedJobs')}]" /></div>
       <DataTable
         :columns="jobColumns"
+        :table-label="t('terminal.jobs')"
         :data-source="filteredJobs"
         :loading="loading && state === null"
         row-key="job_id"

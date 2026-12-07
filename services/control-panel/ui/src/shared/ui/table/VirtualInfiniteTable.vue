@@ -8,6 +8,7 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   loadingMore?: boolean
   hasMore?: boolean
+  tableLabel?: string
   rowKey?: string | ((record: any) => string)
   scrollY?: number
   clickable?: boolean
@@ -37,6 +38,8 @@ function endReached(): void {
   <DataTable
     :columns="columns"
     :data-source="dataSource"
+    :table-label="tableLabel"
+    :total-rows="hasMore ? -1 : undefined"
     :loading="loading || loadingMore"
     :row-key="rowKey"
     virtual

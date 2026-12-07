@@ -138,6 +138,7 @@ onMounted(() => load(""))
     <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
     <DataTable
       :columns="columns"
+      :table-label="t('nav.files')"
       :data-source="rows"
       :loading="loading"
       row-key="path"

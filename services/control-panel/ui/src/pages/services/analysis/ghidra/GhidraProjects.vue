@@ -228,6 +228,7 @@ onMounted(load)
       <h2 class="text-sm font-semibold">{{ t("analysis.projects") }}</h2>
       <DataTable
         :columns="projectColumns"
+        :table-label="t('analysis.projects')"
         :data-source="projects"
         :loading="loading"
         row-key="project_id"
@@ -282,6 +283,7 @@ onMounted(load)
       </div>
       <DataTable
         :columns="workerColumns"
+        :table-label="t('analysis.workers')"
         :data-source="workers"
         row-key="worker_index"
         :pagination="false"

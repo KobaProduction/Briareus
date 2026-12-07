@@ -26,7 +26,7 @@ describe("P1 mobile administration UI contracts (#600)", () => {
     expect(mobile).toContain('t(\'services.copyAddress\'')
     expect(mobile?.match(/:disabled="!record\.connected \|\| !url\(record\)"/g)).toHaveLength(2)
     expect(source).toContain(':aria-label="t(\'services.showUnavailable\')"')
-    expect(source).toContain('<DataTable :columns="columns" :data-source="rows"')
+    expect(source).toContain('<DataTable :columns="columns" :table-label="t(\'services.title\')" :data-source="rows"')
     expect(source).toContain(':title="url(record) ?? undefined"')
     expect(en.services.connect).toBeTruthy()
     expect(ru.services.connect).toBeTruthy()

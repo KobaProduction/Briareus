@@ -81,7 +81,7 @@ Current frontend infrastructure includes:
 - `shared/navigation/` — shared route metadata, section resolution and hash navigation;
 - `shared/api/` — domain contracts with one authenticated HTTP transport;
 - `shared/settings/` — typed helpers for preserving full backend settings while domain pages edit only owned values;
-- `shared/ui/DataTable.vue` — Ant Design Vue dense table wrapper with virtual scrolling and an end-of-scroll signal.
+- `shared/ui/DataTable.vue` — TanStack Table sorting plus TanStack Virtual windowing with an accessible `table/rowgroup/row/columnheader/cell` structure, explicit row indexes, and an end-of-scroll signal. `PaginatedTable` exposes known server totals/row offsets; `VirtualInfiniteTable` uses an unknown accessible row total while more rows are available. Table labels come from their owning screens, not backend identifiers. Neither the generic table nor its wrappers own route navigation or server-side filters.
 
 ### Dashboard snapshot and destructive-action contracts
 

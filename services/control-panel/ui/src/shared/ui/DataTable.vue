@@ -20,6 +20,9 @@ import type { DataTableColumn } from "@/shared/ui/table/types"
 const props = withDefaults(defineProps<{
   columns: DataTableColumn[]
   dataSource: unknown[]
+  tableLabel?: string
+  totalRows?: number
+  rowIndexOffset?: number
   loading?: boolean
   rowKey?: string | ((record: any) => string)
   pagination?: false | Record<string, unknown>
@@ -82,6 +85,11 @@ const rowVirtualizer = useVirtualizer(computed(() => ({
 
 const virtualRows = computed(() => rowVirtualizer.value.getVirtualItems())
 const totalSize = computed(() => rowVirtualizer.value.getTotalSize())
+const accessibleRowCount = computed(() => {
+  if (props.totalRows === -1) return -1
+  const total = props.totalRows ?? rows.value.length
+  return total + 1 + (total === 0 ? 1 : 0)
+})
 
 function originalKey(record: any, index: number): string {
   if (typeof props.rowKey === "function") return props.rowKey(record)
@@ -99,6 +107,12 @@ function rowRecord(index: number): any {
 
 function sortDirection(columnId: string): false | "asc" | "desc" {
   return table.getColumn(columnId)?.getIsSorted() ?? false
+}
+
+function columnSortAria(columnId: string, sortable: boolean): "ascending" | "descending" | undefined {
+  if (!sortable) return undefined
+  const direction = sortDirection(columnId)
+  return direction === "asc" ? "ascending" : direction === "desc" ? "descending" : undefined
 }
 
 function toggleSort(columnId: string): void {
@@ -137,48 +151,73 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
   >
     <div
       ref="scrollElement"
+      role="table"
+      :aria-label="tableLabel || t('panelMessages.dataTable')"
+      :aria-busy="loading"
+      :aria-colcount="columns.length"
+      :aria-rowcount="accessibleRowCount"
       class="relative overflow-auto"
       :class="fillHeight && 'min-h-0 flex-1'"
       :style="fillHeight ? undefined : { maxHeight: `${scrollY}px` }"
       @scroll="onScroll"
     >
       <div
+        role="row"
+        aria-rowindex="1"
         class="ts-table-head sticky top-0 z-10 grid min-w-full border-b border-border/70 bg-muted/80 backdrop-blur"
         :style="{ gridTemplateColumns: columnTemplate, minWidth: canvasMinWidth }"
       >
-        <button
+        <div
           v-for="(column, index) in columns"
           :key="column.key ?? column.dataIndex ?? index"
-          type="button"
-          :disabled="!(column.sortable ?? Boolean(column.dataIndex && column.key !== 'actions'))"
-          class="flex min-w-0 items-center gap-1.5 px-3 text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground"
+          role="columnheader"
+          :aria-colindex="index + 1"
+          :aria-label="column.title || (column.key === 'actions' ? t('common.actions') : undefined)"
+          :aria-sort="columnSortAria(String(column.key ?? column.dataIndex ?? `column-${index}`), column.sortable ?? Boolean(column.dataIndex && column.key !== 'actions'))"
+          class="flex min-w-0 items-center px-3 text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground"
           :class="[
             column.align === 'right' && 'justify-end text-right',
             column.align === 'center' && 'justify-center text-center',
-            (column.sortable ?? Boolean(column.dataIndex && column.key !== 'actions')) && 'cursor-pointer hover:text-foreground',
           ]"
           :style="{ height: `${rowHeight}px` }"
-          @click="toggleSort(String(column.key ?? column.dataIndex ?? `column-${index}`))"
         >
-          <span class="truncate">{{ column.title }}</span>
-          <template v-if="column.sortable ?? Boolean(column.dataIndex && column.key !== 'actions')">
-            <ArrowUp v-if="sortDirection(String(column.key ?? column.dataIndex ?? `column-${index}`)) === 'asc'" class="size-3 shrink-0" />
-            <ArrowDown v-else-if="sortDirection(String(column.key ?? column.dataIndex ?? `column-${index}`)) === 'desc'" class="size-3 shrink-0" />
-            <ChevronsUpDown v-else class="size-3 shrink-0 opacity-40" />
-          </template>
-        </button>
+          <button
+            v-if="column.sortable ?? Boolean(column.dataIndex && column.key !== 'actions')"
+            type="button"
+            class="flex h-full min-w-0 flex-1 items-center gap-1.5 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            :class="[column.align === 'right' && 'justify-end text-right', column.align === 'center' && 'justify-center text-center']"
+            @click="toggleSort(String(column.key ?? column.dataIndex ?? `column-${index}`))"
+          >
+            <span class="truncate">{{ column.title }}</span>
+            <ArrowUp v-if="sortDirection(String(column.key ?? column.dataIndex ?? `column-${index}`)) === 'asc'" aria-hidden="true" class="size-3 shrink-0" />
+            <ArrowDown v-else-if="sortDirection(String(column.key ?? column.dataIndex ?? `column-${index}`)) === 'desc'" aria-hidden="true" class="size-3 shrink-0" />
+            <ChevronsUpDown v-else aria-hidden="true" class="size-3 shrink-0 opacity-40" />
+          </button>
+          <span v-else class="min-w-0 truncate">{{ column.title }}</span>
+        </div>
       </div>
 
-      <LoadingSkeleton v-if="loading && !dataSource.length" :columns="Math.max(1, columns.length)" :rows="5" />
-      <div v-else-if="!dataSource.length" class="grid h-28 place-items-center text-sm text-muted-foreground">
-        {{ t("panelMessages.noData") }}
+      <div v-if="!dataSource.length" role="rowgroup" class="min-w-full" :style="{ minWidth: canvasMinWidth }">
+        <div role="row" aria-rowindex="2">
+          <div role="cell" :aria-colspan="Math.max(1, columns.length)">
+            <template v-if="loading">
+              <LoadingSkeleton aria-hidden="true" :columns="Math.max(1, columns.length)" :rows="5" />
+              <span role="status" class="sr-only">{{ t("common.loading") }}</span>
+            </template>
+            <div v-else role="status" class="grid h-28 place-items-center text-sm text-muted-foreground">
+              {{ t("panelMessages.noData") }}
+            </div>
+          </div>
+        </div>
       </div>
 
       <template v-else-if="virtual">
-        <div class="relative min-w-full" :style="{ height: `${totalSize}px`, minWidth: canvasMinWidth }">
+        <div role="rowgroup" class="relative min-w-full" :style="{ height: `${totalSize}px`, minWidth: canvasMinWidth }">
           <div
             v-for="virtualRow in virtualRows"
             :key="String(virtualRow.key)"
+            role="row"
+            :aria-rowindex="(rowIndexOffset ?? 0) + virtualRow.index + 2"
             class="ts-table-row absolute left-0 grid w-full border-b border-border/40 text-[12px] hover:bg-accent/45"
             :class="clickable && 'cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2'"
             :tabindex="clickable ? 0 : undefined"
@@ -193,6 +232,8 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
             <div
               v-for="(column, columnIndex) in columns"
               :key="column.key ?? column.dataIndex ?? columnIndex"
+              role="cell"
+              :aria-colindex="columnIndex + 1"
               class="flex min-w-0 items-center px-3"
               :class="[
                 column.align === 'right' && 'justify-end text-right',
@@ -213,10 +254,12 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
         </div>
       </template>
 
-      <div v-else class="min-w-full" :style="{ minWidth: canvasMinWidth }">
+      <div v-else role="rowgroup" class="min-w-full" :style="{ minWidth: canvasMinWidth }">
         <div
           v-for="(row, rowIndex) in rows"
           :key="originalKey(row.original, rowIndex)"
+          role="row"
+          :aria-rowindex="(rowIndexOffset ?? 0) + rowIndex + 2"
           class="ts-table-row grid border-b border-border/40 text-[12px] last:border-b-0 hover:bg-accent/45"
           :class="clickable && 'cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2'"
           :tabindex="clickable ? 0 : undefined"
@@ -227,6 +270,8 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
           <div
             v-for="(column, columnIndex) in columns"
             :key="column.key ?? column.dataIndex ?? columnIndex"
+            role="cell"
+            :aria-colindex="columnIndex + 1"
             class="flex min-w-0 items-center px-3"
             :class="[
               column.align === 'right' && 'justify-end text-right',
@@ -246,7 +291,7 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
         </div>
       </div>
 
-      <div v-if="loading && dataSource.length" class="sticky bottom-0 flex h-7 items-center justify-center border-t border-border/50 bg-card/90 text-[11px] text-muted-foreground backdrop-blur">
+      <div v-if="loading && dataSource.length" aria-hidden="true" class="sticky bottom-0 flex h-7 items-center justify-center border-t border-border/50 bg-card/90 text-[11px] text-muted-foreground backdrop-blur">
         <LoadingSkeleton :columns="Math.max(1, columns.length)" :rows="1" class="w-full !p-1" />
       </div>
     </div>

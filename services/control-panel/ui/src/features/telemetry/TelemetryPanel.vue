@@ -62,6 +62,7 @@ function inspect(record: unknown): void {
 
     <DataTable
       :columns="columns"
+      :table-label="t('telemetry.title')"
       :data-source="events"
       row-key="id"
       :pagination="false"

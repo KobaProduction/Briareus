@@ -404,7 +404,7 @@ onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown
       <p v-for="failure in verificationFailures" :key="failure.id" class="break-words"><span class="font-medium">{{ failure.alias }}</span> · {{ failure.message }}</p>
     </div>
 
-    <DataTable :columns="columns" :data-source="rows" :loading="loading" clickable @row-click="editAccount">
+    <DataTable :columns="columns" :table-label="title" :data-source="rows" :loading="loading" clickable @row-click="editAccount">
       <template #bodyCell="{ column, record, value }">
         <template v-if="column.key === 'alias'">
           <div class="min-w-0">
