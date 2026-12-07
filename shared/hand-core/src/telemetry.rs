@@ -336,12 +336,7 @@ impl Telemetry {
                 ("error.type", error_type),
             ];
             if let Some(detail) = response_shape {
-                let [
-                    scope_attr,
-                    tool_attr,
-                    outcome_attr,
-                    error_attr,
-                ] = diagnostic_attrs;
+                let [scope_attr, tool_attr, outcome_attr, error_attr] = diagnostic_attrs;
                 emit_diagnostic(
                     &inner.logger,
                     severity,
