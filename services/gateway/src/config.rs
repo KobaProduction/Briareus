@@ -215,6 +215,7 @@ pub(crate) struct GatewayConfig {
     pub private_identity: Option<PrivateIdentityConfig>,
     pub provisioning_token: Option<String>,
     pub websocket_max_bytes: usize,
+    pub audit_root: std::path::PathBuf,
     pub commit: String,
     pub telemetry: briareus_telemetry::TelemetryConfig,
 }
@@ -437,6 +438,21 @@ impl GatewayConfig {
             ),
         };
         telemetry.validate()?;
+        // Configuration is the only layer allowed to read process environment.
+        // Test fixtures use a private path; production audit storage is fixed.
+        let audit_root = if runtime.mode == GatewayMode::Test {
+            read("HOME")
+                .map(std::path::PathBuf::from)
+                .filter(|home| home.is_absolute())
+                .unwrap_or_else(|| {
+                    std::env::temp_dir()
+                        .join(format!("briareus-gateway-test-{}", std::process::id()))
+                })
+                .join(".local/state/briareus/gateway/audit")
+                .join(runtime.port.to_string())
+        } else {
+            std::path::PathBuf::from("/var/lib/briareus/gateway/audit")
+        };
         Ok(Self {
             runtime,
             identity,
@@ -444,6 +460,7 @@ impl GatewayConfig {
             private_identity,
             provisioning_token,
             websocket_max_bytes,
+            audit_root,
             commit: source_commit(&read),
             telemetry,
         })
