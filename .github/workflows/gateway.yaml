@@ -96,7 +96,6 @@ jobs:
       - name: Verify Gateway runtime contracts
         run: |
           .venv/bin/ruff check services/gateway/tests
-          .venv/bin/python services/gateway/tests/check_http_contracts.py -q
           .venv/bin/python services/gateway/tests/check_oidc_contracts.py -q
           .venv/bin/python services/gateway/tests/check_introspection_contracts.py -q
           .venv/bin/python services/gateway/tests/check_mcp_sessions.py -q
