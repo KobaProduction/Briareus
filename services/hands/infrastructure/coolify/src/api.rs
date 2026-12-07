@@ -2,6 +2,7 @@
 //! the private MCP layer never forwards arbitrary paths or provider payloads.
 use briareus_hand_core::{
     AccountDirectory, HandError, JsonHttp, ProviderHttpCache, ResolvedAccount, http::ApiSegment,
+    note_response_shape_mismatch,
 };
 use reqwest::{
     Method,
@@ -51,6 +52,29 @@ fn projected_rows(raw: &Value, fields: &str) -> Result<Value, HandError> {
     Ok(Value::Array(
         rows(raw)?.iter().map(|r| project(r, fields)).collect(),
     ))
+}
+
+/// Only a closed set of JSON types is observable; no values, keys or bodies.
+fn list_shape(raw: &Value) -> &'static str {
+    match raw {
+        Value::Array(items) if items.iter().all(Value::is_object) => "array<object>",
+        Value::Array(_) => "array<nonobject>",
+        Value::Object(_) => "object",
+        Value::String(_) => "string",
+        Value::Number(_) => "number",
+        Value::Bool(_) => "boolean",
+        Value::Null => "null",
+    }
+}
+
+fn deployment_rows(raw: &Value, stage: &'static str) -> Result<Value, HandError> {
+    let result = projected_rows(raw, DEPLOYMENT);
+    if matches!(&result, Err(HandError::InvalidResponse)) {
+        // This enriches the existing MCP ERROR event and span; no second
+        // alert event, provider response text or response keys are recorded.
+        note_response_shape_mismatch("coolify", stage, "array<object>", list_shape(raw));
+    }
+    result
 }
 fn merge(mut base: Value, extra: Value) -> Value {
     if let Some(fields) = extra.as_object() {
@@ -400,7 +424,8 @@ impl<D: AccountDirectory> CoolifyApi<D> {
         ))
     }
     pub async fn deployments(&self, a: &ResolvedAccount) -> Result<Value, HandError> {
-        self.listing(a, &["deployments"], DEPLOYMENT).await
+        let response = self.get(a, &["deployments"], &[]).await?;
+        deployment_rows(&response, "deployments.list")
     }
     pub async fn deployment(&self, a: &ResolvedAccount, id: &str) -> Result<Value, HandError> {
         self.metadata(a, &["deployments", id], DEPLOYMENT).await
@@ -413,7 +438,7 @@ impl<D: AccountDirectory> CoolifyApi<D> {
         let raw = self
             .get(a, &["deployments", "applications", id], &[])
             .await?;
-        let items = projected_rows(&raw["deployments"], DEPLOYMENT)?;
+        let items = deployment_rows(&raw["deployments"], "deployments.applications.list")?;
         Ok(json!({"count":rows(&items)?.len(),"deployments":items}))
     }
     pub async fn deployment_logs(
@@ -559,4 +584,28 @@ pub struct LogWindow {
     pub show_timestamps: bool,
     pub offset: Option<i64>,
     pub max_chars: i64,
+}
+
+#[cfg(test)]
+mod response_contract_tests {
+    use super::*;
+
+    #[test]
+    fn deployment_list_shape_is_a_closed_non_secret_taxonomy() {
+        let good = json!([{"status":"finished", "secret":"not-observable"}]);
+        assert_eq!(list_shape(&good), "array<object>");
+        assert!(deployment_rows(&good, "deployments.list").is_ok());
+        for (invalid, category) in [
+            (json!({"message":"synthetic-private-body"}), "object"),
+            (json!([{"status":"queued"}, 123]), "array<nonobject>"),
+            (json!("synthetic-private-body"), "string"),
+            (Value::Null, "null"),
+        ] {
+            assert_eq!(list_shape(&invalid), category);
+            assert!(matches!(
+                deployment_rows(&invalid, "deployments.list"),
+                Err(HandError::InvalidResponse)
+            ));
+        }
+    }
 }

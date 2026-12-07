@@ -18,6 +18,6 @@ pub use provider_http_cache::ProviderHttpCache;
 
 pub use audit::{AuditMetadata, AuditReporter, AuditReporterConfig, AuditStatus};
 
-pub use telemetry::{Telemetry, TelemetryConfig};
+pub use telemetry::{Telemetry, TelemetryConfig, note_response_shape_mismatch};
 
 pub use briareus_service_discovery_rs::{DiscoveryConfig, DiscoveryRegistry, ServiceIdentity};

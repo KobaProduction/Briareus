@@ -132,7 +132,7 @@ resource and impact.
 
 This owner uses native Rust (rmcp), its own `Cargo.toml` and frozen `Cargo.lock`, Dockerfile,
 `docker-compose.yaml` and generated `docker-compose.coolify.yaml`.
-The image contains no Python runtime. Shared Rust hand-core and mcp-runtime implement account resolution, HTTP transport, discovery and audit. No automatic provider HTTP replay is enabled, including reads. No central Management process exists; some legacy wire/audit identifiers
+The image contains no Python runtime. Shared Rust hand-core and mcp-runtime implement account resolution, HTTP transport, discovery and audit. No automatic provider HTTP replay is enabled, including reads. On a successful provider HTTP response whose deployment-list JSON does not match the documented array-of-objects contract, the Hand retains `InvalidResponse` and enriches its existing OTLP tool span and single ERROR record with `provider.response.stage`, `provider.response.expected_shape` and `provider.response.observed_shape`. These fields contain only fixed route-stage names and JSON-type categories (for example `object` versus `array<object>`), never provider response content, object keys, credentials or URLs. A shape mismatch is not automatically retried or normalized to an empty list. No central Management process exists; some legacy wire/audit identifiers
 retain that word for compatibility only.
 
 Tests: `cargo test --locked` from the owner directory; all unit and MCP integration contracts are native Rust. No Python test harness or Python dependency is required. Deployment and source

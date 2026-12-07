@@ -535,12 +535,17 @@ impl PageSession {
         }
         Ok(ids)
     }
-    pub async fn screenshot(&self, full_page: bool) -> Result<Vec<u8>> {
+    pub async fn screenshot(cdp: &Cdp, deadline: Duration, full_page: bool) -> Result<Vec<u8>> {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
+        // A screenshot owns an independent page CDP connection. The shared
+        // browser control socket also carries target inventory, downloads and
+        // other sessions; large image replies must not contend with it.
         let mut params =
             json!({"format":"png","fromSurface":true,"captureBeyondViewport":full_page});
         if full_page {
-            let metrics = self.call("Page.getLayoutMetrics", json!({})).await?;
+            let metrics = cdp
+                .call("Page.getLayoutMetrics", json!({}), deadline)
+                .await?;
             let content = &metrics["cssContentSize"];
             let width = content["width"]
                 .as_f64()
@@ -555,7 +560,7 @@ impl PageSession {
             }
             params["clip"] = json!({"x":content["x"].as_f64().unwrap_or(0.),"y":content["y"].as_f64().unwrap_or(0.),"width":width,"height":height,"scale":1});
         }
-        let response = self.call("Page.captureScreenshot", params).await?;
+        let response = cdp.call("Page.captureScreenshot", params, deadline).await?;
         let data = response["data"].as_str().ok_or(PageError::Protocol)?;
         let bytes = STANDARD.decode(data).map_err(|_| PageError::Protocol)?;
         if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {

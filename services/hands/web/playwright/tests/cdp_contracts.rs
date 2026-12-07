@@ -815,6 +815,39 @@ async fn native_input_and_file_operations() {
         .await
         .unwrap();
     assert_eq!(image["mime_type"], "image/png");
+    // Full-page screenshot uses a dedicated page socket rather than the
+    // session attached to the shared browser-wide CDP connection. Verify
+    // that the metrics and capture requests carry no shared session ID.
+    {
+        let requests = fixture.state.requests.lock().unwrap();
+        let full_page_requests: Vec<_> = requests
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r["method"].as_str(),
+                    Some("Page.getLayoutMetrics" | "Page.captureScreenshot")
+                )
+            })
+            .collect();
+        assert!(
+            full_page_requests
+                .iter()
+                .any(|r| r["method"] == "Page.getLayoutMetrics")
+        );
+        let capture = full_page_requests
+            .iter()
+            .find(|r| r["method"] == "Page.captureScreenshot")
+            .expect("full-page capture command");
+        assert_eq!(capture["params"]["captureBeyondViewport"], true);
+        assert_eq!(capture["params"]["clip"]["width"].as_f64(), Some(100.0));
+        assert_eq!(capture["params"]["clip"]["height"].as_f64(), Some(200.0));
+        assert!(
+            full_page_requests
+                .iter()
+                .all(|r| r.get("sessionId").is_none()),
+            "screenshot must not share browser-wide CDP session"
+        );
+    }
     assert!(
         browser
             .screenshot(id.clone(), "image.png".into(), true, false)

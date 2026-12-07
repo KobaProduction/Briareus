@@ -739,10 +739,21 @@ impl Browser {
     ) -> Result<Value> {
         let owner = self.clone();
         tokio::spawn(async move {
-            // Reject existing destinations before any capture.
             owner.0.workspace.destination(&workspace_path, overwrite)?;
-            let (_activity, page) = owner.page_session(&page_id, false).await?;
-            let bytes = page.screenshot(full_page).await?;
+            // Retain the established policy checks, active-tab protection and
+            // per-page operation guard while the image is captured. This also
+            // serializes screenshots with navigation and other page actions.
+            let (_activity, _page_operation) = owner.page_session(&page_id, false).await?;
+            // Only the image RPC uses a dedicated page socket; large PNG replies
+            // must not contend with the shared browser-wide CDP connection.
+            // Never retry an uncertain capture or restart Chromium.
+            let cdp = Cdp::connect_page(
+                &owner.0.settings.endpoint,
+                &page_id,
+                owner.0.settings.timeout,
+            )
+            .await?;
+            let bytes = PageSession::screenshot(&cdp, owner.0.settings.timeout, full_page).await?;
             owner.0.policy.snapshot()?.require_agent(&page_id)?;
             let store = owner.0.workspace.clone();
             Ok(tokio::task::spawn_blocking(move || {

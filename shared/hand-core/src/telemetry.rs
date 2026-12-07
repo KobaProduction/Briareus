@@ -9,18 +9,47 @@ use opentelemetry::{
 };
 use opentelemetry_sdk::{logs::SdkLogger, trace::SdkTracer};
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Instant, SystemTime},
 };
 
 // A task-local parent is retained across async awaits without attaching an
 // OpenTelemetry thread-local guard to a movable Tokio task.
+#[derive(Clone, Copy)]
+struct ResponseShapeMismatch {
+    stage: &'static str,
+    expected: &'static str,
+    observed: &'static str,
+}
+
 struct ActiveToolTrace {
     scope: &'static str,
     context: Context,
     tracer: SdkTracer,
+    response_shape: Mutex<Option<ResponseShapeMismatch>>,
 }
 tokio::task_local! { static ACTIVE_TOOL: ActiveToolTrace; }
+
+/// Record only fixed, source-defined response-shape labels for an active tool.
+/// Never pass provider payloads, object keys, URLs, credentials or user input.
+pub fn note_response_shape_mismatch(
+    scope: &'static str,
+    stage: &'static str,
+    expected: &'static str,
+    observed: &'static str,
+) {
+    let _ = ACTIVE_TOOL.try_with(|active| {
+        if active.scope == scope {
+            if let Ok(mut current) = active.response_shape.lock() {
+                *current = Some(ResponseShapeMismatch {
+                    stage,
+                    expected,
+                    observed,
+                });
+            }
+        }
+    });
+}
 
 pub(crate) fn provider_span(
     scope: &'static str,
@@ -135,6 +164,7 @@ impl Telemetry {
             scope,
             context: Context::current_with_span(span),
             tracer: inner.tracer.clone(),
+            response_shape: Mutex::new(None),
         };
         ACTIVE_TOOL
             .scope(active, async {
@@ -219,7 +249,31 @@ impl Telemetry {
                 unreachable!("root cause is unwrapped")
             }
         });
+        // A provider's HTTP 200 can still violate its JSON contract. Preserve
+        // the existing single tool-error event, enriched with safe shape labels.
+        let response_shape = if matches!(
+            outcome,
+            Err(error) if matches!(error.root_cause(), HandError::InvalidResponse)
+        ) {
+            ACTIVE_TOOL
+                .try_with(|active| {
+                    (active.scope == scope)
+                        .then(|| active.response_shape.lock().ok().and_then(|entry| *entry))
+                        .flatten()
+                })
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         let mut span_attrs = attrs.to_vec();
+        if let Some(detail) = response_shape {
+            span_attrs.extend([
+                KeyValue::new("provider.response.stage", detail.stage),
+                KeyValue::new("provider.response.expected_shape", detail.expected),
+                KeyValue::new("provider.response.observed_shape", detail.observed),
+            ]);
+        }
         if let Some(kind) = &error_type {
             span_attrs.push(KeyValue::new("error.type", kind.clone()));
         }
@@ -275,17 +329,42 @@ impl Telemetry {
             let _guard = Context::new()
                 .with_remote_span_context(trace_context)
                 .attach();
-            emit_diagnostic(
-                &inner.logger,
-                severity,
-                message,
-                [
-                    ("mcp.scope", scope.to_owned()),
-                    ("mcp.tool", tool.to_owned()),
-                    ("mcp.outcome", outcome_name.to_owned()),
-                    ("error.type", error_type),
-                ],
-            );
+            let diagnostic_attrs = [
+                ("mcp.scope", scope.to_owned()),
+                ("mcp.tool", tool.to_owned()),
+                ("mcp.outcome", outcome_name.to_owned()),
+                ("error.type", error_type),
+            ];
+            if let Some(detail) = response_shape {
+                let [
+                    scope_attr,
+                    tool_attr,
+                    outcome_attr,
+                    error_attr,
+                ] = diagnostic_attrs;
+                emit_diagnostic(
+                    &inner.logger,
+                    severity,
+                    message,
+                    [
+                        scope_attr,
+                        tool_attr,
+                        outcome_attr,
+                        error_attr,
+                        ("provider.response.stage", detail.stage.to_owned()),
+                        (
+                            "provider.response.expected_shape",
+                            detail.expected.to_owned(),
+                        ),
+                        (
+                            "provider.response.observed_shape",
+                            detail.observed.to_owned(),
+                        ),
+                    ],
+                );
+            } else {
+                emit_diagnostic(&inner.logger, severity, message, diagnostic_attrs);
+            }
         }
     }
 

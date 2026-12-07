@@ -37,6 +37,8 @@ pub struct FixtureState {
     pub revision: &'static str,
     pub enabled: bool,
     pub env_rows: Value,
+    pub deployment_list_override: Option<Value>,
+    pub application_deployments_override: Option<Value>,
 }
 impl Default for FixtureState {
     fn default() -> Self {
@@ -47,6 +49,8 @@ impl Default for FixtureState {
             revision: "r1",
             enabled: true,
             env_rows: variables(),
+            deployment_list_override: None,
+            application_deployments_override: None,
         }
     }
 }
@@ -98,6 +102,16 @@ fn provider_payload(state: &FixtureState, method: &Method, uri: &Uri) -> Option<
     }
     if *method != Method::GET {
         return None;
+    }
+    if path == "/api/v1/deployments"
+        && let Some(value) = &state.deployment_list_override
+    {
+        return Some(value.clone());
+    }
+    if path.starts_with("/api/v1/deployments/applications/")
+        && let Some(value) = &state.application_deployments_override
+    {
+        return Some(value.clone());
     }
     Some(match path {
         p if p.ends_with("/envs") => state.env_rows.clone(),
@@ -177,6 +191,10 @@ pub struct Fixture {
 }
 impl Fixture {
     pub async fn start() -> Self {
+        Self::start_with_otel("").await
+    }
+
+    pub async fn start_with_otel(otel_endpoint: &str) -> Self {
         let state = Arc::new(Mutex::new(FixtureState::default()));
         let (provider_url, provider) = serve(Provider {
             shared: state.clone(),
@@ -216,7 +234,7 @@ impl Fixture {
                 ("RUST_MCP_DISCOVERY_ENABLED", "false"),
                 ("RUST_MCP_AUDIT_ENABLED", "true"),
                 ("RUST_MCP_AUDIT_QUEUE_ENTRIES", "256"),
-                ("OTEL_ENDPOINT", ""),
+                ("OTEL_ENDPOINT", otel_endpoint),
                 ("DEPLOYMENT_ENVIRONMENT", "test"),
                 ("SOURCE_COMMIT", "abcdef1234567890"),
             ])

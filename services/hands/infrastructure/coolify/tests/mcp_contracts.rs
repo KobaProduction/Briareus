@@ -1,6 +1,9 @@
 mod support;
+use axum::{Router, body::Bytes, extract::State, http::StatusCode, routing::post};
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 use support::{Fixture, LOCAL_VALUE, Mcp, PANEL_TOKEN, PROVIDER_TOKEN, variables};
+use tokio::time::{Duration, Instant, sleep};
 fn parse(source: &str) -> Value {
     serde_json::from_str(source).unwrap()
 }
@@ -30,6 +33,131 @@ fn safe(result: &Value) {
         assert!(!text.contains(secret), "unexpected disclosure");
     }
 }
+async fn capture_otlp_logs(
+    State(records): State<Arc<Mutex<Vec<Vec<u8>>>>>,
+    body: Bytes,
+) -> StatusCode {
+    records.lock().unwrap().push(body.to_vec());
+    StatusCode::OK
+}
+
+fn contains_bytes(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+#[tokio::test]
+async fn invalid_response_emits_one_safe_correlated_otlp_diagnostic() {
+    // Real native MCP binary + real OTLP/HTTP protobuf exporter, backed by an
+    // isolated localhost collector. No live Coolify API or secrets involved.
+    let records = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let app = Router::new()
+        .route("/v1/logs", post(capture_otlp_logs))
+        .route("/v1/traces", post(|| async { StatusCode::OK }))
+        .route("/v1/metrics", post(|| async { StatusCode::OK }))
+        .with_state(records.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let collector = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let fixture = Fixture::start_with_otel(&endpoint).await;
+    let mut mcp = Mcp::connect(&fixture).await;
+    fixture.update(|s| {
+        s.deployment_list_override = Some(json!({
+            "message": "synthetic-confidential-provider-message",
+            "details": {"token": "synthetic-private-token"}
+        }));
+    });
+    mcp.denied("coolify_list_deployments", base()).await;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let diagnostics = loop {
+        let captured = records.lock().unwrap().clone();
+        if let Some(record) = captured
+            .iter()
+            .find(|body| contains_bytes(body, "provider.response.observed_shape"))
+        {
+            break record.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "missing response-shape OTLP diagnostic"
+        );
+        sleep(Duration::from_millis(100)).await;
+    };
+    for field in [
+        "provider.response.stage",
+        "provider.response.expected_shape",
+        "provider.response.observed_shape",
+        "deployments.list",
+        "array<object>",
+        "object",
+        "Rust Hand tool call failed",
+        "InvalidResponse",
+    ] {
+        assert!(
+            contains_bytes(&diagnostics, field),
+            "missing safe OTLP field: {field}"
+        );
+    }
+    for forbidden in [
+        "synthetic-confidential-provider-message",
+        "synthetic-private-token",
+        PROVIDER_TOKEN,
+        PANEL_TOKEN,
+    ] {
+        assert!(
+            !contains_bytes(&diagnostics, forbidden),
+            "OTLP leaked provider content"
+        );
+    }
+    assert_eq!(
+        diagnostics
+            .windows("Rust Hand tool call failed".len())
+            .filter(|window| *window == b"Rust Hand tool call failed")
+            .count(),
+        1,
+        "an InvalidResponse must not generate duplicate tool error logs",
+    );
+    drop(mcp);
+    drop(fixture);
+    collector.abort();
+}
+
+#[tokio::test]
+async fn malformed_deployment_json_is_rejected_without_leaking_provider_data() {
+    let fixture = Fixture::start().await;
+    let mut mcp = Mcp::connect(&fixture).await;
+    fixture.update(|s| {
+        s.deployment_list_override = Some(json!({
+            "message": "synthetic-confidential-provider-message",
+            "details": {"token": "synthetic-private-token"}
+        }));
+    });
+    let text = mcp.denied("coolify_list_deployments", base()).await;
+    assert!(text.contains("invalid"));
+    assert!(!text.contains("synthetic-confidential-provider-message"));
+    assert!(!text.contains("synthetic-private-token"));
+
+    fixture.update(|s| {
+        s.deployment_list_override = Some(json!([{"status": "running"}, "synthetic-secret-row"]));
+        s.application_deployments_override =
+            Some(json!({"deployments": "synthetic-private-string"}));
+    });
+    let text = mcp.denied("coolify_list_deployments", base()).await;
+    assert!(text.contains("invalid"));
+    assert!(!text.contains("synthetic-secret-row"));
+    let text = mcp
+        .denied(
+            "coolify_list_application_deployments",
+            args(json!({"application_uuid":"app"})),
+        )
+        .await;
+    assert!(text.contains("invalid"));
+    assert!(!text.contains("synthetic-private-string"));
+}
+
 #[tokio::test]
 async fn wire_catalog_and_workflow() {
     let fixture = Fixture::start().await;
