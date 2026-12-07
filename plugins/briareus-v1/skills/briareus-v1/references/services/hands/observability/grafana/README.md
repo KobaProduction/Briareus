@@ -144,14 +144,17 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
 ```
 
-The old Grafana synthetic provider contracts remain in
-`tests/check_mcp_contracts.py` as migration debt under #597, not a basis for
-new Python tests. The CI job seeds isolated owner-policy SQLite fixtures using
-the native Rust `examples/policy_fixture.rs` and executes the retained 18
-legacy cases in their required read/write profiles. The obsolete dynamic
-policy test has been replaced by native Rust catalog, policy-store, HTTP
-management and PostgreSQL migration contracts. No Python implementation or
-new Python fixture code is added. The synthetic fixtures
-exercise the registered tool surface; they do not prove live Grafana or
-complete upstream behavioral parity. Compose publishes no port; the Gateway
-owns external OAuth. The official MCP Go server is not a runtime dependency.
+The native `tests/native_wire.rs` suite launches the real Grafana Rust
+binary with isolated SQLite policy stores, an in-process synthetic provider,
+private account lookup and optional OTLP collector. Its 10 integrated tests
+replace the 18 former Python contract groups: all 145 MCP tools, provider
+read/write routes, dashboard v2, revision/preflight checks, safe datasource
+schemas, alerting, OnCall origin restrictions, SQL, notebook/incident writes,
+MCP App, Assistant and correlated telemetry. It exercises both all-enabled
+and core read-only policies, without production credentials or Docker.
+
+The dedicated Grafana CI now runs native Rust tests and PostgreSQL owner-policy
+migration acceptance without Python or uv. Synthetic fixtures do not prove
+live Grafana or full upstream behavioral parity. Compose publishes no port;
+Gateway owns external OAuth. The official MCP Go server is not a runtime
+dependency.

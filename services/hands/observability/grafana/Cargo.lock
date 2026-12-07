@@ -177,6 +177,7 @@ dependencies = [
  "briareus-hand-core",
  "briareus-mcp-runtime",
  "chrono",
+ "prost",
  "reqwest 0.12.28",
  "rmcp",
  "schemars",

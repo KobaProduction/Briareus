@@ -39,16 +39,9 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.95.0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: '0.9.30'
-          enable-cache: true
       - name: Check Rust formatting
         run: cargo fmt --check --manifest-path services/hands/observability/grafana/Cargo.toml
-      - name: Run frozen Rust unit tests and lints
+      - name: Run frozen native Rust unit and executable MCP/provider wire tests, then lints
         run: |
           cargo test --locked --manifest-path services/hands/observability/grafana/Cargo.toml
           cargo test --locked --manifest-path shared/contracts/grafana/Cargo.toml
@@ -62,34 +55,3 @@ jobs:
           cargo test --locked --manifest-path services/hands/observability/grafana/Cargo.toml postgres_legacy_transfer_and_independent_policy -- --ignored
       - name: Build Grafana
         run: cargo build --locked --manifest-path services/hands/observability/grafana/Cargo.toml
-      - name: Install frozen Python contract dependencies (no Docker)
-        run: uv sync --frozen --python 3.13 --group web --group quality --no-install-project
-      - name: Verify Grafana MCP operations against synthetic provider fixtures
-        shell: bash
-        run: |
-          set -euo pipefail
-          export GRAFANA_DATABASE_BACKEND=sqlite
-          export GRAFANA_SQLITE_PATH="$RUNNER_TEMP/grafana-contract-all.sqlite"
-          cargo run --locked --manifest-path services/hands/observability/grafana/Cargo.toml --example policy_fixture -- "$GRAFANA_SQLITE_PATH" all
-          .venv/bin/python services/hands/observability/grafana/tests/check_mcp_contracts.py -v \
-            GrafanaContracts.test_agent_and_helpers \
-            GrafanaContracts.test_complete_routing_writes \
-            GrafanaContracts.test_datasource_schema_and_mutations \
-            GrafanaContracts.test_extended_backends \
-            GrafanaContracts.test_final_backends \
-            GrafanaContracts.test_last_transports \
-            GrafanaContracts.test_mcp_app \
-            GrafanaContracts.test_more_backends \
-            GrafanaContracts.test_more_writes \
-            GrafanaContracts.test_native_dashboard_v2 \
-            GrafanaContracts.test_native_full_dashboard_and_graphite \
-            GrafanaContracts.test_notebook_writes \
-            GrafanaContracts.test_oncall_cross_origin_refusal \
-            GrafanaContracts.test_reads \
-            GrafanaContracts.test_rule_group_interval \
-            GrafanaContracts.test_sql_backends \
-            GrafanaContracts.test_writes_require_confirmation
-          export GRAFANA_SQLITE_PATH="$RUNNER_TEMP/grafana-contract-core.sqlite"
-          cargo run --locked --manifest-path services/hands/observability/grafana/Cargo.toml --example policy_fixture -- "$GRAFANA_SQLITE_PATH" core
-          .venv/bin/python services/hands/observability/grafana/tests/check_mcp_contracts.py -v GrafanaContracts.test_correlated_telemetry
-          rm -f "$RUNNER_TEMP/grafana-contract-all.sqlite" "$RUNNER_TEMP/grafana-contract-core.sqlite"

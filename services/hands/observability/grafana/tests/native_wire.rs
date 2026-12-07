@@ -1,0 +1,2497 @@
+//! Complete native Grafana MCP wire acceptance using the actual Rust Hand.
+//! All provider, Panel, collector and policy storage are disposable local fixtures.
+//! This replaces Python-only FastMCP contract harnesses without weakening owner security.
+#![cfg(unix)]
+
+use axum::{
+    Router,
+    body::Bytes,
+    extract::{OriginalUri, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::any,
+};
+use serde_json::{Value, json};
+use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
+use std::{
+    collections::BTreeSet,
+    net::TcpListener as StdListener,
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{net::TcpListener, task::JoinHandle, time::sleep};
+
+const PROVIDER_KEY: &str = "fixture-grafana-token";
+const PANEL_KEY: &str = "fixture-panel-token";
+const COLLECTOR_KEY: &str = "Bearer fixture-otel-token";
+const RULE_GROUP: &str = "/api/v1/provisioning/folder/ops/rule-groups/ops";
+const POLICIES: &str = "/api/v1/provisioning/policies";
+const NAMESPACE: &str = "stacks-42";
+const RULE: &str = "rule";
+
+#[derive(Clone, Debug)]
+struct Captured {
+    method: String,
+    path: String,
+    body: Value,
+}
+#[derive(Clone)]
+struct CollectorEnvelope {
+    path: String,
+    body: Vec<u8>,
+}
+struct FixtureState {
+    base: String,
+    native: bool,
+    external_oncall: bool,
+    routing_policy: Value,
+    rule_group: Value,
+    requests: Vec<Captured>,
+    telemetry: Vec<CollectorEnvelope>,
+}
+impl FixtureState {
+    fn new(native: bool, external_oncall: bool) -> Self {
+        Self {
+            base: String::new(),
+            native,
+            external_oncall,
+            routing_policy: json!({"receiver":"ops"}),
+            rule_group: json!({
+                "folderUid":"ops", "title":"ops", "interval":60,
+                "rules":[{"uid":"rule","title":"CPU"}]
+            }),
+            requests: Vec::new(),
+            telemetry: Vec::new(),
+        }
+    }
+}
+fn classic_dashboard() -> Value {
+    json!({
+        "uid":"cpu","id":7,"version":4,"title":"CPU",
+        "panels":[{"id":1,"type":"timeseries","title":"CPU load",
+            "targets":[{"refId":"A","expr":"up",
+                "datasource":{"uid":"prom","type":"prometheus"}}]}]
+    })
+}
+fn native_metadata() -> Value {
+    json!({
+        "name":"cpu","namespace":NAMESPACE,"resourceVersion":"123",
+        "generation":4,"annotations":{"grafana.app/folder":"ops"}
+    })
+}
+fn native_v2() -> Value {
+    json!({
+        "apiVersion":"dashboard.grafana.app/v2beta1",
+        "metadata":native_metadata(),
+        "spec":{
+            "title":"CPU native","layout":{"kind":"AutoGridLayout"},
+            "elements":{"p1":{"kind":"Panel","spec":{
+                "id":1,"title":"CPU load","vizConfig":{"group":"timeseries"},
+                "data":{"spec":{"queries":[{"spec":{"refId":"A","query":{
+                    "group":"prometheus","datasource":{"name":"prom"},
+                    "spec":{"expr":"up"}
+                }}}]}}
+            }}},
+            "variables":[{"kind":"QueryVariable","spec":{"name":"job","label":"Job"}}],
+            "timeSettings":{"from":"now-6h","to":"now"}
+        }
+    })
+}
+fn notebook() -> Value {
+    json!({
+        "apiVersion":"dashboard.grafana.app/v2beta1", "kind":"Notebook",
+        "metadata":{"name":"nb","namespace":NAMESPACE,"resourceVersion":"7"},
+        "spec":{"title":"Notebook","elements":{},
+            "layout":{"kind":"NotebookLayout","spec":{"cells":[]}}}
+    })
+}
+fn datasource(uid: &str) -> Value {
+    let kind = match uid {
+        "prom" => "prometheus",
+        "loki" => "loki",
+        "tempo" => "tempo",
+        "graphite" => "graphite",
+        "cw" => "cloudwatch",
+        "gcl" => "googlecloud-logging-datasource",
+        "pyro" => "grafana-pyroscope-datasource",
+        "azure" => "grafana-azure-monitor-datasource",
+        "xray" => "grafana-x-ray-datasource",
+        "qw" => "quickwit-quickwit-datasource",
+        "es" => "elasticsearch",
+        "influx" => "influxdb",
+        "pg" => "grafana-postgresql-datasource",
+        _ => return Value::Null,
+    };
+    if uid == "prom" {
+        json!({
+            "uid":"prom","name":"Prometheus","type":"prometheus",
+            "secureJsonData":{"secret":PROVIDER_KEY},
+            "secureJsonFields":{"basicAuthPassword":true},
+            "version":4,"url":"http://prometheus:9090","access":"proxy",
+            "jsonData":{"httpMethod":"GET"}
+        })
+    } else if [
+        "cw", "gcl", "pyro", "azure", "xray", "qw", "es", "influx", "pg",
+    ]
+    .contains(&uid)
+    {
+        json!({"uid":uid,"type":kind,"jsonData":{"index":"logs"}})
+    } else {
+        json!({"uid":uid,"name":match uid {"loki"=>"Loki","tempo"=>"Tempo",_=>"Graphite"},"type":kind})
+    }
+}
+fn response(status: StatusCode, body: Value) -> Response {
+    (status, axum::Json(body)).into_response()
+}
+fn png_pdf(is_pdf: bool) -> Response {
+    let (mime, content) = if is_pdf {
+        ("application/pdf", b"%PDF-1.7\nfixture".as_slice())
+    } else {
+        ("image/png", b"\x89PNG\r\n\x1a\nfixture".as_slice())
+    };
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, mime)],
+        Bytes::copy_from_slice(content),
+    )
+        .into_response()
+}
+fn get_route(f: &FixtureState, path: &str) -> Option<Value> {
+    let prom = datasource("prom");
+    let db = classic_dashboard();
+    let version = native_metadata();
+    let value = match path {
+        "/api/search" => json!([{"uid":"cpu","title":"CPU"}]),
+        "/api/org" => json!({"id":42,"name":"Fixture"}),
+        "/api/dashboards/uid/cpu" => json!({"dashboard":db,"meta":{"folderUid":"ops"}}),
+        "/api/dashboards/uid/cpu/versions" => json!([{"version":4,"createdBy":"fixture"}]),
+        "/api/dashboards/uid/cpu/versions/3" => {
+            let mut older = db;
+            older["version"] = json!(3);
+            json!({"data":older,"version":3})
+        }
+        "/api/datasources" => json!([prom, datasource("loki"), datasource("tempo")]),
+        "/api/datasources/uid/prom/health" => json!({"status":"OK","message":PROVIDER_KEY}),
+        p if p.starts_with("/api/datasources/uid/") && !p.contains("/resources/") => {
+            let uid = p.trim_start_matches("/api/datasources/uid/");
+            let value = datasource(uid);
+            if value.is_null() {
+                return None;
+            }
+            value
+        }
+        "/api/datasources/proxy/uid/graphite/metrics/find" => {
+            json!([{"id":"cpu","text":"cpu","leaf":1,"expandable":0}])
+        }
+        "/api/datasources/uid/graphite/resources/tags" => json!([{"tag":"env"}]),
+        "/api/v1/provisioning/alert-rules" => json!([]),
+        "/api/v1/provisioning/alert-rules/rule" => {
+            json!({"uid":"rule","title":"CPU","folderUID":"ops","ruleGroup":"ops"})
+        }
+        RULE_GROUP => f.rule_group.clone(),
+        POLICIES => f.routing_policy.clone(),
+        "/api/v1/provisioning/contact-points" => json!([{
+            "uid":"receiver","name":"ops","type":"webhook","settings":{"url":PROVIDER_KEY}
+        }]),
+        "/api/v1/provisioning/mute-timings" => json!([{"name":"weekend"}]),
+        "/api/v1/provisioning/mute-timings/weekend" => json!({"name":"weekend"}),
+        "/api/alertmanager/grafana/api/v2/silences" => json!([{"id":"silence"}]),
+        "/api/alertmanager/grafana/api/v2/silence/silence" => json!({"id":"silence"}),
+        "/api/prometheus/grafana/api/v1/rules" => json!({
+            "status":"success","data":{"groups":[{"name":"ops","folderUid":"ops",
+                "rules":[{"uid":"rule","name":"CPU","state":"firing","health":"ok"}]}]}
+        }),
+        "/api/ruler/grafana/api/v1/rule/rule/versions" => json!([{"version":1}]),
+        "/api/annotations" => json!([{"id":12,"text":"deploy"}]),
+        "/api/annotations/tags" => json!({"tags":[{"tag":"deploy"}]}),
+        "/api/dashboard/snapshots" => json!([{"key":"snap","name":"CPU"}]),
+        "/api/snapshots/snap" => json!({"dashboard":db}),
+        "/api/datasources/uid/prom/resources/api/v1/labels" => {
+            json!({"status":"success","data":["job"]})
+        }
+        "/api/datasources/proxy/uid/prom/api/v1/label/job/values" => {
+            json!({"status":"success","data":["api"]})
+        }
+        "/api/datasources/uid/prom/resources/api/v1/label/__name__/values" => {
+            json!({"status":"success","data":["up"]})
+        }
+        "/api/datasources/uid/prom/resources/api/v1/metadata" => json!({
+            "status":"success","data":{"up":[{"type":"gauge"}]}
+        }),
+        "/api/datasources/proxy/uid/loki/loki/api/v1/labels" => {
+            json!({"status":"success","data":["app"]})
+        }
+        "/api/datasources/uid/loki/resources/label/app/values" => {
+            json!({"status":"success","data":["api"]})
+        }
+        "/api/datasources/proxy/uid/loki/loki/api/v1/index/stats" => {
+            json!({"streams":1,"bytes":100})
+        }
+        "/api/datasources/proxy/uid/loki/loki/api/v1/patterns" => {
+            json!({"data":[{"pattern":"log <_>"}]})
+        }
+        "/api/datasources/proxy/uid/tempo/api/search" => {
+            json!({"traces":[{"traceID":"a".repeat(32)}]})
+        }
+        "/api/datasources/proxy/uid/tempo/api/v2/search/tags" => json!({"scopes":[{
+            "name":"resource","tags":["service.name"]
+        }]}),
+        "/api/datasources/proxy/uid/tempo/api/v2/search/tag/resource.service.name/values" => {
+            json!({"tagValues":[]})
+        }
+        "/api/datasources/proxy/uid/tempo/api/metrics/query_range" => json!({"series":[]}),
+        "/api/teams/search" => json!({"teams":[{"id":1,"name":"ops"}],"totalCount":1}),
+        "/api/org/users/search" => {
+            json!({"orgUsers":[{"userId":2,"login":"fixture"}],"totalCount":1})
+        }
+        "/api/access-control/roles" => json!([{"uid":"role"}]),
+        "/api/access-control/roles/role" => json!({"uid":"role","permissions":[]}),
+        "/api/access-control/roles/role/assignments" => json!({"users":[2]}),
+        "/api/access-control/dashboards/cpu" => json!([{"permission":"View"}]),
+        "/api/access-control/dashboards/description" => json!({"permissions":["View"]}),
+        "/api/user" => json!({
+            "login":"fixture","orgId":1,"isGrafanaAdmin":false,"authToken":PROVIDER_KEY
+        }),
+        "/api/user/orgs" => json!([{"orgId":1,"name":"ops","role":"Viewer"}]),
+        "/api/plugins/prometheus/settings" => json!({
+            "id":"prometheus","name":"Prometheus","type":"datasource", "enabled":true,
+            "info":{"version":"1"}, "jsonData":{"secret":PROVIDER_KEY}
+        }),
+        "/api/plugins/grafana-irm-app/settings" => json!({
+            "jsonData":{"onCallApiUrl":if f.external_oncall {
+                "http://127.0.0.1:1/oncall".to_owned()
+            } else {format!("{}/oncall",f.base)}}
+        }),
+        "/api/frontend/settings" => json!({"namespace":NAMESPACE}),
+        "/apis/dashboard.grafana.app" if f.native => json!({
+            "versions":[{"version":"v1beta1"},{"version":"v2beta1"}]
+        }),
+        "/apis/dashboard.grafana.app/v1beta1/namespaces/stacks-42/dashboards/cpu" if f.native => {
+            json!({"apiVersion":"dashboard.grafana.app/v1beta1","metadata":version,
+                "spec":db,"status":{"conversion":{"storedVersion":"v1"}}})
+        }
+        "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/dashboards/cpu" if f.native => {
+            native_v2()
+        }
+        "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/notebooks" => {
+            json!({"items":[notebook()]})
+        }
+        "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/notebooks/nb" => notebook(),
+        "/apis/provisioning.grafana.app/v0alpha1/namespaces/stacks-42/repositories" => json!({
+            "items":[{"metadata":{"name":"repo"},"spec":{
+                "type":"github","github":{"url":"https://example.test/repo","token":PROVIDER_KEY}
+            }}]
+        }),
+        "/apis/provisioning.grafana.app/v0alpha1/namespaces/stacks-42/repositories/repo/files/folder/dashboard.json" =>
+        {
+            json!({
+                "resource":{"action":"create","type":{"kind":"Dashboard"}}, "errors":[]
+            })
+        }
+        _ => return extra_get(path),
+    };
+    Some(value)
+}
+
+fn extra_get(path: &str) -> Option<Value> {
+    if let Some(route) = path.strip_prefix("/api/datasources/uid/cw/resources/") {
+        return match route {
+            "namespaces" | "dimension-keys" | "dimension-values" => {
+                Some(json!([{"value":"fixture"}]))
+            }
+            "metrics" | "log-groups" | "log-group-fields" => Some(json!([{"value":{
+                "name":"fixture", "arn":"arn:fixture"
+            }}])),
+            _ => None,
+        };
+    }
+    if let Some(route) = path.strip_prefix("/api/datasources/uid/gcl/resources/") {
+        return ["projects", "logbuckets", "logviews"]
+            .contains(&route)
+            .then(|| json!(["fixture"]));
+    }
+    if let Some(route) = path.strip_prefix("/api/plugins/grafana-dbo11y-app/resources/api/v1/") {
+        return match route {
+            "instances" => Some(json!({"data":[{"server_id":"db"}]})),
+            "instances/db" => Some(json!({"data":{"server_id":"db"}})),
+            "instances/db/sessions" => Some(json!({"data":{"sessions":2}})),
+            "instances/db/wait-events" => Some(json!({"data":{"events":[]}})),
+            "instances/db/queries" => Some(json!({"data":{"queries":[]}})),
+            "recommendations" => Some(json!({"data":{"recommendations":[]}})),
+            r if r.starts_with("instances/db/queries/q/")
+                && [
+                    "samples",
+                    "explain-plan",
+                    "wait-events",
+                    "schema",
+                    "timeline",
+                ]
+                .contains(&r.trim_start_matches("instances/db/queries/q/")) =>
+            {
+                Some(json!({"data":{"rows":[]}}))
+            }
+            _ => None,
+        };
+    }
+    if let Some(route) = path.strip_prefix("/api/plugins/grafana-agento11y-app/resources/") {
+        let allowed = [
+            "query/conversations",
+            "query/conversations/c",
+            "query/generations/g",
+            "query/generations/g/scores",
+            "query/agents",
+            "query/agents/lookup",
+            "query/agents/versions",
+            "query/agents/version-scores",
+            "eval/evaluators",
+            "eval/evaluators/e",
+            "eval/templates",
+            "eval/templates/t",
+            "eval/templates/t/versions",
+            "eval/judge/providers",
+            "eval/judge/models",
+            "eval/rules",
+            "eval/rules/r",
+            "eval/hook-rules",
+            "eval/hook-rules/r",
+            "eval/saved-conversations",
+            "eval/saved-conversations/s",
+            "eval/saved-conversations/s/collections",
+            "eval/collections",
+            "eval/collections/c",
+            "eval/collections/c/members",
+            "eval/experiments",
+            "eval/experiment-facets",
+            "eval/experiments/e",
+            "eval/experiments/e/report",
+            "eval/experiments/e/trials",
+            "eval/experiments/e/scores",
+            "eval/test-case-trials/t",
+            "eval/test-case-trials/t/scores",
+            "eval/test-case-trials/t/artifacts",
+            "eval/test-suites",
+            "eval/test-suites/s",
+            "eval/test-suites/s/versions/v/test-cases",
+            "eval/test-suites/s/versions/v/test-cases/c",
+        ];
+        return allowed
+            .contains(&route)
+            .then(|| json!({"items":[],"rows":[]}));
+    }
+    None
+}
+fn oncall_get(path: &str) -> Option<Value> {
+    let schedule = json!({"id":"s","name":"Schedule","on_call_now":["u"],"shifts":["shift"]});
+    let user = json!({"id":"u","username":"fixture"});
+    let group = json!({"id":"a","state":"acknowledged","title":"Alert"});
+    match path.strip_prefix("/oncall/api/v1/")? {
+        "schedules/" => Some(json!({"results":[schedule]})),
+        "schedules/s/" => Some(schedule),
+        "on_call_shifts/shift/" => Some(json!({"id":"shift","name":"Shift"})),
+        "users/" => Some(json!({"results":[user]})),
+        "users/u/" => Some(user),
+        "teams/" => Some(json!({"results":[{"id":"team","name":"Team"}]})),
+        "alert_groups/" => Some(json!({"results":[group]})),
+        "alert_groups/a/" => Some(group),
+        _ => None,
+    }
+}
+fn incident_rpc(path: &str, body: &Value) -> Option<Value> {
+    let method = path.strip_prefix("/api/plugins/grafana-irm-app/resources/api/v1/")?;
+    let field = json!({
+        "uuid":"f","name":"Status","type":"single-select",
+        "selectoptions":[{"uuid":"option-ok","label":"OK","value":"ok"}]
+    });
+    let incident = json!({"incidentID":"i","title":"test","status":"active"});
+    match method {
+        "FieldsService.GetFields" => Some(json!({"fields":[field]})),
+        "FieldsService.GetFieldValues" => {
+            Some(json!({"fieldValues":[{"field":field,"value":"option-ok"}]}))
+        }
+        "FieldsService.RecordFieldValue" => Some(json!({})),
+        "IncidentsService.GetIncident" => Some(json!({"incident":incident})),
+        "IncidentsService.CreateIncident" => Some(json!({"incident":incident})),
+        "IncidentsService.UpdateStatus" => Some(json!({"incident":incident})),
+        "IncidentsService.UpdateTitle" => Some(json!({"incident":incident})),
+        "IncidentsService.UpdateSeverity" => Some(json!({"incident":incident})),
+        "IncidentsService.QueryIncidentPreviews" => Some(json!({
+            "incidentPreviews":[{
+                "incidentID":"i","title":"test","status":"active","severityLabel":"minor",
+                "fieldValues":[{"fieldUUID":"f","value":"option-ok"}]
+            }], "cursor":{"hasMore":false}
+        })),
+        "ActivityService.AddActivity" => Some(json!({"activityItem":{"body":body["body"]}})),
+        _ => None,
+    }
+}
+fn assistant_sse(body: &Value) -> Vec<u8> {
+    let mut updates = vec![
+        json!({"kind":"artifact-update","taskId":"t","contextId":"c",
+            "artifact":{"name":"step.message","parts":[{"kind":"text","text":"answer"}]}}),
+        json!({"kind":"status-update","taskId":"t","contextId":"c",
+            "status":{"state":"completed"}}),
+    ];
+    if body["params"]["message"]["parts"][0]["text"] == "incomplete" {
+        updates.pop();
+    }
+    let mut output = Vec::new();
+    for result in updates {
+        output.extend(
+            format!(
+                "data: {}\r\n\r\n",
+                json!({
+                    "jsonrpc":"2.0","id":body["id"],"result":result
+                })
+            )
+            .as_bytes(),
+        );
+    }
+    output
+}
+fn query_result(body: &Value, headers: &HeaderMap) -> Response {
+    let query = &body["queries"][0];
+    if query["type"] == "logAction" {
+        if headers.get("X-Cache-Skip").and_then(|v| v.to_str().ok()) != Some("true") {
+            return response(StatusCode::BAD_REQUEST, json!({}));
+        }
+        let frame = match query["subtype"].as_str().unwrap_or("") {
+            "StartQuery" => Some(json!({
+                "schema":{"fields":[{"name":"queryId"}]},"data":{"values":[["q"]]}
+            })),
+            "GetQueryResults" => Some(json!({
+                "schema":{"fields":[{"name":"@message"},{"name":"@ptr"}],
+                    "meta":{"custom":{"Status":"Complete"}}},
+                "data":{"values":[["hello"],["internal"]]}
+            })),
+            _ => None,
+        };
+        let frames = frame.into_iter().collect::<Vec<_>>();
+        return response(
+            StatusCode::OK,
+            json!({"results":{"A":{"status":200,"frames":frames}}}),
+        );
+    }
+    if query["expr"] == "fixture-error" {
+        return response(
+            StatusCode::OK,
+            json!({"results":{"A":{
+                "status":400,"error":PROVIDER_KEY
+            }}}),
+        );
+    }
+    if query["datasource"]["type"] == "graphite" {
+        return response(
+            StatusCode::OK,
+            json!({"results":{"A":{
+            "status":200,"frames":[{
+                "schema":{"fields":[{"type":"time"},{"type":"number","name":"cpu"}]},
+                "data":{"values":[[1000,2000,3000,4000],[1,null,null,2]]}
+            }]}}}),
+        );
+    }
+    response(
+        StatusCode::OK,
+        json!({"results":{"A":{"status":200,"frames":[]}}}),
+    )
+}
+
+fn handle_mutation(
+    fixture: &mut FixtureState,
+    method: &Method,
+    path: &str,
+    body: &Value,
+    headers: &HeaderMap,
+) -> Response {
+    if path == RULE_GROUP && *method == Method::PUT {
+        fixture.rule_group = body.clone();
+        return response(StatusCode::OK, json!({}));
+    }
+    if path == POLICIES && [Method::PUT, Method::DELETE].contains(method) {
+        fixture.routing_policy = if *method == Method::PUT {
+            body.clone()
+        } else {
+            json!({"receiver":"default"})
+        };
+        return response(StatusCode::OK, json!({}));
+    }
+    if path == "/api/v1/provisioning/contact-points/receiver"
+        && [Method::PUT, Method::DELETE].contains(method)
+    {
+        return response(StatusCode::OK, json!({"uid":"receiver"}));
+    }
+    if path.starts_with("/api/v1/provisioning/mute-timings")
+        && [Method::POST, Method::PUT, Method::DELETE].contains(method)
+    {
+        return response(StatusCode::OK, json!({}));
+    }
+    if path.ends_with("/a2a/agents/grafana_assistant_api") && *method == Method::POST {
+        if headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) != Some("text/event-stream") {
+            return response(StatusCode::BAD_REQUEST, json!({}));
+        }
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            assistant_sse(body),
+        )
+            .into_response();
+    }
+    if let Some(result) = incident_rpc(path, body) {
+        return response(StatusCode::OK, result);
+    }
+    if path == "/api/plugins/fixture-plugin/install" && *method == Method::POST {
+        return response(StatusCode::OK, json!({}));
+    }
+    if path == "/api/plugins/grafana-agento11y-app/resources/query/conversations/search"
+        || path
+            == "/api/plugins/grafana-asserts-app/resources/asserts/api-server/v1/assertions/llm-summary"
+    {
+        return response(StatusCode::OK, json!({"items":[]}));
+    }
+    if path.starts_with("/api/datasources/proxy/uid/pyro/querier.v1.QuerierService/") {
+        return if path.ends_with("/ProfileTypes") {
+            response(
+                StatusCode::OK,
+                json!({"profileTypes":[{
+                    "name":"process_cpu", "sampleType":"cpu", "sampleUnit":"nanoseconds",
+                    "periodType":"cpu", "periodUnit":"nanoseconds"
+                }]}),
+            )
+        } else {
+            response(StatusCode::OK, json!({"names":["fixture"]}))
+        };
+    }
+    let notebooks = "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/notebooks";
+    if path == format!("{notebooks}/search") && *method == Method::POST {
+        return response(
+            StatusCode::OK,
+            json!({"items":[{"resource":{"name":"nb"},
+            "fields":{"title":"Notebook","tags":[]}}]}),
+        );
+    }
+    if path == notebooks && *method == Method::POST {
+        let mut created = body.clone();
+        created["metadata"] = json!({"name":"nb","namespace":NAMESPACE,"resourceVersion":"7"});
+        return response(StatusCode::CREATED, created);
+    }
+    if path == format!("{notebooks}/nb") {
+        match *method {
+            Method::PUT => {
+                let mut updated = body.clone();
+                updated["metadata"]["resourceVersion"] = json!("8");
+                return response(StatusCode::OK, updated);
+            }
+            Method::DELETE => return response(StatusCode::OK, json!({"status":"Success"})),
+            _ => {}
+        }
+    }
+    if path == "/api/datasources/proxy/uid/tempo/api/v2/traces/diff" && *method == Method::POST {
+        return response(
+            StatusCode::OK,
+            json!({"format":body["format"],"summary":{}}),
+        );
+    }
+    if path == "/api/ds/query" && *method == Method::POST {
+        return query_result(body, headers);
+    }
+    if path == "/api/snapshots" && *method == Method::POST {
+        return response(
+            StatusCode::OK,
+            json!({
+                "key":"snap","id":4,"deleteKey":PROVIDER_KEY,"url":"/dashboard/snapshot/snap"
+            }),
+        );
+    }
+    let native_root = "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/dashboards";
+    if fixture.native && path.starts_with(native_root) {
+        if *method == Method::POST && path == native_root {
+            if body["metadata"]["name"] == "cpu" {
+                return response(StatusCode::CONFLICT, json!({}));
+            }
+            let mut created = body.clone();
+            let name = created["metadata"]["name"]
+                .as_str()
+                .unwrap_or("generated")
+                .to_owned();
+            created["metadata"]["name"] = json!(name);
+            created["metadata"]["generation"] = json!(1);
+            created["metadata"]["resourceVersion"] = json!("124");
+            return response(StatusCode::CREATED, created);
+        }
+        if *method != Method::PUT || path != format!("{native_root}/cpu") {
+            return response(StatusCode::NOT_FOUND, json!({}));
+        }
+        if body["metadata"]["resourceVersion"] != "123" || body["spec"]["title"] == "conflict" {
+            return response(StatusCode::CONFLICT, json!({}));
+        }
+        let mut updated = body.clone();
+        updated["metadata"]["generation"] = json!(5);
+        updated["metadata"]["resourceVersion"] = json!("125");
+        return response(StatusCode::OK, updated);
+    }
+    if path == "/api/datasources" && *method == Method::POST {
+        return response(
+            StatusCode::OK,
+            json!({
+                "id":8,"name":body["name"],
+                "datasource":{"uid":"created","secureJsonData":{"secret":PROVIDER_KEY}}
+            }),
+        );
+    }
+    if path == "/api/datasources/uid/prom" && *method == Method::PUT {
+        if body["version"] != 4
+            || body.get("secureJsonData").is_some()
+            || body.get("secureJsonFields").is_some()
+        {
+            return response(StatusCode::BAD_REQUEST, json!({}));
+        }
+        return response(
+            StatusCode::OK,
+            json!({"datasource":{
+                "uid":"prom","name":body["name"],
+                "secureJsonData":{"secret":PROVIDER_KEY}
+            }}),
+        );
+    }
+    if [
+        "/api/access-control/users/roles/search",
+        "/api/access-control/teams/roles/search",
+    ]
+    .contains(&path)
+    {
+        return response(StatusCode::OK, json!({"2":[{"uid":"role"}]}));
+    }
+    if path == "/api/v1/provisioning/contact-points" && *method == Method::POST {
+        if headers
+            .get("X-Disable-Provenance")
+            .and_then(|v| v.to_str().ok())
+            != Some("true")
+        {
+            return response(StatusCode::BAD_REQUEST, json!({}));
+        }
+        return response(
+            StatusCode::OK,
+            json!({
+                "uid":"receiver","name":body["name"],"type":body["type"],"settings":body["settings"]
+            }),
+        );
+    }
+    if [
+        "/api/v1/provisioning/alert-rules",
+        "/api/v1/provisioning/alert-rules/rule",
+    ]
+    .contains(&path)
+    {
+        if [Method::POST, Method::PUT].contains(method)
+            && headers
+                .get("X-Disable-Provenance")
+                .and_then(|v| v.to_str().ok())
+                != Some("true")
+        {
+            return response(StatusCode::BAD_REQUEST, json!({}));
+        }
+        return response(StatusCode::OK, json!({"uid":RULE}));
+    }
+    if [
+        "/api/alertmanager/grafana/api/v2/silences",
+        "/api/alertmanager/grafana/api/v2/silence/silence",
+    ]
+    .contains(&path)
+    {
+        return response(StatusCode::OK, json!({"silenceID":"silence"}));
+    }
+    if [
+        "/api/dashboards/db",
+        "/api/folders",
+        "/api/annotations",
+        "/api/annotations/12",
+        "/api/snapshots/snap",
+    ]
+    .contains(&path)
+    {
+        return response(StatusCode::OK, json!({"request":body}));
+    }
+    response(StatusCode::NOT_FOUND, json!({}))
+}
+
+#[derive(Clone)]
+struct HttpState(Arc<Mutex<FixtureState>>);
+async fn http_handler(
+    State(HttpState(shared)): State<HttpState>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path();
+    if ["/v1/traces", "/v1/logs", "/v1/metrics"].contains(&path) {
+        if method != Method::POST
+            || headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                != Some(COLLECTOR_KEY)
+        {
+            return response(StatusCode::UNAUTHORIZED, json!({}));
+        }
+        shared.lock().unwrap().telemetry.push(CollectorEnvelope {
+            path: path.to_owned(),
+            body: body.to_vec(),
+        });
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/x-protobuf")],
+            Bytes::new(),
+        )
+            .into_response();
+    }
+    if path.starts_with("/internal/") {
+        if headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            != Some("Bearer fixture-panel-token")
+        {
+            return response(StatusCode::UNAUTHORIZED, json!({}));
+        }
+        let f = shared.lock().unwrap();
+        let account = json!({
+            "id":"test-id","alias":"fixture","provider":"grafana",
+            "auth_type":"grafana_service_token","base_url":f.base,
+            "credential":PROVIDER_KEY,"verify_tls":true,"enabled":true,
+            "created_at":"created","updated_at":"updated"
+        });
+        return match (method, path) {
+            (Method::GET, "/internal/accounts") => response(
+                StatusCode::OK,
+                json!({
+                    "accounts":[account],"count":1
+                }),
+            ),
+            (Method::GET, "/internal/accounts/test-id/resolve") => {
+                response(StatusCode::OK, account)
+            }
+            (Method::GET, "/internal/runtime-settings/grafana") => response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "unavailable":true
+                }),
+            ),
+            _ => response(StatusCode::NOT_FOUND, json!({})),
+        };
+    }
+    if path.starts_with("/oncall/api/v1/") {
+        let f = shared.lock().unwrap();
+        if headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            != Some(PROVIDER_KEY)
+            || headers.get("X-Grafana-URL").and_then(|v| v.to_str().ok()) != Some(f.base.as_str())
+        {
+            return response(StatusCode::UNAUTHORIZED, json!({}));
+        }
+        drop(f);
+        let mut f = shared.lock().unwrap();
+        if method == Method::POST && path == "/oncall/api/v1/alert_groups/a/acknowledge" {
+            f.requests.push(Captured {
+                method: method.to_string(),
+                path: uri.to_string(),
+                body: Value::Null,
+            });
+            return response(StatusCode::OK, json!({}));
+        }
+        if method == Method::GET {
+            f.requests.push(Captured {
+                method: method.to_string(),
+                path: path.into(),
+                body: Value::Null,
+            });
+            return oncall_get(path).map_or_else(
+                || response(StatusCode::NOT_FOUND, json!({})),
+                |value| response(StatusCode::OK, value),
+            );
+        }
+        return response(StatusCode::NOT_FOUND, json!({}));
+    }
+    if headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        != Some("Bearer fixture-grafana-token")
+    {
+        return response(StatusCode::UNAUTHORIZED, json!({}));
+    }
+    let payload: Value = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&body).unwrap_or(Value::Null)
+    };
+    let mut f = shared.lock().unwrap();
+    f.requests.push(Captured {
+        method: method.to_string(),
+        path: uri.to_string(),
+        body: payload.clone(),
+    });
+    if path == "/api/datasources/uid/telemetry-error" && method == Method::GET {
+        return response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({
+                "message":"synthetic-private-upstream-error"
+            }),
+        );
+    }
+    if path == "/render/d-solo/cpu" || path == "/render/notebooks/nb/render" {
+        return png_pdf(path == "/render/notebooks/nb/render");
+    }
+    if method == Method::GET {
+        return match get_route(&f, path) {
+            Some(value) => response(StatusCode::OK, value),
+            None => response(StatusCode::NOT_FOUND, json!({})),
+        };
+    }
+    handle_mutation(&mut f, &method, path, &payload, &headers)
+}
+struct FixtureHttp {
+    url: String,
+    state: Arc<Mutex<FixtureState>>,
+    task: JoinHandle<()>,
+}
+impl Drop for FixtureHttp {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl FixtureHttp {
+    async fn start(native: bool, external_oncall: bool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let state = Arc::new(Mutex::new(FixtureState::new(native, external_oncall)));
+        state.lock().unwrap().base = url.clone();
+        let router = Router::new()
+            .fallback(any(http_handler))
+            .with_state(HttpState(Arc::clone(&state)));
+        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        Self { url, state, task }
+    }
+    fn requests(&self) -> Vec<Captured> {
+        self.state.lock().unwrap().requests.clone()
+    }
+}
+
+struct ChildProcess(Child);
+impl Drop for ChildProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn free_port() -> u16 {
+    StdListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+async fn prepare_policy(path: &std::path::Path, all: bool) {
+    use briareus_grafana_policy::{Policy, categories};
+    let db = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql("CREATE TABLE schema_version(version INTEGER PRIMARY KEY); INSERT INTO schema_version VALUES(1);")
+        .execute(&db).await.unwrap();
+    sqlx::raw_sql(include_str!("../src/policy_schema_sqlite.sql"))
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut policy = Policy::core_read_only();
+    if all {
+        policy.enabled_categories = categories().iter().map(|cat| cat.to_string()).collect();
+        policy.writes_enabled = true;
+    }
+    let policy = policy.normalized().unwrap();
+    sqlx::query("INSERT INTO tool_policy(id,revision,policy_json) VALUES(1,?1,?2)")
+        .bind(policy.revision)
+        .bind(serde_json::to_string(&policy).unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+}
+struct TestRuntime {
+    _dir: tempfile::TempDir,
+    provider: FixtureHttp,
+    _child: ChildProcess,
+    url: String,
+}
+impl TestRuntime {
+    async fn start(all: bool, native: bool, external_oncall: bool, telemetry: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = dir.path().join("grafana-policy.sqlite");
+        prepare_policy(&policy, all).await;
+        let provider = FixtureHttp::start(native, external_oncall).await;
+        let port = free_port();
+        let log = std::fs::File::create(dir.path().join("grafana.log")).unwrap();
+        let mut child = ChildProcess(
+            Command::new(env!("CARGO_BIN_EXE_briareus-grafana"))
+                .env_clear()
+                .env("GRAFANA_DATABASE_BACKEND", "sqlite")
+                .env("GRAFANA_SQLITE_PATH", &policy)
+                .env("BRIAREUS_SERVICE_TOKEN", PANEL_KEY)
+                .env("CONTROL_PANEL_URL", &provider.url)
+                .env("PORT", port.to_string())
+                .env("BIND_HOST", "127.0.0.1")
+                .env("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*")
+                .env("RUST_MCP_DISCOVERY_ENABLED", "false")
+                .env(
+                    "OTEL_ENDPOINT",
+                    if telemetry { provider.url.as_str() } else { "" },
+                )
+                .env(
+                    "OTEL_BEARER_TOKEN",
+                    if telemetry { "fixture-otel-token" } else { "" },
+                )
+                .env("OTEL_METRIC_EXPORT_INTERVAL_MS", "1000")
+                .env("OTEL_SERVICE_NAME", "briareus-grafana-fixture")
+                .env("OTEL_NAMESPACE", "briareus")
+                .env("DEPLOYMENT_ENVIRONMENT", "test")
+                .stdout(Stdio::from(log.try_clone().unwrap()))
+                .stderr(Stdio::from(log))
+                .spawn()
+                .unwrap(),
+        );
+        let url = format!("http://127.0.0.1:{port}");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(14);
+        loop {
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "Grafana status read failed"
+            );
+            if let Ok(response) = client.get(format!("{url}/health")).send().await
+                && response.status().is_success()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Grafana fixture readiness failed"
+            );
+            sleep(Duration::from_millis(60)).await;
+        }
+        Self {
+            _dir: dir,
+            provider,
+            _child: child,
+            url,
+        }
+    }
+    fn mcp(&self) -> String {
+        format!("{}/mcp", self.url)
+    }
+}
+fn sse_json(body: &str) -> Value {
+    serde_json::from_str(body).unwrap_or_else(|_| {
+        body.lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .find_map(|s| serde_json::from_str(s).ok())
+            .expect("MCP response frame")
+    })
+}
+struct McpClient {
+    http: reqwest::Client,
+    url: String,
+    session: Option<String>,
+    request_id: u32,
+    capabilities: Value,
+    protocol_version: String,
+}
+impl McpClient {
+    async fn connect(url: String, ui_extension: bool) -> Self {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(9))
+            .build()
+            .unwrap();
+        let mut capabilities = json!({});
+        if ui_extension {
+            capabilities["extensions"] = json!({"io.modelcontextprotocol/ui":{}});
+        }
+        let response = http
+            .post(&url)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{"protocolVersion":"2025-03-26","capabilities":capabilities,
+                    "clientInfo":{"name":"native-grafana-contract","version":"1"}}
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            response.status().is_success(),
+            "Grafana MCP initialization {}",
+            response.status()
+        );
+        let session = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let initialized = sse_json(&response.text().await.unwrap());
+        assert_eq!(initialized["result"]["serverInfo"]["name"], "grafana");
+        let protocol_version = initialized["result"]["protocolVersion"]
+            .as_str()
+            .expect("negotiated MCP protocol version")
+            .to_owned();
+        Self {
+            http,
+            url,
+            session,
+            request_id: 2,
+            capabilities,
+            protocol_version,
+        }
+    }
+    async fn request(&mut self, method: &str, mut params: Value) -> Value {
+        // Inline Streamable HTTP sessions require SEP-2575 client metadata
+        // on every call; initialize-only declarations are insufficient.
+        params
+            .as_object_mut()
+            .expect("MCP request params object")
+            .insert(
+                "_meta".into(),
+                json!({
+                    "io.modelcontextprotocol/protocolVersion":self.protocol_version,
+                    "io.modelcontextprotocol/clientInfo":{
+                        "name":"native-grafana-contract","version":"1"
+                    },
+                    "io.modelcontextprotocol/clientCapabilities":self.capabilities
+                }),
+            );
+        let mut request = self
+            .http
+            .post(&self.url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", &self.protocol_version);
+        if let Some(session) = self.session.as_deref() {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        let id = self.request_id;
+        self.request_id += 1;
+        let response = request
+            .json(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            response.status().is_success(),
+            "Grafana {method} HTTP {}",
+            response.status()
+        );
+        let value = sse_json(&response.text().await.unwrap());
+        assert_eq!(value["id"], id, "{method}: {value}");
+        value
+    }
+    async fn call(&mut self, name: &str, args: Value, expect_ok: bool) -> Value {
+        let response = self
+            .request(
+                "tools/call",
+                json!({"name":format!("grafana_{name}"),"arguments":args}),
+            )
+            .await;
+        let okay = response["result"]["isError"] != true;
+        assert_eq!(okay, expect_ok, "Grafana tool {name}: {response}");
+        assert!(
+            !response.to_string().contains(PROVIDER_KEY),
+            "Grafana credential leaked for {name}"
+        );
+        response
+    }
+}
+fn account(mut args: Value) -> Value {
+    args.as_object_mut()
+        .unwrap()
+        .insert("account_id".into(), json!("test-id"));
+    args
+}
+fn result(response: &Value) -> &Value {
+    &response["result"]["structuredContent"]
+}
+fn captured_requests(f: &TestRuntime) -> Vec<Captured> {
+    f.provider.requests()
+}
+fn non_get_count(f: &TestRuntime) -> usize {
+    captured_requests(f)
+        .iter()
+        .filter(|r| r.method != "GET")
+        .count()
+}
+
+#[tokio::test]
+async fn grafana_synthetic_policy_and_mcp_wire_smoke() {
+    let fixture = TestRuntime::start(true, false, false, false).await;
+    let mut mcp = McpClient::connect(fixture.mcp(), false).await;
+    let catalog = mcp.request("tools/list", json!({})).await;
+    let tools = catalog["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 145);
+    let registered: BTreeSet<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(registered.len(), 145);
+    assert!(registered.contains("grafana_get_datasource"));
+    assert!(registered.contains("grafana_create_folder"));
+    let sources = mcp.call("sources", json!({}), true).await;
+    assert_eq!(result(&sources)["result"]["count"], 1);
+    let connected = mcp.call("connection", account(json!({})), true).await;
+    assert_eq!(result(&connected)["result"]["provider"], "grafana");
+    assert_eq!(result(&connected)["result"]["id"], "test-id");
+    let query = mcp
+        .call("get_datasource", account(json!({"uid":"prom"})), true)
+        .await;
+    assert_eq!(result(&query)["result"]["uid"], "prom");
+    assert!(!query.to_string().contains(PROVIDER_KEY));
+}
+
+#[tokio::test]
+async fn grafana_all_legacy_read_owners_preserve_provider_wire_contracts() {
+    let fixture = TestRuntime::start(true, false, false, false).await;
+    let mut mcp = McpClient::connect(fixture.mcp(), false).await;
+    let a = account(json!({}));
+    let d = account(json!({"uid":"cpu"}));
+    let prom = account(json!({"datasourceUid":"prom"}));
+    let loki = account(json!({"datasourceUid":"loki"}));
+    let window = json!({"start":"2026-12-01T00:00:00Z","end":"2026-12-01T01:00:00Z"});
+    let time = json!({"startTime":"2026-12-01T00:00:00Z","endTime":"2026-12-01T01:00:00Z"});
+    let mut cases: Vec<(&str, Value)> = vec![
+        ("sources", json!({})),
+        ("connection", a.clone()),
+        ("search_dashboards", a.clone()),
+        ("search_folders", a.clone()),
+        ("get_dashboard_by_uid", d.clone()),
+        (
+            "get_dashboard_by_uid",
+            account(json!({"uid":"cpu","version":3})),
+        ),
+        ("get_dashboard_summary", d.clone()),
+        ("get_dashboard_panel_queries", d.clone()),
+        (
+            "get_dashboard_property",
+            account(json!({"uid":"cpu","jsonPath":"$.panels[0].title"})),
+        ),
+        ("list_dashboard_versions", d.clone()),
+        ("list_datasources", a.clone()),
+        ("get_datasource", account(json!({"uid":"prom"}))),
+        ("get_datasource", account(json!({"name":"Prometheus"}))),
+        (
+            "check_datasources_health",
+            account(json!({"uids":["prom"]})),
+        ),
+        ("list_alert_rules", a.clone()),
+        ("get_annotations", a.clone()),
+        ("get_annotation_tags", a.clone()),
+        ("list_snapshots", a.clone()),
+        ("get_snapshot", account(json!({"key":"snap"}))),
+        ("list_prometheus_label_names", prom.clone()),
+        (
+            "list_prometheus_label_values",
+            account(json!({"datasourceUid":"prom","labelName":"job"})),
+        ),
+        ("list_prometheus_metric_names", prom.clone()),
+        ("list_prometheus_metric_metadata", prom.clone()),
+        ("list_loki_label_names", loki.clone()),
+        (
+            "list_loki_label_values",
+            account(json!({"datasourceUid":"loki","labelName":"app"})),
+        ),
+        (
+            "query_loki_stats",
+            account(json!({"datasourceUid":"loki","logql":"{app=\"api\"}"})),
+        ),
+        (
+            "query_loki_patterns",
+            account(json!({"datasourceUid":"loki","logql":"{app=\"api\"}"})),
+        ),
+        (
+            "search_tempo_traces",
+            account(
+                json!({"datasourceUid":"tempo","start":window["start"],"end":window["end"],"query":"{}"}),
+            ),
+        ),
+        (
+            "get_tempo_trace",
+            account(json!({"datasourceUid":"tempo","trace_id":"a".repeat(32)})),
+        ),
+        (
+            "list_tempo_attribute_names",
+            account(
+                json!({"datasourceUid":"tempo","start":window["start"],"end":window["end"],"scope":"resource"}),
+            ),
+        ),
+        (
+            "list_tempo_attribute_values",
+            account(
+                json!({"datasourceUid":"tempo","start":window["start"],"end":window["end"],"name":"resource.service.name"}),
+            ),
+        ),
+        (
+            "query_tempo_metrics",
+            account(
+                json!({"datasourceUid":"tempo","start":window["start"],"end":window["end"],"query":"{} | rate()"}),
+            ),
+        ),
+        (
+            "query_prometheus",
+            account(
+                json!({"datasourceUid":"prom","startTime":time["startTime"],"endTime":time["endTime"],"expr":"up","stepSeconds":60}),
+            ),
+        ),
+        (
+            "query_loki_logs",
+            account(json!({"datasourceUid":"loki","logql":"{app=\"api\"}","limit":10})),
+        ),
+        ("alerting_rules_read", account(json!({"operation":"list"}))),
+        (
+            "alerting_rules_read",
+            account(json!({"operation":"get","rule_uid":"rule"})),
+        ),
+        (
+            "alerting_rules_read",
+            account(json!({"operation":"versions","rule_uid":"rule"})),
+        ),
+        (
+            "alerting_manage_routing",
+            account(json!({"operation":"get_notification_policies"})),
+        ),
+        (
+            "alerting_manage_routing",
+            account(json!({"operation":"get_contact_points"})),
+        ),
+        (
+            "alerting_manage_routing",
+            account(json!({"operation":"get_contact_point","contact_point_title":"ops"})),
+        ),
+        (
+            "alerting_manage_routing",
+            account(json!({"operation":"get_time_intervals"})),
+        ),
+        (
+            "alerting_manage_routing",
+            account(json!({"operation":"get_time_interval","time_interval_name":"weekend"})),
+        ),
+        (
+            "alerting_silences_read",
+            account(json!({"operation":"list","rule_uid":"rule"})),
+        ),
+        (
+            "alerting_silences_read",
+            account(json!({"operation":"get","silence_id":"silence"})),
+        ),
+        ("list_teams", a.clone()),
+        ("list_users_by_org", a.clone()),
+        ("list_all_roles", a.clone()),
+        ("get_role_details", account(json!({"roleUID":"role"}))),
+        ("get_role_assignments", account(json!({"roleUID":"role"}))),
+        ("list_user_roles", account(json!({"userIds":[2]}))),
+        ("list_team_roles", account(json!({"teamIds":[1]}))),
+        (
+            "get_resource_permissions",
+            account(json!({"resource":"dashboards","resourceId":"cpu"})),
+        ),
+        (
+            "get_resource_description",
+            account(json!({"resourceType":"dashboards"})),
+        ),
+        ("user_info", a.clone()),
+        ("get_plugin", account(json!({"pluginId":"prometheus"}))),
+        ("get_plugin", account(json!({"pluginId":"not-installed"}))),
+        (
+            "generate_deeplink",
+            account(json!({"resourceType":"panel","dashboardUid":"cpu","panelId":1})),
+        ),
+        (
+            "query_graphite",
+            account(json!({"datasourceUid":"graphite","target":"cpu"})),
+        ),
+        (
+            "query_graphite_density",
+            account(json!({"datasourceUid":"graphite","target":"cpu"})),
+        ),
+        (
+            "list_graphite_metrics",
+            account(json!({"datasourceUid":"graphite"})),
+        ),
+        (
+            "list_graphite_tags",
+            account(json!({"datasourceUid":"graphite"})),
+        ),
+    ];
+    let cloudwatch = account(json!({
+        "datasourceUid":"cw","region":"us-east-1","namespace":"AWS/EC2",
+        "metricName":"CPUUtilization","dimensionKey":"InstanceId","logGroupName":"logs"
+    }));
+    for suffix in [
+        "namespaces",
+        "metrics",
+        "dimensions",
+        "dimension_values",
+        "log_groups",
+        "log_group_fields",
+    ] {
+        cases.push((
+            match suffix {
+                "namespaces" => "list_cloudwatch_namespaces",
+                "metrics" => "list_cloudwatch_metrics",
+                "dimensions" => "list_cloudwatch_dimensions",
+                "dimension_values" => "list_cloudwatch_dimension_values",
+                "log_groups" => "list_cloudwatch_log_groups",
+                _ => "list_cloudwatch_log_group_fields",
+            },
+            cloudwatch.clone(),
+        ));
+    }
+    let gcl = account(json!({
+        "datasourceUid":"gcl","projectId":"project","bucketId":"global/buckets/_Default"
+    }));
+    for tool in [
+        "list_cloud_logging_projects",
+        "list_cloud_logging_buckets",
+        "list_cloud_logging_views",
+    ] {
+        cases.push((tool, gcl.clone()));
+    }
+    let pyro = account(json!({"data_source_uid":"pyro"}));
+    cases.extend([
+        ("list_pyroscope_label_names",pyro.clone()),
+        ("list_pyroscope_label_values",account(json!({"data_source_uid":"pyro","name":"service_name"}))),
+        ("list_pyroscope_profile_types",pyro.clone()),
+        ("query_cloudwatch",account(json!({"datasourceUid":"cw","region":"us-east-1","namespace":"AWS/EC2","metricName":"CPUUtilization"}))),
+        ("query_cloud_logging",gcl),
+        ("query_pyroscope",account(json!({"data_source_uid":"pyro","profile_type":"process_cpu:cpu:nanoseconds:cpu:nanoseconds"}))),
+        ("list_dbo11y_instances",a.clone()),
+        ("get_dbo11y_instance",account(json!({"server_id":"db","query_id":"q"}))),
+        ("get_dbo11y_instance_detail",account(json!({"server_id":"db","query_id":"q","operation":"sessions"}))),
+        ("get_dbo11y_instance_detail",account(json!({"server_id":"db","query_id":"q","operation":"wait_events"}))),
+        ("list_dbo11y_top_queries",account(json!({"server_id":"db","query_id":"q"}))),
+    ]);
+    for operation in [
+        "samples",
+        "explain_plan",
+        "wait_events",
+        "schema",
+        "timeline",
+    ] {
+        cases.push((
+            "get_dbo11y_query_detail",
+            account(json!({"server_id":"db","query_id":"q","operation":operation})),
+        ));
+    }
+    cases.extend([
+        ("list_dbo11y_recommendations",a.clone()),
+        ("query_prometheus_histogram",account(json!({"datasourceUid":"prom","metric":"latency","percentile":95}))),
+        ("get_tempo_traceql_docs",account(json!({"topic":"metrics"}))),
+        ("list_notebooks",a.clone()),
+        ("search_notebooks",account(json!({"query":"Notebook"}))),
+        ("get_notebook_by_uid",account(json!({"uid":"nb"}))),
+        ("list_provisioning_repositories",a.clone()),
+        ("validate_provisioning_file",account(json!({"repo":"repo","path":"folder/dashboard.json"}))),
+        ("query_azure_log_analytics",account(json!({"datasourceUid":"azure","query":"Logs | project Message",
+            "resources":["/subscriptions/sub/resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/ws"]}))),
+        ("query_azure_resource_graph",account(json!({"datasourceUid":"azure","query":"resources | project name"}))),
+        ("query_azure_monitor_metrics",account(json!({"datasourceUid":"azure",
+            "resourceId":"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm",
+            "metricName":"CPU","aggregation":"Average","timeGrain":"PT1M"}))),
+        ("search_xray_traces",account(json!({"datasourceUid":"xray"}))),
+        ("get_xray_trace",account(json!({"datasourceUid":"xray","traceId":"1-5759e988-bd862e3fe1be46a994272793"}))),
+        ("query_quickwit",account(json!({"datasourceUid":"qw","query":"severity:ERROR"}))),
+    ]);
+    let expected: BTreeSet<_> = cases.iter().map(|(name, _)| name.to_string()).collect();
+    assert!(expected.contains("list_notebooks") && expected.contains("query_graphite_density"));
+    for (name, args) in &cases {
+        let response = mcp.call(name, args.clone(), true).await;
+        assert!(
+            !response.to_string().contains(PROVIDER_KEY),
+            "Grafana provider credential leaked through {name}"
+        );
+    }
+    let requests = captured_requests(&fixture);
+    assert!(requests.iter().any(|r| {
+        r.path
+            .contains("/api/datasources/uid/prom/resources/api/v1/label/job/values")
+    }));
+    assert!(requests.iter().any(|r| {
+        r.path
+            .contains("/api/datasources/proxy/uid/prom/api/v1/label/job/values")
+    }));
+    assert!(requests.iter().any(|r| {
+        r.path
+            .contains("/api/datasources/uid/loki/resources/label/app/values")
+    }));
+    let posts: Vec<_> = requests
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/api/ds/query")
+        .collect();
+    assert_eq!(posts[1].body["queries"][0]["intervalMs"], 60000);
+    assert_eq!(posts[1].body["queries"][0]["expr"], "up");
+    assert_eq!(posts[2].body["queries"][0]["maxLines"], 10);
+    mcp.call(
+        "query_prometheus",
+        account(json!({"datasourceUid":"prom",
+        "startTime":time["startTime"],"endTime":time["endTime"],
+        "expr":"fixture-error","stepSeconds":60})),
+        false,
+    )
+    .await;
+    let before = captured_requests(&fixture).len();
+    mcp.call(
+        "get_dashboard_by_uid",
+        account(json!({"uid":"../bad"})),
+        false,
+    )
+    .await;
+    assert_eq!(captured_requests(&fixture).len(), before);
+}
+
+#[tokio::test]
+async fn grafana_all_legacy_write_owners_require_confirmation_and_validate_payloads() {
+    let fixture = TestRuntime::start(true, false, false, false).await;
+    let mut mcp = McpClient::connect(fixture.mcp(), false).await;
+    let classic = json!({"title":"CPU","uid":"cpu","version":4,"id":7});
+    let rule = json!({
+        "title":"CPU", "rule_group":"ops", "folder_uid":"ops", "condition":"A",
+        "data":[{"datasourceUid":"prom","model":{"expr":"up"}}],
+        "no_data_state":"NoData","exec_err_state":"Error","for":"5m","org_id":1
+    });
+    let starts_at = (chrono::Utc::now() + chrono::Duration::minutes(10)).to_rfc3339();
+    let ends_at = (chrono::Utc::now() + chrono::Duration::minutes(70)).to_rfc3339();
+    let silence = json!({
+        "matchers":[{"name":"severity","value":"critical"}],
+        "starts_at":starts_at,
+        "ends_at":ends_at, "comment":"fixture maintenance"
+    });
+    let cases: Vec<(&str, Value, &str, &str)> = vec![
+        (
+            "update_dashboard",
+            account(json!({"folderUid":"ops","dashboard":classic})),
+            "POST",
+            "/api/dashboards/db",
+        ),
+        (
+            "update_dashboard",
+            account(
+                json!({"uid":"cpu","operations":[{"op":"replace","path":"$.panels[0].title","value":"Load"}]}),
+            ),
+            "POST",
+            "/api/dashboards/db",
+        ),
+        (
+            "create_folder",
+            account(json!({"title":"Operations","parentUid":"ops"})),
+            "POST",
+            "/api/folders",
+        ),
+        (
+            "create_annotation",
+            account(json!({"text":"deploy","dashboardUid":"cpu"})),
+            "POST",
+            "/api/annotations",
+        ),
+        (
+            "update_annotation",
+            account(json!({"id":12,"text":"changed"})),
+            "PATCH",
+            "/api/annotations/12",
+        ),
+        (
+            "delete_annotation",
+            account(json!({"id":12})),
+            "DELETE",
+            "/api/annotations/12",
+        ),
+        (
+            "create_snapshot",
+            account(json!({"dashboard":classic})),
+            "POST",
+            "/api/snapshots",
+        ),
+        (
+            "delete_snapshot",
+            account(json!({"key":"snap"})),
+            "DELETE",
+            "/api/snapshots/snap",
+        ),
+        (
+            "alerting_rules_write",
+            account(
+                json!({"operation":"create","title":rule["title"],"rule_group":rule["rule_group"],"folder_uid":rule["folder_uid"],"condition":rule["condition"],"data":rule["data"],"no_data_state":rule["no_data_state"],"exec_err_state":rule["exec_err_state"],"for":rule["for"],"org_id":1}),
+            ),
+            "POST",
+            "/api/v1/provisioning/alert-rules",
+        ),
+        (
+            "alerting_rules_write",
+            account(
+                json!({"operation":"update","rule_uid":"rule","title":rule["title"],"rule_group":rule["rule_group"],"folder_uid":rule["folder_uid"],"condition":rule["condition"],"data":rule["data"],"no_data_state":rule["no_data_state"],"exec_err_state":rule["exec_err_state"],"for":rule["for"],"org_id":1}),
+            ),
+            "PUT",
+            "/api/v1/provisioning/alert-rules/rule",
+        ),
+        (
+            "alerting_rules_write",
+            account(json!({"operation":"delete","rule_uid":"rule"})),
+            "DELETE",
+            "/api/v1/provisioning/alert-rules/rule",
+        ),
+        (
+            "alerting_routing_write",
+            account(
+                json!({"operation":"create_contact_point","name":"ops","type":"webhook","settings":{"url":PROVIDER_KEY}}),
+            ),
+            "POST",
+            "/api/v1/provisioning/contact-points",
+        ),
+        (
+            "alerting_silences_write",
+            account(
+                json!({"operation":"create","matchers":silence["matchers"],"starts_at":silence["starts_at"],"ends_at":silence["ends_at"],"comment":silence["comment"]}),
+            ),
+            "POST",
+            "/api/alertmanager/grafana/api/v2/silences",
+        ),
+        (
+            "alerting_silences_write",
+            account(
+                json!({"operation":"update","silence_id":"silence","matchers":silence["matchers"],"starts_at":silence["starts_at"],"ends_at":silence["ends_at"],"comment":silence["comment"]}),
+            ),
+            "POST",
+            "/api/alertmanager/grafana/api/v2/silences",
+        ),
+        (
+            "alerting_silences_write",
+            account(json!({"operation":"delete","silence_id":"silence"})),
+            "DELETE",
+            "/api/alertmanager/grafana/api/v2/silence/silence",
+        ),
+    ];
+    let mut tested = BTreeSet::new();
+    for (name, args, method, path) in cases {
+        let count = non_get_count(&fixture);
+        mcp.call(name, args.clone(), false).await;
+        assert_eq!(
+            non_get_count(&fixture),
+            count,
+            "{name} mutated provider without confirmation"
+        );
+        let mut confirmed = args;
+        confirmed["confirm"] = json!(true);
+        mcp.call(name, confirmed, true).await;
+        let calls = captured_requests(&fixture);
+        let executed = calls.last().expect("provider mutation");
+        assert_eq!(executed.method, method, "method for {name}");
+        assert_eq!(executed.path, path, "endpoint for {name}");
+        if name == "update_dashboard" {
+            assert_eq!(executed.body["overwrite"], false);
+            assert_eq!(executed.body["folderUid"], "ops");
+        }
+        tested.insert(name);
+    }
+    assert_eq!(tested.len(), 10, "missing write operation categories");
+    let denied: Vec<(&str, Value)> = vec![
+        (
+            "alerting_rules_write",
+            account(
+                json!({"operation":"create","title":"CPU","rule_group":"ops","folder_uid":"ops","condition":"MISSING","data":rule["data"],"no_data_state":"NoData","exec_err_state":"Error","for":"5m","org_id":1}),
+            ),
+        ),
+        (
+            "alerting_silences_write",
+            account(
+                json!({"operation":"create","silence_id":"silence","matchers":silence["matchers"],"starts_at":silence["starts_at"],"ends_at":silence["ends_at"],"comment":"fixture maintenance"}),
+            ),
+        ),
+        (
+            "alerting_silences_write",
+            account(
+                json!({"operation":"create","matchers":[],"starts_at":silence["starts_at"],"ends_at":silence["ends_at"],"comment":"fixture maintenance"}),
+            ),
+        ),
+        (
+            "alerting_rules_write",
+            account(
+                json!({"operation":"create","title":"CPU","rule_group":"ops","folder_uid":"ops","condition":"A","data":rule["data"],"no_data_state":"NoData","exec_err_state":"Error","for":"5m","org_id":1,"managed_by":"datasource"}),
+            ),
+        ),
+    ];
+    for (name, mut args) in denied {
+        args["confirm"] = json!(true);
+        let count = non_get_count(&fixture);
+        mcp.call(name, args, false).await;
+        assert_eq!(
+            non_get_count(&fixture),
+            count,
+            "invalid {name} reached upstream"
+        );
+    }
+}
+
+#[tokio::test]
+async fn grafana_native_datasource_and_dashboard_v2_enforce_schemas_and_revisions() {
+    let fixture = TestRuntime::start(true, true, false, false).await;
+    let mut mcp = McpClient::connect(fixture.mcp(), false).await;
+    let a = account(json!({"uid":"cpu"}));
+    let dashboard = mcp.call("get_dashboard_by_uid", a.clone(), true).await;
+    let data = &result(&dashboard)["result"];
+    assert_eq!(data["isV2"], true);
+    assert_eq!(data["dashboard"]["layout"]["kind"], "AutoGridLayout");
+    assert_eq!(data["meta"]["resourceVersion"], "123");
+    let title = mcp
+        .call(
+            "get_dashboard_property",
+            account(json!({"uid":"cpu","jsonPath":"$.layout.kind"})),
+            true,
+        )
+        .await;
+    assert_eq!(result(&title)["result"], "AutoGridLayout");
+    let summary = mcp.call("get_dashboard_summary", a.clone(), true).await;
+    assert_eq!(result(&summary)["result"]["panelCount"], 1);
+    let queries = mcp
+        .call(
+            "get_dashboard_panel_queries",
+            account(json!({"uid":"cpu","panelId":1})),
+            true,
+        )
+        .await;
+    assert_eq!(result(&queries)["result"][0]["query"], "up");
+    let requests = non_get_count(&fixture);
+    mcp.call(
+        "update_dashboard",
+        account(json!({"dashboard":{
+        "uid":"cpu","id":7,"version":4,"title":"classic"
+    },"confirm":true,"folderUid":"ops"})),
+        false,
+    )
+    .await;
+    assert_eq!(
+        non_get_count(&fixture),
+        requests,
+        "classic dashboard must not overwrite v2"
+    );
+    let update = account(
+        json!({"uid":"cpu","operations":[{"op":"replace","path":"$.title","value":"Native updated"}],"confirm":true}),
+    );
+    mcp.call("update_dashboard", update.clone(), true).await;
+    let put = captured_requests(&fixture).last().unwrap().clone();
+    assert_eq!(put.method, "PUT");
+    assert_eq!(put.body["metadata"]["resourceVersion"], "123");
+    assert_eq!(
+        put.body["metadata"]["annotations"]["grafana.app/folder"],
+        "ops"
+    );
+    assert_eq!(put.body["spec"]["layout"]["kind"], "AutoGridLayout");
+    assert_eq!(put.body["spec"]["title"], "Native updated");
+    let mut conflict = update;
+    conflict["operations"][0]["value"] = json!("conflict");
+    mcp.call("update_dashboard", conflict, false).await;
+    let create = account(json!({"uid":"new","dashboard":{
+        "title":"New native","layout":{"kind":"AutoGridLayout"},"elements":{}
+    },"folderUid":"ops"}));
+    mcp.call("update_dashboard", create.clone(), false).await;
+    let mut approved = create;
+    approved["confirm"] = json!(true);
+    let created = mcp.call("update_dashboard", approved.clone(), true).await;
+    assert_eq!(result(&created)["result"]["uid"], "new");
+    assert_eq!(captured_requests(&fixture).last().unwrap().method, "POST");
+    let create_ds = account(json!({"type":"prometheus","name":"New",
+        "fields":{"url":"http://prometheus:9090","httpMethod":"POST"}}));
+    let update_ds = account(json!({"uid":"prom","name":"Renamed"}));
+    for (name, args) in [
+        ("create_datasource", create_ds.clone()),
+        ("update_datasource", update_ds.clone()),
+    ] {
+        let response = mcp.call(name, args.clone(), true).await;
+        assert!(response.to_string().contains("schema"));
+        assert!(!response.to_string().contains("basicAuthPassword"));
+        let mut reviewed = args;
+        reviewed["schemaReviewed"] = json!(true);
+        mcp.call(name, reviewed.clone(), false).await;
+        reviewed["confirm"] = json!(true);
+        mcp.call(name, reviewed, true).await;
+    }
+    let changes = captured_requests(&fixture);
+    assert!(changes.iter().any(|r| r.method == "POST"
+        && r.path == "/api/datasources"
+        && r.body["jsonData"]["httpMethod"] == "POST"));
+    assert!(changes.iter().any(|r| r.method == "PUT"
+        && r.path == "/api/datasources/uid/prom"
+        && r.body["version"] == 4));
+    for mut bad in [
+        account(
+            json!({"type":"prometheus","name":"New","fields":{"url":"https://user:pass@example.com"}}),
+        ),
+        account(
+            json!({"type":"prometheus","name":"New","fields":{"url":"http://prometheus:9090","basicAuthPassword":PROVIDER_KEY}}),
+        ),
+    ] {
+        bad["schemaReviewed"] = json!(true);
+        bad["confirm"] = json!(true);
+        mcp.call("create_datasource", bad, false).await;
+    }
+    let mut different = update_ds;
+    different["url"] = json!("http://different:9090");
+    different["schemaReviewed"] = json!(true);
+    different["confirm"] = json!(true);
+    mcp.call("update_datasource", different, false).await;
+}
+
+// Minimal OTLP protobuf wire projections for independent native test assertions.
+// This integration test never depends on Python OpenTelemetry bindings.
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpAnyValue {
+    #[prost(string, tag = "1")]
+    string_value: String,
+    #[prost(int64, tag = "3")]
+    int_value: i64,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpKeyValue {
+    #[prost(string, tag = "1")]
+    key: String,
+    #[prost(message, optional, tag = "2")]
+    value: Option<OtlpAnyValue>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpStatus {
+    #[prost(int32, tag = "3")]
+    code: i32,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpSpan {
+    #[prost(bytes = "vec", tag = "1")]
+    trace_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    span_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "4")]
+    parent_span_id: Vec<u8>,
+    #[prost(string, tag = "5")]
+    name: String,
+    #[prost(message, repeated, tag = "9")]
+    attributes: Vec<OtlpKeyValue>,
+    #[prost(message, optional, tag = "15")]
+    status: Option<OtlpStatus>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpScopeSpans {
+    #[prost(message, repeated, tag = "2")]
+    spans: Vec<OtlpSpan>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpResourceSpans {
+    #[prost(message, repeated, tag = "2")]
+    scope_spans: Vec<OtlpScopeSpans>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpTraceExport {
+    #[prost(message, repeated, tag = "1")]
+    resource_spans: Vec<OtlpResourceSpans>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpLog {
+    #[prost(int32, tag = "2")]
+    severity_number: i32,
+    #[prost(string, tag = "3")]
+    severity_text: String,
+    #[prost(bytes = "vec", tag = "10")]
+    span_id: Vec<u8>,
+    #[prost(message, repeated, tag = "6")]
+    attributes: Vec<OtlpKeyValue>,
+    #[prost(bytes = "vec", tag = "9")]
+    trace_id: Vec<u8>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpScopeLogs {
+    #[prost(message, repeated, tag = "2")]
+    log_records: Vec<OtlpLog>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpResourceLogs {
+    #[prost(message, repeated, tag = "2")]
+    scope_logs: Vec<OtlpScopeLogs>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpLogExport {
+    #[prost(message, repeated, tag = "1")]
+    resource_logs: Vec<OtlpResourceLogs>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpMetric {
+    #[prost(string, tag = "1")]
+    name: String,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpScopeMetrics {
+    #[prost(message, repeated, tag = "2")]
+    metrics: Vec<OtlpMetric>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpResourceMetrics {
+    #[prost(message, repeated, tag = "2")]
+    scope_metrics: Vec<OtlpScopeMetrics>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct OtlpMetricExport {
+    #[prost(message, repeated, tag = "1")]
+    resource_metrics: Vec<OtlpResourceMetrics>,
+}
+fn telemetry_records(
+    envelopes: &[CollectorEnvelope],
+) -> (Vec<OtlpSpan>, Vec<OtlpLog>, Vec<OtlpMetric>) {
+    use prost::Message;
+    let mut spans = Vec::new();
+    let mut logs = Vec::new();
+    let mut metrics = Vec::new();
+    for captured in envelopes {
+        match captured.path.as_str() {
+            "/v1/traces" => spans.extend(
+                OtlpTraceExport::decode(captured.body.as_slice())
+                    .unwrap()
+                    .resource_spans
+                    .into_iter()
+                    .flat_map(|r| r.scope_spans)
+                    .flat_map(|s| s.spans),
+            ),
+            "/v1/logs" => logs.extend(
+                OtlpLogExport::decode(captured.body.as_slice())
+                    .unwrap()
+                    .resource_logs
+                    .into_iter()
+                    .flat_map(|r| r.scope_logs)
+                    .flat_map(|s| s.log_records),
+            ),
+            "/v1/metrics" => metrics.extend(
+                OtlpMetricExport::decode(captured.body.as_slice())
+                    .unwrap()
+                    .resource_metrics
+                    .into_iter()
+                    .flat_map(|r| r.scope_metrics)
+                    .flat_map(|s| s.metrics),
+            ),
+            unknown => panic!("unexpected OTLP collector route {unknown}"),
+        }
+    }
+    (spans, logs, metrics)
+}
+fn string_attr<'a>(attrs: &'a [OtlpKeyValue], name: &str) -> Option<&'a str> {
+    attrs
+        .iter()
+        .find(|kv| kv.key == name)
+        .and_then(|kv| kv.value.as_ref())
+        .map(|value| value.string_value.as_str())
+}
+fn integer_attr(attrs: &[OtlpKeyValue], name: &str) -> Option<i64> {
+    attrs
+        .iter()
+        .find(|kv| kv.key == name)
+        .and_then(|kv| kv.value.as_ref())
+        .map(|value| value.int_value)
+}
+
+#[tokio::test]
+async fn grafana_caller_rejections_provider_errors_and_child_spans_are_correlated() {
+    let fixture = TestRuntime::start(false, false, false, true).await;
+    let mut mcp = McpClient::connect(fixture.mcp(), false).await;
+    mcp.call("get_datasource", account(json!({"uid":"prom"})), true)
+        .await;
+    let failure = mcp
+        .call(
+            "get_datasource",
+            account(json!({"uid":"telemetry-error"})),
+            false,
+        )
+        .await;
+    assert!(failure.to_string().contains("HTTP 500"));
+    let rejected = mcp
+        .call(
+            "create_folder",
+            account(json!({"title":"not-created","confirm":true})),
+            false,
+        )
+        .await;
+    assert!(rejected.to_string().contains("disabled"));
+    assert_eq!(
+        non_get_count(&fixture),
+        0,
+        "disabled writes must not reach provider"
+    );
+    let deadline = Instant::now() + Duration::from_secs(14);
+    loop {
+        let captured = fixture.provider.state.lock().unwrap().telemetry.clone();
+        let (spans, logs, metrics) = telemetry_records(&captured);
+        let parent = spans.iter().find(|s| {
+            s.name == "mcp.tool.grafana_get_datasource"
+                && s.status.as_ref().is_some_and(|v| v.code == 2)
+        });
+        let rejected_span = spans
+            .iter()
+            .find(|s| s.name == "mcp.tool.grafana_create_folder");
+        let error = logs.iter().find(|l| l.severity_text == "ERROR");
+        let warning = logs.iter().find(|l| l.severity_text == "WARNING");
+        let names: BTreeSet<_> = metrics.iter().map(|m| m.name.as_str()).collect();
+        let metrics_ok = [
+            "mcp.tool.calls",
+            "mcp.tool.errors",
+            "mcp.tool.rejections",
+            "mcp.tool.duration",
+        ]
+        .iter()
+        .all(|n| names.contains(n));
+        if let (Some(parent), Some(rejected), Some(error), Some(warning)) =
+            (parent, rejected_span, error, warning)
+            && metrics_ok
+        {
+            let children: Vec<_> = spans
+                .iter()
+                .filter(|s| s.trace_id == parent.trace_id && s.parent_span_id == parent.span_id)
+                .collect();
+            assert_eq!(
+                children.len(),
+                1,
+                "exactly one correlated Grafana HTTP child span"
+            );
+            assert_eq!(children[0].name, "provider.grafana.http");
+            assert_eq!(children[0].status.as_ref().map(|v| v.code), Some(2));
+            assert_eq!(
+                integer_attr(&children[0].attributes, "http.response.status_code"),
+                Some(500)
+            );
+            assert_eq!(error.trace_id, parent.trace_id);
+            assert_eq!(error.span_id, parent.span_id);
+            assert_eq!(string_attr(&error.attributes, "error.type"), Some("500"));
+            assert_eq!(warning.trace_id, rejected.trace_id);
+            assert_eq!(warning.span_id, rejected.span_id);
+            assert_ne!(rejected.status.as_ref().map(|v| v.code), Some(2));
+            assert_eq!(
+                string_attr(&warning.attributes, "mcp.outcome"),
+                Some("caller_rejected")
+            );
+            assert_eq!(
+                logs.iter().filter(|l| l.severity_text == "ERROR").count(),
+                1
+            );
+            assert_eq!(
+                logs.iter().filter(|l| l.severity_text == "WARNING").count(),
+                1
+            );
+            for record in &captured {
+                assert!(
+                    !record
+                        .body
+                        .windows(PROVIDER_KEY.len())
+                        .any(|w| w == PROVIDER_KEY.as_bytes())
+                );
+                assert!(
+                    !record
+                        .body
+                        .windows(b"synthetic-private-upstream-error".len())
+                        .any(|w| w == b"synthetic-private-upstream-error")
+                );
+            }
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Grafana traces/logs/metrics failed correlated export: spans={} logs={} metrics={names:?}",
+            spans.len(),
+            logs.len()
+        );
+        sleep(Duration::from_millis(75)).await;
+    }
+}
+
+#[tokio::test]
+async fn grafana_agent_helpers_ui_extension_and_assistant_are_owner_scoped() {
+    let fixture = TestRuntime::start(true, false, false, false).await;
+    let mut mcp = McpClient::connect(fixture.mcp(), false).await;
+    let a = account(json!({}));
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "agento11y_manage_conversations",
+            json!({"operation":"list"}),
+        ),
+        (
+            "agento11y_manage_conversations",
+            json!({"operation":"search"}),
+        ),
+        (
+            "agento11y_manage_generations",
+            json!({"operation":"get","generation_id":"g"}),
+        ),
+        (
+            "agento11y_manage_agents",
+            json!({"operation":"get","agent_name":"agent"}),
+        ),
+        (
+            "agento11y_manage_evaluators",
+            json!({"operation":"list_evaluators"}),
+        ),
+        (
+            "agento11y_manage_eval_rules",
+            json!({"operation":"list_rules"}),
+        ),
+        (
+            "agento11y_manage_eval_collections",
+            json!({"operation":"list_collections"}),
+        ),
+        ("agento11y_manage_experiments", json!({"operation":"list"})),
+        (
+            "agento11y_manage_test_suites",
+            json!({"operation":"list_suites"}),
+        ),
+        ("get_query_examples", json!({"datasourceType":"prometheus"})),
+        (
+            "suggest_loki_alloy_label_config",
+            json!({"approvedLabels":["job"]}),
+        ),
+        (
+            "get_assertions",
+            json!({"entityType":"Service","entityName":"api","startTime":"now-1h","endTime":"now"}),
+        ),
+        (
+            "run_panel_query",
+            json!({"dashboardUid":"cpu","panelIds":[1]}),
+        ),
+    ];
+    assert_eq!(cases.len(), 13, "agent-related read tool coverage");
+    for (name, args) in cases {
+        let mut target = a.clone();
+        target
+            .as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        mcp.call(name, target, true).await;
+    }
+    mcp.call(
+        "agento11y_manage_evaluators",
+        account(json!({"operation":"create"})),
+        false,
+    )
+    .await;
+    assert!(
+        captured_requests(&fixture)
+            .iter()
+            .all(|r| !matches!(r.method.as_str(), "PUT" | "DELETE" | "PATCH"))
+    );
+    let before = captured_requests(&fixture).len();
+    let arguments = account(json!({
+        "toolName":"query_prometheus",
+        "arguments":{"datasourceUid":"prom","expr":"up","queryType":"instant"}
+    }));
+    mcp.call("render_grafana_app", arguments.clone(), false)
+        .await;
+    assert_eq!(
+        captured_requests(&fixture).len(),
+        before,
+        "UI without extension executed provider call"
+    );
+    let mut ui = McpClient::connect(fixture.mcp(), true).await;
+    let resources = ui.request("resources/list", json!({})).await;
+    assert_eq!(
+        resources["result"]["resources"][0]["uri"],
+        "ui://grafana/app.html"
+    );
+    let app = ui
+        .request("resources/read", json!({"uri":"ui://grafana/app.html"}))
+        .await;
+    assert!(
+        app["result"]["contents"][0]["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("ui/notifications/tool-result"))
+    );
+    let listing = ui.request("tools/list", json!({})).await;
+    let render = listing["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "grafana_render_grafana_app")
+        .expect("render tool in 145 catalog");
+    assert_eq!(
+        render["_meta"]["ui"]["resourceUri"],
+        "ui://grafana/app.html"
+    );
+    let mut malicious = arguments.clone();
+    malicious["arguments"]["account_id"] = json!("other");
+    ui.call("render_grafana_app", malicious, false).await;
+    assert_eq!(
+        captured_requests(&fixture).len(),
+        before,
+        "nested cross-account request reached provider"
+    );
+    let rendered = ui.call("render_grafana_app", arguments, true).await;
+    assert_eq!(result(&rendered)["source"], "query_prometheus");
+}
+
+#[tokio::test]
+async fn grafana_oncall_origin_constraints_and_assistant_session_are_fail_closed() {
+    let disallowed = TestRuntime::start(true, false, true, false).await;
+    let mut client = McpClient::connect(disallowed.mcp(), false).await;
+    let refused = client
+        .call("list_oncall_schedules", account(json!({})), false)
+        .await;
+    assert!(refused.to_string().contains("cross-origin"));
+    let seen = captured_requests(&disallowed);
+    assert_eq!(seen.len(), 1, "remote Oncall endpoint was attempted");
+    assert_eq!(seen[0].path, "/api/plugins/grafana-irm-app/settings");
+
+    let allowed = TestRuntime::start(true, false, false, false).await;
+    let mut client = McpClient::connect(allowed.mcp(), false).await;
+    let a = account(json!({}));
+    let cases: Vec<(&str, Value)> = vec![
+        ("list_oncall_schedules", json!({})),
+        ("get_oncall_shift", json!({"shiftId":"shift"})),
+        ("get_current_oncall_users", json!({"scheduleId":"s"})),
+        ("list_oncall_teams", json!({})),
+        ("list_oncall_users", json!({})),
+        ("list_alert_groups", json!({})),
+        ("get_alert_group", json!({"alertGroupId":"a"})),
+        (
+            "api_request",
+            json!({"endpoint":"/api/datasources/uid/prom"}),
+        ),
+    ];
+    for (name, args) in cases {
+        let mut supplied = a.clone();
+        supplied
+            .as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        client.call(name, supplied, true).await;
+    }
+    let before = captured_requests(&allowed).len();
+    for (name, args) in [
+        ("ask_assistant", json!({"prompt":"hello"})),
+        (
+            "update_alert_group",
+            json!({"alertGroupId":"a","state":"acknowledged"}),
+        ),
+        ("api_request", json!({"endpoint":"/api/admin/settings"})),
+        (
+            "api_request",
+            json!({"endpoint":"/api/org","headers":{"Authorization":PROVIDER_KEY}}),
+        ),
+    ] {
+        client.call(name, account(args), false).await;
+    }
+    assert_eq!(
+        captured_requests(&allowed).len(),
+        before,
+        "unconfirmed/untrusted call reached provider"
+    );
+    let answered = client
+        .call(
+            "ask_assistant",
+            account(json!({"prompt":"hello","confirm":true})),
+            true,
+        )
+        .await;
+    assert!(answered.to_string().contains("answer"));
+    client
+        .call(
+            "ask_assistant",
+            account(json!({"prompt":"incomplete","confirm":true})),
+            false,
+        )
+        .await;
+    client
+        .call(
+            "update_alert_group",
+            account(json!({
+                "alertGroupId":"a","state":"acknowledged","confirm":true
+            })),
+            true,
+        )
+        .await;
+    assert_eq!(
+        captured_requests(&allowed)
+            .iter()
+            .filter(|r| r.method == "POST" && r.path.ends_with("/a2a/agents/grafana_assistant_api"))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn grafana_sql_only_accepts_bounded_selects_and_backend_binary_media() {
+    let fixture = TestRuntime::start(true, false, false, false).await;
+    let mut client = McpClient::connect(fixture.mcp(), false).await;
+    let pg = account(json!({"datasourceUid":"pg"}));
+    for (name, args) in [
+        ("list_sql_databases", pg.clone()),
+        (
+            "list_sql_tables",
+            account(json!({"datasourceUid":"pg","schema":"public"})),
+        ),
+        (
+            "describe_sql_table",
+            account(json!({"datasourceUid":"pg","table":"metrics"})),
+        ),
+        (
+            "query_sql",
+            account(
+                json!({"datasourceUid":"pg","query":"SELECT id FROM public.metrics LIMIT 100","limit":10}),
+            ),
+        ),
+    ] {
+        client.call(name, args, true).await;
+    }
+    client
+        .call(
+            "query_sql",
+            account(
+                json!({"datasourceUid":"pg","query":"SELECT pg_sleep(10) FROM public.metrics"}),
+            ),
+            false,
+        )
+        .await;
+    let sql: Vec<String> = captured_requests(&fixture)
+        .iter()
+        .filter(|r| {
+            r.method == "POST"
+                && r.path == "/api/ds/query"
+                && r.body["queries"][0].get("rawSql").is_some()
+        })
+        .map(|r| r.body["queries"][0]["rawSql"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        sql.len(),
+        4,
+        "SQL provider fixtures must be called only for safe reads"
+    );
+    assert!(sql[3].ends_with("LIMIT 10"));
+    for (name, args, medium) in [
+        (
+            "get_panel_image",
+            account(json!({"dashboardUid":"cpu","panelId":1})),
+            "image",
+        ),
+        (
+            "render_notebook_pdf",
+            account(json!({"uid":"nb"})),
+            "resource",
+        ),
+    ] {
+        let response = client.call(name, args, true).await;
+        assert_eq!(
+            response["result"]["content"][0]["type"], medium,
+            "{name} binary transport type"
+        );
+    }
+    for (name, args) in [
+        (
+            "diff_tempo_traces",
+            account(
+                json!({"datasourceUid":"tempo","base_trace_id":"a".repeat(32),"compare_trace_id":"b".repeat(32)}),
+            ),
+        ),
+        (
+            "query_tempo_exceptions",
+            account(json!({"datasourceUid":"tempo"})),
+        ),
+    ] {
+        client.call(name, args, true).await;
+    }
+    for (name, args) in [
+        ("search_docs", account(json!({"limit":0}))),
+        (
+            "get_doc",
+            account(json!({"url":"https://example.invalid/docs/"})),
+        ),
+    ] {
+        client.call(name, args, false).await;
+    }
+    assert!(
+        captured_requests(&fixture)
+            .iter()
+            .any(|r| r.method == "GET" && r.path.starts_with("/render/d-solo/cpu"))
+    );
+}
+
+#[tokio::test]
+async fn grafana_alert_group_revision_interval_and_routing_cas_are_fail_closed() {
+    let fixture = TestRuntime::start(true, false, false, false).await;
+    let mut mcp = McpClient::connect(fixture.mcp(), false).await;
+    let original = mcp
+        .call(
+            "alerting_rules_read",
+            account(json!({
+                "operation":"get_group","folder_uid":"ops","rule_group":"ops"
+            })),
+            true,
+        )
+        .await;
+    let expected = result(&original)["result"].clone();
+    assert_eq!(expected["interval"], 60);
+    let updated = mcp
+        .call(
+            "alerting_rules_write",
+            account(json!({
+                "folder_uid":"ops","rule_group":"ops",
+                "operation":"set_group_interval","interval_seconds":120,
+                "expected_group":expected,"confirm":true
+            })),
+            true,
+        )
+        .await;
+    assert_eq!(result(&updated)["result"]["group"]["interval"], 120);
+    assert_eq!(
+        result(&updated)["result"]["group"]["rules"],
+        expected["rules"]
+    );
+    let puts = captured_requests(&fixture)
+        .iter()
+        .filter(|r| r.method == "PUT")
+        .count();
+    mcp.call(
+        "alerting_rules_write",
+        account(json!({
+            "folder_uid":"ops","rule_group":"ops",
+            "operation":"set_group_interval","interval_seconds":120,
+            "expected_group":expected,"confirm":true
+        })),
+        false,
+    )
+    .await;
+    assert_eq!(
+        captured_requests(&fixture)
+            .iter()
+            .filter(|r| r.method == "PUT")
+            .count(),
+        puts
+    );
+
+    let interval = json!({"name":"weekend","time_intervals":[{"weekdays":["saturday","sunday"]}]});
+    let cases: Vec<Value> = vec![
+        json!({"operation":"update_contact_point","uid":"receiver","name":"ops","type":"webhook","settings":{"url":"https://example.test/notify"}}),
+        json!({"operation":"delete_contact_point","uid":"receiver"}),
+        json!({"operation":"create_time_interval","interval":interval}),
+        json!({"operation":"update_time_interval","name":"weekend","interval":interval}),
+        json!({"operation":"delete_time_interval","name":"weekend"}),
+        json!({"operation":"update_notification_policies","expected_policy":{"receiver":"ops"},"policy":{"receiver":"ops","routes":[{"receiver":"other"}]}}),
+        json!({"operation":"reset_notification_policies","expected_policy":{"receiver":"ops","routes":[{"receiver":"other"}]}}),
+    ];
+    for mut args in cases {
+        args["account_id"] = json!("test-id");
+        args["confirm"] = json!(true);
+        mcp.call("alerting_routing_write", args, true).await;
+    }
+    let before = non_get_count(&fixture);
+    mcp.call(
+        "alerting_routing_write",
+        account(json!({
+            "operation":"update_notification_policies","expected_policy":{"receiver":"stale"},
+            "policy":{"receiver":"ops"},"confirm":true
+        })),
+        false,
+    )
+    .await;
+    assert_eq!(
+        non_get_count(&fixture),
+        before,
+        "stale routing revision reached provider"
+    );
+    assert_eq!(
+        fixture.provider.state.lock().unwrap().routing_policy,
+        json!({"receiver":"default"})
+    );
+}
+
+#[tokio::test]
+async fn grafana_incident_custom_fields_and_notebook_lifecycle_use_real_writes() {
+    let fixture = TestRuntime::start(true, false, false, false).await;
+    let mut mcp = McpClient::connect(fixture.mcp(), false).await;
+    let custom = json!([{"field":"Status","values":["OK"]}]);
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "install_plugin",
+            account(json!({"pluginId":"fixture-plugin","version":"1.0.0"})),
+        ),
+        (
+            "create_incident",
+            account(
+                json!({"title":"Test","severity":"minor","roomPrefix":"test","customFields":custom}),
+            ),
+        ),
+        (
+            "update_incident",
+            account(json!({"incidentId":"i","title":"Updated","customFields":custom})),
+        ),
+        (
+            "add_activity_to_incident",
+            account(json!({"incidentId":"i","body":"note"})),
+        ),
+    ];
+    assert_eq!(cases.len(), 4);
+    for (name, args) in cases {
+        let before = captured_requests(&fixture).len();
+        mcp.call(name, args.clone(), false).await;
+        assert_eq!(
+            captured_requests(&fixture).len(),
+            before,
+            "{name} invoked without confirmation"
+        );
+        let mut approved = args;
+        approved["confirm"] = json!(true);
+        mcp.call(name, approved, true).await;
+    }
+    let recorded: Vec<_> = captured_requests(&fixture)
+        .into_iter()
+        .filter(|r| r.path.ends_with("FieldsService.RecordFieldValue"))
+        .collect();
+    assert_eq!(
+        recorded.len(),
+        2,
+        "incident custom field recorded for both create/update"
+    );
+    assert!(recorded.iter().all(|r| r.body["value"] == "option-ok"));
+
+    let create = account(json!({
+        "title":"Notebook","cells":[{"kind":"markdown","text":"test"}]
+    }));
+    let spec = json!({
+        "title":"Notebook","elements":{},
+        "layout":{"kind":"NotebookLayout","spec":{"cells":[]}}
+    });
+    let update = account(json!({
+        "uid":"nb","expectedResourceVersion":"7","spec":spec
+    }));
+    for (name, args) in [
+        ("create_notebook", create),
+        ("update_notebook", update.clone()),
+        ("delete_notebook", account(json!({"uid":"nb"}))),
+    ] {
+        let before = captured_requests(&fixture).len();
+        mcp.call(name, args.clone(), false).await;
+        assert_eq!(
+            captured_requests(&fixture).len(),
+            before,
+            "unconfirmed {name} reached upstream"
+        );
+        let mut approved = args;
+        approved["confirm"] = json!(true);
+        mcp.call(name, approved, true).await;
+    }
+    let before = captured_requests(&fixture)
+        .iter()
+        .filter(|r| r.method == "PUT")
+        .count();
+    let mut stale = update;
+    stale["expectedResourceVersion"] = json!("stale");
+    stale["confirm"] = json!(true);
+    mcp.call("update_notebook", stale, false).await;
+    assert_eq!(
+        captured_requests(&fixture)
+            .iter()
+            .filter(|r| r.method == "PUT")
+            .count(),
+        before
+    );
+}
