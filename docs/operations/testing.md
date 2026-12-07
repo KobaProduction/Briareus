@@ -40,6 +40,10 @@ Do not skip the full suite merely because native checks succeed.
 
 See [test README](../../tests/README.md), [API database modes](../../services/control-panel/api/tests/README.md), [source workflows](../../.github/workflows/ci.yaml), and [deployment](deployment.md). Do not claim CI checks or a running container prove browser login or database contents.
 
+## Native implementation language
+
+The binding [AGENTS.md language rule](../../AGENTS.md#implementation-language--mandatory-operator-decision-2026-12-07) prohibits new Briareus-owned Python tooling and test harnesses. The native Compose crate owns deployment auditing and its Rust contract tests. Remaining legacy Python validation is temporary migration debt under [#597](https://github.com/KobaProduction/Briareus/issues/597), not an approved path for new implementation. Retire it only with equivalent or stronger native validation and matching release receipts.
+
 ### Runtime independence and deployment isolation
 
 For the [mandatory runtime independence contract](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07),

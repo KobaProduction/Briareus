@@ -172,8 +172,6 @@ def deployment_changed(path: str) -> bool:
 
 def selected_contracts(paths: list[str], areas: list[str], *, deployment: bool) -> list[str]:
     modules = [module for name in areas for module in CONTRACTS.get(name, ())]
-    if "scripts/deployment_audit.py" in paths:
-        modules.append("test_briareus_deployment_audit")
     modules.extend(
         test.stem
         for name in areas

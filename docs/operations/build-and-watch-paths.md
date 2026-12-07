@@ -55,13 +55,13 @@ availability (#588) and runtime independence (#594) are distinct contracts.
 
 ### Read-only release audit
 
-Run the existing catalog-based audit from a clean checkout at the exact
+Run the native Rust Compose owner audit from a clean checkout at the exact
 published release HEAD. It is local validation tooling, not a new deployed
 service or scheduled monitor.
 
 ```sh
-uv run --frozen --no-env-file --group quality python -m scripts.deployment_audit \
-  --snapshot .local/deployment-audit.json --base BASE_FULL_SHA --head HEAD_FULL_SHA \
+cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- \
+  audit . .local/deployment-audit.json BASE_FULL_SHA HEAD_FULL_SHA \
   --require-complete
 ```
 
@@ -84,7 +84,7 @@ It includes both sides of renames and retains possible range-only matches
 after reverts; for merge publication it uses an already-published parent
 when available. Range-only matches, provider omissions and shared-dependency
 candidates are explicit review items rather than proof of a false trigger.
-The existing catalog supplies current-source CI/build dependency candidates;
+Cargo metadata and the native Compose resolver supply current-source CI/build dependency candidates;
 historical dependency removal and actual runtime image inputs require separate
 review. Other repositories (for example independently maintained analysis
 engines) require their own owner contracts. The report distinguishes
