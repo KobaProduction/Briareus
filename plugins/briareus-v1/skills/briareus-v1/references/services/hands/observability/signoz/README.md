@@ -91,12 +91,16 @@ cargo fmt --check --manifest-path services/hands/observability/signoz/Cargo.toml
 cargo test --locked --manifest-path services/hands/observability/signoz/Cargo.toml
 cargo clippy --locked --all-targets --manifest-path services/hands/observability/signoz/Cargo.toml -- -D warnings
 cargo build --locked --manifest-path services/hands/observability/signoz/Cargo.toml
-.venv/bin/python services/hands/observability/signoz/tests/check_mcp_contracts.py -v
-.venv/bin/python services/hands/observability/signoz/tests/check_network_safety.py -v
-.venv/bin/python services/hands/observability/signoz/tests/check_otel_safety.py -v
-.venv/bin/python services/hands/observability/signoz/tests/check_discovery.py -v
 ```
 
-All external endpoints in these tests are synthetic. The test binary can be
-selected through `BRIAREUS_TEST_SIGNOZ_BINARY`. Passing local contracts does
-not certify live deployment or collector acceptance.
+The `cargo test` command also runs four native executable integration suites:
+`native_discovery.rs` (real RESP authentication, lease renewal and withdrawal),
+`native_network_safety.rs` (Host/Origin, credential boundaries, redirects,
+provider error redaction, account rotation and bounded responses),
+`native_otel_safety.rs` (all three OTLP signals and redirect-safe bearer handling),
+and `native_mcp_contracts.rs` (19 MCP tools, provider wire parity, audit, alert permissions,
+notification deduplication, mutation acknowledgements and typed OTLP errors).
+All endpoints in these tests are synthetic and use real Rust MCP processes.
+SigNoz owner tests and its dedicated GitHub Actions workflow no longer require
+Python or uv. Passing local contracts does not certify live deployment or
+collector acceptance.

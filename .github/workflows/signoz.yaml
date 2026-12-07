@@ -37,29 +37,12 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.95.0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: '0.9.30'
-          enable-cache: true
       - name: Check Rust formatting
         run: cargo fmt --check --manifest-path services/hands/observability/signoz/Cargo.toml
-      - name: Run frozen Rust unit tests and lints
+      - name: Run frozen Rust unit and executable integration tests, then lints
         run: |
           cargo test --locked --manifest-path services/hands/observability/signoz/Cargo.toml
           cargo test --manifest-path shared/hand-core/Cargo.toml
           cargo clippy --locked --all-targets --manifest-path services/hands/observability/signoz/Cargo.toml -- -D warnings
       - name: Build SigNoz
         run: cargo build --locked --manifest-path services/hands/observability/signoz/Cargo.toml
-      - name: Install frozen Python contract dependencies (no Docker)
-        run: uv sync --frozen --python 3.13 --group web --group quality --no-install-project
-      - name: Verify eight MCP operations against synthetic provider fixtures
-        run: .venv/bin/python services/hands/observability/signoz/tests/check_mcp_contracts.py -v
-      - name: Verify private HTTP and credential safety against adversarial fixtures
-        run: .venv/bin/python services/hands/observability/signoz/tests/check_network_safety.py -v
-      - name: Verify OTLP bearer never follows HTTP redirects
-        run: .venv/bin/python services/hands/observability/signoz/tests/check_otel_safety.py -v
-      - name: Verify Valkey service discovery lifecycle
-        run: .venv/bin/python services/hands/observability/signoz/tests/check_discovery.py -v
