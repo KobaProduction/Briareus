@@ -441,5 +441,8 @@ impl McpGateway {
     }
 }
 
+#[cfg(all(test, unix))]
+#[path = "../../../tests/support/native_hand_relay.rs"]
+mod native_hands;
 #[cfg(test)]
 mod tests;

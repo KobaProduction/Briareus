@@ -91,6 +91,9 @@ jobs:
           cargo build --locked --manifest-path services/control-panel/api/Cargo.toml
           cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
           cargo build --locked --manifest-path services/hands/server/Cargo.toml
+      - name: Verify native Server/GitLab MCP relay and persistent Server jobs
+        run: |
+          cargo test --locked --manifest-path services/gateway/Cargo.toml --lib native_hands::real_server_and_gitlab_hands_preserve_native_tools_across_gateway_restart -- --ignored --nocapture
       - name: Install frozen Python fixture dependencies (no Docker)
         run: uv sync --frozen --python 3.13 --group web --group quality --no-install-project
       - name: Verify Gateway runtime contracts
@@ -98,10 +101,7 @@ jobs:
           .venv/bin/ruff check services/gateway/tests
           .venv/bin/python services/gateway/tests/check_oidc_contracts.py -q
           .venv/bin/python services/gateway/tests/check_mcp_sessions.py -q
-          .venv/bin/python services/gateway/tests/check_mcp_relay.py -q
-          .venv/bin/python services/gateway/tests/check_native_hand_relay.py -q
           .venv/bin/python services/gateway/tests/check_websocket_contracts.py -q
-          .venv/bin/python services/gateway/tests/check_concurrent_mcp_sessions.py -q
       - name: Verify native Gateway and Control Panel identity runtime
         run: |
           BRIAREUS_TEST_API_BINARY="$PWD/services/control-panel/api/target/debug/briareus-control-panel-api" \

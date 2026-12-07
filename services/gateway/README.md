@@ -137,11 +137,8 @@ cargo build --locked --manifest-path services/gateway/Cargo.toml
 .venv/bin/ruff check services/gateway/tests
 .venv/bin/python services/gateway/tests/check_oidc_contracts.py -q
 .venv/bin/python services/gateway/tests/check_mcp_sessions.py -q
-.venv/bin/python services/gateway/tests/check_mcp_relay.py -q
 cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
-.venv/bin/python services/gateway/tests/check_native_hand_relay.py -q
 .venv/bin/python services/gateway/tests/check_websocket_contracts.py -q
-.venv/bin/python services/gateway/tests/check_concurrent_mcp_sessions.py -q
 ```
 
 `cargo test` also runs `tests/native_runtime_packaging.rs`, covering Compose and
@@ -159,6 +156,28 @@ cryptographically verifies each short-lived RFC 7523 machine assertion,
 single-flight concurrency and positive caching; both list and organization
 role policies reject incorrect issuer, audience, role, time and client claims.
 Disposable keys, HTTP servers and audit files are local to the test process.
+`src/presentation/mcp/tests.rs` also exercises two independent Hands and two
+MCP protocol revisions, transparent tools/resources/prompts JSON-RPC results,
+48 concurrent tool calls across six sessions, the 128-session/Hand limit,
+owner isolation and token renewal, no replay after interrupted initialization
+or an ambiguous business HTTP 404, and expiry-bound SSE admission. The native
+Gateway authentication boundary separately rejects duplicate bearer credentials,
+invalid Host and Origin.
+
+The opt-in real-Hand contract at `tests/support/native_hand_relay.rs` invokes
+actual native Server and GitLab binaries, compares GitLab's direct and relayed
+tool catalogs and structured results, runs Server terminal and job operations,
+and verifies that an interactive Server job survives Gateway reconstruction.
+The dedicated Gateway CI builds both Hand executables and runs this test with:
+
+```sh
+cargo test --locked --manifest-path services/gateway/Cargo.toml --lib native_hands::real_server_and_gitlab_hands_preserve_native_tools_across_gateway_restart -- --ignored --nocapture
+```
+
+This test is ignored in the ordinary owner suite because independently owned
+Hand binaries are not implied by building Gateway alone; the dedicated CI
+runs it explicitly after compiling both Hands. No production service, panel,
+user credential or external network is required.
 
 The Gateway's canonical deployment entrypoint is in `services/gateway/`.
 Coolify watches only `services/gateway/**`. The shared Rust dependencies are
