@@ -61,6 +61,12 @@ impl ExternalPolicy {
     fn deadline(&self) -> Duration {
         Duration::from_secs(self.call_timeout_seconds)
     }
+    // Changes to timeouts, idle policy, profile labels, or the informational
+    // extension-token flag must not discard an already approved upstream group.
+    fn same_connection(&self, other: &Self) -> bool {
+        self.external_enabled == other.external_enabled
+            && self.external_mcp_url == other.external_mcp_url
+    }
 }
 fn endpoint(raw: &str) -> Result<Url> {
     let url = Url::parse(raw).map_err(|_| ExternalError::Configuration)?;
@@ -178,6 +184,7 @@ struct State {
     probe_at: String,
     error: Option<Value>,
     connect_count: u64,
+    attempted_connection: bool,
     activity_at: String,
     activity: Option<Instant>,
     connected: bool,
@@ -195,6 +202,7 @@ impl Default for State {
             probe_at: String::new(),
             error: None,
             connect_count: 0,
+            attempted_connection: false,
             activity_at: String::new(),
             activity: None,
             connected: false,
@@ -263,16 +271,34 @@ impl External {
             adapter: Mutex::new(Adapter::default()),
         }))
     }
+    fn recovery_required(state: &State, policy: &ExternalPolicy) -> bool {
+        state.attempted_connection
+            && state
+                .policy
+                .as_ref()
+                .is_some_and(|previous| previous.same_connection(policy))
+            && state.pending.is_none()
+            && state
+                .session
+                .as_ref()
+                .is_none_or(|session| session.is_closed())
+    }
     fn describe(state: &State, policy: &ExternalPolicy) -> Value {
-        let same = state.policy.as_ref() == Some(policy);
+        let recovery_required = Self::recovery_required(state, policy);
+        let same = state
+            .policy
+            .as_ref()
+            .is_some_and(|previous| previous.same_connection(policy));
         let pending = state.pending.is_some();
         let connected = same
             && state.connected
             && !pending
-            && state.session.as_ref().is_none_or(|s| !s.is_closed());
+            && state.session.as_ref().is_some_and(|s| !s.is_closed());
         let probe = if same { state.probe } else { "not_checked" };
         let connection_state = if !policy.external_enabled {
             "disabled"
+        } else if recovery_required {
+            "manual_recovery_required"
         } else if !connected {
             "proxy_disconnected"
         } else {
@@ -294,6 +320,8 @@ impl External {
         let error = if same { state.error.clone() } else { None };
         let next = if pending {
             "External browser access is being checked. Approve or deny the existing Chrome prompt; do not reconnect."
+        } else if recovery_required {
+            "The previous Chrome group may still exist. Do not start a second MCP session automatically; use the explicit Control Panel Reset only when ready to reattach the existing gray group."
         } else if let Some(action) = error.as_ref().and_then(|v| v["next_action"].as_str()) {
             action
         } else if connected {
@@ -328,7 +356,7 @@ impl External {
         if state.connected
             && state.pending.is_none()
             && state.probe == "responded"
-            && state.session.as_ref().is_none_or(|s| !s.is_closed())
+            && state.session.as_ref().is_some_and(|s| !s.is_closed())
         {
             state.catalog.clone()
         } else {
@@ -367,11 +395,21 @@ impl External {
                 result["ok"] = Value::Null;
                 return Ok(result);
             }
-            if state.policy.as_ref() == Some(&policy)
+            // A lost upstream session can leave an approved Chrome group behind.
+            // Never silently initialize another session (and another group).
+            if Self::recovery_required(&state, &policy) {
+                let mut result = Self::describe(&state, &policy);
+                result["ok"] = json!(false);
+                return Ok(result);
+            }
+            if state
+                .policy
+                .as_ref()
+                .is_some_and(|previous| previous.same_connection(&policy))
                 && state.connected
                 && state.pending.is_none()
                 && state.probe == "responded"
-                && state.session.as_ref().is_none_or(|s| !s.is_closed())
+                && state.session.as_ref().is_some_and(|s| !s.is_closed())
             {
                 let mut result = Self::describe(&state, &policy);
                 result["ok"] = json!(true);
@@ -422,7 +460,10 @@ impl External {
                 state.pending = None;
                 return;
             }
-            let reuse = state.policy.as_ref() == Some(&policy);
+            let reuse = state
+                .policy
+                .as_ref()
+                .is_some_and(|previous| previous.same_connection(&policy));
             let session = state.session.take();
             if !reuse {
                 let old = session;
@@ -446,6 +487,10 @@ impl External {
         let mut stage = "mcp_initialize";
         let result = async {
             if session.is_none() {
+                // Initialization can prompt Chrome before the MCP handshake
+                // completes. Treat even a failed first attempt as potentially
+                // owning a group, so another Connect cannot silently duplicate it.
+                self.0.state.lock().await.attempted_connection = true;
                 let http = reqwest_mcp::Client::builder()
                     .no_proxy()
                     .redirect(reqwest_mcp::redirect::Policy::none())
@@ -534,8 +579,8 @@ impl External {
                 state.error = Some(
                     json!({"code":"BROWSER_TABS_FAILED","stage":"tabs_list","message":"Playwright MCP could not list permitted tabs.","next_action":"Inspect the existing Chrome prompt and upstream MCP logs. Do not treat this as revocation or open another session.","retryable":false}),
                 );
-                state.connected = session.is_some();
-                state.session = session.take();
+                state.connected = session.as_ref().is_some_and(|s| !s.is_closed());
+                state.session = session.take().filter(|s| !s.is_closed());
             }
             Some(Err(error)) => {
                 state.catalog.clear();
@@ -546,7 +591,11 @@ impl External {
                     "not_checked"
                 };
                 state.error = Some(diagnostic(stage, &error));
-                state.connected = false;
+                // A failed tab/catalog probe does not imply the existing MCP
+                // transport has died. Keep that session for an explicit
+                // revalidation so Chrome does not request another grant.
+                state.connected = session.as_ref().is_some_and(|s| !s.is_closed());
+                state.session = session.take().filter(|s| !s.is_closed());
             }
             None => {
                 *state = State::default();
@@ -592,7 +641,10 @@ impl External {
         let policy = self.0.policies.policy().await?;
         let mut state = self.0.state.lock().await;
         if !policy.external_enabled
-            || state.policy.as_ref() != Some(&policy)
+            || !state
+                .policy
+                .as_ref()
+                .is_some_and(|previous| previous.same_connection(&policy))
             || state.probe != "responded"
             || !state.connected
             || state.pending.is_some()
@@ -630,7 +682,12 @@ impl External {
                 Ok(reply)
             }
             other => {
-                state.connected = false;
+                // The tool may have timed out while Chrome and the MCP session
+                // remain alive. The action's outcome is unknown: never replay
+                // it, and reject further actions until the same session has
+                // passed an explicit read-only browser_tabs revalidation.
+                state.connected = !session.is_closed();
+                state.probe = "failed";
                 state.catalog.clear();
                 let error = if other.is_err() {
                     ExternalError::Timeout
@@ -638,9 +695,13 @@ impl External {
                     ExternalError::Transport
                 };
                 state.error = Some(diagnostic("tool_call", &error));
-                drop(state);
-                let mut session = session;
-                let _ = session.close_with_timeout(Duration::from_secs(3)).await;
+                if state.connected {
+                    state.session = Some(session);
+                } else {
+                    drop(state);
+                    let mut session = session;
+                    let _ = session.close_with_timeout(Duration::from_secs(3)).await;
+                }
                 Err(error)
             }
         }
@@ -660,7 +721,10 @@ impl External {
         let policy = self.0.policies.policy().await?;
         let mut state = self.0.state.lock().await;
         if !policy.external_enabled
-            || state.policy.as_ref() != Some(&policy)
+            || !state
+                .policy
+                .as_ref()
+                .is_some_and(|previous| previous.same_connection(&policy))
             || !state.connected
             || state.pending.is_some()
             || state.probe != "responded"
@@ -856,5 +920,32 @@ mod tests {
         let expected: Value =
             serde_json::from_str(include_str!("../tests/fixtures/external-disabled.json")).unwrap();
         assert_eq!(External::describe(&State::default(), &policy), expected);
+    }
+
+    #[test]
+    fn lost_upstream_session_requires_deliberate_recovery() {
+        let policy = ExternalPolicy {
+            external_enabled: true,
+            external_mcp_url: "http://127.0.0.1:8931/mcp".into(),
+            call_timeout_seconds: 300,
+            auto_disconnect_enabled: false,
+            idle_timeout_seconds: 300,
+            profile_dir_name: "Default".into(),
+            extension_token_configured: false,
+        };
+        let mut state = State {
+            policy: Some(policy.clone()),
+            connect_count: 1,
+            attempted_connection: true,
+            ..State::default()
+        };
+        assert!(External::recovery_required(&state, &policy));
+        let status = External::describe(&state, &policy);
+        assert_eq!(status["connection_state"], "manual_recovery_required");
+        assert_eq!(status["browser_ready"], Value::Null);
+        state.connect_count = 0;
+        assert!(External::recovery_required(&state, &policy));
+        state.attempted_connection = false;
+        assert!(!External::recovery_required(&state, &policy));
     }
 }

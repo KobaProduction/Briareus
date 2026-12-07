@@ -72,6 +72,38 @@ and prompts retain their namespace and existing connection lifecycle.
 The user owns deployment, availability and access configuration of the external
 MCP. Briareus only connects to it and operates within the configured session.
 
+### External extension connection continuity
+
+Briareus maintains one shared external MCP client for all callers of this Hand.
+Repeated `browser_connect(mode=external)` while a connection is active or
+already initializing reuses the same session and approval task. If a browser
+operation times out, the Hand never replays its unknown outcome or replaces
+the MCP transport merely because the tool call failed. Instead, it retains an
+open upstream session, disables further operations, and requires a read-only
+catalog/tab revalidation through Connect before resuming.
+
+When the upstream session is **actually closed**, Connect reports
+`manual_recovery_required` rather than silently opening a second Chrome
+tab group. The Control Panel's explicit Reset is a deliberate new-session
+request, **not a promise to restore tab ownership**. The official Playwright
+Extension retains disconnected tab groups as gray groups; where supported,
+choose the **existing gray group** on the upstream approval page rather than
+a new blank tab. A Chrome debugger detach, restricted-frame navigation or
+extension-relay failure is owned by the upstream extension and requires
+upstream diagnosis; a Briareus MCP transport repair cannot force Chrome to
+regrant an abandoned debugger attachment.
+
+The separately launched upstream `playwright-mcp --extension` process owns
+`PLAYWRIGHT_MCP_EXTENSION_TOKEN`, profile selection, session name and any
+upstream resume behavior. A token saved in the current Control Panel is a
+**future managed-launcher setting**, not automatically supplied to that
+independent process. Upstream `--resume-session --session-name` requires
+a compatible extension version, a configured token and a unique matching free
+gray group; without those prerequisites it can create a **new blank group**.
+Verify the actual installed extension rather than assuming this feature is
+available. Never close or clean user tab groups automatically to conceal a
+failed connection.
+
 Foreground operations and idle cleanup share one owned CDP connection, bounded
 startup deadlines and a reconnect cooldown. Dropping an MCP request cannot
 cancel the recovery owner. A lost CDP transport returns an error; commands with

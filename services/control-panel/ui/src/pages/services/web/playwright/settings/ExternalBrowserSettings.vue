@@ -40,6 +40,8 @@ const browserExternalStatusLabel = computed(() => {
     return t("settings.externalBrowserTabsVerified")
   if (status.connection_state === "tab_check_failed")
     return t("settings.externalBrowserTabsFailed")
+  if (status.connection_state === "manual_recovery_required")
+    return t("settings.externalBrowserRecoveryRequired")
   return t(
     (status.proxy_connected ?? status.connected)
       ? "settings.externalBrowserProxyOnly"
@@ -287,7 +289,18 @@ onBeforeUnmount(() => {
       {{ browserExternalStatus?.next_action }}
     </p>
     <div
-      v-if="browserExternalStatus?.last_error"
+      v-if="browserExternalStatus?.connection_state === 'manual_recovery_required'"
+      role="alert"
+      class="rounded-md border border-border p-3 text-xs"
+    >
+      <p class="font-semibold">{{ t("settings.externalBrowserRecoveryRequired") }}</p>
+      <p class="mt-1">{{ t("settings.externalBrowserRecoveryHint") }}</p>
+    </div>
+    <div
+      v-if="
+        browserExternalStatus?.last_error &&
+        browserExternalStatus?.connection_state !== 'manual_recovery_required'
+      "
       role="alert"
       class="rounded-md border border-border p-3 text-xs"
     >
@@ -317,7 +330,8 @@ onBeforeUnmount(() => {
           externalBrowserBusy ||
           dirty ||
           !form.browser_external_enabled ||
-          !form.browser_external_mcp_url.trim()
+          !form.browser_external_mcp_url.trim() ||
+          browserExternalStatus?.connection_state === 'manual_recovery_required'
         "
         @click="runExternalBrowserAction('connect')"
         >{{ t("settings.externalBrowserConnect") }}</Button
@@ -346,7 +360,13 @@ onBeforeUnmount(() => {
           !form.browser_external_mcp_url.trim()
         "
         @click="runExternalBrowserAction('reset')"
-        >{{ t("settings.externalBrowserReset") }}</Button
+        >{{
+          t(
+            browserExternalStatus?.connection_state === 'manual_recovery_required'
+              ? "settings.externalBrowserRecover"
+              : "settings.externalBrowserReset",
+          )
+        }}</Button>
       >
     </div>
 

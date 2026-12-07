@@ -34,7 +34,7 @@
   {
     "name": "browser_status",
     "title": "Browser status",
-    "description": "Report the requested backend connection (Internal by default). Pass mode explicitly to include mode and supported capabilities; never initializes or falls back to another browser.",
+    "description": "Report the requested backend connection (Internal by default), including whether an External session is being revalidated or requires deliberate recovery. Pass mode explicitly; this never initializes, reconnects, or falls back to another browser.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1031,7 +1031,7 @@
   },
   {
     "name": "browser_connect",
-    "description": "Connect or select a backend explicitly. Internal is the default managed browser; External starts/reuses the configured shared upstream and may await approval. Poll browser_status(mode=external). Returns a per-call routing descriptor; pass mode=external for subsequent External operations without a page_id. No global selection.",
+    "description": "Connect or select a backend explicitly. Internal is managed; External starts or revalidates the same shared upstream session and may await Chrome approval. Repeated Connect while pending never creates another session. If the previous upstream session was actually lost, Connect returns manual_recovery_required instead of silently creating another Chrome tab group; only explicit Control Panel Reset starts a new session. Poll browser_status(mode=external); pass mode=external on later calls without page_id. No global selection or unknown-outcome replay.",
     "inputSchema": {
       "type": "object",
       "properties": {

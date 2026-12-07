@@ -18,7 +18,7 @@ use rmcp::{
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::Duration;
 
@@ -29,6 +29,10 @@ struct PeerState {
     actions: AtomicUsize,
     reject: AtomicBool,
     slow: AtomicBool,
+    stall_probe: AtomicBool,
+    stall_action: AtomicBool,
+    timeout_seconds: AtomicU64,
+    token_configured: AtomicBool,
     enabled: AtomicBool,
 }
 #[derive(Clone)]
@@ -110,7 +114,9 @@ impl ServerHandler for Peer {
     ) -> Result<CallToolResponse, ErrorData> {
         let result = if request.name == "browser_tabs" {
             self.0.probes.fetch_add(1, Ordering::Relaxed);
-            if self.0.slow.load(Ordering::Relaxed) {
+            if self.0.stall_probe.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(1300)).await;
+            } else if self.0.slow.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
             if self.0.reject.load(Ordering::Relaxed) {
@@ -120,6 +126,9 @@ impl ServerHandler for Peer {
             }
         } else {
             self.0.actions.fetch_add(1, Ordering::Relaxed);
+            if self.0.stall_action.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(1300)).await;
+            }
             CallToolResult::success(vec![ContentBlock::text("external action")])
         };
         Ok(CallToolResponse::Complete(result))
@@ -135,8 +144,8 @@ async fn policy(State(state): State<PolicyState>, headers: HeaderMap) -> impl In
         return StatusCode::UNAUTHORIZED.into_response();
     }
     Json(json!({"external_enabled":state.peer.enabled.load(Ordering::Relaxed),"external_mcp_url":state.url,
-        "call_timeout_seconds":5,"auto_disconnect_enabled":false,"idle_timeout_seconds":300,
-        "profile_dir_name":"Default","extension_token_configured":false})).into_response()
+        "call_timeout_seconds":state.peer.timeout_seconds.load(Ordering::Relaxed).max(1),"auto_disconnect_enabled":false,"idle_timeout_seconds":300,
+        "profile_dir_name":"Default","extension_token_configured":state.peer.token_configured.load(Ordering::Relaxed)})).into_response()
 }
 struct Fixture {
     external: External,
@@ -147,6 +156,7 @@ impl Fixture {
     async fn new() -> Self {
         let peer = Arc::new(PeerState::default());
         peer.enabled.store(true, Ordering::Relaxed);
+        peer.timeout_seconds.store(5, Ordering::Relaxed);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let upstream = private_mcp_router(
@@ -231,6 +241,90 @@ async fn explicit_connect_and_namespace_without_implicit_sessions() {
             .is_err()
     );
     assert_eq!(f.peer.actions.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn failed_tab_probe_reuses_existing_mcp_session_without_new_approval() {
+    let fixture = Fixture::new().await;
+    fixture.peer.timeout_seconds.store(1, Ordering::Relaxed);
+    fixture.peer.stall_probe.store(true, Ordering::Relaxed);
+    fixture.external.connect().await.unwrap();
+    let failed = fixture.complete().await;
+    assert_eq!(failed["last_error"]["code"], "UPSTREAM_TIMEOUT", "{failed}");
+    assert_eq!(failed["last_error"]["stage"], "tabs_list");
+    assert_eq!(failed["connected"], true, "{failed}");
+    assert_eq!(failed["browser_ready"], false);
+    assert_eq!(failed["session_connect_count"], 1);
+
+    fixture.peer.stall_probe.store(false, Ordering::Relaxed);
+    fixture.external.connect().await.unwrap();
+    let recovered = fixture.complete().await;
+    assert_eq!(recovered["browser_ready"], true, "{recovered}");
+    assert_eq!(recovered["session_connect_count"], 1, "{recovered}");
+    assert_eq!(fixture.peer.catalogs.load(Ordering::Relaxed), 2);
+    assert_eq!(fixture.peer.probes.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn timed_out_action_is_not_replayed_and_same_session_can_be_revalidated() {
+    let fixture = Fixture::new().await;
+    fixture.peer.timeout_seconds.store(1, Ordering::Relaxed);
+    fixture.external.connect().await.unwrap();
+    assert_eq!(fixture.complete().await["browser_ready"], true);
+    fixture.peer.stall_action.store(true, Ordering::Relaxed);
+
+    let result = fixture
+        .external
+        .call(CallToolRequestParams::new("external_browser_open"))
+        .await;
+    assert!(matches!(
+        result,
+        Err(briareus_playwright::external::ExternalError::Timeout)
+    ));
+    assert_eq!(fixture.peer.actions.load(Ordering::Relaxed), 1);
+    let status = fixture.external.status().await.unwrap();
+    assert_eq!(status["connected"], true, "{status}");
+    assert_eq!(status["browser_ready"], false, "{status}");
+    assert_eq!(status["session_connect_count"], 1);
+    assert!(fixture.external.tools().await.is_empty());
+
+    fixture.peer.stall_action.store(false, Ordering::Relaxed);
+    fixture.external.connect().await.unwrap();
+    let recovered = fixture.complete().await;
+    assert_eq!(recovered["browser_ready"], true, "{recovered}");
+    assert_eq!(recovered["session_connect_count"], 1, "{recovered}");
+    // Revalidating the existing session is read-only: the unknown action
+    // remains the caller's responsibility and is never automatically replayed.
+    assert_eq!(fixture.peer.actions.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn metadata_and_deadline_updates_do_not_drop_approved_session() {
+    let fixture = Fixture::new().await;
+    fixture.external.connect().await.unwrap();
+    let before = fixture.complete().await;
+    assert_eq!(before["session_connect_count"], 1);
+
+    // Updating Control Panel display metadata or a per-call deadline must not
+    // tear down the Chrome debugger and create another upstream session.
+    fixture.peer.token_configured.store(true, Ordering::Relaxed);
+    fixture.peer.timeout_seconds.store(1, Ordering::Relaxed);
+    let status = fixture.external.status().await.unwrap();
+    assert_eq!(status["extension_token_configured"], true);
+    assert_eq!(status["browser_ready"], true, "{status}");
+    assert_eq!(status["session_connect_count"], 1);
+
+    let connect = fixture.external.connect().await.unwrap();
+    assert_eq!(connect["ok"], true, "{connect}");
+    assert_eq!(connect["session_connect_count"], 1);
+    let result = fixture
+        .external
+        .call(CallToolRequestParams::new("external_browser_open"))
+        .await
+        .unwrap();
+    assert_ne!(result.is_error, Some(true));
+    assert_eq!(fixture.peer.actions.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.peer.catalogs.load(Ordering::Relaxed), 1);
 }
 #[tokio::test]
 async fn failed_probe_is_not_a_grant_and_disconnect_cancels_pending() {
