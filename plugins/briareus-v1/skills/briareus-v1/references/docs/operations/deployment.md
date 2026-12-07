@@ -1,6 +1,6 @@
 # Deploying Briareus V1 on Coolify
 
-**Source branch:** `v1`. **Deployment model:** four independent core applications plus whichever of the **13 optional Hands** are selected for this node. These are **17 possible independent resources**, not one Docker Compose application. Each resource is identified by its [service directory](https://github.com/KobaProduction/Briareus/blob/v1/services) containing `docker-compose.yaml` and generated `docker-compose.coolify.yaml`.
+**Source branch:** `v1`. **Deployment model:** four independent core applications plus whichever of the **14 optional Hands** are selected for this node. These are **18 possible independent resources**, not one Docker Compose application. Each resource is identified by its [service directory](https://github.com/KobaProduction/Briareus/blob/v1/services) containing `docker-compose.yaml` and generated `docker-compose.coolify.yaml`.
 
 ## Topology and isolation
 

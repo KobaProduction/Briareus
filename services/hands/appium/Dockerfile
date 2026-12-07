@@ -1,0 +1,23 @@
+# Native Rust Appium MCP Hand. Appium Server/mobile platform drivers remain on
+# operator-controlled Windows/macOS hosts. No Node or embedded drivers here.
+FROM rust:1.95.0-slim-bookworm AS build
+WORKDIR /src
+COPY shared/service-discovery/Cargo.toml shared/service-discovery/Cargo.toml
+COPY shared/service-discovery/src/ shared/service-discovery/src/
+COPY shared/mcp-runtime/Cargo.toml shared/mcp-runtime/Cargo.toml
+COPY shared/mcp-runtime/src/ shared/mcp-runtime/src/
+COPY services/hands/appium/Cargo.toml services/hands/appium/Cargo.toml
+COPY services/hands/appium/Cargo.lock services/hands/appium/Cargo.lock
+COPY services/hands/appium/src/ services/hands/appium/src/
+ENV CARGO_BUILD_JOBS=2
+RUN cargo build --locked --release --manifest-path services/hands/appium/Cargo.toml
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netcat-openbsd \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -o 10001 -g 10001 -m 0700 /var/lib/appium-hand
+COPY --from=build /src/services/hands/appium/target/release/briareus-appium /usr/local/bin/briareus-appium
+USER 10001:10001
+ENV PORT=8000 BIND_HOST=0.0.0.0 APPIUM_STATE_PATH=/var/lib/appium-hand/reservations.json
+EXPOSE 8000
+ENTRYPOINT ["/usr/local/bin/briareus-appium"]

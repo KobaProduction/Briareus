@@ -1,0 +1,45 @@
+name: Appium Native Rust Contracts
+
+on:
+  pull_request:
+    branches: [v1]
+    paths:
+      - "services/hands/appium/**"
+      - "shared/mcp-runtime/**"
+      - "shared/service-discovery/**"
+      - "shared/services/catalog/**"
+      - ".github/workflows/appium.yaml"
+  push:
+    branches: [v1]
+    paths:
+      - "services/hands/appium/**"
+      - "shared/mcp-runtime/**"
+      - "shared/service-discovery/**"
+      - "shared/services/catalog/**"
+      - ".github/workflows/appium.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: appium-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  appium-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.95.0
+      - name: Format, lint, test native WebDriver and MCP contracts
+        run: |
+          cargo fmt --check --manifest-path services/hands/appium/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path services/hands/appium/Cargo.toml -- -D warnings
+          cargo test --locked --all-targets --manifest-path services/hands/appium/Cargo.toml
+          cargo build --locked --manifest-path services/hands/appium/Cargo.toml
+      - name: Build native standalone Hand image
+        run: docker build -f services/hands/appium/Dockerfile -t briareus-appium-contract .

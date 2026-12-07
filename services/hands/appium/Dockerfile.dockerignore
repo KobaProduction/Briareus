@@ -1,0 +1,24 @@
+# Keep the independent Appium image free of other applications and secrets.
+**
+!shared/
+!shared/service-discovery/
+!shared/service-discovery/Cargo.toml
+!shared/service-discovery/src/
+!shared/service-discovery/src/**
+!shared/mcp-runtime/
+!shared/mcp-runtime/Cargo.toml
+!shared/mcp-runtime/src/
+!shared/mcp-runtime/src/**
+!services/
+!services/hands/
+!services/hands/appium/
+!services/hands/appium/Cargo.toml
+!services/hands/appium/Cargo.lock
+!services/hands/appium/src/
+!services/hands/appium/src/**
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/secrets/**
+**/target/**

@@ -16,6 +16,6 @@ This is a documentation view, not a deployment registry. Deployable resources ar
 | Skills Manager | Approved, version-pinned skill discovery and reading; administration in Control Panel API | [Hand](../hands/skills.md) |
 | Serena | Optional semantic tooling; not currently running | [Hand](../hands/semantic.md) |
 
-The catalog contains **17 resources** (4 core + 13 Hands). This total is **not** a promise that all possible resources or external dependencies are deployed.
+The catalog contains **18 resources** (4 core + 14 Hands). This total is **not** a promise that all possible resources or external dependencies are deployed.
 
 Shared libraries are not independent runtime resources; consumers import their focused packages. External OIDC and native Ghidra projects remain under separate ownership.

@@ -54,6 +54,11 @@
     "coolify": {
       "source": "sources/coolify.svg"
     },
+    "appium": {
+      "source": "sources/appium.svg",
+      "currentColor": true,
+      "scale": 1.05
+    },
     "playwright": {
       "source": "sources/playwright.svg",
       "scale": 1.1,
