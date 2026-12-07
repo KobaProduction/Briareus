@@ -9,6 +9,14 @@ use std::{
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [command, root, snapshot, base, head, strict]
+            if command == "audit" && strict == "--require-complete" =>
+        {
+            run_audit(root, snapshot, base, head, true)?;
+        }
+        [command, root, snapshot, base, head] if command == "audit" => {
+            run_audit(root, snapshot, base, head, false)?;
+        }
         [command, root, path] if command == "resolve" => {
             println!("{}", resolve(Path::new(root), Path::new(path))?)
         }
@@ -41,8 +49,24 @@ fn main() -> Result<()> {
             println!("Verified/rendered {count} owned Coolify Compose entrypoints");
         }
         _ => bail!(
-            "Use --check [root], --write [root], --validate, --validate-docker, resolve ROOT PATH, render ROOT PATH or transform"
+            "Use --check [root], --write [root], --validate, --validate-docker, resolve ROOT PATH, render ROOT PATH, transform or audit ROOT SNAPSHOT BASE HEAD [--require-complete]"
         ),
+    }
+    Ok(())
+}
+
+fn run_audit(root: &str, snapshot: &str, base: &str, head: &str, strict: bool) -> Result<()> {
+    let root = Path::new(root);
+    let changes = briareus_compose::audit::read_changes(root, base, head)?;
+    let source = briareus_compose::audit::owners(root)?;
+    let snapshot = serde_json::from_slice(&std::fs::read(snapshot)?)?;
+    let report = briareus_compose::audit::audit(snapshot, &source, &changes)?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if report["error_count"].as_u64().unwrap_or(1) != 0 {
+        std::process::exit(1);
+    }
+    if strict && report["unverified_count"].as_u64().unwrap_or(1) != 0 {
+        std::process::exit(2);
     }
     Ok(())
 }

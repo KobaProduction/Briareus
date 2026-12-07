@@ -53,6 +53,46 @@ identity. Do not disable automatic deployments or skip CI/CD to hide false
 triggers. Fix verified mismatches without unrelated restarts. Administrative
 availability (#588) and runtime independence (#594) are distinct contracts.
 
+### Read-only release audit
+
+Run the native Rust Compose owner audit from a clean checkout at the exact
+published release HEAD. It is local validation tooling, not a new deployed
+service or scheduled monitor.
+
+```sh
+cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- \
+  audit . .local/deployment-audit.json BASE_FULL_SHA HEAD_FULL_SHA \
+  --require-complete
+```
+
+The ignored JSON snapshot contains `applications` (safe Coolify application
+metadata), `histories` keyed by application UUID, and optional `runtimes`.
+Set `inventory_complete` only after enumerating the intended node scope.
+Use the observed installed `selected_application_ids` to detect repository
+drift; without this scope the audit discovers current Briareus repositories.
+Each application supplies repository, branch, UUID, environment/Destination,
+Base Directory, Compose Location and Watch Paths; Auto Deploy must be
+explicitly verified if the provider omits it. Each history has
+`deployments` containing commit, status, is_webhook and is_api fields, and
+`complete` only when the release observation interval is fully covered.
+Each runtime observation has `before` and `after` arrays of
+`{container_id, image_id}` records and `window_verified`, based on actual
+node/container evidence. Never include secret values or raw environment data.
+
+The audit checks the net Git delta and the introduced commit paths separately.
+It includes both sides of renames and retains possible range-only matches
+after reverts; for merge publication it uses an already-published parent
+when available. Range-only matches, provider omissions and shared-dependency
+candidates are explicit review items rather than proof of a false trigger.
+Cargo metadata and the native Compose resolver supply current-source CI/build dependency candidates;
+historical dependency removal and actual runtime image inputs require separate
+review. Other repositories (for example independently maintained analysis
+engines) require their own owner contracts. The report distinguishes
+configuration/trigger mismatches, actual release deployment observations and
+unverified evidence; exit 1 means a violation, exit 2 with
+`--require-complete` means incomplete evidence. No settings, deployments
+or runtime state are changed by the audit.
+
 Use the correct source Build/Base Directory and service-owned generated `docker-compose.coolify.yaml` for Coolify; actual saved values and parser behavior are independently verified. The public Gateway is one receiver; all internal resources attach to the same node's private Destination/network, not a host-level bridge with exposed PostgreSQL/CDP ports.
 
 The operator may export a private Watch Path handout with:

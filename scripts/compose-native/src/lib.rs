@@ -1,4 +1,5 @@
 //! Deterministic, restricted Compose rendering. No interpolation or Docker calls.
+pub mod audit;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 use std::{

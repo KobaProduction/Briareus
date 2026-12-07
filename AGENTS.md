@@ -18,6 +18,12 @@ Read any adjacent owner domain required by the change; never substitute a histor
 - **Control Panel UI/API must be removable from the runtime.** Follow the binding [runtime independence contract](docs/core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) and [ADR 0004](docs/decisions/0004-v1-runtime-independence.md). Existing account/policy/audit coupling is migration debt (#594), not a pattern for new Hands. No independent Management service. **Server Hand** owns files, terminal and jobs; no separate Files/Terminal/Curl MCP services. `curl` is only an optional terminal utility. The external identity provider owns human sign-in/tokens.
 - V2 Node/Infrastructure/Cedar/grant architecture must not be silently mixed into V1. Live deployment details need independent Coolify/consumer verification.
 
+## Implementation language — mandatory operator decision 2026-12-07
+
+- **Do not add Python code to Briareus V1.** New Briareus-owned backend, Hand, CLI, build/deployment tooling, generators, scripts, adapters, wrappers and native test harnesses must use Rust. UI remains TypeScript; declarative configuration and ordinary shell command orchestration are not a new implementation runtime. Do not introduce Python launchers for Rust tools.
+- Existing owned Python sources and CI/quality invocations are transitional migration debt, tracked by [#597](https://github.com/KobaProduction/Briareus/issues/597). Replace them with tested native equivalents and remove retired inputs; preserve the mandatory validation gates until equivalent coverage exists. Do not extend or recreate the legacy Python tooling.
+- External upstream engines retain their required native runtime (for example upstream Serena); this exception does not authorize new Briareus-owned Python glue or Python in a Rust Hand. The general-purpose Server toolchain may still run users' Python projects.
+
 ## Native analysis integration scope
 
 For analysis work, follow the binding [integration boundary](docs/hands/analysis.md#integration-boundary--operator-decision-2026-12-06).
