@@ -143,10 +143,13 @@ cargo build --locked --manifest-path services/gateway/Cargo.toml
 cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
 .venv/bin/python services/gateway/tests/check_native_hand_relay.py -q
 .venv/bin/python services/gateway/tests/check_websocket_contracts.py -q
-.venv/bin/python services/gateway/tests/check_runtime_packaging.py -q
 .venv/bin/python services/gateway/tests/check_concurrent_mcp_sessions.py -q
 .venv/bin/python services/gateway/tests/check_telemetry.py -q
 ```
+
+`cargo test` also runs `tests/native_runtime_packaging.rs`, covering Compose and
+Docker inputs, Rust layer isolation, and fail-closed process startup in native Rust
+without Python, Docker or production identity credentials.
 
 The Gateway's canonical deployment entrypoint is in `services/gateway/`.
 Coolify watches only `services/gateway/**`. The shared Rust dependencies are

@@ -28,6 +28,8 @@ url = "2"
 openidconnect = { version = "=4.1.0", default-features = false, features = ["reqwest", "rustls-tls"] }
 
 [dev-dependencies]
+yaml-rust2 = { version = "=0.13.0", default-features = false }
+regex = "1"
 aws-lc-rs = "=1.19.0"
 base64 = "=0.22.1"
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"] }
