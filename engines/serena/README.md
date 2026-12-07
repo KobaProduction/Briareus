@@ -25,8 +25,11 @@ mutation is never automatically replayed.
 The pinned source commit and frozen artifact recipe live in this directory's
 Dockerfile. The upstream runtime lock keeps artifact hashes; separately pinned
 PEP 517 build wheels are verified against `upstream-build-wheels.txt`.
-The build uses bounded network timeouts and retries; there is no package
-installation on Engine startup. Preserve TLS and hash verification.
+The build retrieves the pinned PEP 517 wheels with bounded socket timeouts
+and retries, trying the resolved CDN addresses in turn rather than pinning
+a particular address. Redirects are rejected and SHA-256 is checked before
+installation. There is no package installation on Engine startup. Preserve
+TLS and hash verification.
 An upgrade must validate the exact upstream tool inventory and real LSP
 behavior. Rust Hand image builds and Engine image builds have separate CI
 workflows.

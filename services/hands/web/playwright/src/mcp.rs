@@ -1,5 +1,5 @@
-//! Native Playwright MCP boundary. The original 28 internal tool schemas
-//! are retained exactly; the external catalog is exposed only when connected.
+//! One stable browser catalog. Routing is explicit and stateless; no global selected backend.
+pub(crate) mod adapter;
 use crate::{
     browser::{Browser, BrowserError, Interaction},
     external::{External, ExternalError},
@@ -28,6 +28,69 @@ pub struct Hand {
 pub fn catalog() -> Vec<Tool> {
     serde_json::from_str(include_str!("tools.json")).expect("captured Playwright tool catalog")
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    #[default]
+    Internal,
+    External,
+}
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Internal => "internal",
+            Self::External => "external",
+        }
+    }
+}
+
+// The shared private MCP transport is stateless. A caller selects a backend
+// with an explicit mode, or by supplying an opaque External page handle.
+// Never store a process-global selection or assume a transport session ID.
+// Existing private Control Panel consumers keep their exact wire contracts
+// across independently deployed versions. These lifecycle RPCs are not
+// advertised as another browser tool catalog and do not select a mode.
+const CONTROL_PANEL_COMPAT: &[&str] = &[
+    "browser_external_status",
+    "browser_external_connect",
+    "browser_external_disconnect",
+    "browser_external_reset",
+];
+fn structured(value: Value) -> CallToolResult {
+    let mut reply = CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
+    reply.structured_content = Some(value);
+    reply
+}
+fn mode_for(explicit: Option<Mode>, args: &Value) -> Result<Mode> {
+    let target = args
+        .get("page_id")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty());
+    let inferred = target.map(|id| {
+        if adapter::external_page(id) {
+            Mode::External
+        } else {
+            Mode::Internal
+        }
+    });
+    let mode = explicit.or(inferred).unwrap_or_default();
+    if inferred.is_some_and(|target_mode| target_mode != mode) {
+        return Err(ExternalError::StaleTarget.into());
+    }
+    Ok(mode)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connect {
+    mode: Mode,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Disconnect {
+    mode: Mode,
+}
+
 #[derive(Debug, thiserror::Error)]
 enum Failure {
     #[error("invalid browser tool arguments")]
@@ -49,6 +112,10 @@ impl Failure {
                     ExternalError::Configuration
                         | ExternalError::Disconnected
                         | ExternalError::Unknown
+                        | ExternalError::Invalid
+                        | ExternalError::Unsupported
+                        | ExternalError::StaleTarget
+                        | ExternalError::RemoteScreenshot
                 )
                 | Self::Browser(
                     BrowserError::Url
@@ -396,36 +463,121 @@ impl Hand {
             _ => return Err(Failure::Unknown),
         })
     }
+    async fn external_capabilities(&self, status: &Value) -> Value {
+        if status["connected"] == true && status["browser_ready"] == true {
+            adapter::capabilities(&self.external.tools().await)
+        } else {
+            adapter::capabilities(&[])
+        }
+    }
+
+    async fn selected_status(&self, mode: Mode) -> Result<Value> {
+        let mut status = match mode {
+            Mode::Internal => self.browser.status().await?,
+            Mode::External => self.external.status().await?,
+        };
+        status["mode"] = serde_json::json!(mode.name());
+        status["capabilities"] = match mode {
+            Mode::Internal => serde_json::json!({
+                "common":catalog().iter()
+                    .filter(|t|!matches!(t.name.as_ref(),"browser_connect"|"browser_disconnect"|"browser_capability"))
+                    .map(|t|t.name.as_ref()).collect::<Vec<_>>(),
+                "advanced":[]
+            }),
+            Mode::External => self.external_capabilities(&status).await,
+        };
+        if mode == Mode::Internal {
+            status["connected"] =
+                serde_json::json!(status["context_usable"].as_bool().unwrap_or(false));
+        }
+        Ok(status)
+    }
+
+    async fn route(&self, name: &str, mut value: Value) -> Result<CallToolResult> {
+        if CONTROL_PANEL_COMPAT.contains(&name) {
+            return Ok(structured(self.dispatch(name, value).await?));
+        }
+        match name {
+            "browser_connect" => {
+                let a: Connect = arguments(value)?;
+                let mut status = match a.mode {
+                    Mode::Internal => self.selected_status(a.mode).await?,
+                    Mode::External => {
+                        let mut v = self.external.connect().await?;
+                        v["mode"] = serde_json::json!("external");
+                        v["capabilities"] = self.external_capabilities(&v).await;
+                        v
+                    }
+                };
+                if a.mode == Mode::Internal {
+                    status["ok"] = serde_json::json!(true);
+                }
+                status["routing"] = serde_json::json!({"mode":a.mode.name(),"scope":"per_call"});
+                return Ok(structured(status));
+            }
+            "browser_disconnect" => {
+                let a: Disconnect = arguments(value)?;
+                if a.mode == Mode::Internal {
+                    // Internal is the persistent managed browser, not a
+                    // client-owned remote session. Never stop it here.
+                    return Err(ExternalError::Unsupported.into());
+                }
+                let mut status = self.external.disconnect().await?;
+                status["mode"] = serde_json::json!("external");
+                status["routing"] = serde_json::json!({"mode":"external","scope":"per_call"});
+                return Ok(structured(status));
+            }
+            _ => {}
+        }
+        let explicit = value
+            .as_object_mut()
+            .ok_or(Failure::Invalid)?
+            .remove("mode")
+            .map(arguments::<Mode>)
+            .transpose()?;
+        let mode = mode_for(explicit, &value)?;
+        if name == "browser_status" || (name == "browser_diagnostics" && mode == Mode::External) {
+            let _: Empty = arguments(value)?;
+            // Preserve the frozen default Internal wire for Control Panel.
+            // Explicit mode returns mode and capability metadata.
+            let status = if mode == Mode::Internal && explicit.is_none() {
+                self.dispatch(name, serde_json::json!({})).await?
+            } else {
+                self.selected_status(mode).await?
+            };
+            return Ok(structured(status));
+        }
+        match mode {
+            Mode::Internal => {
+                if name == "browser_capability" {
+                    return Err(ExternalError::Unsupported.into());
+                }
+                Ok(structured(self.dispatch(name, value).await?))
+            }
+            Mode::External => self
+                .external
+                .unified_call(name, value, self.browser.settings())
+                .await
+                .map_err(Failure::from),
+        }
+    }
+
     async fn execute(&self, request: CallToolRequestParams) -> CallToolResponse {
         let started = Instant::now();
         let name = request.name.to_string();
-        let internal = catalog().iter().any(|t| t.name.as_ref() == name);
-        let remote = !internal
-            && self
-                .external
-                .tools()
-                .await
-                .iter()
-                .any(|t| t.name.as_ref() == name);
+        let admitted = catalog().iter().any(|t| t.name.as_ref() == name)
+            || CONTROL_PANEL_COMPAT.contains(&name.as_str());
         // Only admitted, bounded catalog names become telemetry dimensions.
-        let safe = if internal || remote {
+        let safe = if admitted {
             name.as_str()
         } else {
             "unknown_tool"
         };
         let result = if request.input_responses.is_some() || request.request_state.is_some() {
             Err(Failure::Invalid)
-        } else if internal {
-            self.dispatch(&name, Value::Object(request.arguments.unwrap_or_default()))
+        } else if admitted {
+            self.route(&name, Value::Object(request.arguments.unwrap_or_default()))
                 .await
-                .map(|value| {
-                    let mut reply =
-                        CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
-                    reply.structured_content = Some(value);
-                    reply
-                })
-        } else if remote {
-            self.external.call(request).await.map_err(Failure::from)
         } else {
             Err(Failure::Unknown)
         };
@@ -471,9 +623,7 @@ impl ServerHandler for Hand {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, ErrorData> {
-        let mut tools = catalog();
-        tools.extend(self.external.tools().await);
-        Ok(ListToolsResult::with_all_items(tools))
+        Ok(ListToolsResult::with_all_items(catalog()))
     }
     async fn list_resources(
         &self,
@@ -549,24 +699,23 @@ mod tests {
     #[test]
     fn captured_catalog_is_exact_and_unique() {
         let tools = catalog();
-        assert_eq!(tools.len(), 28);
+        assert_eq!(tools.len(), 27);
         let names: std::collections::BTreeSet<_> = tools.iter().map(|t| t.name.as_ref()).collect();
-        assert_eq!(names.len(), 28);
+        assert_eq!(names.len(), 27);
         for name in [
             "browser_open",
             "browser_snapshot",
             "browser_download",
-            "browser_external_status",
-            "browser_external_connect",
-            "browser_external_reset",
+            "browser_status",
+            "browser_connect",
+            "browser_disconnect",
+            "browser_capability",
         ] {
             assert!(names.contains(name));
         }
-        assert!(
-            !names
-                .iter()
-                .any(|n| n.starts_with("devtools_") || n.starts_with("external_"))
-        );
+        assert!(!names.iter().any(|n| n.starts_with("devtools_")
+            || n.starts_with("external_")
+            || n.starts_with("browser_external_")));
         let _: Open = arguments(json!({"url":"https://example.test"})).unwrap();
         assert!(arguments::<Open>(json!({"url":"https://example.test","extra":true})).is_err());
     }

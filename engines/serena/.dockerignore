@@ -3,3 +3,4 @@
 !system-packages.txt
 !upstream-build-wheels.txt
 !supervisor.py
+!fetch_build_wheels.py
