@@ -18,13 +18,14 @@ cargo fmt --check --manifest-path services/hands/server/Cargo.toml
 cargo clippy --locked --all-targets --manifest-path services/hands/server/Cargo.toml -- -D warnings
 cargo test --locked --manifest-path services/hands/server/Cargo.toml
 cargo build --locked --manifest-path services/hands/server/Cargo.toml
-.venv/bin/python services/hands/server/tests/native_wire.py
+cargo test --locked --manifest-path services/hands/server/Cargo.toml --test native_wire
 cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
 ```
 
-The Python wire test is a client/fixture only. It starts the Rust binary on
+The `native_wire.rs` Rust integration test starts the actual Server binary on
 loopback with disposable workspace/home/cache directories, synthetic
-Control Panel/Valkey/OTLP endpoints, and no live service credentials. It
+Control Panel/Valkey/OTLP endpoints, and no live service credentials.
+The dedicated Server CI workflow uses only native Rust tools and does not install Python or uv. It
 verifies the 29 captured tool schemas, tool dispatch, Skills/resources,
 prompt and fallback, revision, dynamic shared policy and process admission,
 discovery lease registration/withdrawal, audit metadata and all three OTLP

@@ -257,6 +257,7 @@ dependencies = [
  "chrono",
  "libc",
  "mime_guess",
+ "prost",
  "rcgen",
  "reqwest 0.12.28",
  "rmcp",

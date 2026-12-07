@@ -12,7 +12,6 @@ on:
       - 'shared/telemetry/**'
       - 'services/hands/server/**'
       - 'services/control-panel/api/**'
-      - 'shared/mcp_client/**'
       - '.github/workflows/server.yaml'
   push:
     branches: [v1]
@@ -25,7 +24,6 @@ on:
       - 'shared/telemetry/**'
       - 'services/hands/server/**'
       - 'services/control-panel/api/**'
-      - 'shared/mcp_client/**'
       - '.github/workflows/server.yaml'
   workflow_dispatch:
 
@@ -45,22 +43,11 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.95.0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: '0.9.30'
-          enable-cache: true
-      - name: Test native Server and build binary
+      - name: Test native Server and real MCP wire, then build binary
         run: |
           cargo fmt --check --manifest-path services/hands/server/Cargo.toml
           cargo clippy --locked --all-targets --manifest-path services/hands/server/Cargo.toml -- -D warnings
           cargo test --locked --manifest-path services/hands/server/Cargo.toml
           cargo build --locked --manifest-path services/hands/server/Cargo.toml
-      - name: Install frozen MCP test client
-        run: uv sync --frozen --python 3.13 --group web --group quality
-      - name: Verify native HTTP MCP contracts
-        run: .venv/bin/python services/hands/server/tests/native_wire.py
       - name: Build native Server owner image
         run: docker build -f services/hands/server/Dockerfile -t briareus-server-contract .
