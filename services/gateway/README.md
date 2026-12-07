@@ -136,7 +136,6 @@ cargo clippy --locked --all-targets --manifest-path services/gateway/Cargo.toml 
 cargo build --locked --manifest-path services/gateway/Cargo.toml
 .venv/bin/ruff check services/gateway/tests
 .venv/bin/python services/gateway/tests/check_oidc_contracts.py -q
-.venv/bin/python services/gateway/tests/check_introspection_contracts.py -q
 .venv/bin/python services/gateway/tests/check_mcp_sessions.py -q
 .venv/bin/python services/gateway/tests/check_mcp_relay.py -q
 cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
@@ -154,6 +153,12 @@ Axum fixture.
 `tests/native_telemetry.rs` verifies the OTLP protobuf trace, metrics and logs
 against an isolated Rust HTTP collector, rejecting private caller/token leakage,
 checking distinct proxy failure categories and refusing collector redirects.
+`tests/native_introspection.rs` verifies RFC 7662 opaque bearer authorization
+through the running Gateway against a synthetic issuer and MCP Hand. It
+cryptographically verifies each short-lived RFC 7523 machine assertion,
+single-flight concurrency and positive caching; both list and organization
+role policies reject incorrect issuer, audience, role, time and client claims.
+Disposable keys, HTTP servers and audit files are local to the test process.
 
 The Gateway's canonical deployment entrypoint is in `services/gateway/`.
 Coolify watches only `services/gateway/**`. The shared Rust dependencies are
