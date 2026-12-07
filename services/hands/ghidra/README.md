@@ -179,12 +179,29 @@ After a confirmed successful native relation job,
 the exact directed saved pair checkpoints for selected root program paths.
 It separates explicit native import reachability from conditional typed
 producer-consumer reachability. Shared GUIDs and DEPEX/ordering candidates
-are not traversed as mandatory dependencies. The returned paths can be
-used to select the next managed job within the recorded scope. It rejects
-incomplete or discarded journals, duplicate/out-of-scope roots and
-inconsistent pair counts. This is a historical graph projection, not a
-current-state, runtime-call or complete-semantic proof; no additional
-graph database or native program mutation is involved.
+are not traversed as mandatory dependencies. The returned paths can also
+be used directly by the next `start_project_analysis_job`: pass
+`dependency_job_id` (confirmed source relation job UUID) together with
+`dependency_roots` (exact program paths). The Hand resolves the selected
+closure **before any worker dispatch**, selects native import edges by default,
+and includes conditional typed service edges only when
+`include_conditional_dependencies=true` and that source job actually
+verified them. It rejects incomplete or discarded source journals, another
+project, absent roots, duplicate or out-of-folder targets, program-count
+overflow and any simultaneous explicit `program_paths` or firmware import
+selection. No silent truncation or fallback to unrelated modules occurs.
+
+The exact ordered selected paths, source scope digest, source journal digest
+and roots are saved in the durable job record before execution. An identical
+UUID retry reads this snapshot even if the source journal is later discarded.
+A new resume job with the same selector uses the *prior job's frozen
+selection*, not a newly computed graph, and existing inventory/artifact
+identity checks still gate C reuse. Changing the roots, source UUID or
+conditional-edge choice for a resumed job is rejected. For a different
+scope, submit a **new** job without resume. A job holding a previously
+computed dependency selection is not evidence that the underlying program
+relations are still current. No additional graph database or native program
+mutation is involved.
 
 With `link_guid_candidates=true`, the sweep first verifies every
 selected program, indexes defined EFI_GUID values, and then persists

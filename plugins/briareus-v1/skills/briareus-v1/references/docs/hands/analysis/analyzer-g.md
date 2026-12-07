@@ -77,7 +77,8 @@ do not repeat blindly or switch tools to evade the block.
 
 For repeatable script execution and long jobs, read
 [Analyzer-G scripting/job contract](analyzer-g-scripting.md)
-**before** launching a script.
+**before** launching a script. Dependency-scoped jobs:
+[Ghidra Hand](../../../services/hands/ghidra/README.md#project-wide-native-analysis-sweep).
 
 **Acceptance:** original project remains authoritative, exact program
 is selected, requested behavior evidence is saved/read back, and no

@@ -77,6 +77,9 @@ struct Record {
     project_progress: Option<Progress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project_spec: Option<ProjectAnalysisJob>,
+    /// Frozen historical source + exact selected paths, durably saved before dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dependency_selection: Option<DependencySelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     durable_export: Option<Value>,
     native_termination_confirmed: bool,
@@ -267,7 +270,17 @@ impl Journal {
                 return Err(storage());
             }
             let record: Record = serde_json::from_slice(&bytes).map_err(|_| storage())?;
-            if record.job_id != id || records.insert(id, record).is_some() {
+            if record.job_id != id
+                || record.project_spec.as_ref().is_some_and(|spec| {
+                    record.dependency_selection.is_some() != spec.dependency_job_id.is_some()
+                        || record
+                            .dependency_selection
+                            .as_ref()
+                            .is_some_and(|scope| !scope.valid_for(spec))
+                })
+                || record.project_spec.is_none() && record.dependency_selection.is_some()
+                || records.insert(id, record).is_some()
+            {
                 return Err(storage());
             }
         }
@@ -392,6 +405,44 @@ fn default_action_timeout() -> u64 {
     60
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct DependencySelection {
+    source_job_id: String,
+    source_journal_sha256: String,
+    source_scope_sha256: String,
+    roots: Vec<String>,
+    program_paths: Vec<String>,
+    include_conditional_dependencies: bool,
+}
+impl DependencySelection {
+    fn valid_for(&self, spec: &ProjectAnalysisJob) -> bool {
+        let digest = |v: &str| v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit());
+        spec.dependency_job_id.as_deref() == Some(&self.source_job_id)
+            && Uuid::parse_str(&self.source_job_id).is_ok()
+            && self.roots == spec.dependency_roots
+            && self.include_conditional_dependencies == spec.include_conditional_dependencies
+            && digest(&self.source_journal_sha256)
+            && digest(&self.source_scope_sha256)
+            && !self.program_paths.is_empty()
+            && self.program_paths.len() <= spec.max_programs
+            && self
+                .program_paths
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == self.program_paths.len()
+            && self
+                .roots
+                .iter()
+                .all(|root| self.program_paths.contains(root))
+            && self.program_paths.iter().all(|path| {
+                project_analysis::valid_path(path)
+                    && path != "/"
+                    && (spec.folder == "/" || path.starts_with(&format!("{}/", spec.folder)))
+            })
+    }
+}
+
 struct Work {
     id: Uuid,
     project: String,
@@ -400,6 +451,7 @@ struct Work {
     script: bool,
     source: Option<crate::scripts::ScriptIdentity>,
     project_analysis: Option<ProjectAnalysisJob>,
+    dependency_selection: Option<DependencySelection>,
     transfers: Option<crate::transfer::Transfers>,
     resume: Option<ResumePlan>,
 }
@@ -948,6 +1000,7 @@ impl Jobs {
             script: true,
             source: Some(source.clone()),
             project_analysis: None,
+            dependency_selection: None,
             transfers: None,
             resume: None,
             request: NativeRequest {
@@ -1029,6 +1082,7 @@ impl Jobs {
                 script: true,
                 source,
                 project_analysis: None,
+                dependency_selection: None,
                 transfers: None,
                 resume: None,
             },
@@ -1080,6 +1134,7 @@ impl Jobs {
                 script: false,
                 source: None,
                 project_analysis: None,
+                dependency_selection: None,
                 transfers: None,
                 resume: None,
             },
@@ -1131,6 +1186,7 @@ impl Jobs {
             script: false,
             source: None,
             project_analysis: Some(args.clone()),
+            dependency_selection: None,
             transfers,
             resume: None,
         };
@@ -1164,6 +1220,12 @@ impl Jobs {
                             && s.firmware_sha256 == args.firmware_sha256
                             && s.firmware_existing_folder == args.firmware_existing_folder
                             && s.repair_compact_pe_mappings == args.repair_compact_pe_mappings
+                            && s.dependency_job_id == args.dependency_job_id
+                            && s.dependency_roots == args.dependency_roots
+                            && s.include_conditional_dependencies
+                                == args.include_conditional_dependencies
+                            && previous.dependency_selection.is_some()
+                                == args.dependency_job_id.is_some()
                     })
                 {
                     return Err(EngineError::Invalid(
@@ -1193,6 +1255,12 @@ impl Jobs {
                         .entry(path)
                         .or_insert_with(|| prefix["export"].clone());
                 }
+                if let Some(selection) = &previous.dependency_selection {
+                    if !selection.valid_for(&args) {
+                        return Err(EngineError::Invalid("Saved dependency selection differs"));
+                    }
+                    work.dependency_selection = Some(selection.clone());
+                }
                 work.resume = Some(ResumePlan {
                     scope_sha256: scope
                         .ok_or(EngineError::Invalid("Resume inventory not available"))?,
@@ -1200,7 +1268,70 @@ impl Jobs {
                 });
             }
         }
+        if args.dependency_job_id.is_some() && work.dependency_selection.is_none() {
+            work.dependency_selection = Some(self.resolve_dependency_selection(&args)?);
+        }
         self.start(pool, work).await
+    }
+
+    fn resolve_dependency_selection(
+        &self,
+        spec: &ProjectAnalysisJob,
+    ) -> Result<DependencySelection, EngineError> {
+        let source = spec.dependency_job_id.as_ref().ok_or(EngineError::Invalid(
+            "A confirmed relation job must be selected",
+        ))?;
+        let closure =
+            self.firmware_dependency_closure(&spec.project_id, source, &spec.dependency_roots)?;
+        if spec.include_conditional_dependencies && closure["service_evidence_included"] != true {
+            return Err(EngineError::Invalid(
+                "Selected relation job lacks conditional service evidence",
+            ));
+        }
+        let paths = closure[if spec.include_conditional_dependencies {
+            "dependency_paths"
+        } else {
+            "native_import_paths"
+        }]
+        .as_array()
+        .ok_or(EngineError::InvalidResponse)?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or(EngineError::InvalidResponse)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+        if paths.is_empty()
+            || paths.len() > spec.max_programs
+            || paths.iter().any(|path| {
+                !project_analysis::valid_path(path)
+                    || path == "/"
+                    || (spec.folder != "/" && !path.starts_with(&format!("{}/", spec.folder)))
+            })
+        {
+            return Err(EngineError::Invalid(
+                "Dependency closure exceeds selected folder or program limit",
+            ));
+        }
+        let selected = DependencySelection {
+            source_job_id: source.clone(),
+            source_journal_sha256: closure["journal_sha256"]
+                .as_str()
+                .ok_or(EngineError::InvalidResponse)?
+                .to_owned(),
+            source_scope_sha256: closure["scope_sha256"]
+                .as_str()
+                .ok_or(EngineError::InvalidResponse)?
+                .to_owned(),
+            roots: spec.dependency_roots.clone(),
+            program_paths: paths,
+            include_conditional_dependencies: spec.include_conditional_dependencies,
+        };
+        if !selected.valid_for(spec) {
+            return Err(EngineError::InvalidResponse);
+        }
+        Ok(selected)
     }
 
     async fn start(&self, pool: &ProjectPool, work: Work) -> Result<Value, EngineError> {
@@ -1293,6 +1424,7 @@ impl Jobs {
                 output_discarded: false,
                 script_source: work.source.clone(),
                 project_spec: work.project_analysis.clone(),
+                dependency_selection: work.dependency_selection.clone(),
                 project_progress: work.project_analysis.as_ref().map(|_| Progress {
                     stage: "accepted".into(),
                     ..Default::default()
@@ -1411,9 +1543,13 @@ impl Jobs {
             } else {
                 None
             };
+            let mut selected = spec.clone();
+            if let Some(scope) = &work.dependency_selection {
+                selected.program_paths = scope.program_paths.clone();
+            }
             let result = project_analysis::run(
                 &mut lease,
-                spec,
+                &selected,
                 cancel,
                 export,
                 work.transfers.as_ref(),
