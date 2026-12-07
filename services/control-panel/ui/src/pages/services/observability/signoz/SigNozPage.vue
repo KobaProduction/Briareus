@@ -1,4 +1,4 @@
 <script setup lang="ts">
-import ProviderConfiguration from "@/features/provider-configuration/ProviderConfiguration.vue"
+import { ProviderConfiguration } from "@/widgets/provider-configuration"
 </script>
 <template><ProviderConfiguration provider="signoz" name="SigNoz" /></template>

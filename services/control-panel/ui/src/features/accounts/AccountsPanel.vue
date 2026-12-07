@@ -17,7 +17,7 @@ import { useI18n } from "vue-i18n"
 
 import { accountsApi, type AccountPayload, type AccountRecord } from "@/shared/api/accounts"
 import type { CommitIdentity } from "@/shared/api/settings"
-import { accountStore } from "./model/account-store"
+import { accountStore } from "@/entities/provider-account"
 import { ControlPanelApiError } from "@/shared/api/error"
 import { statusLabelKey } from "@/shared/i18n/status-labels"
 import { formatDate } from "@/shared/lib/format"

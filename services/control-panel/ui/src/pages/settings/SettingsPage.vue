@@ -14,7 +14,7 @@ import {
 } from "@/shared/settings/payload"
 import { settingsStore } from "@/shared/settings/store"
 import InterfaceSettingsPanel from "./interface/InterfaceSettingsPanel.vue"
-import TelemetryPanel from "@/features/telemetry/TelemetryPanel.vue"
+import { TelemetryPanel } from "@/features/telemetry"
 import McpCallsSettingsPanel from "./mcp/McpCallsSettingsPanel.vue"
 import type { McpCallsSettingsForm } from "./mcp/types"
 import Button from "@/shared/ui/Button.vue"

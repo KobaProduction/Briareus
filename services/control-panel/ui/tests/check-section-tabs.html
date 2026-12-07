@@ -66,6 +66,21 @@ async function inspect(path, label, count, afterArrow, expectedHash) {
   await until(() => selected(list) === tabs[0], "Home failed to restore the initial tab: " + label)
   report("PASS Reka Tab/Panel, ArrowRight/Home/End, focus — " + label)
 }
+async function checkCompositionRoutes() {
+  const shell = doc().querySelector(".app-shell")
+  frame.contentWindow.location.hash = "dashboard"
+  await until(() => doc()?.querySelector(".app-main h1")?.textContent?.includes("Dashboard"), "Dashboard page did not render")
+  frame.contentWindow.location.hash = "calls"
+  await until(() => doc()?.querySelector(".app-main h1")?.textContent?.includes("MCP Calls"), "Call-history page did not render")
+  frame.contentWindow.history.back()
+  await until(() => doc()?.querySelector(".app-main h1")?.textContent?.includes("Dashboard"), "Back did not restore Dashboard")
+  frame.contentWindow.history.forward()
+  await until(() => doc()?.querySelector(".app-main h1")?.textContent?.includes("MCP Calls"), "Forward did not restore Calls")
+  assert(doc()?.querySelector(".app-shell") === shell, "Shared app shell remounted during history navigation")
+  const signoz = await navigate("services/signoz/accounts", "SigNoz")
+  checkSemantics(signoz, 2)
+  report("PASS FSD composition — Dashboard / Calls / browser Back / Forward and SigNoz account widget")
+}
 try {
   localStorage.setItem("briareus:ui:v1", JSON.stringify({ theme: "dark", locale: "en", density: "compact" }))
   localStorage.removeItem("briareus:playwright-ui:v1")
@@ -73,6 +88,7 @@ try {
   await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }))
   await until(() => doc()?.querySelector(".app-shell"), "Preview app did not mount")
   assert(frame.contentWindow.__BRIAREUS_CONTROL_PANEL_UI_CONFIG__?.preview === true, "Must use isolated preview")
+  await checkCompositionRoutes()
   await inspect("services/server/files", "Server", 2, "terminal", "services/server/terminal")
   await inspect("services/ghidra/projects", "Ghidra", 2, "workers", "services/ghidra/workers")
   await inspect("settings/interface", "Settings", 3, "telemetry", "settings/telemetry")

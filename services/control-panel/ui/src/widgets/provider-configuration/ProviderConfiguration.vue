@@ -4,10 +4,10 @@ import { navigation } from "@/shared/navigation/router"
 import { providerSection, providerSectionPath } from "@/shared/navigation/routes"
 import { useI18n } from "vue-i18n"
 import type { AccountRecord } from "@/shared/api/accounts"
-import AccountsPanel from "@/features/accounts/AccountsPanel.vue"
+import { AccountsPanel } from "@/features/accounts"
 import { VcsPolicyPanel } from "@/features/vcs-policy"
-import GrafanaPolicyPanel from "@/features/grafana-policy/GrafanaPolicyPanel.vue"
-import SignozPolicyPanel from "@/features/signoz-policy/SignozPolicyPanel.vue"
+import { GrafanaPolicyPanel } from "@/features/grafana-policy"
+import { SignozPolicyPanel } from "@/features/signoz-policy"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
 const props = defineProps<{
   provider: AccountRecord["provider"]
