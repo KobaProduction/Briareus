@@ -204,8 +204,7 @@ the same existing PostgreSQL/SQLite database. Grant revocation and delegated
 write authorization share a row lock; the authorized mutation and its audit
 event commit atomically. In-progress reads check grants again before return.
 Limits: 128 registered identities, 64 grants per identity, 2 MiB policy,
-256 recent persisted grant/mutation events. Existing invocation audit is
-separate. No automatic pruning of grants; forgetting revokes and removes a
+256 recent persisted grant/mutation events. Gateway-owned public MCP invocation audit is separate. No automatic pruning of grants; forgetting revokes and removes a
 client, and re-registration begins read-only.
 
 Roll out matching Gateway, API, UI and Hand before granting any live agent

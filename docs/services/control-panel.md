@@ -55,3 +55,14 @@ protocol boundary, with validation for control-plane identity and permissions.
 [UI README](../../services/control-panel/ui/README.md) · [API README](../../services/control-panel/api/README.md) · [OIDC](../oidc.md) · [MCP OAuth](../oauth-chatgpt.md) · [deployment](../operations/deployment.md).
 
 Old `management.*` event names or migration preference keys may survive as **wire/storage compatibility**, not as a separate Management service.
+
+## Transitional Gateway invocation audit reader (#594)
+
+The Panel API is an authenticated **read client** for Gateway's private MCP
+invocation journal via `GET /admin/api/calls/gateway`. The direct Gateway
+reader requires the existing internal service credential and canonical private
+host. Records, their storage, capacity and execution admission are owned by
+Gateway. This is separate from the legacy `/admin/api/calls` database and
+realtime stream; past records remain accessible while the UI/history cutover
+and duplicate reconciliation are planned. No new Panel runtime dependency is
+introduced into Gateway or Hands.

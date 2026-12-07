@@ -1,10 +1,10 @@
 //! radare2 composition root; Gateway remains the public authorization owner.
 mod config;
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use axum::routing::get;
-use briareus_hand_core::{AuditReporter, DiscoveryRegistry, Telemetry};
+use briareus_hand_core::{DiscoveryRegistry, Telemetry};
 use briareus_mcp_runtime::private_mcp_router;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -20,15 +20,12 @@ async fn main() -> anyhow::Result<()> {
         .tools()
         .await
         .map_err(|_| anyhow::anyhow!("Independent radare2 engine is not ready"))?;
-    let audit = AuditReporter::start(&config.panel_url, &config.service_token, config.audit)?;
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(config.telemetry)).await??;
     let handler = Radare2 {
         backend: backend.clone(),
-        audit: audit.clone(),
         telemetry: telemetry.clone(),
     };
-    let audit_status = audit.clone();
     let otel_enabled = telemetry.enabled();
     let app = private_mcp_router(
         handler,
@@ -38,14 +35,8 @@ async fn main() -> anyhow::Result<()> {
     )
     .route(
         "/health/observability",
-        get(move || {
-            let audit = audit_status.clone();
-            async move {
-                let mut status =
-                    serde_json::to_value(audit.status()).expect("audit status is serializable");
-                status["otel_enabled"] = serde_json::json!(otel_enabled);
-                axum::Json(status)
-            }
+        get(move || async move {
+            axum::Json(serde_json::json!({"otel_enabled": otel_enabled, "audit_owner": "gateway", "enabled": false, "queued_events": 0, "accepted_events": 0, "accepted_batches": 0, "failed_batches": 0, "dropped_events": 0}))
         }),
     );
     let discovery = DiscoveryRegistry::new(
@@ -67,9 +58,6 @@ async fn main() -> anyhow::Result<()> {
     let _ = stop.send(true);
     if let Some(registration) = registration {
         let _ = registration.await;
-    }
-    if !audit.flush(Duration::from_secs(3)).await {
-        eprintln!("radare2 audit shutdown flush incomplete");
     }
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
     result?;

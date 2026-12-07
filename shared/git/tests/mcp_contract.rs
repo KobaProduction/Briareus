@@ -13,8 +13,7 @@ use briareus_git::{
     mcp::SourceControlMcp,
 };
 use briareus_hand_core::{
-    AccountDirectory, AuditReporter, AuditReporterConfig, HandError, ResolvedAccount,
-    ServiceIdentity, Telemetry, TelemetryConfig,
+    AccountDirectory, HandError, ResolvedAccount, ServiceIdentity, Telemetry, TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use rmcp::{
@@ -208,7 +207,6 @@ async fn shared_runtime_preserves_wire_shape_and_rechecks_selected_account() {
             },
         )
         .unwrap();
-        let audit = AuditReporter::start("", "", AuditReporterConfig::default()).unwrap();
         let telemetry = Telemetry::start(TelemetryConfig {
             endpoint: String::new(),
             bearer_token: String::new(),
@@ -219,7 +217,7 @@ async fn shared_runtime_preserves_wire_shape_and_rechecks_selected_account() {
             metric_interval: Duration::from_secs(30),
         })
         .unwrap();
-        let handler = SourceControlMcp::new(application, audit, telemetry);
+        let handler = SourceControlMcp::new(application, telemetry);
         let identity = ServiceIdentity::new(provider.id(), provider.id(), "svc").unwrap();
         let router = private_mcp_router(
             handler,
@@ -416,7 +414,6 @@ async fn commit_identity_policy_is_read_from_panel_not_tool_arguments() {
             },
         )
         .unwrap();
-        let audit = AuditReporter::start("", "", AuditReporterConfig::default()).unwrap();
         let telemetry = Telemetry::start(TelemetryConfig {
             endpoint: String::new(),
             bearer_token: String::new(),
@@ -427,7 +424,7 @@ async fn commit_identity_policy_is_read_from_panel_not_tool_arguments() {
             metric_interval: Duration::from_secs(30),
         })
         .unwrap();
-        let handler = SourceControlMcp::new(application, audit, telemetry)
+        let handler = SourceControlMcp::new(application, telemetry)
             .with_policy(PolicyClient::new(&origin, "fixture-panel").unwrap());
         let router = private_mcp_router(
             handler,

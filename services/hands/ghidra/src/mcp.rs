@@ -2,7 +2,7 @@
 use axum::http::request::Parts;
 use std::time::Instant;
 
-use briareus_hand_core::{AuditReporter, HandError, Telemetry};
+use briareus_hand_core::{HandError, Telemetry};
 use rmcp::{
     ErrorData, ServerHandler,
     model::{
@@ -27,7 +27,6 @@ use crate::{
 pub struct Ghidra {
     pub catalog: LiveCatalog,
     pub projects: ProjectPool,
-    pub audit: AuditReporter,
     pub telemetry: Telemetry,
     pub transfers: Option<Transfers>,
     pub supervisor: Option<crate::supervisor::Supervisor>,
@@ -779,10 +778,6 @@ impl ServerHandler for Ghidra {
             .and_then(|parts| parts.headers.get("x-koba-proxy-origin"))
             .and_then(|value| value.to_str().ok())
             .is_some_and(|origin| origin == "analysis-g");
-        if !forwarded {
-            self.audit
-                .record_outcome("ghidra", metric, "", started, &classification);
-        }
         self.telemetry.record_outcome(
             "ghidra",
             metric,

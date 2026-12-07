@@ -134,7 +134,6 @@ async fn real_resp_auth_inventory_renewal_and_graceful_withdraw() {
             .env("PORT", port.to_string())
             .env("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*")
             .env("OTEL_ENDPOINT", "")
-            .env("RUST_MCP_AUDIT_ENABLED", "false")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

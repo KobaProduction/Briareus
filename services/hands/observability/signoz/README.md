@@ -8,7 +8,7 @@ Control Panel for every call; it owns neither credentials nor a database.
 ## Runtime contract
 
 - `shared/hand-core` owns account resolution, bounded HTTP/TLS transport,
-  credential-safe errors, invocation audit and telemetry.
+  credential-safe errors and direct OTLP telemetry. Gateway owns public MCP audit.
 - The MCP interface exposes two object tools and 17 JSON-value tools.
   JSON-value tools retain the wrapped `structuredContent.result` and raw JSON
   text fallback. Provider envelopes are not silently flattened.
@@ -16,11 +16,10 @@ Control Panel for every call; it owns neither credentials nor a database.
   `RUST_PROVIDER_HTTP_CACHE_ENTRIES` (default 32, range 0–256). Changes to account
   revision, credentials, URL or TLS settings invalidate pooled clients.
   Account grants are revalidated on every call.
-- Invocation audit uses `RUST_MCP_AUDIT_ENABLED` and
-  `RUST_MCP_AUDIT_QUEUE_ENTRIES` (default 64, range 1–256); the bounded queue
-  delivers up to 32 events per batch and does not expose arguments or provider
-  responses. Private `/health/observability` reports delivery counters and
-  `otel_enabled`. HTTP acceptance alone does not establish durable persistence.
+- Public MCP invocation audit is persisted in Gateway independently of Panel.
+  This Hand retains direct OTLP metrics/spans/logs and owner-controlled alert
+  policies. `/health/observability` reports `audit_owner: gateway` and
+  whether direct OTLP is configured.
 - OTLP/HTTP exports use `OTEL_ENDPOINT`, optional runtime-only
   `OTEL_BEARER_TOKEN`, `OTEL_NAMESPACE` (default briareus),
   `OTEL_SERVICE_NAME` (briareus-signoz) and

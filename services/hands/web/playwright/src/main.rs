@@ -1,7 +1,6 @@
 use anyhow::{Result, ensure};
 use briareus_hand_core::{
-    AuditReporter, AuditReporterConfig, DiscoveryConfig, DiscoveryRegistry, ServiceIdentity,
-    Telemetry, TelemetryConfig,
+    DiscoveryConfig, DiscoveryRegistry, ServiceIdentity, Telemetry, TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use briareus_playwright::{
@@ -41,14 +40,6 @@ async fn main() -> Result<()> {
     let token = read("BRIAREUS_SERVICE_TOKEN", "");
     ensure!(!token.is_empty(), "BRIAREUS_SERVICE_TOKEN is required");
     let external = External::new(PolicyClient::new(&panel, token.clone())?);
-    let audit = AuditReporter::start(
-        &panel,
-        &token,
-        AuditReporterConfig {
-            enabled: flag("RUST_MCP_AUDIT_ENABLED", false)?,
-            queue_capacity: number("RUST_MCP_AUDIT_QUEUE_ENTRIES", 64, 1, 256)? as usize,
-        },
-    )?;
     let config = TelemetryConfig {
         endpoint: read("OTEL_ENDPOINT", ""),
         bearer_token: read("OTEL_BEARER_TOKEN", ""),
@@ -86,7 +77,6 @@ async fn main() -> Result<()> {
             browser: browser.clone(),
             external: external.clone(),
             telemetry: telemetry.clone(),
-            audit: audit.clone(),
         },
         identity,
         environment,
@@ -131,9 +121,6 @@ async fn main() -> Result<()> {
     let _ = stop.send(true);
     if let Some(registration) = registration {
         let _ = registration.await;
-    }
-    if !audit.flush(Duration::from_secs(3)).await {
-        eprintln!("Playwright audit flush incomplete");
     }
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
     result?;

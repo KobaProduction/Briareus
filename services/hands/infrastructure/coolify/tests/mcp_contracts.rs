@@ -398,7 +398,11 @@ async fn confirmation_scope_replay_and_provider_errors() {
     fixture.update(|s| s.enabled = false);
     mcp.denied("coolify_application_variables", app).await;
     assert_eq!(fixture.provider_count(), before);
-    let audit = fixture.audit(28).await;
+    let audit = fixture.audit(0).await;
+    assert_eq!(
+        audit, "[]",
+        "Gateway owns MCP audit, so no direct Panel batch is emitted"
+    );
     for secret in [
         LOCAL_VALUE,
         token.as_str().unwrap(),

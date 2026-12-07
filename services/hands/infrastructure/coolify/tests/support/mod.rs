@@ -232,8 +232,6 @@ impl Fixture {
                 ("BIND_HOST", "127.0.0.1"),
                 ("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*"),
                 ("RUST_MCP_DISCOVERY_ENABLED", "false"),
-                ("RUST_MCP_AUDIT_ENABLED", "true"),
-                ("RUST_MCP_AUDIT_QUEUE_ENTRIES", "256"),
                 ("OTEL_ENDPOINT", otel_endpoint),
                 ("DEPLOYMENT_ENVIRONMENT", "test"),
                 ("SOURCE_COMMIT", "abcdef1234567890"),

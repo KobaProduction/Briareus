@@ -1071,7 +1071,6 @@ def fixture(
         "BIND_HOST": "127.0.0.1",
         "PRIVATE_MCP_ALLOWED_HOSTS": "127.0.0.1:*",
         "RUST_MCP_DISCOVERY_ENABLED": "false",
-        "RUST_MCP_AUDIT_ENABLED": "false",
         "OTEL_ENDPOINT": base if telemetry_records is not None else "",
         "OTEL_BEARER_TOKEN": "fixture-otel-token" if telemetry_records is not None else "",
         "OTEL_METRIC_EXPORT_INTERVAL_MS": "1000",

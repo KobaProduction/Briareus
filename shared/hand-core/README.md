@@ -9,16 +9,10 @@ The crate `briareus-hand-core` provides Rust contracts for:
 - `ResolvedAccount`: typed provider account with a **safe public projection**. Credential fields never enter ordinary MCP responses.
 - `JsonHttp`: bounded HTTP/JSON requests with configurable TLS validation, CA trust, request deadlines, an 8 MiB response ceiling and **redirects disabled** (preventing API keys from following untrusted 3xx locations).
 - `HandError`: stable caller-facing error categories that do not interpolate upstream bodies or API credentials.
-- `AuditReporter`: opt-in bounded asynchronous invocation audit to the Control
-  Panel, with secret-omitting event summaries, 50 ms batches (up to 32),
-  configurable capacity (1–256), safe failure counters and bounded shutdown
-  flushing; a reusable facility for other Rust Hands, not an audit database.
-  It reports safe delivery counters (`AuditStatus`), distinguishing HTTP 204
-  acceptance from durable audit-database verification.
-  Owners may supply explicitly allowlisted, bounded scalar audit metadata
-  through `AuditMetadata`; default consumers still omit inputs and results.
-  Server reports numeric request IDs, validated identifiers, file metadata
-  and operation parameters, not raw commands, stdin, file bytes or URLs.
+- `Gateway-owned invocation audit`: public MCP ingress/egress is recorded by Gateway
+  in its own bounded durable journal; no Hand reporter, Control Panel callback
+  or shared HandCore audit-publishing library remains. Native provider/worker
+  evidence stays with each Hand and is separate from the public audit.
 - `Telemetry` and `TelemetryConfig`: Hand instruments using the shared
   `shared/telemetry` OpenTelemetry SDK runtime
   for three OTLP/HTTP signals. All exporter workers and queues are absent when
@@ -36,7 +30,7 @@ The crate `briareus-hand-core` provides Rust contracts for:
 
 Native Hands should reuse this crate and implement their provider-specific API in their own source directory. They must **not** duplicate account databases, token issuance, identity authority or global session state. Reuse is limited to actual consumers; no parallel implementation is automatically routed by Gateway.
 
-**Acceptance boundary:** durable invocation-audit delivery, pre-dispatch
+**Acceptance boundary:** Gateway-owned durable invocation-audit admission, pre-dispatch
 rejection coverage, real OpenTelemetry collector delivery and propagated
 parent context, authenticated OIDC/Gateway admission, discovery/leases,
 and Control Panel account/Valkey behavior require owner-specific evidence.
@@ -102,6 +96,6 @@ by its telemetry classification.
 
 Native analysis proxies accept bounded private outcome/diagnostic-owner
 metadata from their configured backend. They retain their own metrics,
-trace status and audit, suppressing a duplicate diagnostic only when the
+trace status and native diagnostics, suppressing a duplicate diagnostic only when the
 backend explicitly owns the diagnostic. A missing/unknown classification
 fails loud; private metadata is removed from the public response.

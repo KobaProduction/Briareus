@@ -8,7 +8,7 @@ use crate::{
     policy::{ColorScheme, PolicyError, TabPolicy},
     tabs::TabError,
 };
-use briareus_hand_core::{AuditReporter, HandError, Telemetry};
+use briareus_hand_core::{HandError, Telemetry};
 use rmcp::{
     ErrorData, ServerHandler,
     model::*,
@@ -23,7 +23,6 @@ pub struct Hand {
     pub browser: Browser,
     pub external: External,
     pub telemetry: Telemetry,
-    pub audit: AuditReporter,
 }
 pub fn catalog() -> Vec<Tool> {
     serde_json::from_str(include_str!("tools.json")).expect("captured Playwright tool catalog")
@@ -589,10 +588,6 @@ impl Hand {
             }
             Err(_) => Err(HandError::Transport),
         };
-        // The shared reporter emits only safe operation/category/timing
-        // summaries: no URLs, DOM, typed values, screenshots or external data.
-        self.audit
-            .record_outcome("playwright", safe, "", started, &outcome);
         self.telemetry.record_outcome_with_rejection_warning(
             "playwright",
             safe,

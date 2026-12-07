@@ -5,8 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use briareus_hand_core::{
-    AuditReporter, AuditReporterConfig, DiscoveryConfig, DiscoveryRegistry, HandError,
-    ServiceIdentity, Telemetry, TelemetryConfig,
+    DiscoveryConfig, DiscoveryRegistry, HandError, ServiceIdentity, Telemetry, TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use rmcp::{
@@ -184,7 +183,6 @@ fn public_error(error: anyhow::Error) -> HandError {
 struct Hand {
     manager: Arc<Manager>,
     telemetry: Telemetry,
-    audit: AuditReporter,
 }
 impl Hand {
     async fn dispatch(
@@ -282,8 +280,6 @@ impl Hand {
             outcome.as_ref().map(|_| ()),
             false,
         );
-        self.audit
-            .record_outcome("serena", safe, "", started, &outcome);
         let mut reply = result.unwrap_or_else(|error| tool_error(error.to_string()));
         // Upstream may negotiate a pre-SEP-2322 protocol. The shared server
         // strips this discriminator for older HTTP peers as needed.
@@ -323,16 +319,6 @@ impl ServerHandler for Hand {
 pub async fn run() -> Result<()> {
     let manager = Arc::new(Manager::new(Settings::from_env()?)?);
     let environment = config::read("DEPLOYMENT_ENVIRONMENT", "");
-    let panel = config::read("CONTROL_PANEL_URL", "http://control-panel-api:8000");
-    let token = config::read("BRIAREUS_SERVICE_TOKEN", "");
-    let audit = AuditReporter::start(
-        &panel,
-        &token,
-        AuditReporterConfig {
-            enabled: config::flag("RUST_MCP_AUDIT_ENABLED", false)?,
-            queue_capacity: config::number("RUST_MCP_AUDIT_QUEUE_ENTRIES", 64, 1, 256)? as usize,
-        },
-    )?;
     let tc = TelemetryConfig {
         endpoint: config::read("OTEL_ENDPOINT", ""),
         bearer_token: config::read("OTEL_BEARER_TOKEN", ""),
@@ -369,7 +355,6 @@ pub async fn run() -> Result<()> {
         Hand {
             manager: manager.clone(),
             telemetry: telemetry.clone(),
-            audit: audit.clone(),
         },
         identity,
         environment,
@@ -411,9 +396,6 @@ pub async fn run() -> Result<()> {
     let _ = stop.send(true);
     if let Some(registration) = registration {
         let _ = registration.await;
-    }
-    if !audit.flush(Duration::from_secs(3)).await {
-        eprintln!("Serena audit flush incomplete");
     }
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
     Ok(())

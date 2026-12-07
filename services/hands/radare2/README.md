@@ -156,7 +156,8 @@ native operation remains serialized and admitted exactly once across client
 disconnect. Competing engine calls receive a rejection before dispatch.
 Unknown transport outcomes are not replayed by the Hand. The engine owns
 the exact verified-checkpoint open handoff and decompiler restoration.
-Analyzer-R continues to own invocation audit for proxied calls.
+Gateway owns the public MCP invocation audit for direct and proxied calls.
+Analyzer-R and radare2 retain independent native telemetry and diagnostic ownership.
 
 The Hand does not mount workspace or analysis-state. The separate engine
 application must mount the **actual existing** workspace and checkpoint

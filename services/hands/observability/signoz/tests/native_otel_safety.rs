@@ -124,7 +124,6 @@ async fn exported_otel_bearer_never_follows_307_redirect() {
             .env("DEPLOYMENT_ENVIRONMENT", "test")
             .env("PORT", port.to_string())
             .env("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*")
-            .env("RUST_MCP_AUDIT_ENABLED", "false")
             .env("RUST_MCP_DISCOVERY_ENABLED", "false")
             .stdout(Stdio::null())
             .stderr(Stdio::null())

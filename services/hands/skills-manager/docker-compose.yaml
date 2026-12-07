@@ -21,7 +21,6 @@ services:
       PORT: "8000"
       BIND_HOST: "0.0.0.0"
       OTEL_SERVICE_NAME: briareus-skills-manager
-      RUST_MCP_AUDIT_ENABLED: "true"
       RUST_MCP_DISCOVERY_ENABLED: "true"
       SKILLS_DATABASE_BACKEND: postgresql
       POSTGRES_HOST: postgres

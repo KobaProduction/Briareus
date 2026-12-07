@@ -48,7 +48,7 @@ impl Backend {
             "invalid RADARE2_MCP_URL"
         );
         let mut headers = HeaderMap::new();
-        // Native radare2 owns its telemetry, but this public proxy owns audit.
+        // Native radare2 owns its telemetry; Gateway owns public ingress audit.
         headers.insert(
             "x-koba-proxy-origin",
             HeaderValue::from_static("analysis-r"),

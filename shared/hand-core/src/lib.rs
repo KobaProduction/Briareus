@@ -1,7 +1,6 @@
 //! Common boundaries for independently deployed Rust MCP Hands.
 //! This crate owns HTTP safety and account resolution, not provider business logic.
 pub mod accounts;
-pub mod audit;
 
 mod download;
 pub mod errors;
@@ -16,7 +15,6 @@ pub use http::JsonHttp;
 
 pub use provider_http_cache::ProviderHttpCache;
 
-pub use audit::{AuditMetadata, AuditReporter, AuditReporterConfig, AuditStatus};
 
 pub use telemetry::{Telemetry, TelemetryConfig, note_response_shape_mismatch};
 

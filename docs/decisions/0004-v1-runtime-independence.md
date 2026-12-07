@@ -21,6 +21,16 @@ and focused native libraries; do not recreate mandatory administration under
 another service name. Direct database access means the owner's own data,
 not arbitrary access to the panel's or another owner's schema. Preserve
 identity, least privilege, encrypted credentials, revocation and audit.
+
+**Public MCP audit owner — operator refinement 2026-12-07:** Gateway
+collects the authenticated ingress/egress envelope and verified protocol
+outcome without reverting to an MCP-to-MCP proxy. Native Hands retain
+execution diagnostics, independent OpenTelemetry export and durable native
+job/worker evidence; they do not have to report individual public MCP calls
+to Control Panel API. Panel becomes an authorized reader of Gateway audit,
+not its storage authority. Migration must preserve historical audit and
+explicitly reconcile historical records and any overlapping deployments
+before disabling legacy delivery in production.
 The detailed binding contract and migration boundary are owned by
 [core runtime](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07);
 acceptance is owned by [testing](../operations/testing.md).

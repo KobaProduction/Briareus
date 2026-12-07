@@ -60,7 +60,7 @@ its contents in chat or another tool.
 
 Both tools return bounded, best-effort-redacted text, never HTTP authorization
 headers, raw configuration snapshots or command bodies; their results are
-omitted from Control Panel's invocation audit. Arbitrary application output
+omitted from Gateway's public MCP invocation audit. Arbitrary application output
 can still contain sensitive information that pattern-based redaction does
 not recognize. A missing/403 log response does not mean the container did
 not produce logs: Coolify commonly requires `read:sensitive`.

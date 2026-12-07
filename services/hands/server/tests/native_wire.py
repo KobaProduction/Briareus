@@ -327,7 +327,6 @@ def main() -> None:
                 "DEPLOYMENT_ENVIRONMENT": "fixture",
                 "BIND_HOST": "127.0.0.1",
                 "PORT": str(port),
-                "RUST_MCP_AUDIT_ENABLED": "true",
                 "RUST_MCP_DISCOVERY_ENABLED": "true",
                 "VALKEY_URL": f"redis://127.0.0.1:{cache.server_address[1]}/0",
                 "VALKEY_USERNAME": "default",
@@ -413,19 +412,8 @@ def main() -> None:
                 assert CACHE_KEY in Valkey.reads
                 assert not any(":lease:server:" in key for key in Valkey.values)
             print("PASS: policy cache hit/update/miss/malformed JSON, discovery lease/withdrawal")
-            assert len(Panel.events) >= 29, len(Panel.events)
-            assert "wire-fixture" not in json.dumps(Panel.events)
-            assert "printf wire-ok" not in json.dumps(Panel.events)
-            info = next(
-                e for e in Panel.events if e["tool"] == "file_info" and e["status"] == "success"
-            )
-            assert json.loads(info["arguments_json"])["path"] == "projects/fixture/test/a.txt"
-            assert json.loads(info["result_json"])["size_bytes"] == 3
-            assert info["request_id"]
-            stdin = next(e for e in Panel.events if e["tool"] == "job_write")
-            assert json.loads(stdin["arguments_json"])["data_chars"] == len("wire-fixture\n")
-            assert json.loads(stdin["arguments_json"])["job_id"]
-            print(f"PASS: {len(Panel.events)} audit events delivered, no terminal input leaked")
+            assert not Panel.events, "MCP audit is Gateway-owned, not sent from Server to Panel"
+            print("PASS: no legacy Panel audit from Server; native telemetry remains enabled")
             check_telemetry()
     finally:
         cache.shutdown()

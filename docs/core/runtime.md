@@ -7,8 +7,8 @@ Briareus V1 is a collection of independently deployed applications on one node n
 Core services:
 
 - **Control Panel UI** — static browser SPA under `/admin/*`, with Gateway-owned browser sessions.
-- **Control Panel API** — `/api/*`, accounts, encrypted provider credentials, invocation audit, workspace administration, persistence and discovery.
-- **Gateway** — public HTTPS edge, MCP resource metadata, bearer authorization and routing.
+- **Control Panel API** — `/api/*`, account administration, legacy invocation audit (pending Gateway cutover), workspace administration, persistence and discovery.
+- **Gateway** — public HTTPS edge, MCP resource metadata, bearer authorization, routing, and the target owner of public MCP invocation audit.
 - **Dependencies** — private PostgreSQL, Valkey and persistent Chromium containers.
 
 Hands implement MCP capabilities (source control, files/jobs, browser, analysis, telemetry and infrastructure). Their per-resource details are in [Hands](../hands/README.md); public URLs are defined by [the service catalog](../../shared/services/catalog/), and the panel exposes actual connected endpoints.
@@ -23,9 +23,14 @@ The runtime dependency direction is:
 - Gateway -> external identity authority and node discovery.
 - Control Panel UI -> Control Panel API -> authenticated, owner-scoped management contracts.
 
-A Hand owns its domain state, credential resolution, runtime policies and
-execution audit; shared libraries provide reusable implementation, not a
-mandatory management runtime. Where persistent storage is required, the owner
+A Hand owns domain state, credential resolution, runtime policies and
+native execution/job evidence. The Gateway owns the public MCP ingress/egress
+invocation audit (authenticated caller, selected Hand, bounded tool identity,
+HTTP/MCP outcome). A native Hand retains its specialized job, worker, engine
+and recovery journals; those are not replaced by Gateway audit. Hands export
+OpenTelemetry metrics, traces and diagnostics directly to their configured
+collector, independently of Control Panel API. Shared libraries provide
+implementation, not a mandatory management runtime. Where persistent storage is required, the owner
 accesses its own schema/tables directly through existing node PostgreSQL or
 appropriate owned storage. Do not introduce a database server per Hand, a
 generic Management service or unrestricted access to another owner's tables.

@@ -21,8 +21,6 @@ services:
       PORT: "8000"
       PRIVATE_MCP_ALLOWED_HOSTS: "server-mcp-hand:*,localhost:*,127.0.0.1:*"
       PRIVATE_MCP_ALLOWED_ORIGINS: "http://server-mcp-hand:*,http://localhost:*"
-      RUST_MCP_AUDIT_ENABLED: "${RUST_MCP_AUDIT_ENABLED:-true}"
-      RUST_MCP_AUDIT_QUEUE_ENTRIES: "${RUST_MCP_AUDIT_QUEUE_ENTRIES:-64}"
       RUST_MCP_DISCOVERY_ENABLED: "${RUST_MCP_DISCOVERY_ENABLED:-true}"
       SERVER_MOUNT_PATH: /workspace
       SOURCE_COMMIT: "${SOURCE_COMMIT:-}"

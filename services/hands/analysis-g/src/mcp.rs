@@ -1,7 +1,7 @@
 //! Analyzer-G decorates the public MCP contract of the independent Ghidra Hand.
 use std::time::Instant;
 
-use briareus_hand_core::{AuditReporter, HandError, Telemetry};
+use briareus_hand_core::{HandError, Telemetry};
 use rmcp::{
     ErrorData, ServerHandler,
     model::{
@@ -17,7 +17,6 @@ use crate::{backend::Backend, catalog::adapt_result};
 #[derive(Clone)]
 pub struct Analyzer {
     pub backend: Backend,
-    pub audit: AuditReporter,
     pub telemetry: Telemetry,
 }
 
@@ -153,8 +152,6 @@ impl ServerHandler for Analyzer {
                 result.meta = None;
             }
         }
-        self.audit
-            .record_outcome("analysis-g", metric, "", started, &outcome);
         self.telemetry.record_outcome_with_diagnostics(
             "analysis-g",
             metric,
@@ -171,7 +168,7 @@ impl ServerHandler for Analyzer {
 mod tests {
     use super::*;
     use crate::catalog::tests::native_tool;
-    use briareus_hand_core::{AuditReporterConfig, TelemetryConfig};
+    use briareus_hand_core::TelemetryConfig;
     use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
     use rmcp::{
         ServiceExt,
@@ -330,8 +327,6 @@ mod tests {
         let upstream_task =
             tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
         let backend = Backend::new(upstream_url).unwrap();
-        let audit =
-            AuditReporter::start("http://127.0.0.1:1", "", AuditReporterConfig::default()).unwrap();
         let telemetry = Telemetry::start(TelemetryConfig {
             endpoint: String::new(),
             bearer_token: String::new(),
@@ -344,7 +339,6 @@ mod tests {
         .unwrap();
         let handler = Analyzer {
             backend: backend.clone(),
-            audit,
             telemetry,
         };
         let public = private_mcp_router(handler, identity("analysis-g"), "test".into(), settings());

@@ -20,7 +20,6 @@ services:
       PORT: "8000"
       RADARE2_ENGINE_TOKEN: "${RADARE2_ENGINE_TOKEN:?}"
       RADARE2_ENGINE_URL: "${RADARE2_ENGINE_URL:-http://radare2-engine:8000}"
-      RUST_MCP_AUDIT_ENABLED: "true"
       RUST_MCP_DISCOVERY_ENABLED: "true"
       TZ: "${TZ:-Europe/Moscow}"
       VALKEY_NAMESPACE: "briareus:v1"

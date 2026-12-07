@@ -83,42 +83,17 @@ fn rejects_untrusted_origin_and_empty_token() {
 }
 
 #[tokio::test]
-async fn wire_error_and_proxy_audit_deduplication() {
+async fn wire_error_with_gateway_owned_public_audit() {
     use axum::{
         Router,
         body::{Body, to_bytes},
         http::{Request, StatusCode},
-        routing::post,
     };
-    use briareus_hand_core::{
-        AuditReporter, AuditReporterConfig, ServiceIdentity, Telemetry, TelemetryConfig,
-    };
+    use briareus_hand_core::{ServiceIdentity, Telemetry, TelemetryConfig};
     use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
     use briareus_radare2::mcp::Radare2;
     use tower::ServiceExt;
     let f = Fixture::new().await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let panel_url = format!("http://{}", listener.local_addr().unwrap());
-    let panel = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            Router::new().route(
-                "/internal/events/batch",
-                post(|| async { StatusCode::NO_CONTENT }),
-            ),
-        )
-        .await
-        .unwrap();
-    });
-    let audit = AuditReporter::start(
-        &panel_url,
-        "fixture-only",
-        AuditReporterConfig {
-            enabled: true,
-            queue_capacity: 32,
-        },
-    )
-    .unwrap();
     let telemetry = Telemetry::start(TelemetryConfig {
         endpoint: String::new(),
         bearer_token: String::new(),
@@ -132,7 +107,6 @@ async fn wire_error_and_proxy_audit_deduplication() {
     let router = private_mcp_router(
         Radare2 {
             backend: f.backend.clone(),
-            audit: audit.clone(),
             telemetry,
         },
         ServiceIdentity::new("radare2", "radare2", "analysis").unwrap(),
@@ -202,14 +176,7 @@ async fn wire_error_and_proxy_audit_deduplication() {
         assert_eq!(reply["result"]["isError"], true);
         assert_eq!(reply["result"]["content"][0]["text"], OPEN_FILE_REQUIRED);
     }
-    assert!(audit.flush(Duration::from_secs(3)).await);
-    assert_eq!(
-        audit.status().accepted_events,
-        1,
-        "only the direct call belongs to the backend audit"
-    );
     f.server.abort();
-    panel.abort();
 }
 
 #[tokio::test]

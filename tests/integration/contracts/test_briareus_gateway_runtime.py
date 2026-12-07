@@ -575,7 +575,7 @@ class GatewayRuntimeContracts(unittest.TestCase):
         or (ROOT / "services/hands/svc/gitlab/target/debug/briareus-gitlab").is_file(),
         "Native GitLab Hand must be built (mandatory in the Rust Gateway workflow)",
     )
-    def test_native_hand_relay_records_invocation_in_real_panel(self) -> None:
+    def test_native_hand_relay_does_not_post_legacy_panel_audit(self) -> None:
         self.configure_introspection()
         hand_port = free_port()
         hand_origin = base_url(hand_port)
@@ -592,7 +592,6 @@ class GatewayRuntimeContracts(unittest.TestCase):
             "PORT": str(hand_port),
             "CONTROL_PANEL_URL": base_url(self.api_port),
             "RUST_MCP_DISCOVERY_ENABLED": "false",
-            "RUST_MCP_AUDIT_ENABLED": "true",
             "WORKSPACE_ROOT": str(self.root / "workspace"),
         }
         token = self.provider.opaque_token
@@ -620,34 +619,10 @@ class GatewayRuntimeContracts(unittest.TestCase):
             asyncio.run(invoke())
             audit_url = base_url(self.api_port) + "/internal/events/recent"
             self.assertEqual(http.get(audit_url).status_code, 401)
-            deadline = time.monotonic() + 8
-            events = []
-            while time.monotonic() < deadline:
-                response = http.get(audit_url, headers={"Authorization": "Bearer " + SERVICE_TOKEN})
-                self.assertEqual(response.status_code, 200)
-                events = response.json()["events"]
-                if events:
-                    break
-                time.sleep(0.05)
-            self.assertEqual(len(events), 1)
-            event = events[0]
-            self.assertEqual(event["module"], "gitlab")
-            self.assertEqual(event["tool"], "read_project_workflow")
-            self.assertEqual(event["status"], "success")
-            self.assertEqual(
-                json.loads(event["arguments_json"]),
-                {
-                    "detail": "Rust Hand arguments omitted from audit",
-                },
-            )
-            self.assertEqual(
-                json.loads(event["result_json"]),
-                {
-                    "detail": "Rust Hand result omitted from audit",
-                },
-            )
-            self.assertNotIn(token, json.dumps(event))
-            self.assertNotIn(SERVICE_TOKEN, json.dumps(event))
+            response = http.get(audit_url, headers={"Authorization": "Bearer " + SERVICE_TOKEN})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["events"], [],
+                             "Gateway owns public MCP audit; no Hand posts a duplicate Panel event")
             self.assertEqual(self.provider.introspection_requests, 1)
 
     def test_browser_session_code_refresh_private_ticket_csrf_and_logout(self) -> None:

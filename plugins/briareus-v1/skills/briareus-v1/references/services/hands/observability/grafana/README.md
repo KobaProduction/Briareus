@@ -73,9 +73,9 @@ their old schemas. Administrators can exclude individual tools within an
 enabled category. Group switch, exclusions, writes and dependencies intersect.
 The Hand checks its classified inventory against actual tool metadata at
 startup. Policy reads fail closed on owner-storage failure, not on absence of
-Control Panel. Existing account resolution and audit delivery still use the
-panel and remain migration debt in #594; this policy change does not certify
-full Grafana runtime independence.
+Control Panel. Account resolution still uses the Panel and remains
+separate migration debt under #594. Public MCP invocation audit has moved
+to Gateway; Grafana continues direct OTLP export and owner-managed policy.
 
 The editor shows the full 145-tool inventory, expandable groups, individual
 exclusions and a draft count. The core read-only preset publishes 24 tools

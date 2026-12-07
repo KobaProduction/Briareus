@@ -1,8 +1,5 @@
 use anyhow::{Result, ensure};
-use briareus_hand_core::{
-    AuditReporter, AuditReporterConfig, DiscoveryConfig, DiscoveryRegistry, Telemetry,
-    TelemetryConfig,
-};
+use briareus_hand_core::{DiscoveryConfig, DiscoveryRegistry, Telemetry, TelemetryConfig};
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use briareus_server::{
     git_push,
@@ -77,14 +74,6 @@ async fn main() -> Result<()> {
             },
         )?);
     }
-    let audit = AuditReporter::start(
-        &panel,
-        &token,
-        AuditReporterConfig {
-            enabled: flag("RUST_MCP_AUDIT_ENABLED", false)?,
-            queue_capacity: number("RUST_MCP_AUDIT_QUEUE_ENTRIES", 64, 1, 256)? as usize,
-        },
-    )?;
     let config = TelemetryConfig {
         endpoint: read("OTEL_ENDPOINT", ""),
         bearer_token: read("OTEL_BEARER_TOKEN", ""),
@@ -137,7 +126,6 @@ async fn main() -> Result<()> {
             jobs: jobs.clone(),
             policy: policy.clone(),
             guidance,
-            audit: audit.clone(),
             telemetry: telemetry.clone(),
             version: version(),
         },
@@ -234,9 +222,6 @@ async fn main() -> Result<()> {
     }
     if let Some(registration) = registration {
         let _ = registration.await;
-    }
-    if !audit.flush(Duration::from_secs(3)).await {
-        eprintln!("Server audit flush incomplete");
     }
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
     result?;

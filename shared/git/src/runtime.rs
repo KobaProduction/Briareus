@@ -9,8 +9,8 @@ use std::{
 };
 
 use briareus_hand_core::{
-    AuditReporter, AuditReporterConfig, DiscoveryConfig, DiscoveryRegistry, HandError,
-    PanelAccountDirectory, Telemetry, TelemetryConfig,
+    DiscoveryConfig, DiscoveryRegistry, HandError, PanelAccountDirectory, Telemetry,
+    TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 
@@ -119,14 +119,6 @@ pub async fn run<P: SourceControlProvider + 'static>(provider: P, mode: Mode) ->
         .find(|service| service.id == id)
         .ok_or(HandError::Configuration)?;
     let environment = value("DEPLOYMENT_ENVIRONMENT", "local");
-    let audit = AuditReporter::start(
-        &url,
-        &service_token,
-        AuditReporterConfig {
-            enabled: boolean("RUST_MCP_AUDIT_ENABLED", private)?,
-            queue_capacity: value("RUST_MCP_AUDIT_QUEUE_ENTRIES", "64").parse()?,
-        },
-    )?;
     let endpoint = value("OTEL_ENDPOINT", "");
     if !private && !endpoint.is_empty() && !is_loopback_url(&endpoint) {
         return Err(HandError::Invalid(
@@ -159,12 +151,9 @@ pub async fn run<P: SourceControlProvider + 'static>(provider: P, mode: Mode) ->
         ),
     };
     let telemetry = tokio::task::spawn_blocking(move || Telemetry::start(config)).await??;
-    let handler = SourceControlMcp::new(
-        SourceControl::new(directory, provider)?,
-        audit.clone(),
-        telemetry.clone(),
-    )
-    .with_policy(policy);
+    let handler =
+        SourceControlMcp::new(SourceControl::new(directory, provider)?, telemetry.clone())
+            .with_policy(policy);
     let settings = if private {
         let alias = format!("{id}-mcp-hand");
         PrivateMcpSettings::from_csv(
@@ -194,9 +183,6 @@ pub async fn run<P: SourceControlProvider + 'static>(provider: P, mode: Mode) ->
     let _ = discovery_stop.send(true);
     if let Some(registration) = registration {
         let _ = registration.await;
-    }
-    if !audit.flush(Duration::from_secs(3)).await {
-        eprintln!("{id} audit flush incomplete");
     }
     tokio::task::spawn_blocking(move || telemetry.shutdown()).await?;
     result?;

@@ -1,15 +1,12 @@
 //! One composition-level reader for the existing V1 process configuration.
 use std::{env, net::SocketAddr, time::Duration};
 
-use anyhow::{Context, ensure};
-use briareus_hand_core::{AuditReporterConfig, DiscoveryConfig, ServiceIdentity, TelemetryConfig};
+use anyhow::Context;
+use briareus_hand_core::{DiscoveryConfig, ServiceIdentity, TelemetryConfig};
 use briareus_mcp_runtime::PrivateMcpSettings;
 
 pub struct Config {
     pub engine: briareus_radare2::backend::EngineConfig,
-    pub panel_url: String,
-    pub service_token: String,
-    pub audit: AuditReporterConfig,
     pub telemetry: TelemetryConfig,
     pub discovery: DiscoveryConfig,
     pub identity: ServiceIdentity,
@@ -37,16 +34,6 @@ impl Config {
             .find(|service| service.id == "radare2")
             .context("radare2 is absent from the V1 catalog")?;
         let environment = value("DEPLOYMENT_ENVIRONMENT", "");
-        let service_token = value("BRIAREUS_SERVICE_TOKEN", "");
-        let audit = AuditReporterConfig {
-            enabled: enabled("RUST_MCP_AUDIT_ENABLED", !service_token.is_empty())?,
-            queue_capacity: value("RUST_MCP_AUDIT_QUEUE_ENTRIES", "64").parse()?,
-        }
-        .validate()?;
-        ensure!(
-            !audit.enabled || !service_token.is_empty(),
-            "BRIAREUS_SERVICE_TOKEN is required"
-        );
         let mut private_http = PrivateMcpSettings::from_csv(
             env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
             env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
@@ -57,9 +44,6 @@ impl Config {
             .push(format!("{}-mcp-hand:*", identity.id));
         Ok(Self {
             engine: briareus_radare2::backend::EngineConfig::from_env()?,
-            panel_url: value("CONTROL_PANEL_URL", "http://control-panel-api:8000"),
-            service_token,
-            audit,
             telemetry: TelemetryConfig {
                 endpoint: value("OTEL_ENDPOINT", ""),
                 bearer_token: value("OTEL_BEARER_TOKEN", ""),

@@ -2,7 +2,7 @@
 //! The existing private HTTP runtime hosts this handler; no new OAuth authority.
 use std::{sync::Arc, time::Instant};
 
-use briareus_hand_core::{AccountDirectory, AuditReporter, HandError, Telemetry};
+use briareus_hand_core::{AccountDirectory, HandError, Telemetry};
 use rmcp::{
     ErrorData, ServerHandler,
     model::{
@@ -41,7 +41,6 @@ fn catalog(provider: Provider) -> Vec<Tool> {
 
 pub struct SourceControlMcp<D, P> {
     application: Arc<SourceControl<D, P>>,
-    audit: AuditReporter,
     telemetry: Telemetry,
     policy: Option<PolicyClient>,
     version: String,
@@ -51,7 +50,6 @@ impl<D, P> Clone for SourceControlMcp<D, P> {
     fn clone(&self) -> Self {
         Self {
             application: self.application.clone(),
-            audit: self.audit.clone(),
             telemetry: self.telemetry.clone(),
             policy: self.policy.clone(),
             version: self.version.clone(),
@@ -60,15 +58,10 @@ impl<D, P> Clone for SourceControlMcp<D, P> {
 }
 
 impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
-    pub fn new(
-        application: SourceControl<D, P>,
-        audit: AuditReporter,
-        telemetry: Telemetry,
-    ) -> Self {
+    pub fn new(application: SourceControl<D, P>, telemetry: Telemetry) -> Self {
         let version = workflow::version(application.source_fingerprint());
         Self {
             application: Arc::new(application),
-            audit,
             telemetry,
             policy: None,
             version,
@@ -303,8 +296,6 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
                 }
             })
             .await;
-        self.audit
-            .record_outcome(scope, name, account_id, started, &result);
         let reply = match result {
             Ok(value) => {
                 let mut reply = if name == workflow::TOOL {

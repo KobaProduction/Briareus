@@ -384,7 +384,7 @@ fn public_catalog_rejects_collisions_and_unreviewed_routes() {
 #[tokio::test]
 async fn native_mcp_roundtrip_preserves_project_and_tool_contract() {
     use briareus_ghidra::{catalog::Catalog, mcp::Ghidra};
-    use briareus_hand_core::{AuditReporter, AuditReporterConfig, Telemetry, TelemetryConfig};
+    use briareus_hand_core::{Telemetry, TelemetryConfig};
     use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
     use rmcp::{
         ServiceExt,
@@ -407,8 +407,6 @@ async fn native_mcp_roundtrip_preserves_project_and_tool_contract() {
         supervisor: None,
         session_settings: None,
         jobs: None,
-        audit: AuditReporter::start("http://127.0.0.1:1", "", AuditReporterConfig::default())
-            .unwrap(),
         telemetry: Telemetry::start(TelemetryConfig {
             endpoint: String::new(),
             bearer_token: String::new(),

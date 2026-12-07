@@ -21,7 +21,6 @@ services:
       OTEL_SERVICE_NAME: briareus-analysis-r
       PORT: "8000"
       RADARE2_MCP_URL: "${RADARE2_MCP_URL:-http://radare2-mcp-hand:8000/mcp}"
-      RUST_MCP_AUDIT_ENABLED: "true"
       RUST_MCP_DISCOVERY_ENABLED: "true"
       TZ: "${TZ:-Europe/Moscow}"
       VALKEY_NAMESPACE: "briareus:v1"

@@ -22,7 +22,6 @@ services:
       BIND_HOST: "0.0.0.0"
       RADARE2_MCP_URL: ${RADARE2_MCP_URL:-http://radare2-mcp-hand:8000/mcp}
       OTEL_SERVICE_NAME: briareus-analysis-r
-      RUST_MCP_AUDIT_ENABLED: "true"
       RUST_MCP_DISCOVERY_ENABLED: "true"
     networks:
       - briareus-private

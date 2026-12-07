@@ -11,7 +11,7 @@ use briareus_ghidra::{
     mcp::Ghidra,
     projects::ProjectPool,
 };
-use briareus_hand_core::{AuditReporter, DiscoveryRegistry, Telemetry};
+use briareus_hand_core::{DiscoveryRegistry, Telemetry};
 use briareus_mcp_runtime::private_mcp_router;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -155,7 +155,6 @@ async fn main() -> anyhow::Result<()> {
     }
     let catalog = LiveCatalog::new(catalog, runtime);
     let projects = ProjectPool::connect_with_storage(engines, storage).await?;
-    let audit = AuditReporter::start(&config.panel_url, &config.service_token, config.audit)?;
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(config.telemetry)).await??;
     let (idle_stop, mut idle_stopped) = tokio::sync::watch::channel(false);
@@ -182,7 +181,6 @@ async fn main() -> anyhow::Result<()> {
         supervisor,
         session_settings,
         jobs,
-        audit: audit.clone(),
         telemetry: telemetry.clone(),
     };
     let app = private_mcp_router(
@@ -194,16 +192,13 @@ async fn main() -> anyhow::Result<()> {
     .route(
         "/health/observability",
         get({
-            let audit = audit.clone();
             let enabled = telemetry.enabled();
-            move || {
-                let audit = audit.clone();
-                async move {
-                    let mut status =
-                        serde_json::to_value(audit.status()).expect("serializable status");
-                    status["otel_enabled"] = serde_json::json!(enabled);
-                    axum::Json(status)
-                }
+            move || async move {
+                axum::Json(
+                    serde_json::json!({"otel_enabled": enabled, "audit_owner": "gateway",
+                "enabled": false, "queued_events": 0, "accepted_events": 0,
+                "accepted_batches": 0, "failed_batches": 0, "dropped_events": 0}),
+                )
             }
         }),
     );
@@ -237,9 +232,6 @@ async fn main() -> anyhow::Result<()> {
     let shutdown = shutdown_projects.shutdown_sessions().await;
     if shutdown["complete"] != true {
         eprintln!("Ghidra shutdown did not close every session: {}", shutdown);
-    }
-    if !audit.flush(Duration::from_secs(3)).await {
-        eprintln!("Ghidra audit shutdown flush incomplete");
     }
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
     result?;

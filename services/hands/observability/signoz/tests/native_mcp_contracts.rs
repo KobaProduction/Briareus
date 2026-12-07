@@ -676,26 +676,21 @@ async fn check_audit_and_otel(
     http: &reqwest::Client,
     port: u16,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let events = loop {
-        let events: Vec<Value> = shared
-            .lock()
-            .unwrap()
-            .requests
-            .iter()
-            .filter(|r| r.method == "POST" && r.path == "/internal/events/batch")
-            .flat_map(|r| r.payload["events"].as_array().cloned().unwrap_or_default())
-            .collect();
-        if events.len() >= 10 {
-            break events;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "audit batches missing: {}",
-            events.len()
-        );
-        sleep(Duration::from_millis(50)).await;
-    };
+    // Public MCP audit is owned by Gateway, not by SigNoz or Control Panel.
+    // Retain a decoy legacy endpoint in the fixture to detect unexpected POSTs.
+    let events: Vec<Value> = shared
+        .lock()
+        .unwrap()
+        .requests
+        .iter()
+        .filter(|request| request.method == "POST" && request.path == "/internal/events/batch")
+        .map(|request| request.payload.clone())
+        .collect();
+    assert!(
+        events.is_empty(),
+        "Hand must not publish MCP audit to Control Panel"
+    );
+
     let health: Value = http
         .get(format!("http://127.0.0.1:{port}/health/observability"))
         .send()
@@ -704,11 +699,16 @@ async fn check_audit_and_otel(
         .json()
         .await
         .unwrap();
-    assert_eq!(health["enabled"], true);
+    assert_eq!(health["audit_owner"], "gateway");
+    assert_eq!(health["enabled"], false);
     assert_eq!(health["otel_enabled"], true);
-    assert!(health["accepted_events"].as_u64().unwrap() >= 10);
-    assert!(health["accepted_batches"].as_u64().unwrap() >= 1);
-    for key in ["queued_events", "failed_batches", "dropped_events"] {
+    for key in [
+        "queued_events",
+        "accepted_events",
+        "accepted_batches",
+        "failed_batches",
+        "dropped_events",
+    ] {
         assert_eq!(health[key], 0, "{key}");
     }
     for secret in [PANEL_TOKEN, KEY, "test-id", "logs", "provider"] {
@@ -717,45 +717,8 @@ async fn check_audit_and_otel(
             "health exposes {secret}"
         );
     }
-    let by_tool: BTreeMap<String, Value> = events
-        .iter()
-        .map(|event| (event["tool"].as_str().unwrap().to_owned(), event.clone()))
-        .collect();
-    for (name, status) in [
-        ("signoz_search_logs", "error"),
-        ("signoz_connection", "error"),
-        ("signoz_sources", "success"),
-        ("signoz_field_keys", "success"),
-    ] {
-        assert_eq!(by_tool[name]["status"], status, "audit {name}");
-    }
-    assert_eq!(by_tool["signoz_field_keys"]["account_id"], "test-id");
-    for event in &events {
-        assert_eq!(event["module"], "signoz");
-        assert!(["success", "error"].contains(&event["status"].as_str().unwrap()));
-        assert!(
-            event["duration_ms"]
-                .as_f64()
-                .is_some_and(|value| value >= 0.0)
-        );
-        let args: Value = serde_json::from_str(event["arguments_json"].as_str().unwrap()).unwrap();
-        assert_eq!(args["detail"], "Rust Hand arguments omitted from audit");
-        if event["status"] == "success" {
-            let result: Value =
-                serde_json::from_str(event["result_json"].as_str().unwrap()).unwrap();
-            assert_eq!(result["detail"], "Rust Hand result omitted from audit");
-        }
-    }
-    let encoded = serde_json::to_string(&events).unwrap();
-    for private in [
-        PANEL_TOKEN,
-        KEY,
-        "severity_text = 'ERROR'",
-        "service.name = 'api'",
-        "\"requestType\":\"raw\"",
-    ] {
-        assert!(!encoded.contains(private), "sensitive event payload leaked");
-    }
+
+    // Native technical telemetry remains directly exported to OTLP.
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         let signals: BTreeSet<String> = shared
@@ -1075,8 +1038,6 @@ async fn real_synthetic_mcp_provider_alert_audit_and_otel_contracts() {
             .env("CONTROL_PANEL_URL", &panel.url)
             .env("PORT", port.to_string())
             .env("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*")
-            .env("RUST_MCP_AUDIT_ENABLED", "true")
-            .env("RUST_MCP_AUDIT_QUEUE_ENTRIES", "8")
             .env("OTEL_ENDPOINT", &collector.url)
             .env(
                 "OTEL_BEARER_TOKEN",

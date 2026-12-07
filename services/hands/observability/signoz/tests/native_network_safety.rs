@@ -294,7 +294,6 @@ async fn real_binary_rejects_untrusted_origins_and_bounds_provider_errors() {
                 "PRIVATE_MCP_ALLOWED_ORIGINS",
                 "http://localhost:*,http://127.0.0.1:*",
             )
-            .env("RUST_MCP_AUDIT_ENABLED", "false")
             .env("RUST_MCP_DISCOVERY_ENABLED", "false")
             .env("OTEL_ENDPOINT", "")
             .stdout(Stdio::null())

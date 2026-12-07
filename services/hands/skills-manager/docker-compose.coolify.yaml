@@ -25,7 +25,6 @@ services:
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}"
       POSTGRES_PORT: "5432"
       POSTGRES_USERNAME: "${POSTGRES_USERNAME:-postgres}"
-      RUST_MCP_AUDIT_ENABLED: "true"
       RUST_MCP_DISCOVERY_ENABLED: "true"
       SKILLS_DATABASE_BACKEND: postgresql
       TZ: "${TZ:-Europe/Moscow}"

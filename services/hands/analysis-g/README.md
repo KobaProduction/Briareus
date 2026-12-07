@@ -13,7 +13,7 @@ Ghidra storage. Its existing service identity and public MCP route remain
   catalog, argument names, group names and structured result keys.
   Code, paths, data, symbols and retained job output are not rewritten.
 - `mcp.rs`: public forwarding, caller-facing result/error projection,
-  audit and telemetry; no project or worker implementation.
+  native telemetry; Gateway owns public MCP invocation audit, not this Hand.
 - `main.rs` and `config.rs`: independent Hand identity, private HTTP
   listener and shared discovery. Publish only after upstream catalog readiness.
 
@@ -39,3 +39,18 @@ cargo build --locked --manifest-path services/hands/analysis-g/Cargo.toml
 The two-Hand integration procedure is in [tests/README.md](tests/README.md).
 For engine inputs, durable state, worker controls and coordinated
 ownership cutover see the [Ghidra owner contract](../ghidra/README.md).
+
+## Invocation audit ownership (#594)
+
+Analyzer-G no longer constructs a Hand-level audit publisher or sends
+invocation batches to Control Panel API or requires a panel URL for MCP calls. The
+Gateway's separately persisted and authenticated public MCP audit is the
+source for client request/response history; this facade still emits native
+OTLP metrics, spans and diagnostics to its configured collector. The Ghidra
+Hand remains the native job/engine owner and preserves its own durable
+checkpoints. Deploy this change only after verifying Gateway audit admission,
+persistence and administrative readback on the target node. Older Control
+Panel MCP Calls history must remain available during the cutover.
+
+The old shared publisher module was removed from HandCore; this Hand
+retains direct OTLP telemetry and independent backend communication.

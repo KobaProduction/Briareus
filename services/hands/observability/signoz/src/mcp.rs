@@ -9,8 +9,8 @@ use std::{
 
 use axum::{Router, routing::get};
 use briareus_hand_core::{
-    AuditReporter, AuditReporterConfig, DiscoveryConfig, DiscoveryRegistry, HandError,
-    PanelAccountDirectory, ServiceIdentity, Telemetry, TelemetryConfig,
+    DiscoveryConfig, DiscoveryRegistry, HandError, PanelAccountDirectory, ServiceIdentity,
+    Telemetry, TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use rmcp::{
@@ -41,23 +41,6 @@ fn configured_http_cache_capacity(value: Option<&str>) -> anyhow::Result<usize> 
         "RUST_PROVIDER_HTTP_CACHE_ENTRIES must be between 0 and 256"
     );
     Ok(capacity)
-}
-
-fn audit_config(
-    enabled: Option<&str>,
-    capacity: Option<&str>,
-) -> anyhow::Result<AuditReporterConfig> {
-    let enabled = match enabled.map(str::trim) {
-        None | Some("false" | "0") => false,
-        Some("true" | "1") => true,
-        _ => anyhow::bail!("RUST_MCP_AUDIT_ENABLED must be true or false"),
-    };
-    let queue_capacity = capacity.map(str::parse::<usize>).transpose()?.unwrap_or(64);
-    Ok(AuditReporterConfig {
-        enabled,
-        queue_capacity,
-    }
-    .validate()?)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -214,18 +197,13 @@ fn provider_output(result: Result<Value, HandError>) -> Result<CallToolResult, S
 #[derive(Clone)]
 pub struct SigNozHand {
     api: Arc<SigNozApi<PanelAccountDirectory>>,
-    audit: AuditReporter,
     telemetry: Telemetry,
     tool_router: ToolRouter<Self>,
 }
 
 #[tool_router(router = tool_router)]
 impl SigNozHand {
-    fn new(
-        api: SigNozApi<PanelAccountDirectory>,
-        audit: AuditReporter,
-        telemetry: Telemetry,
-    ) -> Self {
+    fn new(api: SigNozApi<PanelAccountDirectory>, telemetry: Telemetry) -> Self {
         let mut tool_router = Self::tool_router();
         // The public contract has two object tools and six JsonValue tools.
         // Match its tools/list output schemas, not only the payload bodies:
@@ -276,23 +254,20 @@ impl SigNozHand {
         }
         Self {
             api: Arc::new(api),
-            audit,
             telemetry,
             tool_router,
         }
     }
 
-    fn audit_outcome(
+    fn record_outcome(
         &self,
         tool: &'static str,
-        account: &str,
+        _account: &str,
         started: Instant,
         result: &Result<Value, HandError>,
     ) {
         self.telemetry
             .record_outcome("signoz", tool, started, result.as_ref().map(|_| ()));
-        self.audit
-            .record_outcome("signoz", tool, account, started, result);
     }
 
     #[tool(
@@ -303,7 +278,7 @@ impl SigNozHand {
     async fn sources(&self) -> Result<Json<Value>, String> {
         let started = Instant::now();
         let result = self.api.sources().await;
-        self.audit_outcome("signoz_sources", "", started, &result);
+        self.record_outcome("signoz_sources", "", started, &result);
         output(result)
     }
 
@@ -318,7 +293,7 @@ impl SigNozHand {
     ) -> Result<Json<Value>, String> {
         let started = Instant::now();
         let result = self.api.connection(&p.account_id).await;
-        self.audit_outcome("signoz_connection", &p.account_id, started, &result);
+        self.record_outcome("signoz_connection", &p.account_id, started, &result);
         output(result)
     }
 
@@ -343,7 +318,7 @@ impl SigNozHand {
                 p.offset,
             )
             .await;
-        self.audit_outcome("signoz_search_logs", &p.account_id, started, &result);
+        self.record_outcome("signoz_search_logs", &p.account_id, started, &result);
         provider_output(result)
     }
 
@@ -368,7 +343,7 @@ impl SigNozHand {
                 p.offset,
             )
             .await;
-        self.audit_outcome("signoz_search_traces", &p.account_id, started, &result);
+        self.record_outcome("signoz_search_traces", &p.account_id, started, &result);
         provider_output(result)
     }
 
@@ -383,7 +358,7 @@ impl SigNozHand {
     ) -> Result<CallToolResult, String> {
         let started = Instant::now();
         let result = self.api.query_range(&p.account_id, &p.query).await;
-        self.audit_outcome("signoz_query_telemetry", &p.account_id, started, &result);
+        self.record_outcome("signoz_query_telemetry", &p.account_id, started, &result);
         provider_output(result)
     }
 
@@ -401,7 +376,7 @@ impl SigNozHand {
             .api
             .list_services(&p.account_id, &p.start, &p.end)
             .await;
-        self.audit_outcome("signoz_list_services", &p.account_id, started, &result);
+        self.record_outcome("signoz_list_services", &p.account_id, started, &result);
         provider_output(result)
     }
 
@@ -419,7 +394,7 @@ impl SigNozHand {
             .api
             .field_keys(&p.account_id, &p.signal, &p.search_text, &p.metric_name)
             .await;
-        self.audit_outcome("signoz_field_keys", &p.account_id, started, &result);
+        self.record_outcome("signoz_field_keys", &p.account_id, started, &result);
         provider_output(result)
     }
 
@@ -443,7 +418,7 @@ impl SigNozHand {
                 &p.metric_name,
             )
             .await;
-        self.audit_outcome("signoz_field_values", &p.account_id, started, &result);
+        self.record_outcome("signoz_field_values", &p.account_id, started, &result);
         provider_output(result)
     }
     #[tool(
@@ -460,7 +435,7 @@ impl SigNozHand {
             .api
             .list_alert_rules(&p.account_id, p.limit, p.offset)
             .await;
-        self.audit_outcome("signoz_list_alert_rules", &p.account_id, started, &result);
+        self.record_outcome("signoz_list_alert_rules", &p.account_id, started, &result);
         provider_output(result)
     }
 
@@ -475,7 +450,7 @@ impl SigNozHand {
     ) -> Result<CallToolResult, String> {
         let started = Instant::now();
         let result = self.api.get_alert_rule(&p.account_id, &p.rule_id).await;
-        self.audit_outcome("signoz_get_alert_rule", &p.account_id, started, &result);
+        self.record_outcome("signoz_get_alert_rule", &p.account_id, started, &result);
         provider_output(result)
     }
 
@@ -490,7 +465,7 @@ impl SigNozHand {
     ) -> Result<CallToolResult, String> {
         let started = Instant::now();
         let result = self.api.triggered_alerts(&p.account_id).await;
-        self.audit_outcome(
+        self.record_outcome(
             "signoz_list_triggered_alerts",
             &p.account_id,
             started,
@@ -520,7 +495,7 @@ impl SigNozHand {
                 &p.cursor,
             )
             .await;
-        self.audit_outcome("signoz_get_alert_history", &p.account_id, started, &result);
+        self.record_outcome("signoz_get_alert_history", &p.account_id, started, &result);
         provider_output(result)
     }
 
@@ -538,7 +513,7 @@ impl SigNozHand {
             .api
             .notification_channels(&p.account_id, p.limit, p.offset)
             .await;
-        self.audit_outcome(
+        self.record_outcome(
             "signoz_list_notification_channels",
             &p.account_id,
             started,
@@ -561,7 +536,7 @@ impl SigNozHand {
             .api
             .preview_alert(&p.account_id, &p.rule, p.start_ms, p.end_ms)
             .await;
-        self.audit_outcome("signoz_preview_alert", &p.account_id, started, &result);
+        self.record_outcome("signoz_preview_alert", &p.account_id, started, &result);
         provider_output(result)
     }
 
@@ -584,7 +559,7 @@ impl SigNozHand {
             .api
             .create_alert(&p.account_id, &p.rule, p.confirm)
             .await;
-        self.audit_outcome("signoz_create_alert", &p.account_id, started, &result);
+        self.record_outcome("signoz_create_alert", &p.account_id, started, &result);
         provider_output(result)
     }
 
@@ -613,7 +588,7 @@ impl SigNozHand {
                 p.confirm,
             )
             .await;
-        self.audit_outcome("signoz_update_alert", &p.account_id, started, &result);
+        self.record_outcome("signoz_update_alert", &p.account_id, started, &result);
         provider_output(result)
     }
 
@@ -642,7 +617,7 @@ impl SigNozHand {
                 p.confirm,
             )
             .await;
-        self.audit_outcome("signoz_set_alert_enabled", &p.account_id, started, &result);
+        self.record_outcome("signoz_set_alert_enabled", &p.account_id, started, &result);
         provider_output(result)
     }
 
@@ -665,7 +640,7 @@ impl SigNozHand {
             .api
             .delete_alert(&p.account_id, &p.rule_id, &p.expected_updated_at, p.confirm)
             .await;
-        self.audit_outcome("signoz_delete_alert", &p.account_id, started, &result);
+        self.record_outcome("signoz_delete_alert", &p.account_id, started, &result);
         provider_output(result)
     }
 
@@ -695,7 +670,7 @@ impl SigNozHand {
                 p.confirm,
             )
             .await;
-        self.audit_outcome(
+        self.record_outcome(
             "signoz_test_alert_notification",
             &p.account_id,
             started,
@@ -717,7 +692,6 @@ impl ServerHandler for SigNozHand {
 fn router(server: SigNozHand, settings: PrivateMcpSettings, environment: String) -> Router {
     // Provider-specific internal diagnostics are secret-safe. MCP transport and
     // readiness/identity routes belong to the shared runtime.
-    let audit = server.audit.clone();
     let otel_enabled = server.telemetry.enabled();
     private_mcp_router(
         server,
@@ -728,14 +702,8 @@ fn router(server: SigNozHand, settings: PrivateMcpSettings, environment: String)
     )
     .route(
         "/health/observability",
-        get(move || {
-            let audit = audit.clone();
-            async move {
-                let mut status = serde_json::to_value(audit.status())
-                    .expect("safe operational status serializes");
-                status["otel_enabled"] = json!(otel_enabled);
-                axum::Json(status)
-            }
+        get(move || async move {
+            axum::Json(json!({"otel_enabled": otel_enabled, "audit_owner": "gateway", "enabled": false, "queued_events": 0, "accepted_events": 0, "accepted_batches": 0, "failed_batches": 0, "dropped_events": 0}))
         }),
     )
 }
@@ -752,10 +720,6 @@ pub async fn run() -> anyhow::Result<()> {
     let cache_entries = configured_http_cache_capacity(configured_capacity.as_deref())?;
     let api = SigNozApi::with_http_cache_capacity(directory, cache_entries)
         .with_policy(&panel_url, &token)?;
-    let audit_enabled = env::var("RUST_MCP_AUDIT_ENABLED").ok();
-    let audit_capacity = env::var("RUST_MCP_AUDIT_QUEUE_ENTRIES").ok();
-    let config = audit_config(audit_enabled.as_deref(), audit_capacity.as_deref())?;
-    let audit = AuditReporter::start(&panel_url, &token, config)?;
     let telemetry_config = TelemetryConfig {
         endpoint: env::var("OTEL_ENDPOINT").unwrap_or_default(),
         bearer_token: env::var("OTEL_BEARER_TOKEN").unwrap_or_default(),
@@ -775,7 +739,7 @@ pub async fn run() -> anyhow::Result<()> {
     // Initialize it off Tokio worker threads to avoid a blocking-runtime drop panic.
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??;
-    let server = SigNozHand::new(api, audit.clone(), telemetry.clone());
+    let server = SigNozHand::new(api, telemetry.clone());
 
     let port = env::var("PORT")
         .ok()
@@ -827,9 +791,6 @@ pub async fn run() -> anyhow::Result<()> {
     if let Some(registration) = registration {
         let _ = registration.await;
     }
-    if !audit.flush(std::time::Duration::from_secs(3)).await {
-        eprintln!("Rust Hand audit shutdown flush incomplete");
-    }
     // SDK shutdown contains blocking exporter waits. Do not block Tokio threads.
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
     Ok(())
@@ -866,34 +827,11 @@ mod tests {
             .expect("MCP SSE response contains JSON")
     }
 
-    #[test]
-    fn audit_configuration_is_bounded_and_opt_in() {
-        assert!(!audit_config(None, None).unwrap().enabled);
-        assert_eq!(
-            audit_config(Some("true"), Some("8"))
-                .unwrap()
-                .queue_capacity,
-            8
-        );
-        for invalid in [Some("yes"), Some("invalid"), Some("")] {
-            assert!(audit_config(invalid, None).is_err());
-        }
-        for invalid in [Some("0"), Some("257"), Some("not-an-integer")] {
-            assert!(audit_config(Some("true"), invalid).is_err());
-        }
-    }
-
     #[tokio::test]
     async fn streamable_http_preserves_telemetry_and_exposes_alert_tools() {
         let directory =
             PanelAccountDirectory::new("http://127.0.0.1:1", "fake-service-token", "signoz")
                 .unwrap();
-        let audit = AuditReporter::start(
-            "http://127.0.0.1:1",
-            "synthetic-service-token",
-            AuditReporterConfig::default(),
-        )
-        .unwrap();
         let telemetry = Telemetry::start(TelemetryConfig {
             endpoint: String::new(),
             bearer_token: String::new(),
@@ -906,7 +844,6 @@ mod tests {
         .unwrap();
         let server = SigNozHand::new(
             SigNozApi::with_http_cache_capacity(directory, 32),
-            audit,
             telemetry,
         );
         let app = router(

@@ -885,9 +885,7 @@ async fn native_input_and_file_operations() {
 
 #[tokio::test]
 async fn native_http_mcp_and_operator_contract() {
-    use briareus_hand_core::{
-        AuditReporter, AuditReporterConfig, ServiceIdentity, Telemetry, TelemetryConfig,
-    };
+    use briareus_hand_core::{ServiceIdentity, Telemetry, TelemetryConfig};
     use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
     use briareus_playwright::{
         external::{External, PolicyClient},
@@ -905,12 +903,6 @@ async fn native_http_mcp_and_operator_contract() {
     let (_root, browser) = browser_fixture(&fixture);
     let external =
         External::new(PolicyClient::new(&fixture.address, "fixture-token".into()).unwrap());
-    let audit = AuditReporter::start(
-        &fixture.address,
-        "fixture-token",
-        AuditReporterConfig::default(),
-    )
-    .unwrap();
     let telemetry = Telemetry::start(TelemetryConfig {
         endpoint: String::new(),
         bearer_token: String::new(),
@@ -926,7 +918,6 @@ async fn native_http_mcp_and_operator_contract() {
             browser: browser.clone(),
             external,
             telemetry,
-            audit,
         },
         ServiceIdentity::new("playwright", "Playwright", "web").unwrap(),
         "test".into(),
@@ -2047,9 +2038,7 @@ async fn failed_inventory_and_renderer_recover_on_the_same_operator_socket() {
 // contract, not our normalized JSON. No production service is contacted.
 mod unified {
     use super::*;
-    use briareus_hand_core::{
-        AuditReporter, AuditReporterConfig, ServiceIdentity, Telemetry, TelemetryConfig,
-    };
+    use briareus_hand_core::{ServiceIdentity, Telemetry, TelemetryConfig};
     use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
     use briareus_playwright::{
         external::{External, PolicyClient},
@@ -2244,12 +2233,6 @@ mod unified {
             let (root, browser) = browser_fixture(&native);
             let external =
                 External::new(PolicyClient::new(&native.address, "fixture-token".into()).unwrap());
-            let audit = AuditReporter::start(
-                &native.address,
-                "fixture-token",
-                AuditReporterConfig::default(),
-            )
-            .unwrap();
             let telemetry = Telemetry::start(TelemetryConfig {
                 endpoint: String::new(),
                 bearer_token: String::new(),
@@ -2265,7 +2248,6 @@ mod unified {
                     browser: browser.clone(),
                     external: external.clone(),
                     telemetry,
-                    audit,
                 },
                 ServiceIdentity::new("playwright", "Playwright", "web").unwrap(),
                 "test".into(),

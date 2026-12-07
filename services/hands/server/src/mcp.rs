@@ -8,7 +8,7 @@ use crate::{
     workspace::FileError,
 };
 use anyhow::Result;
-use briareus_hand_core::{AuditMetadata, AuditReporter, HandError, Telemetry};
+use briareus_hand_core::{HandError, Telemetry};
 use rmcp::{
     ErrorData, ServerHandler,
     model::*,
@@ -99,7 +99,6 @@ pub struct Hand {
     pub jobs: Jobs,
     pub policy: PolicyClient,
     pub guidance: GitGuidance,
-    pub audit: AuditReporter,
     pub telemetry: Telemetry,
     pub version: String,
 }
@@ -240,85 +239,6 @@ fn skill() -> Skill {
         SkillResources::Files(vec![SkillResource::from_bytes(SKILL_URI, SKILL.as_bytes())]),
     )
 }
-// Preserve useful operational metadata, not arbitrary terminal/file content.
-// The old Python command-prefix audit could contain caller-supplied secrets.
-fn audit_fields(tool: &str, value: &Value, arguments: bool) -> Value {
-    let mut fields = serde_json::Map::new();
-    let file = tool.starts_with("file_");
-    let terminal =
-        tool.starts_with("terminal_") || tool.starts_with("workspace_") || tool.starts_with("job_");
-    if !file && !terminal {
-        return json!({"detail":"workflow content omitted"});
-    }
-    if !arguments && terminal {
-        return json!({"detail":"terminal result omitted from Management audit"});
-    }
-    if let Some(obj) = value.as_object() {
-        for (key, value) in obj {
-            let selected = match key.as_str() {
-                "workspace_id" if arguments => value
-                    .as_str()
-                    .filter(|s| crate::workspace::project_identifier(s).is_ok())
-                    .map(|s| json!(s)),
-                "job_id" if arguments => value
-                    .as_str()
-                    .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                    .map(|s| json!(s)),
-                "path" | "source" | "destination" if file => value
-                    .as_str()
-                    .filter(|s| {
-                        s.len() <= 1024
-                            && !s.is_empty()
-                            && s.bytes().all(|b| {
-                                b.is_ascii_alphanumeric()
-                                    || matches!(b, b'/' | b'.' | b'_' | b'-' | b' ')
-                            })
-                    })
-                    .map(|s| json!(s)),
-                "name" | "type" | "mime_type" if file && !arguments => value
-                    .as_str()
-                    .filter(|s| {
-                        s.len() <= 256
-                            && s.bytes().all(|b| {
-                                b.is_ascii_alphanumeric()
-                                    || matches!(b, b'/' | b'.' | b'_' | b'-' | b' ' | b'+')
-                            })
-                    })
-                    .map(|s| json!(s)),
-                "offset" | "length" | "limit" | "size_bytes" | "bytes_read" | "bytes_written"
-                | "next_offset" | "modified_at_ns" | "count" | "total" | "cursor" | "max_bytes"
-                | "max_output_bytes" | "timeout_seconds" | "wait_seconds" | "grace_seconds"
-                | "cols" | "rows" | "older_than_hours" | "expected_size" | "free_bytes"
-                | "used_bytes" | "total_bytes"
-                    if value.is_number() =>
-                {
-                    Some(value.clone())
-                }
-                "overwrite" | "truncate" | "create_parents" | "parents" | "recursive" | "force"
-                | "interactive" | "dry_run" | "eof" | "truncated" | "deleted"
-                | "already_absent" | "completed"
-                    if value.is_boolean() =>
-                {
-                    Some(value.clone())
-                }
-                "command" | "data" | "content" | "data_base64" if arguments => {
-                    if let Some(s) = value.as_str() {
-                        fields.insert(format!("{key}_chars"), json!(s.chars().count()));
-                    }
-                    None
-                }
-                _ => None,
-            };
-            if let Some(selected) = selected {
-                fields.insert(key.clone(), selected);
-            }
-        }
-    }
-    if fields.is_empty() {
-        fields.insert("detail".into(), json!("non-metadata content omitted"));
-    }
-    Value::Object(fields)
-}
 impl ServerHandler for Hand {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -433,7 +353,7 @@ impl ServerHandler for Hand {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
+        _context: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, ErrorData> {
         let started = Instant::now();
         let name = request.name.to_string();
@@ -443,29 +363,12 @@ impl ServerHandler for Hand {
             "unknown_tool"
         };
         let arguments = Value::Object(request.arguments.unwrap_or_default());
-        let metadata = audit_fields(safe, &arguments, true);
-        let request_id = match context.id {
-            NumberOrString::Number(id) => Some(id),
-            _ => None,
-        };
         let result = if request.input_responses.is_some() || request.request_state.is_some() {
             Err(RequestRejected("invalid tool request".into()).into())
         } else {
             self.dispatch(&name, arguments).await
         };
         let outcome = result.as_ref().map(|_| ()).map_err(classify_error);
-        let summary = result
-            .as_ref()
-            .map(|value| audit_fields(safe, value, false))
-            .unwrap_or(Value::Null);
-        self.audit.record_outcome_with_metadata(
-            "server",
-            safe,
-            "",
-            started,
-            &outcome,
-            AuditMetadata::from_safe_fields(request_id, metadata, summary),
-        );
         self.telemetry.record_outcome_with_rejection_warning(
             "server",
             safe,

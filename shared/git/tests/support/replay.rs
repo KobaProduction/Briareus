@@ -10,10 +10,7 @@ use briareus_git::{
     mcp::SourceControlMcp,
     policy::PolicyClient,
 };
-use briareus_hand_core::{
-    AuditReporter, AuditReporterConfig, PanelAccountDirectory, ServiceIdentity, Telemetry,
-    TelemetryConfig,
-};
+use briareus_hand_core::{PanelAccountDirectory, ServiceIdentity, Telemetry, TelemetryConfig};
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use rmcp::{
     ServiceExt,
@@ -216,7 +213,6 @@ pub async fn replay<P: SourceControlProvider + 'static>(
         let upstream = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let directory =
             PanelAccountDirectory::new(&origin, "fixture-panel", provider.id()).unwrap();
-        let audit = AuditReporter::start("", "", AuditReporterConfig::default()).unwrap();
         let telemetry = Telemetry::start(TelemetryConfig {
             endpoint: String::new(),
             bearer_token: String::new(),
@@ -229,7 +225,6 @@ pub async fn replay<P: SourceControlProvider + 'static>(
         .unwrap();
         let mcp = SourceControlMcp::new(
             SourceControl::new(directory, make(&origin)).unwrap(),
-            audit,
             telemetry,
         )
         .with_policy(PolicyClient::new(&origin, "fixture-panel").unwrap());
@@ -308,15 +303,6 @@ pub async fn surface<P: SourceControlProvider + 'static>(
     });
     let router = Router::new().fallback(handler).with_state(state.clone());
     let upstream = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let audit = AuditReporter::start(
-        &origin,
-        "fixture-panel",
-        AuditReporterConfig {
-            enabled: true,
-            queue_capacity: 64,
-        },
-    )
-    .unwrap();
     let telemetry = Telemetry::start(TelemetryConfig {
         endpoint: String::new(),
         bearer_token: String::new(),
@@ -333,7 +319,6 @@ pub async fn surface<P: SourceControlProvider + 'static>(
             make(&origin),
         )
         .unwrap(),
-        audit.clone(),
         telemetry,
     )
     .with_policy(PolicyClient::new(&origin, "fixture-panel").unwrap());
@@ -484,28 +469,10 @@ pub async fn surface<P: SourceControlProvider + 'static>(
         .unwrap();
     assert!(denied.is_error.unwrap_or(false));
     assert!(state.differences.lock().unwrap().is_empty());
-    assert!(audit.flush(Duration::from_secs(3)).await);
     let events = state.audit.lock().unwrap().clone();
-    assert_eq!(audit.status().accepted_events, events.len() as u64);
     assert!(
-        events
-            .iter()
-            .any(|e| e["tool"] == "accounts" && e["status"] == "success")
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| e["tool"] == "create_branch" && e["status"] == "error")
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| e["tool"] == name && e["status"] == "error")
-    );
-    assert!(
-        !serde_json::to_string(&events)
-            .unwrap()
-            .contains("fixture-token")
+        events.is_empty(),
+        "Gateway owns public MCP audit; no Panel batch should be emitted"
     );
     client.cancel().await.unwrap();
     server.abort();

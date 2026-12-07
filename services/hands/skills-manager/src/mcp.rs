@@ -1,5 +1,5 @@
 //! Default read access and explicitly delegated registry administration.
-use briareus_hand_core::{AuditReporter, HandError, Telemetry};
+use briareus_hand_core::{HandError, Telemetry};
 use briareus_skills_contracts::*;
 use briareus_skills_registry::{
     DelegatedMutation, SkillError, SkillKey, SkillStore, relative_path, slug,
@@ -136,7 +136,6 @@ struct ArchiveRead {
 #[derive(Clone)]
 pub struct SkillsManager {
     store: SkillStore,
-    audit: AuditReporter,
     telemetry: Telemetry,
     tool_router: ToolRouter<Self>,
     identity: Option<SkillsIdentityKey>,
@@ -194,10 +193,9 @@ fn page<T: serde::Serialize>(
 }
 #[tool_router(router=tool_router)]
 impl SkillsManager {
-    pub fn new(store: SkillStore, audit: AuditReporter, telemetry: Telemetry) -> Self {
+    pub fn new(store: SkillStore, telemetry: Telemetry) -> Self {
         Self {
             store,
-            audit,
             telemetry,
             tool_router: Self::tool_router(),
             identity: None,
@@ -246,8 +244,6 @@ impl SkillsManager {
         started: Instant,
         result: Result<Value, HandError>,
     ) -> Output {
-        self.audit
-            .record_outcome("skills-manager", tool, "", started, &result);
         self.telemetry
             .record_outcome("skills-manager", tool, started, result.as_ref().map(|_| ()));
         result.map(Json).map_err(|e| e.to_string())
@@ -719,7 +715,7 @@ impl ServerHandler for SkillsManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use briareus_hand_core::{AuditReporterConfig, ServiceIdentity, TelemetryConfig};
+    use briareus_hand_core::{ServiceIdentity, TelemetryConfig};
     use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
     use std::time::Duration;
 
@@ -795,16 +791,6 @@ mod tests {
             )
             .await
             .unwrap();
-        // No Control Panel listener exists. Audit is intentionally unreachable.
-        let audit = AuditReporter::start(
-            "http://127.0.0.1:1",
-            "fixture-only",
-            AuditReporterConfig {
-                enabled: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
         let telemetry = Telemetry::start(TelemetryConfig {
             endpoint: String::new(),
             bearer_token: String::new(),
@@ -818,7 +804,7 @@ mod tests {
         let private_admin =
             briareus_skills_registry::routes::router(store.clone(), "fixture-only").unwrap();
         let app = private_mcp_router(
-            SkillsManager::new(store.clone(), audit, telemetry).with_identity(Some(
+            SkillsManager::new(store.clone(), telemetry).with_identity(Some(
                 SkillsIdentityKey::new("fixture-only", "test").unwrap(),
             )),
             ServiceIdentity::new("skills-manager", "Skills Manager", "knowledge").unwrap(),

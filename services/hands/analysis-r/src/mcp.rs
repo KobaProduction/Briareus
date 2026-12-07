@@ -1,7 +1,7 @@
 //! MCP facade preserving the existing Analyzer-R tool catalog and payloads.
 use std::time::Instant;
 
-use briareus_hand_core::{AuditReporter, HandError, Telemetry};
+use briareus_hand_core::{HandError, Telemetry};
 use rmcp::{
     ErrorData, ServerHandler,
     model::{
@@ -16,7 +16,6 @@ use crate::backend::{Backend, Failure, OPEN_FILE_REQUIRED};
 #[derive(Clone)]
 pub struct Analyzer {
     pub backend: Backend,
-    pub audit: AuditReporter,
     pub telemetry: Telemetry,
 }
 
@@ -47,14 +46,7 @@ impl ServerHandler for Analyzer {
     ) -> Result<CallToolResponse, ErrorData> {
         let started = Instant::now();
         let name = request.name.to_string();
-        let account_id = request
-            .arguments
-            .as_ref()
-            .and_then(|arguments| arguments.get("account_id"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        // Do not turn arbitrary client-supplied names into audit/metric dimensions.
+        // Do not turn arbitrary client-supplied names into telemetry dimensions.
         let catalog = self.backend.tools().await;
         let known = catalog
             .as_ref()
@@ -110,8 +102,6 @@ impl ServerHandler for Analyzer {
         // Preserve the public payload and do not relay private diagnostic ownership.
         result.result_type = Some(ResultType::COMPLETE);
         result.meta = None;
-        self.audit
-            .record_outcome("analysis-r", tool, &account_id, started, &outcome);
         self.telemetry.record_outcome_with_diagnostics(
             "analysis-r",
             tool,

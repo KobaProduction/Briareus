@@ -9,8 +9,8 @@ use std::{
 
 use axum::{Router, routing::get};
 use briareus_hand_core::{
-    AuditReporter, AuditReporterConfig, DiscoveryConfig, DiscoveryRegistry, HandError,
-    PanelAccountDirectory, ServiceIdentity, Telemetry, TelemetryConfig,
+    DiscoveryConfig, DiscoveryRegistry, HandError, PanelAccountDirectory, ServiceIdentity,
+    Telemetry, TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use rmcp::{
@@ -66,23 +66,6 @@ fn configured_http_cache_capacity(value: Option<&str>) -> anyhow::Result<usize> 
     Ok(capacity)
 }
 
-fn audit_config(
-    enabled: Option<&str>,
-    capacity: Option<&str>,
-) -> anyhow::Result<AuditReporterConfig> {
-    let enabled = match enabled.map(str::trim) {
-        None | Some("false" | "0") => false,
-        Some("true" | "1") => true,
-        _ => anyhow::bail!("RUST_MCP_AUDIT_ENABLED must be true or false"),
-    };
-    let queue_capacity = capacity.map(str::parse::<usize>).transpose()?.unwrap_or(64);
-    Ok(AuditReporterConfig {
-        enabled,
-        queue_capacity,
-    }
-    .validate()?)
-}
-
 use crate::dashboard::{DashboardEdit, DashboardProperty};
 use crate::grafana::{AccountSelector, FolderWrite, Search, Uid};
 use crate::upstream::{
@@ -106,7 +89,6 @@ fn output(result: Result<Value, HandError>) -> Result<Json<OutputEnvelope>, Stri
 #[derive(Clone)]
 pub struct GrafanaHand {
     api: Arc<GrafanaApi<PanelAccountDirectory>>,
-    audit: AuditReporter,
     telemetry: Telemetry,
     tool_router: ToolRouter<Self>,
     policy: crate::policy_store::PolicyStore,
@@ -116,7 +98,6 @@ pub struct GrafanaHand {
 impl GrafanaHand {
     fn new(
         api: GrafanaApi<PanelAccountDirectory>,
-        audit: AuditReporter,
         telemetry: Telemetry,
         policy: crate::policy_store::PolicyStore,
     ) -> Result<Self, HandError> {
@@ -124,7 +105,6 @@ impl GrafanaHand {
         crate::policy::validate_inventory(&tool_router.list_all())?;
         Ok(Self {
             api: Arc::new(api),
-            audit,
             telemetry,
             tool_router,
             policy,
@@ -134,25 +114,19 @@ impl GrafanaHand {
     async fn execute<T>(
         &self,
         tool: &str,
-        account: &str,
+        _account: &str,
         started: Instant,
         future: impl std::future::Future<Output = Result<T, HandError>>,
     ) -> Result<T, HandError> {
-        let result = self
-            .telemetry
+        self.telemetry
             .instrument_tool("grafana", tool, started, future)
-            .await;
-        self.audit
-            .record_outcome("grafana", tool, account, started, &result);
-        result
+            .await
     }
 
-    fn audit_rejection(&self, tool: &str, account: &str, started: Instant, error: HandError) {
+    fn record_rejection(&self, tool: &str, _account: &str, started: Instant, error: HandError) {
         let result: Result<(), HandError> = Err(error);
         self.telemetry
             .record_outcome("grafana", tool, started, result.as_ref().map(|_| ()));
-        self.audit
-            .record_outcome("grafana", tool, account, started, &result);
     }
 
     #[tool(
@@ -3691,7 +3665,7 @@ impl ServerHandler for GrafanaHand {
             } else {
                 "Grafana policy is unavailable; tool execution denied."
             };
-            self.audit_rejection(tool.name.as_ref(), account, started, error);
+            self.record_rejection(tool.name.as_ref(), account, started, error);
             return Ok(
                 rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(message)])
                     .into(),
@@ -3775,7 +3749,6 @@ impl ServerHandler for GrafanaHand {
 fn router(server: GrafanaHand, settings: PrivateMcpSettings, environment: String) -> Router {
     // Provider-specific internal diagnostics are secret-safe. MCP transport and
     // readiness/identity routes belong to the shared runtime.
-    let audit = server.audit.clone();
     let otel_enabled = server.telemetry.enabled();
     private_mcp_router(
         server,
@@ -3786,14 +3759,8 @@ fn router(server: GrafanaHand, settings: PrivateMcpSettings, environment: String
     )
     .route(
         "/health/observability",
-        get(move || {
-            let audit = audit.clone();
-            async move {
-                let mut status = serde_json::to_value(audit.status())
-                    .expect("safe operational status serializes");
-                status["otel_enabled"] = json!(otel_enabled);
-                axum::Json(status)
-            }
+        get(move || async move {
+            axum::Json(json!({"otel_enabled": otel_enabled, "audit_owner": "gateway", "enabled": false, "queued_events": 0, "accepted_events": 0, "accepted_batches": 0, "failed_batches": 0, "dropped_events": 0}))
         }),
     )
 }
@@ -3809,10 +3776,6 @@ pub async fn run() -> anyhow::Result<()> {
     let configured_capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
     let cache_entries = configured_http_cache_capacity(configured_capacity.as_deref())?;
     let api = GrafanaApi::new(directory, cache_entries);
-    let audit_enabled = env::var("RUST_MCP_AUDIT_ENABLED").ok();
-    let audit_capacity = env::var("RUST_MCP_AUDIT_QUEUE_ENTRIES").ok();
-    let config = audit_config(audit_enabled.as_deref(), audit_capacity.as_deref())?;
-    let audit = AuditReporter::start(&panel_url, &token, config)?;
     let telemetry_config = TelemetryConfig {
         endpoint: env::var("OTEL_ENDPOINT").unwrap_or_default(),
         bearer_token: env::var("OTEL_BEARER_TOKEN").unwrap_or_default(),
@@ -3834,7 +3797,7 @@ pub async fn run() -> anyhow::Result<()> {
         tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??;
     let policy = crate::policy_store::PolicyStore::from_env().await?;
     let management = policy.router(&token)?;
-    let server = GrafanaHand::new(api, audit.clone(), telemetry.clone(), policy)?;
+    let server = GrafanaHand::new(api, telemetry.clone(), policy)?;
 
     let port = env::var("PORT")
         .ok()
@@ -3886,9 +3849,6 @@ pub async fn run() -> anyhow::Result<()> {
     let _ = discovery_stop.send(true);
     if let Some(registration) = registration {
         let _ = registration.await;
-    }
-    if !audit.flush(std::time::Duration::from_secs(3)).await {
-        eprintln!("Rust Hand audit shutdown flush incomplete");
     }
     // SDK shutdown contains blocking exporter waits. Do not block Tokio threads.
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;

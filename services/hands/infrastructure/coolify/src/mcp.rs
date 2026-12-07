@@ -2,8 +2,8 @@
 use crate::{api::CoolifyApi, operations::Operation, variables::Confirmations};
 use axum::{Router, routing::get};
 use briareus_hand_core::{
-    AuditReporter, AuditReporterConfig, DiscoveryConfig, DiscoveryRegistry, HandError,
-    PanelAccountDirectory, ServiceIdentity, Telemetry, TelemetryConfig,
+    DiscoveryConfig, DiscoveryRegistry, HandError, PanelAccountDirectory, ServiceIdentity,
+    Telemetry, TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use rmcp::{
@@ -88,19 +88,13 @@ fn error_text(error: &HandError, permission: &str) -> String {
 #[derive(Clone)]
 struct CoolifyHand {
     api: Arc<CoolifyApi<PanelAccountDirectory>>,
-    audit: AuditReporter,
     telemetry: Telemetry,
     version: String,
 }
 impl CoolifyHand {
-    fn new(
-        api: CoolifyApi<PanelAccountDirectory>,
-        audit: AuditReporter,
-        telemetry: Telemetry,
-    ) -> Self {
+    fn new(api: CoolifyApi<PanelAccountDirectory>, telemetry: Telemetry) -> Self {
         Self {
             api: Arc::new(api),
-            audit,
             telemetry,
             version: version(),
         }
@@ -228,8 +222,6 @@ impl ServerHandler for CoolifyHand {
                     started,
                     result.as_ref().map(|_| ()),
                 );
-                self.audit
-                    .record_outcome("coolify", safe, "", started, &result);
                 return Ok(CallToolResponse::Complete(CallToolResult::error(vec![
                     ContentBlock::text("invalid tool name or arguments"),
                 ])));
@@ -239,8 +231,6 @@ impl ServerHandler for CoolifyHand {
             .telemetry
             .instrument_tool("coolify", name, started, op.execute(&self.api))
             .await;
-        self.audit
-            .record_outcome("coolify", name, op.account_id(), started, &result);
         let reply = match result {
             Ok(value) => {
                 let text = if name == "read_project_workflow" {
@@ -280,27 +270,9 @@ fn configured_http_cache_capacity(value: Option<&str>) -> anyhow::Result<usize> 
     Ok(capacity)
 }
 
-fn audit_config(
-    enabled: Option<&str>,
-    capacity: Option<&str>,
-) -> anyhow::Result<AuditReporterConfig> {
-    let enabled = match enabled.map(str::trim) {
-        None | Some("false" | "0") => false,
-        Some("true" | "1") => true,
-        _ => anyhow::bail!("RUST_MCP_AUDIT_ENABLED must be true or false"),
-    };
-    let queue_capacity = capacity.map(str::parse::<usize>).transpose()?.unwrap_or(64);
-    Ok(AuditReporterConfig {
-        enabled,
-        queue_capacity,
-    }
-    .validate()?)
-}
-
 fn router(server: CoolifyHand, settings: PrivateMcpSettings, environment: String) -> Router {
     // Provider-specific internal diagnostics are secret-safe. MCP transport and
     // readiness/identity routes belong to the shared runtime.
-    let audit = server.audit.clone();
     let otel_enabled = server.telemetry.enabled();
     private_mcp_router(
         server,
@@ -311,14 +283,8 @@ fn router(server: CoolifyHand, settings: PrivateMcpSettings, environment: String
     )
     .route(
         "/health/observability",
-        get(move || {
-            let audit = audit.clone();
-            async move {
-                let mut status = serde_json::to_value(audit.status())
-                    .expect("safe operational status serializes");
-                status["otel_enabled"] = json!(otel_enabled);
-                axum::Json(status)
-            }
+        get(move || async move {
+            axum::Json(json!({"otel_enabled": otel_enabled, "audit_owner": "gateway", "enabled": false, "queued_events": 0, "accepted_events": 0, "accepted_batches": 0, "failed_batches": 0, "dropped_events": 0}))
         }),
     )
 }
@@ -349,10 +315,6 @@ pub async fn run() -> anyhow::Result<()> {
                 .unwrap_or(256),
         )?,
     );
-    let audit_enabled = env::var("RUST_MCP_AUDIT_ENABLED").ok();
-    let audit_capacity = env::var("RUST_MCP_AUDIT_QUEUE_ENTRIES").ok();
-    let config = audit_config(audit_enabled.as_deref(), audit_capacity.as_deref())?;
-    let audit = AuditReporter::start(&panel_url, &token, config)?;
     let telemetry_config = TelemetryConfig {
         endpoint: env::var("OTEL_ENDPOINT").unwrap_or_default(),
         bearer_token: env::var("OTEL_BEARER_TOKEN").unwrap_or_default(),
@@ -372,7 +334,7 @@ pub async fn run() -> anyhow::Result<()> {
     // Initialize it off Tokio worker threads to avoid a blocking-runtime drop panic.
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??;
-    let server = CoolifyHand::new(api, audit.clone(), telemetry.clone());
+    let server = CoolifyHand::new(api, telemetry.clone());
 
     let port = env::var("PORT")
         .ok()
@@ -423,9 +385,6 @@ pub async fn run() -> anyhow::Result<()> {
     let _ = discovery_stop.send(true);
     if let Some(registration) = registration {
         let _ = registration.await;
-    }
-    if !audit.flush(std::time::Duration::from_secs(3)).await {
-        eprintln!("Rust Hand audit shutdown flush incomplete");
     }
     // SDK shutdown contains blocking exporter waits. Do not block Tokio threads.
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;

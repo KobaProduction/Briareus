@@ -135,7 +135,6 @@ impl Fixture {
                 .env("OTEL_BEARER_TOKEN", "fixture-only-telemetry")
                 .env("OTEL_ENDPOINT", "")
                 .env("DEPLOYMENT_ENVIRONMENT", "test")
-                .env("RUST_MCP_AUDIT_ENABLED", "false")
                 .env("RUST_MCP_DISCOVERY_ENABLED", "false")
                 .env("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*,localhost:*")
                 .env("BIND_HOST", "127.0.0.1")

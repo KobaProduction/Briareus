@@ -1,7 +1,7 @@
-//! Preserve the native catalog, error classification and single audit owner.
+//! Preserve the native catalog, error classification and Gateway-owned public audit.
 use crate::backend::{Backend, Failure, OPEN_FILE_REQUIRED};
 use axum::http::request::Parts;
-use briareus_hand_core::{AuditReporter, HandError, Telemetry};
+use briareus_hand_core::{HandError, Telemetry};
 use rmcp::{
     ErrorData, ServerHandler,
     model::{
@@ -15,7 +15,6 @@ use std::time::Instant;
 #[derive(Clone)]
 pub struct Radare2 {
     pub backend: Backend,
-    pub audit: AuditReporter,
     pub telemetry: Telemetry,
 }
 
@@ -84,10 +83,6 @@ impl ServerHandler for Radare2 {
                 origin.eq_ignore_ascii_case("analysis-r")
                     || briareus_service_catalog::is_retired_service_id(&origin.to_ascii_lowercase())
             });
-        if !forwarded {
-            self.audit
-                .record_outcome("radare2", tool, "", started, &outcome);
-        }
         self.telemetry
             .record_outcome("radare2", tool, started, outcome.as_ref().map(|_| ()));
         if forwarded && let Err(error) = &outcome {

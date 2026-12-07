@@ -2,7 +2,7 @@
 
 Native Rust MCP owner for the external Java Ghidra engine. Ghidra Hand
 owns project routing, native tools, transfers, managed jobs, worker
-supervision, audit and telemetry. Java remains the only writer of persistent
+supervision, native job evidence and telemetry. Java remains the only writer of persistent
 analysis databases. Analyzer-G is an independent semantic MCP decorator over
 Ghidra Hand, with no engine credentials or project/control/workspace mounts.
 
@@ -35,8 +35,8 @@ Analyzer-G, not a second router.
   return the existing record. Cancellation after dispatch quarantines the
   worker without claiming Java stopped. Restart reconciliation requires
   a different supervisor PID generation before an unknown job is released.
-- `mcp.rs`, `config.rs`, `main.rs`: shared Rust private MCP runtime, audit and
-  telemetry and standard V1 service discovery. The deployed runtime registers
+- `mcp.rs`, `config.rs`, `main.rs`: shared Rust private MCP runtime and
+  native telemetry and standard V1 service discovery. The deployed runtime registers
   only after worker and listener readiness; isolated local fixtures disable discovery.
 
 The native worker contract is `GHIDRA_MCP_WORKER_URLS` (ordered comma-separated
@@ -600,3 +600,20 @@ name, some Java endpoints require its internal program name from
 `list_open_programs`, rather than the path. Do not infer missing data from
 a selector rejection. Ambiguous operations may retain native stages until
 explicit recovery. Do not discard existing project/session/job data.
+
+## Invocation audit ownership (#594)
+
+Ghidra Hand no longer sends public MCP invocation audit events to Control
+Panel API via a Hand-level publisher. Gateway, the sole public ingress,
+records caller identity, selected Hand, tool result and stream termination
+in its own durable journal, independently of Control Panel availability.
+Native project/job, supervisor, FIFO, worker fence and C-export evidence
+remain the authoritative Ghidra journals and are not represented as a
+confirmed job completion merely because a Gateway MCP call returned HTTP 200.
+The Hand keeps direct OTLP metrics/spans/diagnostics and does not acquire a
+new Gateway or Panel dependency for the internal engine operations. Cut over
+only after the Gateway journal and protected administrative reader are
+available on the deployed node; preserve historical Panel call records.
+
+The old HandCore audit publisher module has been removed from the common
+source; Ghidra keeps its own native jobs, worker fencing and direct OTLP export.
