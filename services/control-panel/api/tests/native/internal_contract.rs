@@ -52,6 +52,10 @@ pub async fn exercise(db: Database) {
             &ServiceToken::new("fixture-service-token").unwrap(),
         )
         .unwrap(),
+        grafana_policy: briareus_control_panel_api::grafana_policy::GrafanaPolicyClient::new(
+            &ServiceToken::new("fixture-service-token").unwrap(),
+        )
+        .unwrap(),
         token: ServiceToken::new("fixture-service-token").unwrap(),
         events: briareus_control_panel_api::events::Events::local(),
     });

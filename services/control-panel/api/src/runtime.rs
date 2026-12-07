@@ -150,6 +150,7 @@ impl Runtime {
                 policies,
                 audit,
                 skills: crate::skills::SkillsClient::new(&token)?,
+                grafana_policy: crate::grafana_policy::GrafanaPolicyClient::new(&token)?,
                 token,
                 events,
             },

@@ -2,6 +2,10 @@
 # Compile only this Hand and its focused Rust shared dependency.
 FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src
+RUN apt-get update && apt-get install -y --no-install-recommends cmake pkg-config \\
+    && rm -rf /var/lib/apt/lists/*
+COPY shared/contracts/grafana/Cargo.toml shared/contracts/grafana/Cargo.toml
+COPY shared/contracts/grafana/src/ shared/contracts/grafana/src/
 COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml
 COPY shared/telemetry/src/lib.rs shared/telemetry/src/lib.rs
 COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml

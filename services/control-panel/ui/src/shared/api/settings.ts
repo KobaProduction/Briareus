@@ -2,14 +2,24 @@ import type { BrowserRuntimeSettings } from "./browser"
 import type { SettingsUpdatePayload } from "@/shared/settings/payload"
 import { request, jsonBody, type RequestOptions } from "./transport"
 
+export interface GrafanaToolRule {
+  name: string
+  category: string
+  read_only: boolean
+  requires_categories?: string[]
+  requires_any_tools?: string[]
+}
 export interface GrafanaPolicy {
   enabled_categories: string[]
   writes_enabled: boolean
   revision: number
+  disabled_tools?: string[]
 }
 export interface GrafanaPolicySnapshot extends GrafanaPolicy {
   available_categories: string[]
   core_categories: string[]
+  available_tools?: GrafanaToolRule[]
+  effective_tools?: string[]
 }
 
 export interface SignozGrant {

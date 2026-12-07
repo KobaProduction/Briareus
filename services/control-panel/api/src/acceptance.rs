@@ -250,12 +250,52 @@ impl Fixture {
         let (skills_origin, t4) =
             serve(briareus_skills_registry::routes::router(skills_store.clone(), SERVICE).unwrap())
                 .await;
+        // A separate management owner fixture; the real Grafana storage and
+        // HTTP route are tested by the Hand's own contracts.
+        let grafana_state = std::sync::Arc::new(tokio::sync::Mutex::new(
+            briareus_grafana_policy::Policy::core_read_only(),
+        ));
+        let grafana_router=axum::Router::new().route(briareus_grafana_policy::MANAGEMENT_PATH,
+            axum::routing::get({
+                let state=grafana_state.clone();
+                move |headers:axum::http::HeaderMap| {
+                    let state=state.clone();
+                    async move {
+                        use axum::response::IntoResponse;
+                        if headers.get("authorization").and_then(|v|v.to_str().ok())!=Some(format!("Bearer {SERVICE}").as_str()) {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        axum::Json(briareus_grafana_policy::Snapshot::from_policy(state.lock().await.clone())).into_response()
+                    }
+                }
+            }).put({
+                let state=grafana_state.clone();
+                move |headers:axum::http::HeaderMap,axum::Json(p):axum::Json<briareus_grafana_policy::PolicyUpdate>| {
+                    let state=state.clone();
+                    async move {
+                        use axum::response::IntoResponse;
+                        if headers.get("authorization").and_then(|v|v.to_str().ok())!=Some(format!("Bearer {SERVICE}").as_str()) {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        let mut current=state.lock().await;
+                        match p.apply(&current) {
+                            Ok(p)=>{*current=p.clone();axum::Json(briareus_grafana_policy::Snapshot::from_policy(p)).into_response()},
+                            Err(briareus_grafana_policy::UpdateError::Conflict)=>StatusCode::CONFLICT.into_response(),
+                            Err(briareus_grafana_policy::UpdateError::Invalid)=>StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+                        }
+                    }
+                }
+            }));
+        let (grafana_origin, t5) = serve(grafana_router).await;
+        let grafana_policy =
+            crate::grafana_policy::GrafanaPolicyClient::at(&token, &grafana_origin).unwrap();
         let admin = AdminState::new(
             InternalState {
                 accounts,
                 policies,
                 audit,
                 skills: crate::skills::SkillsClient::at(&token, &skills_origin).unwrap(),
+                grafana_policy,
                 token,
                 events,
             },
@@ -276,7 +316,7 @@ impl Fixture {
             active,
             provider,
             skills_store,
-            tasks: vec![t1, t2, t3, t4],
+            tasks: vec![t1, t2, t3, t4, t5],
         }
     }
     fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -753,7 +793,10 @@ async fn admin_accounts_settings_audit_and_identity() {
         .await;
     assert_eq!(f.get("/accounts").await["count"], 0);
     let g = f.get("/settings/grafana").await;
-    let p = json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":g["revision"]});
+    assert_eq!(g["available_tools"].as_array().unwrap().len(), 145);
+    assert_eq!(g["effective_tools"].as_array().unwrap().len(), 24);
+    let p = json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":g["revision"],
+        "disabled_tools":["grafana_query_sql"]});
     assert_eq!(
         f.mutate(put.clone(), "/settings/grafana", p.clone(), StatusCode::OK)
             .await["revision"],
@@ -761,10 +804,30 @@ async fn admin_accounts_settings_audit_and_identity() {
     );
     f.mutate(put.clone(), "/settings/grafana", p, StatusCode::CONFLICT)
         .await;
+    let updated = f
+        .mutate(
+            put.clone(),
+            "/settings/grafana",
+            json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":2}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(updated["disabled_tools"], json!(["grafana_query_sql"]));
+    assert!(
+        !updated["effective_tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n == "grafana_query_sql")
+    );
+    f.mutate(put.clone(), "/settings/grafana",
+        json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":3,"disabled_tools":["unknown"]}),
+        StatusCode::UNPROCESSABLE_ENTITY).await;
+
     f.mutate(
         put.clone(),
         "/settings/grafana",
-        json!({"enabled_categories":["unknown"],"writes_enabled":false,"revision":2}),
+        json!({"enabled_categories":["unknown"],"writes_enabled":false,"revision":3}),
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;

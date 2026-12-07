@@ -282,6 +282,7 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 name = "briareus-control-panel-api"
 version = "1.0.0"
 dependencies = [
+ "briareus-grafana-policy",
  "anyhow",
  "async-stream",
  "axum",
@@ -321,6 +322,14 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "briareus-grafana-policy"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

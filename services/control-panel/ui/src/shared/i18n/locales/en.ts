@@ -169,7 +169,7 @@ export default {
   signozPolicy: {"title": "SigNoz alert permissions", "description": "Read access remains available. Changes and test notifications require explicit permission per account. Account edits invalidate the grant.", "writes": "Allow alert rule changes", "tests": "Allow test notification delivery", "loadError": "Could not load SigNoz policy", "saveError": "Could not save SigNoz policy"},
   grafanaPolicy: {
   "title": "Grafana tool policy",
-  "description": "Choose tool groups. Optional providers are not required. Changes apply to new calls without a restart.",
+  "description": "Choose published tool groups and individual exclusions. Disabled tools are absent from discovery and cannot be called.",
   "writes": "Allow write operations",
   "writesHint": "Provider permissions and explicit confirmation are still required.",
   "primary": "Core groups",
@@ -179,7 +179,14 @@ export default {
   "loading": "Loading policy…",
   "loadError": "Cannot load Grafana policy",
   "saveError": "Cannot save Grafana policy",
-  "conflict": "Policy changed on the server. Reload before saving."
+  "conflict": "Policy changed on the server. Reload before saving.",
+  "previewHint": "Effective tools in this draft; includes write permission and dependencies.",
+  "corePreset": "Core read-only",
+  "allGroups": "All groups",
+  "search": "Search categories and tools",
+  "tools": "Tools",
+  "notPublished": "Not published",
+  "savedRefresh": "Policy saved. Refresh tools in the MCP client to update its catalog."
 },
   confirmations:{running: "Request in progress…", failed: "The operation result could not be confirmed. Check the current state before retrying.", deleteCall: "Delete MCP call record {tool} ({id})?", cancelJob: "Cancel running job {id}?", cleanupLogs: "Delete expired logs according to the current retention settings?", clearWorkerQueue: "Clear worker {index} queue?", recoverWorker: "Restart worker {index}? Active operations may be interrupted.", closeAllTabs: "Close all browser tabs? Unsaved data may be lost.", restartBrowser: "Restart Chromium? Active browser operations may be interrupted.", stopBrowser: "Stop Chromium? Active browser operations will be interrupted.", "deleteJob": "Delete retained job {id}?", "deleteWorkspace": "Delete workspace {id}?", "deleteFile": "Delete {path}?", "deleteProject": "Delete project {id}?"},
   providerErrors:{"tokenRejected":"The provider rejected the token. Check its validity, expiry and revocation.","tokenExpired":"The token has expired. Issue a new token.","tokenRevoked":"The token was revoked. Issue a new token.","appRejected":"GitHub App authentication was rejected. Check the App ID and private key.","permissionDenied":"Access denied. Check the token permissions and provider policies.","endpointNotFound":"Provider API endpoint not found or inaccessible. Check the base URL and authorization.","rateLimited":"Provider rate limit reached. Try again later.","serverError":"The provider returned a server error.","httpError":"Unexpected HTTP response from the provider.","redirectBlocked":"The provider redirected the request. Redirects are blocked to protect credentials; check the base URL.","timeout":"The provider request timed out.","tlsError":"TLS verification or negotiation failed. Check the certificate, trust chain and hostname.","connectError":"Could not connect to the provider. Check the address, DNS and network.","transportError":"The provider connection failed while sending or receiving data.","invalidCa":"The configured CA certificate is invalid.","invalidAppId":"GitHub App ID must be numeric.","invalidPrivateKey":"Invalid GitHub App RSA private key. Use the PEM file, not the Client secret.","clientConfiguration":"Could not initialize the provider HTTP client. Check the connection settings.","invalidResponse":"The provider returned an invalid or unexpected response.","responseTooLarge":"The provider response exceeded the verification size limit."},

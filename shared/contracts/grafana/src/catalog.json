@@ -1,0 +1,738 @@
+[
+  {
+    "name": "grafana_add_activity_to_incident",
+    "category": "Incident",
+    "read_only": false
+  },
+  {
+    "name": "grafana_agento11y_manage_agents",
+    "category": "Agent Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_agento11y_manage_conversations",
+    "category": "Agent Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_agento11y_manage_eval_collections",
+    "category": "Agent Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_agento11y_manage_eval_rules",
+    "category": "Agent Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_agento11y_manage_evaluators",
+    "category": "Agent Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_agento11y_manage_experiments",
+    "category": "Agent Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_agento11y_manage_generations",
+    "category": "Agent Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_agento11y_manage_test_suites",
+    "category": "Agent Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_alerting_manage_routing",
+    "category": "Alerting",
+    "read_only": true
+  },
+  {
+    "name": "grafana_alerting_routing_write",
+    "category": "Alerting",
+    "read_only": false
+  },
+  {
+    "name": "grafana_alerting_rules_read",
+    "category": "Alerting",
+    "read_only": true
+  },
+  {
+    "name": "grafana_alerting_rules_write",
+    "category": "Alerting",
+    "read_only": false
+  },
+  {
+    "name": "grafana_alerting_silences_read",
+    "category": "Alerting",
+    "read_only": true
+  },
+  {
+    "name": "grafana_alerting_silences_write",
+    "category": "Alerting",
+    "read_only": false
+  },
+  {
+    "name": "grafana_analyze_loki_labels",
+    "category": "Loki",
+    "read_only": true
+  },
+  {
+    "name": "grafana_api_request",
+    "category": "API",
+    "read_only": true
+  },
+  {
+    "name": "grafana_ask_assistant",
+    "category": "Assistant",
+    "read_only": false
+  },
+  {
+    "name": "grafana_check_datasources_health",
+    "category": "Datasources",
+    "read_only": true
+  },
+  {
+    "name": "grafana_connection",
+    "category": "Connection",
+    "read_only": true
+  },
+  {
+    "name": "grafana_create_annotation",
+    "category": "Annotations",
+    "read_only": false
+  },
+  {
+    "name": "grafana_create_datasource",
+    "category": "Datasources",
+    "read_only": false
+  },
+  {
+    "name": "grafana_create_folder",
+    "category": "Dashboard",
+    "read_only": false
+  },
+  {
+    "name": "grafana_create_incident",
+    "category": "Incident",
+    "read_only": false
+  },
+  {
+    "name": "grafana_create_notebook",
+    "category": "Notebook",
+    "read_only": false
+  },
+  {
+    "name": "grafana_create_snapshot",
+    "category": "Snapshot",
+    "read_only": false
+  },
+  {
+    "name": "grafana_delete_annotation",
+    "category": "Annotations",
+    "read_only": false
+  },
+  {
+    "name": "grafana_delete_notebook",
+    "category": "Notebook",
+    "read_only": false
+  },
+  {
+    "name": "grafana_delete_snapshot",
+    "category": "Snapshot",
+    "read_only": false
+  },
+  {
+    "name": "grafana_describe_sql_table",
+    "category": "SQL",
+    "read_only": true
+  },
+  {
+    "name": "grafana_diff_tempo_traces",
+    "category": "Tempo",
+    "read_only": true
+  },
+  {
+    "name": "grafana_generate_deeplink",
+    "category": "Navigation",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_alert_group",
+    "category": "OnCall",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_annotation_tags",
+    "category": "Annotations",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_annotations",
+    "category": "Annotations",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_assertions",
+    "category": "Asserts",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_current_oncall_users",
+    "category": "OnCall",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_dashboard_by_uid",
+    "category": "Dashboard",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_dashboard_panel_queries",
+    "category": "Dashboard",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_dashboard_property",
+    "category": "Dashboard",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_dashboard_summary",
+    "category": "Dashboard",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_datasource",
+    "category": "Datasources",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_dbo11y_instance",
+    "category": "Database Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_dbo11y_instance_detail",
+    "category": "Database Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_dbo11y_query_detail",
+    "category": "Database Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_doc",
+    "category": "Docs",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_incident",
+    "category": "Incident",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_notebook_by_uid",
+    "category": "Notebook",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_oncall_shift",
+    "category": "OnCall",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_panel_image",
+    "category": "Rendering",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_plugin",
+    "category": "Plugins",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_query_examples",
+    "category": "Examples",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_resource_description",
+    "category": "Admin",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_resource_permissions",
+    "category": "Admin",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_role_assignments",
+    "category": "Admin",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_role_details",
+    "category": "Admin",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_snapshot",
+    "category": "Snapshot",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_tempo_trace",
+    "category": "Tempo",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_tempo_traceql_docs",
+    "category": "Tempo",
+    "read_only": true
+  },
+  {
+    "name": "grafana_get_xray_trace",
+    "category": "X-Ray",
+    "read_only": true
+  },
+  {
+    "name": "grafana_install_plugin",
+    "category": "Plugins",
+    "read_only": false
+  },
+  {
+    "name": "grafana_list_alert_groups",
+    "category": "OnCall",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_alert_rules",
+    "category": "Alerting",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_all_roles",
+    "category": "Admin",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_cloud_logging_buckets",
+    "category": "Cloud Logging",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_cloud_logging_projects",
+    "category": "Cloud Logging",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_cloud_logging_views",
+    "category": "Cloud Logging",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_cloudwatch_dimension_values",
+    "category": "CloudWatch",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_cloudwatch_dimensions",
+    "category": "CloudWatch",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_cloudwatch_log_group_fields",
+    "category": "CloudWatch",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_cloudwatch_log_groups",
+    "category": "CloudWatch",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_cloudwatch_metrics",
+    "category": "CloudWatch",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_cloudwatch_namespaces",
+    "category": "CloudWatch",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_dashboard_versions",
+    "category": "Dashboard",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_datasources",
+    "category": "Datasources",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_dbo11y_instances",
+    "category": "Database Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_dbo11y_recommendations",
+    "category": "Database Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_dbo11y_top_queries",
+    "category": "Database Observability",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_graphite_metrics",
+    "category": "Graphite",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_graphite_tags",
+    "category": "Graphite",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_incident_custom_fields",
+    "category": "Incident",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_incidents",
+    "category": "Incident",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_loki_label_names",
+    "category": "Loki",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_loki_label_values",
+    "category": "Loki",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_notebooks",
+    "category": "Notebook",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_oncall_schedules",
+    "category": "OnCall",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_oncall_teams",
+    "category": "OnCall",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_oncall_users",
+    "category": "OnCall",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_prometheus_label_names",
+    "category": "Prometheus",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_prometheus_label_values",
+    "category": "Prometheus",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_prometheus_metric_metadata",
+    "category": "Prometheus",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_prometheus_metric_names",
+    "category": "Prometheus",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_provisioning_repositories",
+    "category": "Provisioning",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_pyroscope_label_names",
+    "category": "Pyroscope",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_pyroscope_label_values",
+    "category": "Pyroscope",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_pyroscope_profile_types",
+    "category": "Pyroscope",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_snapshots",
+    "category": "Snapshot",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_sql_databases",
+    "category": "SQL",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_sql_tables",
+    "category": "SQL",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_team_roles",
+    "category": "Admin",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_teams",
+    "category": "Admin",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_tempo_attribute_names",
+    "category": "Tempo",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_tempo_attribute_values",
+    "category": "Tempo",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_user_roles",
+    "category": "Admin",
+    "read_only": true
+  },
+  {
+    "name": "grafana_list_users_by_org",
+    "category": "Admin",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_azure_log_analytics",
+    "category": "Azure Monitor",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_azure_monitor_metrics",
+    "category": "Azure Monitor",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_azure_resource_graph",
+    "category": "Azure Monitor",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_cloud_logging",
+    "category": "Cloud Logging",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_cloudwatch",
+    "category": "CloudWatch",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_cloudwatch_logs",
+    "category": "CloudWatch",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_elasticsearch",
+    "category": "Elasticsearch/OpenSearch",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_graphite",
+    "category": "Graphite",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_graphite_density",
+    "category": "Graphite",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_influxdb",
+    "category": "InfluxDB",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_loki_logs",
+    "category": "Loki",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_loki_patterns",
+    "category": "Loki",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_loki_stats",
+    "category": "Loki",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_prometheus",
+    "category": "Prometheus",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_prometheus_histogram",
+    "category": "Prometheus",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_pyroscope",
+    "category": "Pyroscope",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_quickwit",
+    "category": "Quickwit",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_sql",
+    "category": "SQL",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_tempo_exceptions",
+    "category": "Tempo",
+    "read_only": true
+  },
+  {
+    "name": "grafana_query_tempo_metrics",
+    "category": "Tempo",
+    "read_only": true
+  },
+  {
+    "name": "grafana_render_grafana_app",
+    "category": "Rendering",
+    "read_only": true,
+    "requires_any_tools": [
+      "grafana_query_prometheus",
+      "grafana_query_loki_logs"
+    ]
+  },
+  {
+    "name": "grafana_render_notebook_pdf",
+    "category": "Notebook",
+    "read_only": true
+  },
+  {
+    "name": "grafana_run_panel_query",
+    "category": "RunPanelQuery",
+    "read_only": true,
+    "requires_categories": [
+      "Dashboard"
+    ],
+    "requires_any_tools": [
+      "grafana_query_prometheus",
+      "grafana_query_loki_logs"
+    ]
+  },
+  {
+    "name": "grafana_search_dashboards",
+    "category": "Search",
+    "read_only": true
+  },
+  {
+    "name": "grafana_search_docs",
+    "category": "Docs",
+    "read_only": true
+  },
+  {
+    "name": "grafana_search_folders",
+    "category": "Search",
+    "read_only": true
+  },
+  {
+    "name": "grafana_search_notebooks",
+    "category": "Notebook",
+    "read_only": true
+  },
+  {
+    "name": "grafana_search_plugin_information",
+    "category": "Plugins",
+    "read_only": true
+  },
+  {
+    "name": "grafana_search_tempo_traces",
+    "category": "Tempo",
+    "read_only": true
+  },
+  {
+    "name": "grafana_search_xray_traces",
+    "category": "X-Ray",
+    "read_only": true
+  },
+  {
+    "name": "grafana_sources",
+    "category": "Connection",
+    "read_only": true
+  },
+  {
+    "name": "grafana_suggest_loki_alloy_label_config",
+    "category": "Config",
+    "read_only": true
+  },
+  {
+    "name": "grafana_update_alert_group",
+    "category": "OnCall",
+    "read_only": false
+  },
+  {
+    "name": "grafana_update_annotation",
+    "category": "Annotations",
+    "read_only": false
+  },
+  {
+    "name": "grafana_update_dashboard",
+    "category": "Dashboard",
+    "read_only": false
+  },
+  {
+    "name": "grafana_update_datasource",
+    "category": "Datasources",
+    "read_only": false
+  },
+  {
+    "name": "grafana_update_incident",
+    "category": "Incident",
+    "read_only": false
+  },
+  {
+    "name": "grafana_update_notebook",
+    "category": "Notebook",
+    "read_only": false
+  },
+  {
+    "name": "grafana_user_info",
+    "category": "User",
+    "read_only": true
+  },
+  {
+    "name": "grafana_validate_provisioning_file",
+    "category": "Provisioning",
+    "read_only": true
+  }
+]

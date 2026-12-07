@@ -1,8 +1,8 @@
 use crate::{
     admin::{AdminState, ApiError},
     policies::{
-        AuditPolicy, BrowserPolicy, CommitIdentity, GRAFANA_CATEGORIES, GitPolicy, GitProvider,
-        GrafanaPolicy, SignozPolicy, TerminalPolicy,
+        AuditPolicy, BrowserPolicy, CommitIdentity, GitPolicy, GitProvider, SignozPolicy,
+        TerminalPolicy,
     },
 };
 use axum::{
@@ -15,16 +15,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-const CORE: &[&str] = &[
-    "Alerting",
-    "Connection",
-    "Dashboard",
-    "Datasources",
-    "Navigation",
-    "Prometheus",
-    "RunPanelQuery",
-    "Search",
-];
 #[derive(Serialize)]
 struct Settings {
     management: AuditPolicy,
@@ -314,22 +304,16 @@ async fn update(
         .await;
     Ok(Json(result))
 }
-fn grafana_snapshot(p: GrafanaPolicy) -> Value {
-    json!({"enabled_categories":p.enabled_categories,"writes_enabled":p.writes_enabled,"revision":p.revision,"available_categories":GRAFANA_CATEGORIES,"core_categories":CORE})
-}
-async fn grafana(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(grafana_snapshot(s.core.policies.grafana().await?)))
+async fn grafana(
+    State(s): State<AdminState>,
+) -> Result<Json<briareus_grafana_policy::Snapshot>, ApiError> {
+    Ok(Json(s.core.grafana_policy.read().await?))
 }
 async fn grafana_update(
     State(s): State<AdminState>,
-    crate::admin::Input(p): crate::admin::Input<GrafanaPolicy>,
-) -> Result<Json<Value>, ApiError> {
-    let p = p
-        .normalized()
-        .map_err(|_| ApiError::validation("invalid Grafana policy"))?;
-    Ok(Json(grafana_snapshot(
-        s.core.policies.set_grafana(p).await?,
-    )))
+    crate::admin::Input(p): crate::admin::Input<briareus_grafana_policy::PolicyUpdate>,
+) -> Result<Json<briareus_grafana_policy::Snapshot>, ApiError> {
+    Ok(Json(s.core.grafana_policy.update(p).await?))
 }
 async fn signoz(State(s): State<AdminState>) -> Result<Json<SignozPolicy>, ApiError> {
     Ok(Json(s.core.policies.signoz().await?))
