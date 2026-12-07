@@ -20,6 +20,7 @@ services:
     networks: [briareus-private]
     environment:
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
+      SERENA_STATE_VOLUME: "${SERENA_STATE_VOLUME:?}"
       SERENA_STATE_ROOT: /var/lib/briareus/serena
       SERENA_MAX_PROCESSES: ${SERENA_MAX_PROCESSES:-0}
       TZ: ${TZ:-Europe/Moscow}
@@ -37,7 +38,7 @@ networks:
 volumes:
   serena-state:
     external: true
-    name: ${SERENA_STATE_VOLUME:?}
+    name: ${SERENA_STATE_VOLUME}
   workspace:
     external: true
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-workspace

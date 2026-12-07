@@ -99,7 +99,7 @@ fn volume_names_workspace_paths_and_external_ownership() {
             }
             if path.parent().unwrap().ends_with("serena") && name == "serena-state" {
                 assert_eq!(volume["external"], true);
-                assert_eq!(physical, "${SERENA_STATE_VOLUME:?}");
+                assert_eq!(physical, "${SERENA_STATE_VOLUME}");
                 assert_eq!(volume, original[&name]);
                 continue;
             }
@@ -572,7 +572,7 @@ fn serena_engine_is_private_and_shares_only_the_existing_volumes() {
     assert_eq!(engine["volumes"], hand["volumes"]);
     assert_eq!(
         engine["volumes"]["serena-state"]["name"],
-        "${SERENA_STATE_VOLUME:?}"
+        "${SERENA_STATE_VOLUME}"
     );
     assert_eq!(engine["volumes"]["serena-state"]["external"], true);
     let worker = &engine["services"]["serena-engine"];

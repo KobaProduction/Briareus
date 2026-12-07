@@ -30,6 +30,7 @@ services:
       SERENA_MAX_PROCESSES: "${SERENA_MAX_PROCESSES:-0}"
       SERENA_PROJECTS: "${SERENA_PROJECTS:-[]}"
       SERENA_REAP_INTERVAL_SECONDS: "${SERENA_REAP_INTERVAL_SECONDS:-15}"
+      SERENA_STATE_VOLUME: "${SERENA_STATE_VOLUME:?}"
       SERVER_MOUNT_PATH: /workspace
       TZ: "${TZ:-Europe/Moscow}"
       VALKEY_NAMESPACE: "briareus:v1"
@@ -65,7 +66,7 @@ services:
 volumes:
   serena-state:
     external: true
-    name: "${SERENA_STATE_VOLUME:?}"
+    name: "${SERENA_STATE_VOLUME}"
   workspace:
     external: true
     name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-workspace"

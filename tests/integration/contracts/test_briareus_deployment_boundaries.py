@@ -234,7 +234,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
                         )
                     elif unit.name == "serena" and key == "serena-state":
                         self.assertIs(volume.get("external"), True)
-                        self.assertEqual(volume["name"], "${SERENA_STATE_VOLUME:?}")
+                        self.assertEqual(volume["name"], "${SERENA_STATE_VOLUME}")
                         engine = load_model(ROOT / "engines/serena/docker-compose.yaml")
                         self.assertEqual(mapping(engine["volumes"])[key], volume)
                     else:
