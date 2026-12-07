@@ -143,7 +143,6 @@ cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
 .venv/bin/python services/gateway/tests/check_native_hand_relay.py -q
 .venv/bin/python services/gateway/tests/check_websocket_contracts.py -q
 .venv/bin/python services/gateway/tests/check_concurrent_mcp_sessions.py -q
-.venv/bin/python services/gateway/tests/check_telemetry.py -q
 ```
 
 `cargo test` also runs `tests/native_runtime_packaging.rs`, covering Compose and
@@ -152,6 +151,9 @@ without Python, Docker or production identity credentials.
 `tests/native_http_proxy.rs` verifies forwarded HTTP headers, cookies, redirects,
 request bodies, health identity and unauthorized MCP admission using a loopback
 Axum fixture.
+`tests/native_telemetry.rs` verifies the OTLP protobuf trace, metrics and logs
+against an isolated Rust HTTP collector, rejecting private caller/token leakage,
+checking distinct proxy failure categories and refusing collector redirects.
 
 The Gateway's canonical deployment entrypoint is in `services/gateway/`.
 Coolify watches only `services/gateway/**`. The shared Rust dependencies are
