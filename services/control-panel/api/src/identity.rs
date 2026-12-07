@@ -15,6 +15,8 @@ const ORIGIN: &str = "http://gateway:8000";
 const HOST: &str = "gateway:8000";
 const METADATA: &str = "/internal/identity/v1/metadata";
 const VERIFY: &str = "/internal/identity/v1/verify";
+const AUDIT: &str = "/internal/audit/v1/events";
+const MAX_AUDIT_MESSAGE: usize = 131072;
 const MAX_MESSAGE: usize = 65536;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -212,6 +214,48 @@ impl GatewayIdentity {
         }
         Ok(meta)
     }
+    // Owner-scoped, bounded audit read. Admin authentication is still
+    // checked independently by the Control Panel administration router.
+    pub async fn audit_page(
+        &self,
+        cursor: u64,
+        max_bytes: usize,
+    ) -> Result<serde_json::Value, IdentityError> {
+        if !(2048..=65536).contains(&max_bytes) {
+            return Err(IdentityError::Unavailable);
+        }
+        let mut target = url::Url::parse(&format!("{}{AUDIT}", self.origin))
+            .map_err(|_| IdentityError::Unavailable)?;
+        target
+            .query_pairs_mut()
+            .append_pair("cursor", &cursor.to_string())
+            .append_pair("max_bytes", &max_bytes.to_string());
+        let response = self
+            .http
+            .get(target)
+            .send()
+            .await
+            .map_err(|_| IdentityError::Unavailable)?;
+        if response.status() != StatusCode::OK {
+            return Err(IdentityError::Unavailable);
+        }
+        let data: serde_json::Value = read_json_limited(response, MAX_AUDIT_MESSAGE).await?;
+        if data["version"] != 1
+            || data["cursor"] != cursor
+            || !data["records"].is_array()
+            || !data["eof"].is_boolean()
+            || data["next_cursor"]
+                .as_u64()
+                .is_none_or(|next| next < cursor)
+            || data["records"]
+                .as_array()
+                .is_some_and(|records| records.len() > 128)
+        {
+            return Err(IdentityError::Unavailable);
+        }
+        Ok(data)
+    }
+
     pub async fn public_origin(&self) -> Result<String, IdentityError> {
         Ok(self.metadata().await?.public_origin)
     }
@@ -286,11 +330,18 @@ impl GatewayIdentity {
     }
 }
 async fn read_json<T: serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+) -> Result<T, IdentityError> {
+    read_json_limited(response, MAX_MESSAGE).await
+}
+
+async fn read_json_limited<T: serde::de::DeserializeOwned>(
     mut response: reqwest::Response,
+    max: usize,
 ) -> Result<T, IdentityError> {
     if response
         .content_length()
-        .is_some_and(|size| size > MAX_MESSAGE as u64)
+        .is_some_and(|size| size > max as u64)
     {
         return Err(IdentityError::Unavailable);
     }
@@ -300,7 +351,7 @@ async fn read_json<T: serde::de::DeserializeOwned>(
         .await
         .map_err(|_| IdentityError::Unavailable)?
     {
-        if data.len() + chunk.len() > MAX_MESSAGE {
+        if data.len() + chunk.len() > max {
             return Err(IdentityError::Unavailable);
         }
         data.extend_from_slice(&chunk);
@@ -313,7 +364,7 @@ mod tests {
     use super::*;
     use axum::{
         Json, Router,
-        extract::State,
+        extract::{Query, State},
         response::{IntoResponse, Response},
         routing::{get, post},
     };
@@ -354,6 +405,18 @@ mod tests {
         }
         Json(json!({"version":1,"node_id":if token=="wrong-node"{"other"}else{"node"},"subject":"sub","username":"user","display_name":"User","roles":if token=="missing-role"{vec!["other"]}else{vec!["node"]},"expires_at":Utc::now().timestamp()+if token=="expired"{-1}else{120},"client_id":"test","scopes":["openid"]})).into_response()
     }
+    async fn audit(
+        headers: HeaderMap,
+        Query(args): Query<std::collections::BTreeMap<String, String>>,
+    ) -> Response {
+        assert_eq!(headers[header::HOST], HOST);
+        assert_eq!(headers[header::AUTHORIZATION], "Bearer internal-fixture");
+        assert_eq!(args["cursor"], "0");
+        assert_eq!(args["max_bytes"], "16384");
+        Json(json!({"version":1,"cursor":0,"next_cursor":128,"eof":true,
+            "total_bytes":128,"limit_bytes":65536,"records":[]}))
+        .into_response()
+    }
     #[tokio::test]
     async fn gateway_authority_pin_and_fail_closed() {
         let state = Fixture(Arc::new(Mutex::new(
@@ -362,6 +425,7 @@ mod tests {
         let router = Router::new()
             .route(METADATA, get(meta))
             .route(VERIFY, post(verify))
+            .route(AUDIT, get(audit))
             .with_state(state.clone());
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = socket.local_addr().unwrap();
@@ -371,6 +435,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(client.node_id(), "node");
+        assert_eq!(
+            client.audit_page(0, 16384).await.unwrap()["next_cursor"],
+            128
+        );
+        assert_eq!(
+            client.audit_page(0, 1).await.err(),
+            Some(IdentityError::Unavailable)
+        );
         for (token, error) in [
             ("invalid", IdentityError::Unauthorized),
             ("denied", IdentityError::Denied),

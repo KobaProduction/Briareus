@@ -274,6 +274,7 @@ pub fn router(s: AdminState) -> Router {
             post(verify_account),
         )
         .route("/admin/api/calls", get(calls).delete(clear_calls))
+        .route("/admin/api/calls/gateway", get(gateway_calls))
         .route("/admin/api/calls/{id}", delete(delete_call))
         .route("/admin/api/calls/stream", get(calls_stream))
         .route("/admin/api/files", get(file_list).delete(file_delete))
@@ -619,6 +620,30 @@ async fn calls(
         .unwrap_or_default();
     Ok(Json(
         json!({"events":page.events,"count":page.count,"total":page.total,"limit":q.limit,"offset":q.offset,"has_more":page.has_more,"next_cursor":next}),
+    ))
+}
+#[derive(Deserialize)]
+struct GatewayCallsQuery {
+    #[serde(default)]
+    cursor: u64,
+    #[serde(default = "gateway_call_bytes")]
+    max_bytes: usize,
+}
+fn gateway_call_bytes() -> usize {
+    16384
+}
+async fn gateway_calls(
+    State(s): State<AdminState>,
+    Query(q): Query<GatewayCallsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    if !(2048..=65536).contains(&q.max_bytes) {
+        return Err(ApiError::bad("invalid Gateway audit page size"));
+    }
+    Ok(Json(
+        s.identity
+            .audit_page(q.cursor, q.max_bytes)
+            .await
+            .map_err(|_| ApiError::unavailable())?,
     ))
 }
 async fn clear_calls(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {

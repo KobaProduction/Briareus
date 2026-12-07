@@ -64,7 +64,7 @@ impl IdentityRoutes {
         })
     }
 
-    fn admission_error(&self, headers: &HeaderMap) -> Option<Response> {
+    pub(super) fn admission_error(&self, headers: &HeaderMap) -> Option<Response> {
         if one_header(headers, header::HOST).and_then(|v| v.to_str().ok()) != Some(INTERNAL_HOST) {
             return Some(StatusCode::NOT_FOUND.into_response());
         }
@@ -162,5 +162,56 @@ impl IdentityRoutes {
             }
             Err(status) => status.into_response(),
         }
+    }
+}
+
+#[cfg(test)]
+mod private_audit_authorization_tests {
+    use super::*;
+
+    #[test]
+    fn private_audit_reader_inherits_gateway_internal_identity_boundary() {
+        let route = IdentityRoutes {
+            metadata: IdentityMetadata {
+                version: 1,
+                node_id: "node".into(),
+                public_origin: "https://example.test".into(),
+            },
+            service_authorization: "Bearer synthetic-service-token".into(),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "gateway:8000".parse().unwrap());
+        assert_eq!(
+            route.admission_error(&headers).unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        headers.insert(header::AUTHORIZATION, "Bearer wrong".parse().unwrap());
+        assert_eq!(
+            route.admission_error(&headers).unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        headers.insert(
+            header::AUTHORIZATION,
+            "Bearer synthetic-service-token".parse().unwrap(),
+        );
+        assert!(route.admission_error(&headers).is_none());
+        headers.append(
+            header::AUTHORIZATION,
+            "Bearer synthetic-service-token".parse().unwrap(),
+        );
+        assert_eq!(
+            route.admission_error(&headers).unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        headers.remove(header::AUTHORIZATION);
+        headers.insert(
+            header::AUTHORIZATION,
+            "Bearer synthetic-service-token".parse().unwrap(),
+        );
+        headers.insert(header::HOST, "gateway.example".parse().unwrap());
+        assert_eq!(
+            route.admission_error(&headers).unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
     }
 }

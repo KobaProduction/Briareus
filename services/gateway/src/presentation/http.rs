@@ -66,6 +66,47 @@ async fn handle(State(state): State<Arc<AppState>>, mut request: Request<Body>) 
             _ => {}
         }
     }
+    if path == "/internal/audit/v1/events" {
+        let Some(identity) = state.identity.as_ref() else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Some(rejected) = identity.admission_error(request.headers()) {
+            return rejected;
+        }
+        if request.method() != axum::http::Method::GET {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        let mut cursor = 0u64;
+        let mut limit = 16384usize;
+        let mut keys = std::collections::BTreeSet::new();
+        for (key, value) in
+            url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
+        {
+            if !keys.insert(key.to_string()) {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            match key.as_ref() {
+                "cursor" => match value.parse::<u64>() {
+                    Ok(v) => cursor = v,
+                    Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+                },
+                "max_bytes" => match value.parse::<usize>() {
+                    Ok(v) if (2048..=65536).contains(&v) => limit = v,
+                    _ => return StatusCode::BAD_REQUEST.into_response(),
+                },
+                _ => return StatusCode::BAD_REQUEST.into_response(),
+            }
+        }
+        let mut response = match state.mcp.audit_page(cursor, limit).await {
+            Ok(value) => axum::Json(value).into_response(),
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+        return response;
+    }
     if path.starts_with("/internal/") {
         return StatusCode::NOT_FOUND.into_response();
     }

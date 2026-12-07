@@ -99,7 +99,19 @@ pub async fn run() -> anyhow::Result<()> {
         let provisioner = ZitadelRoleProvisioner::new(issuer, token)?;
         ensure_node_role(&provisioner, &role).await?;
     }
-    let mut mcp = McpGateway::new()?;
+    // Gateway always owns MCP invocation history. This is not a switchable
+    // runtime facility: a failed persistent journal prevents startup.
+    let audit_root = if mode == GatewayMode::Test {
+        std::path::PathBuf::from(
+            std::env::var_os("HOME")
+                .ok_or_else(|| anyhow::anyhow!("Test Gateway needs a private HOME"))?,
+        )
+        .join(".local/state/briareus/gateway/audit")
+        .join(config.runtime.port.to_string())
+    } else {
+        std::path::PathBuf::from("/var/lib/briareus/gateway/audit")
+    };
+    let mut mcp = McpGateway::new(&audit_root, crate::presentation::mcp::AUDIT_MAX_BYTES)?;
     if let Some(private) = config.private_identity.as_ref()
         && !skills_environment.is_empty()
     {
@@ -114,6 +126,7 @@ pub async fn run() -> anyhow::Result<()> {
         crate::infrastructure::telemetry::GatewayTelemetry::start(config.telemetry)
     })
     .await??;
+    mcp = mcp.with_audit_telemetry(telemetry.clone());
     let state = AppState {
         telemetry: telemetry.clone(),
         mode,

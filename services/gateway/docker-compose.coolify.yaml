@@ -63,3 +63,10 @@ services:
     tmpfs:
       - "/tmp:size=16m"
     user: "10001:10001"
+    volumes:
+      - source: gateway-audit
+        target: /var/lib/briareus/gateway
+        type: volume
+volumes:
+  gateway-audit:
+    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-gateway-audit"

@@ -56,6 +56,7 @@ pub(crate) enum ProxyFailure {
     McpSessionUnavailable,
     McpSessionConflict,
     McpBoundaryInvalidated,
+    McpAuditUnavailable,
 }
 
 impl ProxyFailure {
@@ -72,6 +73,7 @@ impl ProxyFailure {
             Self::McpSessionUnavailable => "mcp_session_unavailable",
             Self::McpSessionConflict => "mcp_session_conflict",
             Self::McpBoundaryInvalidated => "mcp_boundary_invalidated",
+            Self::McpAuditUnavailable => "mcp_audit_unavailable",
         }
     }
 }
@@ -97,6 +99,8 @@ struct Inner {
     rejections: Counter<u64>,
     duration: Histogram<f64>,
     phase_duration: Histogram<f64>,
+    mcp_tool_calls: Counter<u64>,
+    mcp_tool_duration: Histogram<f64>,
 }
 
 impl GatewayTelemetry {
@@ -121,6 +125,11 @@ impl GatewayTelemetry {
             .f64_histogram("gateway.mcp.phase.duration")
             .with_unit("ms")
             .build();
+        let mcp_tool_calls = meter.u64_counter("gateway.mcp.tool.calls").build();
+        let mcp_tool_duration = meter
+            .f64_histogram("gateway.mcp.tool.duration")
+            .with_unit("ms")
+            .build();
         Ok(Self(Some(Arc::new(Inner {
             providers,
             tracer,
@@ -130,6 +139,8 @@ impl GatewayTelemetry {
             rejections,
             duration,
             phase_duration,
+            mcp_tool_calls,
+            mcp_tool_duration,
         }))))
     }
 
@@ -213,6 +224,41 @@ impl GatewayTelemetry {
                 ],
             );
         }
+    }
+
+    // Passive semantic completion observation; this is not yet a durable audit record.
+    pub(crate) fn record_mcp_tool_result(
+        &self,
+        service: &str,
+        status: u16,
+        started: Instant,
+        tool: &str,
+        outcome: &str,
+    ) {
+        let Some(inner) = &self.0 else { return };
+        let attrs = [
+            KeyValue::new("gateway.mcp.service", service.to_owned()),
+            KeyValue::new("gateway.mcp.tool.outcome", outcome.to_owned()),
+            KeyValue::new("http.response.status_code", i64::from(status)),
+        ];
+        inner.mcp_tool_calls.add(1, &attrs);
+        let duration = started.elapsed();
+        inner
+            .mcp_tool_duration
+            .record(duration.as_secs_f64() * 1000., &attrs);
+        let now = SystemTime::now();
+        let mut span = inner
+            .tracer
+            .span_builder("gateway.mcp.tool")
+            .with_kind(SpanKind::Internal)
+            .with_start_time(now.checked_sub(duration).unwrap_or(now))
+            .start(&inner.tracer);
+        span.set_attributes(attrs.to_vec());
+        span.set_attribute(KeyValue::new("mcp.tool.name", tool.to_owned()));
+        if matches!(outcome, "rpc_error" | "tool_error") {
+            span.set_status(Status::error("MCP tool reported failure"));
+        }
+        span.end_with_timestamp(now);
     }
 
     pub(crate) fn shutdown(&self) {

@@ -405,6 +405,7 @@ impl GatewayConfig {
                     .ok_or_else(|| anyhow::anyhow!("Private identity required"))?,
             )?;
         }
+
         let websocket_max_bytes = read("GATEWAY_WS_MAX_MESSAGE_BYTES")
             .map(|value| {
                 value

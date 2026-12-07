@@ -107,3 +107,17 @@ The authenticated Skills Manager proxy also forwards explicit upstream checks
 and local ZIP exports to the Hand. Only the export route accepts a bounded
 32 MiB binary response with ZIP media type and signature; other management
 responses retain their JSON limits. Export responses are non-cacheable.
+
+## Transitional Gateway-owned MCP audit reader (#594)
+
+The API exposes authenticated, read-only
+`GET /admin/api/calls/gateway?cursor=<byte-offset>&max_bytes=<2048..65536>`.
+It delegates to Gateway's existing private service-token connection at
+`GET /internal/audit/v1/events`, validates the bounded owner response and
+returns it with the same admin identity and `no-store` protections as the
+other `/admin/api/*` routes. This is a separate view of Gateway-owned
+append-only records; the API does not write into Gateway's audit store or
+make Gateway execution depend on this read. The legacy `/admin/api/calls`
+view and persisted history are unchanged until an explicit, deduplicated
+UI/storage migration. Read cursor refers to whole NDJSON lines, not event
+counts; interruption preserves unmatched `started` events as unknown.

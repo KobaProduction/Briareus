@@ -52,6 +52,31 @@ async fn server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
     (url, task)
 }
 
+// Each isolated transport test owns a unique durable journal and cleans it
+// up only after its Gateway has released the file lock.
+struct TestJournalDir(std::path::PathBuf);
+
+impl TestJournalDir {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Self(std::env::temp_dir().join(format!(
+            "briareus-gateway-audit-fixture-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TestJournalDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[tokio::test]
 async fn forwards_exact_bytes_and_backend_session_no_replay_or_authority_leak() {
     const INIT: &str = r#"{ "jsonrpc":"2.0", "id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#;
@@ -108,7 +133,8 @@ async fn forwards_exact_bytes_and_backend_session_no_replay_or_authority_leak() 
         }),
     );
     let (url, task) = server(app).await;
-    let gateway = McpGateway::new().unwrap();
+    let audit_root = TestJournalDir::new();
+    let gateway = McpGateway::new(audit_root.path(), journal::MAX_BYTES).unwrap();
     let owner = principal("alice", "client", 60);
     let result = gateway
         .handle(
@@ -209,7 +235,8 @@ async fn streaming_response_is_not_buffered_and_expires_at_admitting_token() {
         }),
     );
     let (url, task) = server(app).await;
-    let gateway = McpGateway::new().unwrap();
+    let audit_root = TestJournalDir::new();
+    let gateway = McpGateway::new(audit_root.path(), journal::MAX_BYTES).unwrap();
     let owner = principal("alice", "client", 2);
     let response = tokio::time::timeout(
         Duration::from_secs(1),
@@ -251,7 +278,8 @@ async fn post_completes_without_control_panel_or_global_call_deadline() {
         }),
     );
     let (url, task) = server(app).await;
-    let gateway = McpGateway::new().unwrap();
+    let audit_root = TestJournalDir::new();
+    let gateway = McpGateway::new(audit_root.path(), journal::MAX_BYTES).unwrap();
     let owner = principal("alice", "client", 60);
     let response = gateway
         .handle(
@@ -285,7 +313,8 @@ async fn upstream_http_and_local_capacity_have_distinct_failure_categories() {
         any(|| async { (StatusCode::SERVICE_UNAVAILABLE, "fixture unavailable") }),
     );
     let (url, task) = server(app).await;
-    let mut gateway = McpGateway::new().unwrap();
+    let audit_root = TestJournalDir::new();
+    let mut gateway = McpGateway::new(audit_root.path(), journal::MAX_BYTES).unwrap();
     let owner = principal("alice", "client", 60);
     let response = gateway
         .handle(
@@ -343,7 +372,10 @@ async fn upstream_http_and_local_capacity_have_distinct_failure_categories() {
 #[test]
 fn skills_assertions_are_private_and_bound_to_verified_principal() {
     let key = SkillsIdentityKey::new("fixture-token", "fixture-environment").unwrap();
-    let gateway = McpGateway::new().unwrap().with_skills_identity(key.clone());
+    let audit_root = TestJournalDir::new();
+    let gateway = McpGateway::new(audit_root.path(), journal::MAX_BYTES)
+        .unwrap()
+        .with_skills_identity(key.clone());
     let skills = ServiceIdentity::new("skills-manager", "Skills Manager", "knowledge").unwrap();
     let owner = principal("alice", "client", 60);
     let canonical = Url::parse("http://skills-manager-mcp-hand:8000/mcp").unwrap();
@@ -382,4 +414,169 @@ fn skills_assertions_are_private_and_bound_to_verified_principal() {
         "forged".parse().unwrap(),
     );
     assert!(transport_headers(&headers).is_empty());
+}
+
+#[tokio::test]
+async fn passive_tool_observation_preserves_json_rpc_request_and_sse_response_bytes() {
+    const CALL: &str = r#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"list_actions","arguments":{"opaque":"keep exact"}}}"#;
+    const SSE: &str = concat!(
+        "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\r\n\r\n",
+        "id: 42\r\nevent: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"secret response remains private\"}]}}\r\n\r\n"
+    );
+    let app = Router::new().route(
+        "/mcp",
+        any(|req: Request<Body>| async move {
+            let raw = to_bytes(req.into_body(), 65536).await.unwrap();
+            assert_eq!(raw.as_ref(), CALL.as_bytes());
+            let chunks: Vec<_> = SSE
+                .as_bytes()
+                .chunks(2)
+                .map(|part| Ok::<_, Infallible>(Bytes::copy_from_slice(part)))
+                .collect();
+            Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(Body::from_stream(futures_util::stream::iter(chunks)))
+                .unwrap()
+        }),
+    );
+    let (url, task) = server(app).await;
+    let input: Vec<_> = CALL
+        .as_bytes()
+        .chunks(1)
+        .map(|part| Ok::<_, Infallible>(Bytes::copy_from_slice(part)))
+        .collect();
+    let call = Request::builder()
+        .method(Method::POST)
+        .uri("/svc/github/mcp")
+        .header("content-type", "application/json")
+        .body(Body::from_stream(futures_util::stream::iter(input)))
+        .unwrap();
+    let audit_root = TestJournalDir::new();
+    let gateway = McpGateway::new(audit_root.path(), journal::MAX_BYTES)
+        .unwrap()
+        .with_audit_telemetry(GatewayTelemetry::default());
+    let response = gateway
+        .handle(service(), url, &principal("alice", "client", 60), call)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let received = to_bytes(response.into_body(), 65536).await.unwrap();
+    assert_eq!(received.as_ref(), SSE.as_bytes());
+    task.abort();
+}
+
+#[tokio::test]
+async fn owned_gateway_journal_retains_tool_outcome_with_no_panel_api() {
+    const CALL: &str = r#"{"jsonrpc":"2.0","id":"42","method":"tools/call","params":{"name":"list_actions","arguments":{"sensitive":"never store"}}}"#;
+    const RESULT: &str = r#"{"jsonrpc":"2.0","id":"42","result":{"isError":true,"content":[{"type":"text","text":"secret output"}]}}"#;
+    let root = std::env::temp_dir().join(format!(
+        "briareus-gateway-journal-fixture-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let app = Router::new().route(
+        "/mcp",
+        any(|req: Request<Body>| async move {
+            let request = to_bytes(req.into_body(), 65536).await.unwrap();
+            assert_eq!(request.as_ref(), CALL.as_bytes());
+            Response::builder()
+                .header("content-type", "application/json")
+                .body(Body::from(RESULT))
+                .unwrap()
+        }),
+    );
+    let (url, task) = server(app).await;
+    let gateway = McpGateway::new(&root, 65536).unwrap();
+    let call = Request::builder()
+        .method(Method::POST)
+        .uri("/svc/github/mcp")
+        .header("content-type", "application/json")
+        .body(Body::from(CALL))
+        .unwrap();
+    let response = gateway
+        .handle(service(), url, &principal("alice", "client", 60), call)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(to_bytes(response.into_body(), 65536).await.unwrap(), RESULT);
+    // The test has no Control Panel process. Both records are synchronized.
+    let records = std::fs::read_to_string(root.join("events.ndjson")).unwrap();
+    let records: Vec<serde_json::Value> = records
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["subject"], "alice");
+    assert_eq!(records[0]["service"], "github");
+    assert_eq!(records[1]["mcp_outcome"], "tool_error");
+    assert_eq!(records[1]["tool"], "list_actions");
+    let encoded = serde_json::to_string(&records).unwrap();
+    assert!(!encoded.contains("never store"));
+    assert!(!encoded.contains("secret output"));
+    drop(gateway);
+    task.abort();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn full_gateway_audit_refuses_dispatch_before_native_call() {
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    let root = std::env::temp_dir().join(format!(
+        "briareus-gateway-full-journal-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("events.ndjson");
+    let mut output = std::fs::File::create(&file).unwrap();
+    let mut payload = serde_json::to_string(&serde_json::json!({"fixture": "a".repeat(200)}))
+        .unwrap()
+        .into_bytes();
+    payload.push(b'\n');
+    let mut len = 0usize;
+    while len + payload.len() <= 65536 - 250 {
+        output.write_all(&payload).unwrap();
+        len += payload.len();
+    }
+    output.sync_all().unwrap();
+    drop(output);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let app = Router::new().route(
+        "/mcp",
+        any(move || {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            }
+        }),
+    );
+    let (url, task) = server(app).await;
+    let gateway = McpGateway::new(&root, 65536).unwrap();
+    let response = gateway
+        .handle(
+            service(),
+            url,
+            &principal("alice", "client", 60),
+            request(Method::POST, None, "{}"),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response.extensions().get::<ProxyFailure>(),
+        Some(&ProxyFailure::McpAuditUnavailable)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    task.abort();
+    drop(gateway);
+    std::fs::remove_dir_all(&root).unwrap();
 }

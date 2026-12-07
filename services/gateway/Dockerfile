@@ -20,6 +20,7 @@ RUN cargo build --release --locked --manifest-path services/gateway/Cargo.toml
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netcat-openbsd \
     && rm -rf /var/lib/apt/lists/*
+RUN install -d -o 10001 -g 10001 -m 0700 /var/lib/briareus/gateway
 COPY --from=build /src/services/gateway/target/release/briareus-gateway /usr/local/bin/briareus-gateway
 USER 10001:10001
 ENV PORT=8000 BIND_HOST=0.0.0.0

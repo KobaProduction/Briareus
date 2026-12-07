@@ -178,3 +178,52 @@ dropped capabilities. SIGTERM/SIGINT stops admission and drains for at most
 20 seconds inside the 35-second Compose stop grace, including the bounded telemetry shutdown. Completion of in-flight
 effects after that deadline is not guaranteed. `/health` reports the
 Coolify `SOURCE_COMMIT` when supplied (with `BUILD_SHA` for local tests).
+
+## Gateway-owned MCP invocation audit
+
+Gateway is the **single required owner** of authenticated public MCP invocation
+history. It records admission and completion in its private append-only journal,
+without using an MCP-to-MCP proxy or Control Panel write callback. During
+Gateway-first deployment, older Hand images may briefly retain their previous
+Panel event publisher; they are replaced in the second release, not preserved
+as a fallback or feature of Gateway. Hands retain independent native
+execution/job evidence and direct OpenTelemetry export through OTLP.
+
+The Gateway always opens and locks its durable journal **before** accepting
+traffic. The production path is fixed at
+`/var/lib/briareus/gateway/audit/events.ndjson`, in the persistent named
+`gateway-audit` volume; the runtime UID is `10001`. There are **no environment
+flags or variables for switching MCP audit on or off**. The journal's
+non-configurable 256 MiB budget is enforced before dispatch. If the mount,
+writer lock, existing records or capacity are invalid, startup or MCP admission
+fails closed. Production must provision and monitor this volume; operators
+must arrange owner-authorized retention/archiving before exhaustion. Journal
+files must never be truncated or deleted under a running Gateway.
+
+Each admitted exchange synchronizes a `started` record before the first
+upstream byte is sent, and a distinct `completed` record at response EOF.
+If the connection, process or native Hand fails before completion, the
+retained `started` record documents an **unknown outcome** and is never
+silently converted into success. The bounded passive observer inspects at most
+16 KiB of a `tools/call` request and 16 KiB of a JSON result or individual
+SSE event, correlates matching JSON-RPC IDs, and differentiates `isError` and
+protocol errors. Large, incomplete and encoded results remain `unknown`.
+Raw arguments, native output, credentials and MCP session IDs never enter the
+journal. The original HTTP stream and backpressure remain unchanged.
+
+Gateway emits sanitized OTLP tool-result measurements from the same boundary.
+The normal `OTEL_ENDPOINT` setting controls only external telemetry export;
+**it never disables the mandatory local MCP audit**. For native isolated tests
+only, audit files are placed under that fixture's private `HOME` and port,
+not the production data volume.
+
+Readback uses Gateway's existing internal service-token and canonical Host
+checks at `GET /internal/audit/v1/events` with a bounded byte cursor. Control
+Panel API is solely an authenticated read client through
+`GET /admin/api/calls/gateway`. The administrative applications are not needed
+for MCP authorization, execution, storage or recovery. Historical Panel audit
+rows are retained for data continuity. Old deployed Hands are replaced only
+after Gateway journal acceptance; no legacy publisher remains in the final
+source or deployed runtime.
+The old MCP Calls UI is not yet a unified view of these owner-local records,
+and this display gap must be addressed in the administrative cutover.

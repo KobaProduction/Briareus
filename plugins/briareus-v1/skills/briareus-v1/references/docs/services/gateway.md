@@ -32,3 +32,19 @@ Gateway alone owns external token verification, browser sessions and node-role p
 Provider discovery lives in shared libraries consumed by Gateway and API; it is **not another deployment**. A missing optional Hand must be distinguishable from authorization failure and must not disable other providers. Gateway never becomes a local OAuth issuer or an account integration credential store and has no root aggregate MCP Bridge endpoint.
 
 For path contracts and resources see [MCP clients](../oauth-chatgpt.md), [runtime](../core/runtime.md), [Gateway source](../../services/gateway/README.md), and [deployment](../operations/deployment.md).
+
+## MCP audit ownership (operator decision 2026-12-07)
+
+Gateway is the **mandatory** owner of authenticated public MCP request and
+response audit. Its durable, bounded journal is always enabled: startup must
+open the persistent private volume successfully, and every admitted request
+must be recorded before dispatch. No audit mode flags, additional environment
+variables, MCP-to-MCP proxy, or Control Panel API write callbacks are used.
+
+The passive JSON-RPC/SSE observer classifies verified tool outcomes without
+rewriting upstream streams. Internal native Ghidra job and engine diagnostics
+remain Hand-owned; Hands export technical metrics and logs independently to
+OTLP. Control Panel API is a read client for Gateway's private audit, not an
+execution dependency. Historical audit rows remain preserved, but no legacy
+Hand-side reporting path is maintained in the new source. See the
+[Gateway implementation](../../services/gateway/README.md).

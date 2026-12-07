@@ -1,10 +1,14 @@
-//! Authenticated HTTP transport to a Hand. No MCP SDK, handshake, JSON-RPC
-//! interpretation or protocol translation lives here.
+//! Authenticated HTTP transport to a Hand. No MCP SDK, handshake, session
+//! ownership or protocol translation lives here. Bounded passive observation of
+//! tool call envelopes is separate from the byte-preserving relay.
+mod audit;
+mod journal;
 mod session;
 use crate::{
     application::mcp_session::{SessionOwner, token_deadline},
-    infrastructure::telemetry::ProxyFailure,
+    infrastructure::telemetry::{GatewayTelemetry, ProxyFailure},
 };
+use audit::AuditTap;
 use axum::{
     body::Body,
     http::{HeaderMap, HeaderName, Method, Request, StatusCode, header},
@@ -14,6 +18,7 @@ use briareus_oidc_verifier_rs::VerifiedPrincipal;
 use briareus_service_discovery_rs::ServiceIdentity;
 use briareus_skills_contracts::{SKILLS_IDENTITY_HEADER, SkillsIdentityKey};
 use futures_util::StreamExt;
+use journal::AuditJournal;
 use session::SessionBoundary;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::{
@@ -25,6 +30,7 @@ use url::Url;
 const SESSION_HEADER: &str = "mcp-session-id";
 const MAX_IN_FLIGHT: usize = 512;
 const MAX_SURFACES: usize = 1024;
+pub(crate) const AUDIT_MAX_BYTES: u64 = journal::MAX_BYTES;
 
 struct ProviderSurface {
     identity: ServiceIdentity,
@@ -38,6 +44,8 @@ pub struct McpGateway {
     client: reqwest::Client,
     in_flight: Arc<Semaphore>,
     skills_identity: Option<SkillsIdentityKey>,
+    audit_telemetry: GatewayTelemetry,
+    audit_journal: AuditJournal,
 }
 
 fn failure(status: StatusCode, reason: ProxyFailure) -> Response {
@@ -112,7 +120,8 @@ fn backend_target(raw: &str, query: Option<&str>) -> Option<Url> {
 }
 
 impl McpGateway {
-    pub fn new() -> anyhow::Result<Self> {
+    pub fn new(root: &std::path::Path, cap: u64) -> anyhow::Result<Self> {
+        let audit_journal = AuditJournal::open(root, cap)?;
         Ok(Self {
             inner: Arc::new(Mutex::new(HashMap::new())),
             client: reqwest::Client::builder()
@@ -124,11 +133,18 @@ impl McpGateway {
                 .build()?,
             in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             skills_identity: None,
+            audit_telemetry: GatewayTelemetry::default(),
+            audit_journal,
         })
     }
 
     pub fn with_skills_identity(mut self, key: SkillsIdentityKey) -> Self {
         self.skills_identity = Some(key);
+        self
+    }
+
+    pub fn with_audit_telemetry(mut self, telemetry: GatewayTelemetry) -> Self {
+        self.audit_telemetry = telemetry;
         self
     }
 
@@ -190,6 +206,10 @@ impl McpGateway {
             .map(|surface| surface.boundary.clone())
     }
 
+    pub async fn audit_page(&self, cursor: u64, limit: usize) -> Result<serde_json::Value, ()> {
+        self.audit_journal.page(cursor, limit).await.map_err(|_| ())
+    }
+
     pub async fn handle(
         &self,
         service: ServiceIdentity,
@@ -230,6 +250,7 @@ impl McpGateway {
             return failure(StatusCode::BAD_GATEWAY, ProxyFailure::ResponseBuild);
         };
         let skills_context = self.skills_context(&service, &target, &method, principal);
+        let service_id = service.id.clone();
         let Some(boundary) = self.boundary(service, &backend_url).await else {
             return status_failure(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -240,6 +261,21 @@ impl McpGateway {
             Ok(admission) => admission,
             Err(status) => return session_failure(status),
         };
+        // Journal admission is a hard prerequisite for every forwarded MCP
+        // exchange. Control Panel availability never participates.
+        let ticket = match self
+            .audit_journal
+            .begin(&service_id, principal, &method)
+            .await
+        {
+            Ok(ticket) => ticket,
+            Err(_) => {
+                return status_failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    ProxyFailure::McpAuditUnavailable,
+                );
+            }
+        };
         // A Hand owns tool execution deadlines. Only transport header
         // deadlines and the admitting token's expiry belong here.
         let request_deadline = authority_deadline;
@@ -249,11 +285,52 @@ impl McpGateway {
             authority_deadline.min(Instant::now() + Duration::from_secs(30))
         };
         let (parts, body) = request.into_parts();
+        // Inspect only JSON POST tool calls; other methods stay opaque.
+        let mut audit = if method == Method::POST
+            && parts
+                .headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| {
+                    v.split(";")
+                        .next()
+                        .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"))
+                })
+            && !parts.headers.contains_key(header::CONTENT_ENCODING)
+        {
+            Some(AuditTap::new(self.audit_telemetry.clone(), service_id))
+        } else {
+            None
+        };
+        let request_observer = audit.as_ref().map(AuditTap::observer);
+        let request_stream = futures_util::stream::unfold(
+            (Box::pin(body.into_data_stream()), request_observer),
+            |(mut input, observer)| async move {
+                match input.next().await {
+                    Some(item) => {
+                        if let (Some(probe), Ok(bytes)) = (&observer, &item)
+                            && let Ok(mut probe) = probe.lock()
+                        {
+                            probe.request_chunk(bytes);
+                        }
+                        Some((item, (input, observer)))
+                    }
+                    None => {
+                        if let Some(probe) = observer
+                            && let Ok(mut probe) = probe.lock()
+                        {
+                            probe.request_complete();
+                        }
+                        None
+                    }
+                }
+            },
+        );
         let mut outbound = self
             .client
             .request(method.clone(), target)
             .headers(transport_headers(&parts.headers))
-            .body(reqwest::Body::wrap_stream(body.into_data_stream()));
+            .body(reqwest::Body::wrap_stream(request_stream));
         if let Some(context) = skills_context
             && let Ok(mut value) = axum::http::HeaderValue::from_str(&context)
         {
@@ -307,19 +384,51 @@ impl McpGateway {
         if let Err(status) = admission.complete(status, returned.as_deref(), &method) {
             return session_failure(status);
         }
+        if let Some(tap) = audit.as_mut() {
+            tap.response(
+                status.as_u16(),
+                upstream
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                upstream.headers().contains_key(header::CONTENT_ENCODING),
+            );
+        }
         let headers = transport_headers(upstream.headers());
         // Owning the semaphore and transport in the response stream bounds
         // concurrent streams, propagates backpressure and drops on disconnect.
         let stream = futures_util::stream::unfold(
-            (Box::pin(upstream.bytes_stream()), boundary, permit),
-            move |(mut stream, boundary, permit)| async move {
+            (
+                Box::pin(upstream.bytes_stream()),
+                boundary,
+                permit,
+                audit,
+                Some(ticket),
+            ),
+            move |(mut stream, boundary, permit, mut audit, mut ticket)| async move {
                 let chunk = tokio::select! {
                     biased;
                     _=tokio::time::sleep_until(request_deadline)=>return None,
                     _=boundary.invalidated()=>return None,
                     chunk=stream.next()=>chunk,
                 };
-                chunk.map(|chunk| (chunk, (stream, boundary, permit)))
+                if let Some(tap) = audit.as_mut() {
+                    match &chunk {
+                        Some(item) => tap.observe(item),
+                        None => tap.completed(),
+                    }
+                }
+                if chunk.is_none()
+                    && let Some(ticket) = ticket.take()
+                {
+                    let observation = audit.as_ref().and_then(AuditTap::snapshot);
+                    if ticket.complete(status.as_u16(), observation).await.is_err() {
+                        eprintln!(
+                            "Gateway durable MCP audit completion failed; subsequent writes may be unavailable"
+                        );
+                    }
+                }
+                chunk.map(|chunk| (chunk, (stream, boundary, permit, audit, ticket)))
             },
         );
         let mut response = Response::new(Body::from_stream(stream));

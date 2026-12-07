@@ -40,6 +40,10 @@ services:
       OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
       OTEL_METRIC_EXPORT_INTERVAL_MS: "${OTEL_METRIC_EXPORT_INTERVAL_MS:-30000}"
     networks: [briareus-private]
+    volumes:
+      - type: volume
+        source: gateway-audit
+        target: /var/lib/briareus/gateway
     ports: ["127.0.0.1:18080:8000"]
     healthcheck:
       test: [CMD, nc, -z, -w, "1", 127.0.0.1, "8000"]
@@ -51,3 +55,6 @@ networks:
   briareus-private:
     external: true
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-private
+volumes:
+  gateway-audit:
+    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-gateway-audit
