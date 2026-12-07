@@ -51,7 +51,6 @@ consumer acceptance are separate from the source catalog.
 ## Source layout
 
 ```text
-clients/chrome-groups/            # optional Chrome group companion (not deployed as a Hand)
 services/
   control-panel/{ui,api}/       # separately deployed Control Panel applications
   gateway/                 # native public routing and bearer resource boundary
