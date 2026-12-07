@@ -5,7 +5,7 @@ The `shared/` tree is a **library tree**, not a fourth runtime subsystem or a se
 ## Service catalog and discovery
 
 - `shared/services/catalog` owns the single built-in provider catalog JSON and its validated Python/native consumers (identity, group and MCP path metadata).
-- `shared/service-discovery` is the native Rust discovery/lease library consumed by **Control Panel API, Gateway and Hands** (directly or through shared crates); it is not a discovery container. The Python `shared/services/discovery` package is retained for compatibility tests.
+- `shared/service-discovery` is the native Rust discovery/lease library consumed by **Control Panel API, Gateway and Hands** (directly or through shared crates); it is not a discovery container. The retired Python discovery implementation and its tests have been removed after native acceptance.
 - MCP Hands advertise bounded, environment-scoped leases in the existing Valkey.
 - Private readiness/identity metadata and node environment must agree before a provider is treated as connected.
 - The UI distinguishes an available Hand from a known-but-unavailable source catalog item.

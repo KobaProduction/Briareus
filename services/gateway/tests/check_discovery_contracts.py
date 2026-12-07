@@ -25,7 +25,6 @@ from starlette.routing import Route
 ROOT = Path(__file__).resolve().parents[3]
 for directory in (
     "shared/services/catalog/src",
-    "shared/services/discovery/src",
     "shared/cache/src",
     "shared/python/environment-models/src",
     "shared/python/environment-parsing/src",

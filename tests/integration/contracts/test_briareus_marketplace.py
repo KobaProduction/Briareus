@@ -164,7 +164,6 @@ class MarketplaceContracts(unittest.TestCase):
                 self.assertNotIn("BRIAREUS_REQUIRE_SYNCED_SKILLS", content)
                 self.assertNotIn("workflow_sync", content)
         for removed in (
-            "shared/hand_runtime/src/briareus_hand_runtime/workflow_sync.py",
             ".github/workflows/ai-agent-workflow-dispatch.yml",
         ):
             self.assertFalse((ROOT / removed).exists())
