@@ -9,7 +9,7 @@ This is an **ownership map**, not a copy of real Coolify variable values.
 | Gateway only | `MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL` | Project Shared Variable for the common API application JSON key; runtime-only references; independent of public client and provisioning |
 | Gateway only | `OIDC_PROVISIONING_TOKEN` | Project-scoped protected service-account token when shared by both nodes; preserve node-specific credentials when genuinely distinct |
 | Internal services | `BRIAREUS_SERVICE_TOKEN` | Separate shared private credential; recreate consumers after rotation |
-| Dependencies + API + Skills Manager | `POSTGRES_DATABASE`, `POSTGRES_USERNAME`, `POSTGRES_PASSWORD` | Existing node database and shared runtime-only password; Skills Manager owns its own schema, not a new credential |
+| Dependencies + API + Skills Manager + Grafana Hand | `POSTGRES_DATABASE`, `POSTGRES_USERNAME`, `POSTGRES_PASSWORD` | Existing node database and shared runtime-only password; Skills Manager and Grafana Hand own their respective schemas, not new credentials |
 | Dependencies + consumers | Valkey ACL credentials and private URLs | Cache/discovery, not user authority |
 | Dependencies | `CHROMIUM_MEMORY_LIMIT`, `CHROMIUM_SHM_SIZE` (default `4g`) and configured swap policy | Container cgroup memory limit and shared-memory tmpfs capacity; live changes require separate verification |
 | Serena Hand + Engine | `SERENA_MAX_PROCESSES` (default `0` = unlimited), `SERENA_MEMORY_LIMIT` (Engine), `SERENA_HAND_MEMORY_LIMIT` (Hand), idle cleanup (Hand) | Shared project-session cap, separate memory budgets; required `SERENA_STATE_VOLUME` selects the same existing state volume on both applications; workspace uses the node-scoped name |

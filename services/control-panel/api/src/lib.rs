@@ -12,6 +12,7 @@ pub mod dependencies;
 pub mod events;
 pub mod files;
 pub mod frontend_telemetry;
+pub mod grafana_policy;
 pub mod identity;
 pub mod internal;
 pub mod policies;

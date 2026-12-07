@@ -57,22 +57,69 @@ are not accepted; configure them in Grafana UI. Tool-name coverage is complete; 
 
 ## Runtime policy and safety
 
-The Grafana Hand has no provider-specific environment variables or shared
-variable settings. Existing Briareus private service credentials, discovery
-and telemetry configuration remain inherited infrastructure inputs.
-The persisted runtime policy belongs to Control Panel (Grafana → Parameters).
-The Hand has no separate database. Core groups (connection, metrics, search,
-dashboards, datasources, stored panel queries, navigation and alerting) are
-enabled by default in read-only mode. All other categories are opt-in. Write
-operations require the administrator's write switch, provider RBAC and explicit
-confirmation. All tool definitions remain listed regardless of policy. The durable authority
-is read on every tools/call with no cached grant; disabled calls return an
-explicit Control Panel error. Policy unavailability fails closed.
-Changes govern new invocations, not already admitted in-flight operations.
+Grafana Hand owns its tool policy in the `grafana_hand` schema of the existing
+node PostgreSQL database. Control Panel (Grafana → Parameters) is a management
+client of the fixed private, service-token-authenticated policy endpoint.
+Core groups (connection, metrics, search, dashboards, datasources, stored
+panel queries, navigation and alerting) are enabled by default in read-only
+mode. Optional categories and writes are opt-in. Write operations still
+require provider RBAC and explicit confirmation.
+
+The [shared Grafana policy contract](https://github.com/KobaProduction/Briareus/blob/v1/shared/contracts/grafana/README.md)
+owns the classified catalog and common admission predicate. `tools/list`
+publishes only currently admitted tools; `tools/call` independently reads the
+latest owner policy and rejects disabled methods even when a client retained
+their old schemas. Administrators can exclude individual tools within an
+enabled category. Group switch, exclusions, writes and dependencies intersect.
+The Hand checks its classified inventory against actual tool metadata at
+startup. Policy reads fail closed on owner-storage failure, not on absence of
+Control Panel. Existing account resolution and audit delivery still use the
+panel and remain migration debt in #594; this policy change does not certify
+full Grafana runtime independence.
+
+The editor shows the full 145-tool inventory, expandable groups, individual
+exclusions and a draft count. The core read-only preset publishes 24 tools
+with no individual exclusions. Actual saved settings may differ. Presets do
+not clear individual exclusions or implicitly grant writes. Revision-checked
+updates preserve exclusions omitted by older UI clients. Saving does not
+restart Grafana or change its datasources. Refresh the MCP client catalog
+explicitly after a policy update. There is no automatic client-refresh
+guarantee. Changes govern new invocations, not already admitted operations.
+
+### Existing policy cutover
+
+Reuse the existing node database and `POSTGRES_DATABASE`,
+`POSTGRES_USERNAME`, `POSTGRES_PASSWORD` (the same protected runtime-only
+environment shared-variable reference used by Skills Manager). Verify the
+saved references, target node, original policy and recoverable PostgreSQL
+backup before publication. No new database service or password is required.
+
+On startup, a transaction-scoped advisory lock serializes initial ownership
+transfer. If the owner schema is absent, a complete existing
+`public.grafana_runtime_settings` row is locked, validated and copied to the
+new schema. The original category serialization, write permission and
+revision are retained in the owner row's immutable recovery snapshot.
+The old row is neutralized to no categories/no writes and guarded against
+legacy writes in the same transaction. The new policy preserves its original
+revision and permissions. This prevents an old Hand from admitting actions
+using stale legacy grants. The old panel's legacy schema remains structurally
+unchanged. No old reader can re-enable the legacy policy. A genuinely fresh
+database initializes the core read-only profile; an incomplete legacy
+schema or invalid existing owner state fails closed.
+
+After this transaction subsequent owner starts read only the owner schema.
+The new panel proxies policy management; it does not open the owner tables.
+An independently deployed older panel/Hand may temporarily report unavailable
+or deny Grafana calls during cutover. Do not fall back to legacy writes.
+An image rollback alone does not reverse the authority transfer. A reviewed
+reverse transfer of the latest owner policy, with both writers quiesced,
+is necessary before reopening the old writer. Preserve the recovery snapshot
+and database backup. Local fixtures explicitly select
+`GRAFANA_DATABASE_BACKEND=sqlite` and `GRAFANA_SQLITE_PATH`; production
+uses PostgreSQL without fallback.
 
 Stored panel queries and the MCP App require their relevant source categories;
-Prometheus does not require Loki. API Request is allowlisted and cannot bypass
-the disabled folder/datasource categories. Optional integrations do not require
+Prometheus does not require Loki. Both stored-panel and App calls require the corresponding direct-query tool to be enabled as well. API Request is allowlisted and cannot bypass the disabled folder/datasource categories or their relevant tool exclusions. The App resource is exposed only when its rendering tool is admitted. Optional integrations do not require
 external provider services at startup. Release acceptance remains separate.
 
 Updates verify dashboard identity and version and never force overwrite.
@@ -97,8 +144,14 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
 ```
 
-Run `tests/check_mcp_contracts.py` with the repository's frozen Python
-test environment after building the native binary. The synthetic fixtures
+The old Grafana synthetic provider contracts remain in
+`tests/check_mcp_contracts.py` as migration debt under #597, not a basis for
+new Python tests. The CI job seeds isolated owner-policy SQLite fixtures using
+the native Rust `examples/policy_fixture.rs` and executes the retained 18
+legacy cases in their required read/write profiles. The obsolete dynamic
+policy test has been replaced by native Rust catalog, policy-store, HTTP
+management and PostgreSQL migration contracts. No Python implementation or
+new Python fixture code is added. The synthetic fixtures
 exercise the registered tool surface; they do not prove live Grafana or
 complete upstream behavioral parity. Compose publishes no port; the Gateway
 owns external OAuth. The official MCP Go server is not a runtime dependency.

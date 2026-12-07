@@ -14,6 +14,10 @@ Each Hand is an **independently packaged, optionally deployed MCP application** 
 | Knowledge and agent context | `skills-manager` | [Skills Manager](skills.md) |
 | Semantic code tools | `serena` | [Serena](semantic.md) |
 
+## Public tool contracts
+
+Follow the [canonical MCP catalog contract](tool-catalog.md) for semantic deduplication, explicit target selection and managed capability exposure.
+
 ## Knowledge family
 
 The independent `knowledge` category is not limited to software development.

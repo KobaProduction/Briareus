@@ -10,6 +10,8 @@
 4. For Compose/Coolify, identity configuration, Git and data changes: [operations](docs/operations/README.md) and [deployment owner](deploy/README.md).
 5. For migrations/tests: [test contracts](tests/README.md), [API test backends](services/control-panel/api/tests/README.md) and [local quality gate](docs/operations/testing.md).
 
+For public MCP tool changes, follow the binding [catalog contract](docs/hands/tool-catalog.md): one semantic operation, explicit target selection, owner-managed exposure and invocation enforcement.
+
 Read any adjacent owner domain required by the change; never substitute a historical migration note for an active owner contract.
 
 ## Version and runtime boundaries

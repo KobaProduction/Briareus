@@ -18,16 +18,18 @@ API/Gateway read the shared `BRIAREUS_SERVICE_TOKEN` for private service communi
 
 ## Grafana tool policy
 
-The Grafana service Parameters tab owns the tool-category selection and
-write switch. Policy is stored in the existing Control Panel database
-(revision-checked updates; stale submissions return HTTP 409). The private
-authenticated `/internal/runtime-settings/grafana` route supplies the policy
-to the native Hand at invocation time. All tools remain discoverable; disabled
-calls return an explicit policy error. Core read categories
-are enabled initially, optional categories and writes are disabled. The
-Hand fails closed if policy cannot be retrieved; no provider-specific
-environment variable or additional database is required. See the
-[Grafana Hand](../../services/hands/observability/grafana/README.md).
+The Grafana service Parameters tab is a client of the Grafana Hand's private
+management contract. The Hand owns durable policy in its own PostgreSQL schema,
+including enabled categories, individual tool exclusions, write permission and
+revision. The panel displays the full supported inventory and effective catalog
+preview; the Hand publishes only admitted tools and independently enforces
+the latest policy on every call. Stale updates return HTTP 409. An older UI
+omitting the exclusions cannot clear them. Refresh MCP tools after saving.
+
+The legacy panel policy row is a neutralized, write-fenced compatibility
+reader after the owner migration; no new legacy storage revision is required.
+Follow the [Grafana owner cutover contract](../../services/hands/observability/grafana/README.md#existing-policy-cutover).
+Account resolution and audit remain transitional under #594.
 
 ## SigNoz alert policy
 
