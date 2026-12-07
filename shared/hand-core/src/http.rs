@@ -389,6 +389,28 @@ impl JsonHttp {
         query: &[(&str, &str)],
         max_bytes: usize,
     ) -> Result<Vec<u8>, HandError> {
+        self.read_bytes_impl(segments, query, max_bytes, false)
+            .await
+    }
+
+    /// A caller-selected provider resource may be missing at the authenticated
+    /// API endpoint. Redirect-target errors are not classified as rejections.
+    pub async fn read_resource_bytes(
+        &self,
+        segments: &[ApiSegment<'_>],
+        query: &[(&str, &str)],
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, HandError> {
+        self.read_bytes_impl(segments, query, max_bytes, true).await
+    }
+
+    async fn read_bytes_impl(
+        &self,
+        segments: &[ApiSegment<'_>],
+        query: &[(&str, &str)],
+        max_bytes: usize,
+        resource: bool,
+    ) -> Result<Vec<u8>, HandError> {
         use crate::download::{
             MAX_DOWNLOAD_BYTES, bounded_bytes, location, public_https, redirect,
         };
@@ -407,6 +429,7 @@ impl JsonHttp {
             401 => Err(HandError::Unauthorized),
             403 => Err(HandError::Forbidden),
             status if redirect(status) => public_https(location(&response)?, max_bytes).await,
+            404 if resource => Err(HandError::UpstreamStatus(404).resource_rejection()),
             status => Err(HandError::UpstreamStatus(status)),
         }
     }

@@ -19,10 +19,14 @@ use tokio::time::{sleep, timeout};
 type Client = RunningService<RoleClient, ()>;
 
 fn binary(name: &str) -> PathBuf {
-    // Cargo places native test executables in target/<profile>/deps and binaries
-    // in the parent directory, including custom CARGO_TARGET_DIR builds.
-    let path = std::env::current_exe().unwrap();
-    let binary = path.parent().unwrap().parent().unwrap().join(name);
+    // Cargo supplies the final target path even when a separate managed
+    // build directory contains the test executable and intermediate objects.
+    let path = match name {
+        "briareus-serena" => env!("CARGO_BIN_EXE_briareus-serena"),
+        "serena-contract-engine" => env!("CARGO_BIN_EXE_serena-contract-engine"),
+        _ => panic!("unknown contract binary: {name}"),
+    };
+    let binary = PathBuf::from(path);
     assert!(
         binary.is_file(),
         "missing contract binary: {}",

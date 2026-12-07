@@ -78,7 +78,7 @@ fn version() -> String {
     }
 }
 fn error_text(error: &HandError, permission: &str) -> String {
-    match error{
+    match error.root_cause(){
  HandError::Forbidden=>format!("Coolify HTTP 403 Forbidden: required API token permission '{permission}' for this operation, plus access to the selected resource. The token may lack that permission or may be blocked by its resource scope or owner restrictions. Check Coolify > Keys & Tokens > API Tokens > Edit > Permissions and Access. Also verify the token owner's role, team, resource scope and API IP allowlist. Do not enable root/write/delete to fix a read or deploy permission failure."),
  HandError::Unauthorized=>"Coolify HTTP 401 Unauthorized: the selected API token is invalid, expired or unavailable; check the configured account and its token.".into(),
  HandError::UpstreamStatus(code)=>format!("Coolify HTTP {code}"),

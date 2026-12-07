@@ -439,7 +439,9 @@ pub(crate) async fn link_scope(
                     service_digests.insert(path.clone(), digest);
                 }
                 Ok(None) => progress.service_evidence_incomplete = true,
-                Err(EngineError::Rejected(_)) if lease.confirmed() => {
+                Err(EngineError::Rejected(_) | EngineError::CallerRejected(_))
+                    if lease.confirmed() =>
+                {
                     exact_handles(lease, &[path]).await?;
                     progress.service_evidence_incomplete = true;
                     checkpoint(
@@ -459,7 +461,7 @@ pub(crate) async fn link_scope(
         .await;
         let result = match result {
             Ok(v) => v,
-            Err(EngineError::Rejected(_)) if lease.confirmed() => {
+            Err(EngineError::Rejected(_) | EngineError::CallerRejected(_)) if lease.confirmed() => {
                 close(lease, path).await?;
                 checkpoint(
                     progress,

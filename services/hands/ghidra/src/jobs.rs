@@ -102,7 +102,7 @@ impl Record {
             .saturating_add(1)
             > MAX_PROJECT_OUTPUT
         {
-            return Err(EngineError::Rejected(
+            return Err(EngineError::CallerRejected(
                 "Project checkpoint output capacity reached; prior records retained".into(),
             ));
         }
@@ -1244,7 +1244,7 @@ impl Jobs {
                     })
                     > MAX_RETAINED_OUTPUT_BUDGET
             {
-                return Err(EngineError::Rejected(
+                return Err(EngineError::CallerRejected(
                     "Job journal capacity reached; explicit retention maintenance required".into(),
                 ));
             }
@@ -1253,7 +1253,7 @@ impl Jobs {
                     && (!r.state.terminal()
                         || r.state == State::OutcomeUnknown && !r.native_termination_confirmed)
             }) {
-                return Err(EngineError::Rejected(
+                return Err(EngineError::CallerRejected(
                     "Project has an active or unconfirmed managed job".into(),
                 ));
             }
@@ -1264,7 +1264,7 @@ impl Jobs {
                             || r.state == State::OutcomeUnknown && !r.native_termination_confirmed)
                 })
             {
-                return Err(EngineError::Rejected(
+                return Err(EngineError::CallerRejected(
                     "Another script job is active or unconfirmed".into(),
                 ));
             }
@@ -1542,7 +1542,7 @@ impl Jobs {
 
     pub fn ensure_project_available(&self, project: &str) -> Result<(), EngineError> {
         if self.unresolved(project)? {
-            return Err(EngineError::Rejected(
+            return Err(EngineError::CallerRejected(
                 "Project has an active or unconfirmed managed job; inspect its status before continuing".into(),
             ));
         }

@@ -50,25 +50,29 @@ impl ServerHandler for Radare2 {
             Ok(_) => Err(Failure::UnknownTool),
             Err(error) => Err(error),
         };
-        let rejected = result
-            .as_ref()
-            .is_err_and(|error| error.caller_rejected(tool));
-        let invalid = matches!(&result, Err(Failure::UnknownTool));
+        let outcome = match &result {
+            Ok(reply) if reply.is_error == Some(true) => {
+                Err(HandError::Runtime("Native radare2 operation failed"))
+            }
+            Ok(_) => Ok(()),
+            Err(error) if error.caller_rejected(tool) => {
+                Err(HandError::Invalid(OPEN_FILE_REQUIRED.into()))
+            }
+            Err(Failure::UnknownTool | Failure::Protocol { code: -32602, .. }) => {
+                Err(HandError::Invalid("invalid native request".into()))
+            }
+            Err(Failure::Selection) => Err(HandError::Runtime("Native radare2 selection failed")),
+            Err(Failure::Protocol { .. }) => {
+                Err(HandError::Runtime("Native radare2 protocol error"))
+            }
+            Err(Failure::Unavailable | Failure::OutcomeUnknown) => Err(HandError::Transport),
+        };
         let mut response = match result {
             Ok(result) => result,
             Err(error) => error.into_result(tool),
         };
         response.result_type = Some(ResultType::COMPLETE);
         response.meta = None;
-        let outcome = if rejected {
-            Err(HandError::Invalid(OPEN_FILE_REQUIRED.into()))
-        } else if invalid {
-            Err(HandError::Invalid("Unknown tool".into()))
-        } else if response.is_error == Some(true) {
-            Err(HandError::Transport)
-        } else {
-            Ok(())
-        };
         // Preserve the established private Analyzer-R proxy convention.
         let forwarded = context
             .extensions
@@ -86,6 +90,22 @@ impl ServerHandler for Radare2 {
         }
         self.telemetry
             .record_outcome("radare2", tool, started, outcome.as_ref().map(|_| ()));
+        if forwarded && let Err(error) = &outcome {
+            let mut meta = rmcp::model::MetaObject::default();
+            meta.0.insert(
+                "briareus.outcome".into(),
+                serde_json::json!(if error.is_caller_rejection() {
+                    "caller_rejected"
+                } else {
+                    "runtime_error"
+                }),
+            );
+            meta.0.insert(
+                "briareus.diagnostic_owner".into(),
+                serde_json::json!(self.telemetry.enabled()),
+            );
+            response.meta = Some(meta);
+        }
         Ok(CallToolResponse::Complete(response))
     }
 }

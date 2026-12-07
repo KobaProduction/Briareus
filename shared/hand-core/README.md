@@ -86,3 +86,22 @@ prove the remote operation has been canceled. The transport does not retry
 submissions. `json_trailing` supports fixed provider routes requiring a final
 slash without changing ordinary JSON route semantics. Grafana is the first
 consumer.
+
+## Error semantics
+
+Caller rejections and runtime failures are independent of MCP success/error
+and HTTP status. Explicit invalid arguments or known provider rejections
+retain a failed invocation and a rejection counter, but produce WARNING
+rather than ERROR. Classify a known response at the selected provider
+operation, not from an arbitrary HTTP code or user-visible error string.
+The original safe HTTP category remains in diagnostic attributes and the
+caller reply. Internal service-token failures, malformed responses,
+unclassified HTTP 400/403, redirects, rate limits, 5xx, filesystem and
+unknown execution failures remain errors. No request is retried or authorized
+by its telemetry classification.
+
+Native analysis proxies accept bounded private outcome/diagnostic-owner
+metadata from their configured backend. They retain their own metrics,
+trace status and audit, suppressing a duplicate diagnostic only when the
+backend explicitly owns the diagnostic. A missing/unknown classification
+fails loud; private metadata is removed from the public response.

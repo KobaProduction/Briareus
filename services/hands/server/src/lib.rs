@@ -6,6 +6,7 @@ pub mod ingress;
 pub mod jobs;
 pub mod mcp;
 pub mod process;
+mod rejection;
 pub mod settings;
 pub mod terminal;
 pub mod workspace;

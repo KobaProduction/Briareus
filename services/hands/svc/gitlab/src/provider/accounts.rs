@@ -86,7 +86,11 @@ impl GitLab {
                     );
                 }
                 let user = if account.is_some() {
-                    let r = client.get(&[Literal("user")], &[]).await?.body;
+                    let r = client
+                        .get(&[Literal("user")], &[])
+                        .await
+                        .map_err(HandError::credential_rejection)?
+                        .body;
                     if !r.is_object() {
                         return Err(HandError::InvalidResponse);
                     }
@@ -137,13 +141,19 @@ impl GitLab {
                         result["provider_permissions"] = json!({"scopes":data["scopes"].as_array().cloned().unwrap_or_default(),"active":data["active"],"expires_at":data["expires_at"]});
                     } else {
                         // A missing PAT self endpoint is not evidence that the credential works.
-                        client.get(&[Literal("user")], &[]).await?;
+                        client
+                            .get(&[Literal("user")], &[])
+                            .await
+                            .map_err(HandError::credential_rejection)?;
                         result["note"] = json!(
                             "GitLab did not expose PAT self-inspection for this server/token; effective rights remain project/resource dependent."
                         );
                     }
                 } else {
-                    client.get(&[Literal("user")], &[]).await?;
+                    client
+                        .get(&[Literal("user")], &[])
+                        .await
+                        .map_err(HandError::credential_rejection)?;
                     result["note"] = json!(
                         "This GitLab auth type has no reliable account-global permission map; effective rights are project/resource dependent."
                     );

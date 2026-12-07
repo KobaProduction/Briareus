@@ -131,7 +131,7 @@ pub(crate) fn list(root: &Dir, id: &str, filter: &str) -> Result<Value, EngineEr
     if let Some(dir) = project_dir(root, id)? {
         for (index, entry) in dir.entries().map_err(|_| unavailable())?.enumerate() {
             if index >= MAX_ENTRIES {
-                return Err(EngineError::Rejected(
+                return Err(EngineError::CallerRejected(
                     "Project script inventory exceeds 256 directory entries".into(),
                 ));
             }
@@ -180,7 +180,7 @@ fn installed(
 ) -> Result<Value, EngineError> {
     let source = read_source(dir, name)?;
     if source.identity.source_sha256 != expected {
-        return Err(EngineError::Rejected(
+        return Err(EngineError::CallerRejected(
             "Existing project script differs; no overwrite".into(),
         ));
     }
@@ -207,7 +207,7 @@ pub(crate) fn install(
     let staging = child(&imports, id)?.ok_or_else(unavailable)?;
     let source = read_source(&staging, name)?;
     if source.identity.source_sha256 != expected {
-        return Err(EngineError::Rejected(
+        return Err(EngineError::CallerRejected(
             "Reviewed source SHA-256 mismatch".into(),
         ));
     }

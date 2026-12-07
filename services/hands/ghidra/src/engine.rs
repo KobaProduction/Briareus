@@ -16,6 +16,8 @@ pub enum EngineError {
     Invalid(&'static str),
     #[error("Engine rejected the operation: {0}")]
     Rejected(String),
+    #[error("Engine rejected the operation: {0}")]
+    CallerRejected(String),
     #[error("Engine request outcome unknown; the request was not replayed")]
     OutcomeUnknown,
     #[error("{0}")]

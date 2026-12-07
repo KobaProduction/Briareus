@@ -262,7 +262,8 @@ impl GitHub {
         let data = access
             .http
             .json(Method::GET, &["repos", owner, repo], &[], None)
-            .await?;
+            .await
+            .map_err(HandError::resource_rejection)?;
         if !data.is_object() {
             return Err(HandError::InvalidResponse);
         }

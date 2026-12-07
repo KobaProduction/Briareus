@@ -121,3 +121,11 @@ remain with their owners. The modern MCP Gateway mismatch is tracked separately
 in #571; this crate does not own public ingress or Gateway protocol adaptation.
 Actual deployment, upstream rights and authenticated consumers must be checked
 separately from local fixture tests.
+
+Selected provider resource/credential rejections can be classified as
+caller errors without changing the HTTP status, tool result or authorization.
+A failed public fallback with a real dependency error is not masked as the
+original access denial. Local filesystem, missing execution dependencies and
+unknown Git execution failures remain ERROR; known hook/ref rejections retain
+their existing caller-facing diagnostics. Mandatory identity-policy
+unavailability is a runtime failure, not invalid input.

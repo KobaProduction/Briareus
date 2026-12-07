@@ -65,45 +65,60 @@ impl ServerHandler for Analyzer {
             Ok(_) => Err(Failure::UnknownTool),
             Err(error) => Err(error),
         };
-        let unknown = matches!(&result, Err(Failure::UnknownTool));
-        let result = match result {
+        let local_rejected = matches!(&result, Err(Failure::UnknownTool))
+            || matches!(&result, Err(Failure::Protocol(error)) if error.code.0 == -32602);
+        let mut result = match result {
             Ok(result) => result,
             Err(error) => error.into_tool_result(),
         };
-        let rejected = tool == "list_files"
+        let kind = result
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.0.get("briareus.outcome"))
+            .and_then(serde_json::Value::as_str);
+        let classified = matches!(kind, Some("caller_rejected" | "runtime_error"));
+        let backend_reported = result.is_error == Some(true)
+            && classified
+            && result
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.0.get("briareus.diagnostic_owner"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+        // Compatibility with the old native peer: only the exact documented
+        // prerequisite response is recognized, never a substring of an error.
+        let legacy_open_required = !classified
+            && tool == "list_files"
             && result.is_error == Some(true)
             && result.content.iter().any(|block| {
                 block
                     .as_text()
-                    .is_some_and(|text| text.text.contains(OPEN_FILE_REQUIRED))
+                    .is_some_and(|text| text.text == OPEN_FILE_REQUIRED)
             });
-        let mut result = if rejected {
-            CallToolResult::error(vec![ContentBlock::text(OPEN_FILE_REQUIRED)])
-        } else {
-            result
-        };
-        // Upstream may negotiate an older MCP version with no resultType.
-        // rmcp removes this discriminator for older downstream peers.
-        result.result_type = Some(ResultType::COMPLETE);
-        // The former ToolResult projection did not relay backend metadata.
-        result.meta = None;
+        let rejected = result.is_error == Some(true)
+            && (kind == Some("caller_rejected") || local_rejected || legacy_open_required);
         let outcome = if rejected {
-            Err(HandError::Invalid(OPEN_FILE_REQUIRED.into()))
-        } else if unknown {
-            Err(HandError::Invalid("Unknown tool".into()))
+            Err(HandError::Invalid("native caller rejected".into()))
         } else if result.is_error == Some(true) {
-            Err(HandError::Transport)
+            Err(HandError::Runtime("radare2 operation failed"))
         } else {
             Ok(())
         };
+        if legacy_open_required {
+            result = CallToolResult::error(vec![ContentBlock::text(OPEN_FILE_REQUIRED)]);
+        }
+        // Preserve the public payload and do not relay private diagnostic ownership.
+        result.result_type = Some(ResultType::COMPLETE);
+        result.meta = None;
         self.audit
             .record_outcome("analysis-r", tool, &account_id, started, &outcome);
-        self.telemetry.record_outcome_with_rejection_warning(
+        self.telemetry.record_outcome_with_diagnostics(
             "analysis-r",
             tool,
             started,
             outcome.as_ref().map(|_| ()),
-            !rejected,
+            !backend_reported,
+            !backend_reported,
         );
         Ok(CallToolResponse::Complete(result))
     }

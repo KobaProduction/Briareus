@@ -169,8 +169,7 @@ fn tool_outcome(name: &str, result: &Result<CallToolResult, HandError>) -> Resul
         }
         Ok(reply) if reply.is_error == Some(true) => Err(HandError::Transport),
         Ok(_) => Ok(()),
-        Err(HandError::Invalid(_)) => Err(HandError::Invalid("caller rejected".into())),
-        Err(_) => Err(HandError::Transport),
+        Err(error) => Err(error.clone()),
     }
 }
 

@@ -707,7 +707,7 @@ impl Ghidra {
                                             )))
                                 })
                             }) {
-                                return Err(EngineError::Rejected("Close affected open programs before deleting or moving their folder".into()));
+                                return Err(EngineError::CallerRejected("Close affected open programs before deleting or moving their folder".into()));
                             }
                         }
                         _ => {}
@@ -731,7 +731,8 @@ impl Ghidra {
 fn outcome(error: &EngineError) -> HandError {
     match error {
         EngineError::Invalid(_) => HandError::Invalid("invalid request".into()),
-        EngineError::Rejected(_) => HandError::Invalid("operation rejected".into()),
+        EngineError::CallerRejected(_) => HandError::Invalid("operation rejected".into()),
+        EngineError::Rejected(_) => HandError::Runtime("native operation failed"),
         EngineError::Configuration => HandError::Configuration,
         EngineError::InvalidResponse => HandError::InvalidResponse,
         EngineError::OutcomeUnknown | EngineError::TransferIncomplete(_) => HandError::Transport,
@@ -788,7 +789,7 @@ impl ServerHandler for Ghidra {
             started,
             classification.as_ref().map(|_| ()),
         );
-        let response = match result {
+        let mut response = match result {
             Ok(value) if value.is_object() => CallToolResult::structured(value),
             Ok(value) => CallToolResult::success(vec![ContentBlock::text(match value {
                 Value::String(text) => text,
@@ -796,6 +797,45 @@ impl ServerHandler for Ghidra {
             })]),
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
         };
+        if forwarded && let Err(error) = &classification {
+            let mut meta = response.meta.take().unwrap_or_default();
+            meta.0.insert(
+                "briareus.outcome".into(),
+                serde_json::json!(if error.is_caller_rejection() {
+                    "caller_rejected"
+                } else {
+                    "runtime_error"
+                }),
+            );
+            meta.0.insert(
+                "briareus.diagnostic_owner".into(),
+                serde_json::json!(self.telemetry.enabled()),
+            );
+            response.meta = Some(meta);
+        }
         Ok(CallToolResponse::Complete(response))
+    }
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+    #[test]
+    fn native_failure_is_not_caller_rejection() {
+        assert!(
+            !outcome(&EngineError::Rejected("Native operation failed".into()))
+                .is_caller_rejection()
+        );
+        assert!(
+            !outcome(&EngineError::Rejected(
+                "Workspace file operation failed".into()
+            ))
+            .is_caller_rejection()
+        );
+        assert!(
+            outcome(&EngineError::CallerRejected("Project is busy".into())).is_caller_rejection()
+        );
+        assert!(outcome(&EngineError::Invalid("bad request")).is_caller_rejection());
+        assert!(!outcome(&EngineError::OutcomeUnknown).is_caller_rejection());
     }
 }

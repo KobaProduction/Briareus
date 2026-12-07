@@ -120,7 +120,8 @@ async fn get(client: &JsonHttp, ns: &str, version: &str, id: &str) -> Result<Val
             &[],
             None,
         )
-        .await?;
+        .await
+        .map_err(HandError::provider_rejection)?;
     if v["metadata"]["name"] != id
         || v["metadata"]["namespace"] != ns
         || v["apiVersion"] != format!("{GROUP}/{version}")

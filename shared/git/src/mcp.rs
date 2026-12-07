@@ -293,9 +293,8 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
             .telemetry
             .instrument_tool(scope, name, started, async {
                 if policy_unavailable && matches!(name, "authorize_local_git" | "push_local_git") {
-                    Err(HandError::Invalid(
-                        "local Git identity policy unavailable; retry after Control Panel recovery"
-                            .into(),
+                    Err(HandError::Runtime(
+                        "local Git identity policy unavailable; retry after Control Panel recovery",
                     ))
                 } else if let Some(denial) = policy.denial(provider, name) {
                     Err(HandError::Invalid(denial.message(provider).into()))

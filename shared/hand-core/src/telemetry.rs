@@ -165,10 +165,24 @@ impl Telemetry {
         outcome: Result<(), &HandError>,
         report_rejection: bool,
     ) {
+        self.record_outcome_with_diagnostics(scope, tool, started, outcome, report_rejection, true);
+    }
+
+    /// A private backend with an explicit classified result owns its diagnostic.
+    /// The public proxy still owns its metrics, spans and invocation audit.
+    /// Unclassified or local failures must not suppress their own diagnostic.
+    pub fn record_outcome_with_diagnostics(
+        &self,
+        scope: &'static str,
+        tool: &str,
+        started: Instant,
+        outcome: Result<(), &HandError>,
+        report_rejection: bool,
+        report_failure: bool,
+    ) {
         let Some(inner) = &self.inner else { return };
         let elapsed = started.elapsed();
-        let rejected =
-            matches!(outcome, Err(error) if matches!(error.root_cause(), HandError::Invalid(_)));
+        let rejected = matches!(outcome, Err(error) if error.is_caller_rejection());
         let status = if outcome.is_ok() { "success" } else { "error" };
         let outcome_name = if rejected { "caller_rejected" } else { status };
         let attrs = [
@@ -200,7 +214,10 @@ impl Telemetry {
             HandError::InvalidResponse => "InvalidResponse".to_owned(),
             HandError::Configuration => "Configuration".to_owned(),
             HandError::MissingToken => "MissingToken".to_owned(),
-            HandError::Provisioning { .. } => unreachable!("root cause is unwrapped"),
+            HandError::Runtime(_) | HandError::GitRuntime { .. } => "Runtime".to_owned(),
+            HandError::Provisioning { .. } | HandError::ProviderRejected { .. } => {
+                unreachable!("root cause is unwrapped")
+            }
         });
         let mut span_attrs = attrs.to_vec();
         if let Some(kind) = &error_type {
@@ -241,7 +258,13 @@ impl Telemetry {
                 context
             });
 
-        if let Some(error_type) = error_type.filter(|_| !rejected || report_rejection) {
+        if let Some(error_type) = error_type.filter(|_| {
+            if rejected {
+                report_rejection
+            } else {
+                report_failure
+            }
+        }) {
             let (severity, message) = if rejected {
                 (DiagnosticSeverity::Warning, "Rust Hand tool call rejected")
             } else {

@@ -97,7 +97,12 @@ impl ReadClient {
                     .anonymous
                     .json_response(Method::GET, segments, query, None)
                     .await
-                    .or(Err(error))?;
+                    .map_err(|fallback| match fallback {
+                        HandError::Unauthorized
+                        | HandError::Forbidden
+                        | HandError::UpstreamStatus(404) => error,
+                        failure => failure,
+                    })?;
                 self.used_public_fallback
                     .store(true, std::sync::atomic::Ordering::Relaxed);
                 Ok(response)
@@ -203,7 +208,9 @@ impl ReadClient {
             Literal("repository"),
         ];
         segments.extend_from_slice(path);
-        self.get_public(&segments, query).await
+        self.get_public(&segments, query)
+            .await
+            .map_err(HandError::resource_rejection)
     }
 }
 
@@ -391,7 +398,10 @@ impl GitLab {
                 if v.min_access_level != 0 {
                     query.push(("min_access_level", &min));
                 }
-                let data = client.get(&[Literal("projects")], &query).await?;
+                let data = client
+                    .get(&[Literal("projects")], &query)
+                    .await
+                    .map_err(HandError::credential_rejection)?;
                 Ok(
                     json!({"account_id":client.account_id, "projects":array(&data.body)?.iter().cloned().map(safe_project).collect::<Vec<_>>(),"page":v.page,"per_page":v.per_page,
                     "next_page":data.next_page,"total":data.total,"total_pages":data.total_pages}),
@@ -603,8 +613,11 @@ mod tests {
             .route("/internal/accounts/{selector}/resolve", get(move |Path(selector): Path<String>| {
                 let origin = accounts_origin.clone();
                 async move {
+                    if selector == "panel-denied" {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({"message":"service denied"}))).into_response();
+                    }
                     let auth = if selector.starts_with("job") { "job_token" } else if selector == "bearer" { "bearer" } else { "private_token" };
-                    Json(json!({"id":selector,"alias":selector,"provider":"gitlab","auth_type":auth,"base_url":origin,"credential":selector,"enabled":true,"verify_tls":true}))
+                    Json(json!({"id":selector,"alias":selector,"provider":"gitlab","auth_type":auth,"base_url":origin,"credential":selector,"enabled":true,"verify_tls":true})).into_response()
                 }
             }))
             .fallback(any(move |uri: OriginalUri, headers: HeaderMap| {
@@ -634,6 +647,8 @@ mod tests {
                         };
                     }
                     match path {
+                        "/api/v4/projects/team%2Frepo/repository/files/fallback-down" if private.is_none() =>
+                            (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))).into_response(),
                         "/api/v4/projects" => Json(json!([])).into_response(),
                         "/api/v4/user" if private == Some("pat") || bearer == Some("Bearer bearer") => Json(json!({"id":7,"username":"fixture"})).into_response(),
                         "/api/v4/personal_access_tokens/self" => (StatusCode::NOT_FOUND, Json(json!({}))).into_response(),
@@ -647,20 +662,39 @@ mod tests {
             GitLab::default(),
         )
         .unwrap();
-        assert!(matches!(
-            app.read("list_projects", json!({"account_id":"bad"})).await,
-            Err(HandError::Unauthorized)
-        ));
-        assert!(matches!(
-            app.account("account_status", json!({"account_id":"bad"}))
-                .await,
-            Err(HandError::Unauthorized)
-        ));
-        assert!(matches!(
-            app.account("account_capabilities", json!({"account_id":"bad"}))
-                .await,
-            Err(HandError::Unauthorized)
-        ));
+        let internal = app
+            .read("list_projects", json!({"account_id":"panel-denied"}))
+            .await
+            .unwrap_err();
+        assert!(matches!(internal, HandError::Unauthorized));
+        assert!(!internal.is_caller_rejection());
+        for (path, code, rejected) in [("missing", 404, true), ("fallback-down", 503, false)] {
+            let failure = app
+                .read(
+                    "get_file",
+                    json!({"account_id":"pat","repository":"team/repo","path":path}),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(failure.root_cause(), HandError::UpstreamStatus(status) if *status == code)
+            );
+            assert_eq!(failure.is_caller_rejection(), rejected);
+        }
+        let rejected = app
+            .read("list_projects", json!({"account_id":"bad"}))
+            .await
+            .unwrap_err();
+        assert!(matches!(rejected.root_cause(), HandError::Unauthorized));
+        assert!(rejected.is_caller_rejection());
+        for tool in ["account_status", "account_capabilities"] {
+            let rejected = app
+                .account(tool, json!({"account_id":"bad"}))
+                .await
+                .unwrap_err();
+            assert!(matches!(rejected.root_cause(), HandError::Unauthorized));
+            assert!(rejected.is_caller_rejection());
+        }
         assert!(matches!(
             app.read(
                 "project_status",

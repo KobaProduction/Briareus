@@ -1,9 +1,10 @@
 //! Shared admission, isolated environment and Unix process-group supervision.
+use crate::rejection::{RequestRejected, require_request};
 use crate::{
     settings::{Policy, Settings},
     workspace::{Workspace, project_identifier},
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::{
@@ -35,7 +36,7 @@ impl Admission {
             .0
             .lock()
             .map_err(|_| anyhow::anyhow!("process admission unavailable"))?;
-        ensure!(*active < limit, "terminal process limit reached ({limit})");
+        require_request!(*active < limit, "terminal process limit reached ({limit})");
         *active += 1;
         Ok(Slot(self.clone()))
     }
@@ -69,13 +70,22 @@ impl ProcessRuntime {
     }
     pub fn cwd(&self, id: &str, cwd: &str) -> Result<PathBuf> {
         let base = self.workspace.project_path(id)?;
-        ensure!(base.is_dir(), "workspace not found: {id}");
+        require_request!(base.is_dir(), "workspace not found: {id}");
         let candidate = base
             .join(cwd.trim())
             .canonicalize()
-            .map_err(|_| anyhow::anyhow!("cwd is not a directory: {cwd}"))?;
-        ensure!(candidate.starts_with(&base), "cwd escapes workspace");
-        ensure!(candidate.is_dir(), "cwd is not a directory: {cwd}");
+            .map_err(|error| -> anyhow::Error {
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) {
+                    RequestRejected(format!("cwd is not a directory: {cwd}")).into()
+                } else {
+                    anyhow::Error::from(error)
+                }
+            })?;
+        require_request!(candidate.starts_with(&base), "cwd escapes workspace");
+        require_request!(candidate.is_dir(), "cwd is not a directory: {cwd}");
         Ok(candidate)
     }
     pub fn environment(
@@ -156,11 +166,11 @@ impl ProcessRuntime {
             }
         }
         for (key, value) in overrides.unwrap_or_default() {
-            ensure!(
+            require_request!(
                 !key.is_empty() && !key.contains(['=', '\0']),
                 "invalid environment variable name"
             );
-            ensure!(!value.contains('\0'), "invalid environment value for {key}");
+            require_request!(!value.contains('\0'), "invalid environment value for {key}");
             env.insert(key, value);
         }
         if let Some(cache) = &self.settings.cache_root {
@@ -236,7 +246,7 @@ impl ProcessRuntime {
         cwd: &Path,
         env: Option<BTreeMap<String, String>>,
     ) -> Result<Command> {
-        ensure!(!command.trim().is_empty(), "command is required");
+        require_request!(!command.trim().is_empty(), "command is required");
         let mut cmd = Command::new(&self.settings.shell);
         cmd.arg("-c")
             .arg(command)
@@ -370,7 +380,7 @@ fn default_timeout() -> f64 {
     60.0
 }
 pub fn bounded_seconds(requested: f64, maximum: u64) -> Result<Duration> {
-    ensure!(requested.is_finite(), "timeout must be finite");
+    require_request!(requested.is_finite(), "timeout must be finite");
     Ok(Duration::from_secs_f64(
         requested.max(0.1).min(maximum as f64),
     ))

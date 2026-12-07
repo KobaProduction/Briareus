@@ -298,6 +298,7 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         client
             .json(Method::GET, &["api", "dashboards", "uid", id], &[], None)
             .await
+            .map_err(HandError::provider_rejection)
     }
     pub async fn query(&self, p: &MetricQuery, kind: &str) -> Result<Value, HandError> {
         let payload = query_payload(p, kind)?;

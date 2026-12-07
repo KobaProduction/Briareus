@@ -302,7 +302,7 @@ pub(crate) async fn import(
             };
             let response = match result {
                 Ok(response) => response,
-                Err(EngineError::Rejected(reason)) if lease.confirmed() => {
+                Err(EngineError::Rejected(reason) | EngineError::CallerRejected(reason)) if lease.confirmed() => {
                     if !project_analysis::no_open_programs(lease).await? {
                         return Err(EngineError::Rejected("Native import rejection left open program handles".into()));
                     }

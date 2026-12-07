@@ -1,4 +1,5 @@
 //! Durable V1 job records, bounded log output and PTY-backed process jobs.
+use crate::rejection::{RequestRejected, require_request};
 use crate::{
     process::{ProcessGroup, ProcessRuntime, bounded_seconds, return_code, rounded, terminate},
     settings::Policy,
@@ -223,7 +224,7 @@ impl Jobs {
     fn lookup<'a>(entries: &'a BTreeMap<String, Entry>, id: &str) -> Result<&'a Entry> {
         entries
             .get(id.trim())
-            .ok_or_else(|| anyhow::anyhow!("job not found: {id}"))
+            .ok_or_else(|| RequestRejected(format!("job not found: {id}")).into())
     }
     pub fn status(&self, id: &str) -> Result<Value> {
         Ok(Self::lookup(&*self.lock()?, id)?.record.public())
@@ -244,7 +245,7 @@ impl Jobs {
         if !workspace_id.is_empty() {
             self.runtime.cwd(workspace_id, "")?;
         }
-        ensure!(
+        require_request!(
             (1..=1000).contains(&limit),
             "limit must be between 1 and 1000"
         );
@@ -437,7 +438,7 @@ impl Jobs {
         Ok(result)
     }
     pub async fn wait(&self, id: &str, seconds: f64) -> Result<Value> {
-        ensure!(seconds.is_finite(), "wait timeout must be finite");
+        require_request!(seconds.is_finite(), "wait timeout must be finite");
         let deadline = Instant::now() + Duration::from_secs_f64(seconds.clamp(0.0, 300.0));
         let jobs = self.clone();
         let job_id = id.to_owned();
@@ -473,7 +474,7 @@ impl Jobs {
         ))
     }
     pub async fn cancel(&self, id: &str, grace: f64) -> Result<Value> {
-        ensure!(grace.is_finite(), "cancel grace must be finite");
+        require_request!(grace.is_finite(), "cancel grace must be finite");
         let grace = Duration::from_secs_f64(grace.clamp(0.1, 30.0));
         let jobs = self.clone();
         let job_id = id.to_owned();
@@ -488,7 +489,7 @@ impl Jobs {
         let mut entries = self.lock()?;
         let entry = entries
             .get_mut(id.trim())
-            .ok_or_else(|| anyhow::anyhow!("job not found: {id}"))?;
+            .ok_or_else(|| RequestRejected(format!("job not found: {id}")))?;
         if !active(&entry.record.state) {
             return Ok(Some(entry.record.public()));
         }
@@ -514,7 +515,7 @@ impl Jobs {
         max_bytes: Option<usize>,
         wait: f64,
     ) -> Result<Value> {
-        ensure!(wait.is_finite(), "wait timeout must be finite");
+        require_request!(wait.is_finite(), "wait timeout must be finite");
         let limit = max_bytes
             .filter(|v| *v != 0)
             .unwrap_or(self.runtime.settings.max_job_read_bytes)
@@ -556,7 +557,7 @@ impl Jobs {
             let record = &entry.record;
             let size = fs::metadata(&record.log_path).map(|m| m.len()).unwrap_or(0);
             if size > cursor || !active(&record.state) || Instant::now() >= deadline {
-                ensure!(
+                require_request!(
                     cursor <= size,
                     "cursor {cursor} is beyond retained output size {size}"
                 );
@@ -584,8 +585,8 @@ impl Jobs {
     fn master(&self, id: &str) -> Result<Arc<AsyncFd<OwnedFd>>> {
         let entries = self.lock()?;
         let entry = Self::lookup(&entries, id)?;
-        ensure!(entry.record.interactive, "job is not interactive");
-        ensure!(
+        require_request!(entry.record.interactive, "job is not interactive");
+        require_request!(
             entry.record.state == "running",
             "interactive job is not running"
         );
@@ -613,7 +614,7 @@ impl Jobs {
     pub fn delete(&self, id: &str, reason: &str) -> Result<Value> {
         let mut entries = self.lock()?;
         let entry = Self::lookup(&entries, id)?;
-        ensure!(
+        require_request!(
             !active(&entry.record.state),
             "running jobs must be cancelled before deletion"
         );
@@ -629,11 +630,11 @@ impl Jobs {
         Ok(json!({"job_id":id,"deleted":true,"reason":reason,"freed_bytes":bytes}))
     }
     pub fn cleanup(&self, hours: u64, dry_run: bool, limit: usize) -> Result<Value> {
-        ensure!(
+        require_request!(
             (1..=87600).contains(&hours),
             "older_than_hours must be between 1 and 87600"
         );
-        ensure!(
+        require_request!(
             (1..=10000).contains(&limit),
             "limit must be between 1 and 10000"
         );
@@ -739,7 +740,7 @@ fn pty(cols: u16, rows: u16) -> Result<(Arc<AsyncFd<OwnedFd>>, OwnedFd)> {
     Ok((nonblocking(master)?, slave))
 }
 fn resize(fd: i32, cols: u16, rows: u16) -> Result<()> {
-    ensure!(
+    require_request!(
         (1..=1000).contains(&cols) && (1..=1000).contains(&rows),
         "terminal size must be between 1 and 1000"
     );

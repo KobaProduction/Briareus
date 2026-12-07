@@ -93,6 +93,7 @@ class Recorder:
         self.writes = False
         self.delivery = False
         self.logical_failure = False
+        self.create_status = 201
 
     def add(self, method: str, path: str, value: object) -> None:
         with self.lock:
@@ -122,6 +123,14 @@ def alert_get_payload(path: str) -> object | None:
     return None
 
 
+def mutation_response(payload: object, status: int, logical_failure: bool) -> tuple[object, int]:
+    if status >= 400:
+        return {"status": "error", "error": {"message": "synthetic-private-upstream-error"}}, status
+    if logical_failure:
+        return {"status": "error", "error": {"message": "must-not-leak-logical-error"}}, 200
+    return {"status": "success", "data": payload}, status
+
+
 def make_server(role: str, recorder: Recorder, signoz_url: str = "") -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, _format: str, *_args: object) -> None:
@@ -136,12 +145,8 @@ def make_server(role: str, recorder: Recorder, signoz_url: str = "") -> Threadin
             self.wfile.write(body)
 
         def respond_mutation(self, payload: object, status: int = 200) -> None:
-            if recorder.logical_failure:
-                self.respond(
-                    {"status": "error", "error": {"message": "must-not-leak-logical-error"}}
-                )
-            else:
-                self.respond({"status": "success", "data": payload}, status)
+            body, code = mutation_response(payload, status, recorder.logical_failure)
+            self.respond(body, code)
 
         def authorized(self) -> bool:
             if role == "panel":
@@ -203,7 +208,7 @@ def make_server(role: str, recorder: Recorder, signoz_url: str = "") -> Threadin
             ):
                 self.respond({"data": {"request": payload}})
             elif role == "signoz" and self.path == "/api/v2/rules":
-                self.respond_mutation(RULE, 201)
+                self.respond_mutation(RULE, recorder.create_status)
             elif role == "signoz" and self.path == "/api/v2/rules/test":
                 self.respond(
                     {"status": "success", "data": {"alertCount": 1, "message": "notification sent"}}
@@ -254,6 +259,18 @@ def make_otel_collector(recorder: Recorder) -> ThreadingHTTPServer:
                     "contains_provider_key": SIGNOZ_KEY.encode() in body,
                     "contains_panel_token": PANEL_TOKEN.encode() in body,
                     "contains_filter": b"severity_text = " in body,
+                    "log_classifications": [
+                        (
+                            entry.severity_text,
+                            entry.severity_number,
+                            {a.key: a.value.string_value for a in entry.attributes},
+                        )
+                        for resource in ExportLogsServiceRequest.FromString(body).resource_logs
+                        for scope in resource.scope_logs
+                        for entry in scope.log_records
+                    ]
+                    if self.path == "/v1/logs"
+                    else [],
                     "log_severities": [
                         (entry.severity_text, entry.severity_number)
                         for resource in ExportLogsServiceRequest.FromString(body).resource_logs
@@ -540,6 +557,7 @@ class SigNozContracts(unittest.TestCase):
 
         await self.check_alerts()
         await self.check_mutation_acknowledgements()
+        await self.check_provider_failure_classification()
         status = await asyncio.to_thread(Path(f"/proc/{self.process.pid}/status").read_text)
         rss = next((x.split()[1] for x in status.splitlines() if x.startswith("VmRSS:")), "unknown")
         print(f"SigNoz MCP: 19/19 tools, query contracts; VmRSS_kib={rss}")
@@ -620,11 +638,13 @@ class SigNozContracts(unittest.TestCase):
             await call("signoz_set_alert_enabled", {**rule, "enabled": True}, False)
             self.assertEqual(len(mutations()), before + 5)
 
-
     async def check_mutation_acknowledgements(self) -> None:
         account = {"account_id": "test-id"}
         rule = {
-            **account, "rule_id": RULE_ID, "expected_updated_at": RULE_REVISION, "confirm": True
+            **account,
+            "rule_id": RULE_ID,
+            "expected_updated_at": RULE_REVISION,
+            "confirm": True,
         }
         payload = {k: v for k, v in RULE.items() if k not in ("id", "updateAt")}
         self.recorder.writes = True
@@ -643,6 +663,67 @@ class SigNozContracts(unittest.TestCase):
         finally:
             self.recorder.logical_failure = False
             self.recorder.writes = False
+
+    async def check_provider_failure_classification(self) -> None:
+        # Same tool and request, different real provider outcomes. The local
+        # HTTP fixture never sends a notification or touches a live rule.
+        payload = {k: v for k, v in RULE.items() if k not in ("id", "updateAt")}
+        self.recorder.writes = True
+        try:
+            async with Client(f"http://127.0.0.1:{self.port}/mcp", timeout=8) as mcp:
+                for status in (403, 400, 503):
+                    self.recorder.create_status = status
+                    result = await mcp.call_tool(
+                        "signoz_create_alert",
+                        {"account_id": "test-id", "rule": payload, "confirm": True},
+                        raise_on_error=False,
+                    )
+                    self.assertTrue(result.is_error)
+                    self.assertIn(f"HTTP {status}", str(result))
+                    self.assertNotIn("synthetic-private-upstream-error", str(result))
+                self.recorder.create_status = 201
+                invalid = json.loads(json.dumps(payload))
+                invalid["notificationSettings"]["usePolicy"] = False
+                invalid["condition"]["thresholds"]["spec"][0]["channels"] = []
+                with self.recorder.lock:
+                    before = sum(
+                        x[0] == "POST" and x[1] == "/api/v2/rules" for x in self.recorder.requests
+                    )
+                result = await mcp.call_tool(
+                    "signoz_create_alert",
+                    {"account_id": "test-id", "rule": invalid, "confirm": True},
+                    raise_on_error=False,
+                )
+                self.assertTrue(result.is_error)
+                self.assertIn("requires a channel", str(result))
+                with self.recorder.lock:
+                    after = sum(
+                        x[0] == "POST" and x[1] == "/api/v2/rules" for x in self.recorder.requests
+                    )
+                self.assertEqual(before, after)
+        finally:
+            self.recorder.writes = False
+            self.recorder.create_status = 201
+        expected = {
+            ("WARNING", 13, "Forbidden", "caller_rejected"),
+            ("ERROR", 17, "400", "error"),
+            ("ERROR", 17, "503", "error"),
+        }
+        seen = set()
+        for _ in range(100):
+            with self.recorder.lock:
+                seen = {
+                    (severity, number, attrs.get("error.type"), attrs.get("mcp.outcome"))
+                    for method, path, item in self.recorder.requests
+                    if method == "OTLP" and path == "/v1/logs"
+                    for severity, number, attrs in item["log_classifications"]
+                    if attrs.get("mcp.tool") == "signoz_create_alert"
+                }
+            if expected <= seen:
+                break
+            await asyncio.sleep(0.06)
+        self.assertTrue(expected <= seen, str(seen))
+        self.assertNotIn(("ERROR", 17, "Forbidden", "error"), seen)
 
 
 if __name__ == "__main__":

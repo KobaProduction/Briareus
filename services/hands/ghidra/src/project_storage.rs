@@ -127,7 +127,7 @@ impl ProjectStorage {
 
     pub(crate) fn require_absent(&self, project: &Project) -> Result<(), EngineError> {
         if self.presence(project)? != (false, false) {
-            return Err(EngineError::Rejected(
+            return Err(EngineError::CallerRejected(
                 "Project destination already exists; refusing native create".into(),
             ));
         }

@@ -189,7 +189,7 @@ async fn cancelled_request_cannot_be_replayed_or_reassigned() {
             Duration::from_secs(1)
         )
         .await,
-        Err(EngineError::Rejected(_))
+        Err(EngineError::CallerRejected(_))
     ));
     assert_eq!(pool.session_info(&id).await.unwrap()["running"], true);
     pending.abort();

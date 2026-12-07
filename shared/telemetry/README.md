@@ -33,3 +33,9 @@ OTLP severity number and text. Classified Hand caller rejections emit
 SigNoz textual filters. MCP error results and audit statuses are unchanged.
 Empty endpoint disables all exporters. Native images copy only the native
 manifest and source file.
+
+Native Hand caller rejection classification is explicit and operation-scoped;
+it does not redefine all HTTP 4xx responses. A known selected-resource or
+credential rejection retains the original error category. Internal policy,
+transport, invalid-response and unknown execution failures remain ERROR.
+See [Hand error semantics](../hand-core/README.md#error-semantics).

@@ -946,7 +946,7 @@ pub(crate) async fn run(
     )?;
     // Do not close caller-owned handles or mix a sweep with unsaved edits.
     if !no_open_programs(lease).await? {
-        return Err(EngineError::Rejected(
+        return Err(EngineError::CallerRejected(
             "Project sweep requires no open program handles; save and close them explicitly first"
                 .into(),
         ));
@@ -1005,7 +1005,7 @@ pub(crate) async fn run(
         .and_then(|c| c.resume)
         .is_some_and(|r| r.scope_sha256 != scope_sha256)
     {
-        return Err(EngineError::Rejected(
+        return Err(EngineError::CallerRejected(
             "Project scope changed since the selected resume checkpoint".into(),
         ));
     }
@@ -1037,7 +1037,9 @@ pub(crate) async fn run(
         }
         let name = match open(lease, &file.path).await {
             Ok(name) => name,
-            Err(error @ EngineError::Rejected(_)) if lease.confirmed() => {
+            Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_)))
+                if lease.confirmed() =>
+            {
                 if !no_open_programs(lease).await? {
                     return Err(error);
                 }
@@ -1089,7 +1091,9 @@ pub(crate) async fn run(
             .await
             {
                 Ok(value) => value,
-                Err(error @ EngineError::Rejected(_)) if lease.confirmed() => {
+                Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_)))
+                    if lease.confirmed() =>
+                {
                     preserve_failed_program(
                         lease,
                         &file.path,
@@ -1118,7 +1122,9 @@ pub(crate) async fn run(
             typing = match uefi_typing(lease, &file.path, &name, false, spec.timeout_seconds).await
             {
                 Ok(v) => v,
-                Err(error @ EngineError::Rejected(_)) if lease.confirmed() => {
+                Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_)))
+                    if lease.confirmed() =>
+                {
                     progress.uefi_typing_incomplete += 1;
                     preserve_failed_program(
                         lease,
@@ -1159,7 +1165,9 @@ pub(crate) async fn run(
             .await
             {
                 Ok(v) => v,
-                Err(error @ EngineError::Rejected(_)) if lease.confirmed() => {
+                Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_)))
+                    if lease.confirmed() =>
+                {
                     progress.uefi_table_incomplete += 1;
                     preserve_failed_program(
                         lease,
@@ -1223,7 +1231,9 @@ pub(crate) async fn run(
                 .await
                 {
                     Ok(value) => value,
-                    Err(error @ EngineError::Rejected(_)) if lease.confirmed() => {
+                    Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_)))
+                        if lease.confirmed() =>
+                    {
                         preserve_failed_program(
                             lease,
                             &file.path,
@@ -1336,7 +1346,9 @@ pub(crate) async fn run(
             discovered =
                 match guid_discovery(lease, &file.path, &name, false, spec.timeout_seconds).await {
                     Ok(v) => v,
-                    Err(error @ EngineError::Rejected(_)) if lease.confirmed() => {
+                    Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_)))
+                        if lease.confirmed() =>
+                    {
                         progress.guid_discovery_incomplete += 1;
                         preserve_failed_program(
                             lease,

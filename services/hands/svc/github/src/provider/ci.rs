@@ -35,7 +35,7 @@ impl Api<'_> {
     async fn bytes(&self, path: &[ApiSegment<'_>], max: usize) -> Result<Vec<u8>, HandError> {
         let mut segments = vec![Literal("repos"), Literal(self.owner), Literal(self.repo)];
         segments.extend_from_slice(path);
-        self.http.read_bytes(&segments, &[], max).await
+        self.http.read_resource_bytes(&segments, &[], max).await
     }
     async fn run_action(&self, repo: &str, id: i64, action: &str) -> Result<Value, HandError> {
         let r = self

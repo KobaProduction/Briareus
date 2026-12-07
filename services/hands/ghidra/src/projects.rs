@@ -130,7 +130,12 @@ impl ProjectLease<'_> {
             .engine
             .request(method, path, query, body, timeout)
             .await;
-        if result.is_ok() || matches!(&result, Err(EngineError::Rejected(_))) {
+        if result.is_ok()
+            || matches!(
+                &result,
+                Err(EngineError::Rejected(_) | EngineError::CallerRejected(_))
+            )
+        {
             *self.state = previous;
         }
         result
@@ -199,7 +204,12 @@ impl ProjectLease<'_> {
                 timeout,
             )
             .await;
-        if result.is_err() && !matches!(&result, Err(EngineError::Rejected(_))) {
+        if result.is_err()
+            && !matches!(
+                &result,
+                Err(EngineError::Rejected(_) | EngineError::CallerRejected(_))
+            )
+        {
             return result;
         }
         let info = self
@@ -323,7 +333,9 @@ impl ProjectPool {
         for worker in self.workers.iter() {
             let state = worker.state.lock().await;
             if *state != Slot::Idle {
-                return Err(EngineError::Rejected("Worker pool is not idle".into()));
+                return Err(EngineError::CallerRejected(
+                    "Worker pool is not idle".into(),
+                ));
             }
             let info = worker
                 .engine
@@ -369,7 +381,12 @@ impl ProjectPool {
             .engine
             .request(Method::GET, path, query, None, MANAGEMENT_TIMEOUT)
             .await;
-        if result.is_ok() || matches!(&result, Err(EngineError::Rejected(_))) {
+        if result.is_ok()
+            || matches!(
+                &result,
+                Err(EngineError::Rejected(_) | EngineError::CallerRejected(_))
+            )
+        {
             *state = previous;
         }
         result
@@ -502,16 +519,18 @@ impl ProjectPool {
         let _allocation = self
             .allocation
             .try_lock()
-            .map_err(|_| EngineError::Rejected("Project routing is busy".into()))?;
+            .map_err(|_| EngineError::CallerRejected("Project routing is busy".into()))?;
         let existing = self.routes.lock().await.assignments.get(id).copied();
         if let Some(index) = existing {
             if !self.workers[index].enabled.load(Ordering::Acquire) {
-                return Err(EngineError::Rejected("Project worker is disabled".into()));
+                return Err(EngineError::CallerRejected(
+                    "Project worker is disabled".into(),
+                ));
             }
             let mut state = self.workers[index]
                 .state
                 .try_lock()
-                .map_err(|_| EngineError::Rejected("Project is busy".into()))?;
+                .map_err(|_| EngineError::CallerRejected("Project is busy".into()))?;
             if let Err(error) = self.workers[index].engine.ensure_worker_ready() {
                 *state = Slot::Uncertain;
                 return Err(error);
@@ -576,7 +595,7 @@ impl ProjectPool {
                 .await;
             let opened = match opened {
                 Ok(value) => value,
-                Err(error @ EngineError::Rejected(_)) => {
+                Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_))) => {
                     if Self::native_idle(worker).await? {
                         self.routes.lock().await.assignments.remove(id);
                         *state = Slot::Idle;
@@ -627,19 +646,20 @@ impl ProjectPool {
             .get(id)
             .copied()
             .ok_or_else(|| {
-                EngineError::Rejected("Project is not open; call open_project first".into())
+                EngineError::CallerRejected("Project is not open; call open_project first".into())
             })
     }
 
     pub(crate) async fn lease(&self, id: &str) -> Result<ProjectLease<'_>, EngineError> {
         let index = self.assigned_worker(id).await?;
         let worker = &self.workers[index];
-        let mut state = worker
-            .state
-            .try_lock()
-            .map_err(|_| EngineError::Rejected("Project is busy; no request queued".into()))?;
+        let mut state = worker.state.try_lock().map_err(|_| {
+            EngineError::CallerRejected("Project is busy; no request queued".into())
+        })?;
         if !worker.enabled.load(Ordering::Acquire) {
-            return Err(EngineError::Rejected("Project worker is disabled".into()));
+            return Err(EngineError::CallerRejected(
+                "Project worker is disabled".into(),
+            ));
         }
         if let Err(error) = worker.engine.ensure_worker_ready() {
             *state = Slot::Uncertain;
@@ -651,7 +671,9 @@ impl ProjectPool {
             ));
         };
         if project.id()? != id {
-            return Err(EngineError::Rejected("Project assignment changed".into()));
+            return Err(EngineError::CallerRejected(
+                "Project assignment changed".into(),
+            ));
         }
         let project = project.clone();
         Ok(ProjectLease {
@@ -684,7 +706,7 @@ impl ProjectPool {
         let project = routes
             .records
             .get(id)
-            .ok_or_else(|| EngineError::Rejected("Unknown project_id".into()))?;
+            .ok_or_else(|| EngineError::CallerRejected("Unknown project_id".into()))?;
         let index = routes.assignments.get(id).copied();
         let (session, running) = match index {
             None => ("available", false),
@@ -704,7 +726,7 @@ impl ProjectPool {
     pub(crate) fn lifecycle(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, EngineError> {
         self.allocation
             .try_lock()
-            .map_err(|_| EngineError::Rejected("Project routing is busy".into()))
+            .map_err(|_| EngineError::CallerRejected("Project routing is busy".into()))
     }
 
     async fn native_idle(worker: &Worker) -> Result<bool, EngineError> {
@@ -799,7 +821,7 @@ impl ProjectPool {
                     ));
                 }
             }
-            Err(error @ EngineError::Rejected(_)) => {
+            Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_))) => {
                 *state = previous;
                 return Err(error);
             }
@@ -851,7 +873,7 @@ impl ProjectPool {
     async fn reconcile_idle_slots(&self) -> Result<(), EngineError> {
         for (index, worker) in self.workers.iter().enumerate() {
             let Ok(mut state) = worker.state.try_lock() else {
-                return Err(EngineError::Rejected("Worker pool is busy".into()));
+                return Err(EngineError::CallerRejected("Worker pool is busy".into()));
             };
             if worker.engine.has_worker_fence()
                 && matches!(*state, Slot::Idle | Slot::IdleUnavailable)
@@ -870,7 +892,7 @@ impl ProjectPool {
             let slot = worker
                 .state
                 .try_lock()
-                .map_err(|_| EngineError::Rejected("Worker pool is busy".into()))?;
+                .map_err(|_| EngineError::CallerRejected("Worker pool is busy".into()))?;
             if matches!(*slot, Slot::Uncertain | Slot::IdleUnavailable) {
                 return Err(EngineError::Rejected(
                     "Recover uncertain worker before changing project storage".into(),
@@ -921,7 +943,7 @@ impl ProjectPool {
         let mut state = self.workers[index]
             .state
             .try_lock()
-            .map_err(|_| EngineError::Rejected("Project is busy".into()))?;
+            .map_err(|_| EngineError::CallerRejected("Project is busy".into()))?;
         self.close_locked(index, &mut state, id).await
     }
 
@@ -939,7 +961,7 @@ impl ProjectPool {
         let mut state = worker
             .state
             .try_lock()
-            .map_err(|_| EngineError::Rejected("Worker is busy".into()))?;
+            .map_err(|_| EngineError::CallerRejected("Worker is busy".into()))?;
         if matches!(*state, Slot::Uncertain | Slot::IdleUnavailable) {
             return Err(EngineError::Rejected(
                 "Worker requires explicit recovery".into(),
@@ -1008,7 +1030,7 @@ impl ProjectPool {
                 .await;
             let result = match created {
                 Ok(value) => value,
-                Err(error @ EngineError::Rejected(_)) => {
+                Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_))) => {
                     if Self::native_idle(worker).await?
                         && storage.presence(&record)? == (false, false)
                     {
@@ -1091,7 +1113,7 @@ impl ProjectPool {
         let mut state = worker
             .state
             .try_lock()
-            .map_err(|_| EngineError::Rejected("Worker is busy".into()))?;
+            .map_err(|_| EngineError::CallerRejected("Worker is busy".into()))?;
         if assigned.is_some() {
             self.close_locked(index, &mut state, id).await?;
         }
@@ -1145,7 +1167,7 @@ impl ProjectPool {
             .get(index)
             .ok_or(EngineError::Invalid("worker_index"))?;
         let mut state = worker.state.try_lock().map_err(|_| {
-            EngineError::Rejected(
+            EngineError::CallerRejected(
                 "Worker is busy; cancel or finish the active operation first".into(),
             )
         })?;

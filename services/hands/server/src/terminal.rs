@@ -285,7 +285,7 @@ impl Jobs {
                 r.workspace_id == id && matches!(r.state.as_str(), "running" | "cancelling")
             })
             .collect();
-        ensure!(force || active.is_empty(), "workspace has active jobs");
+        crate::rejection::require_request!(force || active.is_empty(), "workspace has active jobs");
         for job in active {
             let status = self.cancel(&job.job_id, 1.0).await?;
             ensure!(

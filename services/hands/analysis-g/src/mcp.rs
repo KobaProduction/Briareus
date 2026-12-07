@@ -72,6 +72,29 @@ impl Analyzer {
     }
 }
 
+/// Only the private backend's typed outcome can classify an opaque failure.
+/// An absent owner marker never suppresses this Hand's diagnostic.
+fn forwarded_error(result: &CallToolResult) -> (bool, bool) {
+    if result.is_error != Some(true) {
+        return (false, false);
+    }
+    let kind = result
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.0.get("briareus.outcome"))
+        .and_then(serde_json::Value::as_str);
+    let owner = result
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.0.get("briareus.diagnostic_owner"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    (
+        kind == Some("caller_rejected"),
+        owner && matches!(kind, Some("caller_rejected" | "runtime_error")),
+    )
+}
+
 impl ServerHandler for Analyzer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -99,11 +122,16 @@ impl ServerHandler for Analyzer {
             .await
             .is_ok_and(|c| c.get(&name).is_some());
         let metric = if known { name.as_str() } else { "unknown_tool" };
-        let (result, outcome) = match self.invoke(request).await {
-            Ok(result) if result.is_error == Some(true) => (
-                result,
-                Err(HandError::Invalid("Ghidra rejected request".into())),
-            ),
+        let (mut result, outcome) = match self.invoke(request).await {
+            Ok(result) if result.is_error == Some(true) => {
+                let (rejected, _) = forwarded_error(&result);
+                let error = if rejected {
+                    HandError::Invalid("Ghidra rejected request".into())
+                } else {
+                    HandError::Runtime("Ghidra operation failed")
+                };
+                (result, Err(error))
+            }
             Ok(result) => (result, Ok(())),
             Err(error) => {
                 let outcome = if error.code.0 == -32602 {
@@ -117,14 +145,23 @@ impl ServerHandler for Analyzer {
                 )
             }
         };
+        let (_, backend_reported) = forwarded_error(&result);
+        if let Some(meta) = &mut result.meta {
+            meta.0.remove("briareus.outcome");
+            meta.0.remove("briareus.diagnostic_owner");
+            if meta.0.is_empty() {
+                result.meta = None;
+            }
+        }
         self.audit
             .record_outcome("analysis-g", metric, "", started, &outcome);
-        self.telemetry.record_outcome_with_rejection_warning(
+        self.telemetry.record_outcome_with_diagnostics(
             "analysis-g",
             metric,
             started,
             outcome.as_ref().map(|_| ()),
-            false,
+            !backend_reported,
+            !backend_reported,
         );
         Ok(CallToolResponse::Complete(result))
     }
@@ -152,6 +189,31 @@ mod tests {
         },
         time::Duration,
     };
+
+    #[test]
+    fn forwarded_outcome_is_typed_and_diagnostic_ownership_is_explicit() {
+        for (kind, owner, expected) in [
+            ("caller_rejected", true, (true, true)),
+            ("caller_rejected", false, (true, false)),
+            ("runtime_error", true, (false, true)),
+            ("runtime_error", false, (false, false)),
+            ("unknown", true, (false, false)),
+        ] {
+            let mut result = CallToolResult::error(vec![ContentBlock::text("opaque error")]);
+            let mut meta = rmcp::model::MetaObject::default();
+            meta.0.insert("briareus.outcome".into(), json!(kind));
+            meta.0
+                .insert("briareus.diagnostic_owner".into(), json!(owner));
+            result.meta = Some(meta);
+            assert_eq!(forwarded_error(&result), expected);
+        }
+        assert_eq!(
+            forwarded_error(&CallToolResult::error(vec![ContentBlock::text(
+                "caller rejected"
+            )])),
+            (false, false)
+        );
+    }
 
     #[derive(Clone)]
     struct Native {

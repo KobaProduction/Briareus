@@ -184,6 +184,29 @@ fn validate_create(v: &Value) -> Result<(), HandError> {
         Some("v1") | None if v["evalWindow"].is_string() && v["frequency"].is_string() => {}
         _ => return Err(invalid("unsupported or incomplete alert schema")),
     }
+    if v["schemaVersion"] == "v2alpha1"
+        && v["notificationSettings"]["usePolicy"] == false
+        && v["condition"]["thresholds"]["kind"] == "basic"
+    {
+        let valid = v["condition"]["thresholds"]["spec"]
+            .as_array()
+            .is_some_and(|spec| {
+                !spec.is_empty()
+                    && spec.iter().all(|threshold| {
+                        threshold["channels"].as_array().is_some_and(|channels| {
+                            !channels.is_empty()
+                                && channels.iter().all(|channel| {
+                                    channel.as_str().is_some_and(|name| !name.trim().is_empty())
+                                })
+                        })
+                    })
+            });
+        if !valid {
+            return Err(invalid(
+                "direct alert routing requires a channel on every basic threshold",
+            ));
+        }
+    }
     Ok(())
 }
 fn validate_patch(v: &Value) -> Result<(), HandError> {
@@ -451,7 +474,11 @@ impl<D: AccountDirectory> SigNozApi<D> {
                 &[],
                 Some(rule),
             )
-            .await?;
+            .await
+            .map_err(|error| match error {
+                HandError::Unauthorized | HandError::Forbidden => error.provider_rejection(),
+                other => other,
+            })?;
         mutation_ack(response.status, &response.body, false)?;
         Ok(safe(response.body))
     }
@@ -527,7 +554,11 @@ impl<D: AccountDirectory> SigNozApi<D> {
                 &[],
                 payload,
             )
-            .await?;
+            .await
+            .map_err(|error| match error {
+                HandError::Unauthorized | HandError::Forbidden => error.provider_rejection(),
+                other => other,
+            })?;
         mutation_ack(response.status, &response.body, allow_no_content)?;
         Ok(json!({"accepted":true,"rule_id":id,"provider_response":safe(response.body)}))
     }

@@ -100,11 +100,12 @@ fn registry_error(e: SkillError) -> HandError {
         | SkillError::Conflict
         | SkillError::InvalidSource
         | SkillError::Range
-        | SkillError::Limit
-        | SkillError::Metadata
-        | SkillError::Manifest
-        | SkillError::Policy => HandError::Invalid(e.to_string()),
-        _ => HandError::UpstreamStatus(503),
+        | SkillError::Limit => HandError::Invalid(e.to_string()),
+        SkillError::Metadata | SkillError::Manifest | SkillError::Integrity => {
+            HandError::InvalidResponse
+        }
+        SkillError::Policy => HandError::Runtime("mandatory skill policy unavailable"),
+        SkillError::Storage | SkillError::Unavailable => HandError::UpstreamStatus(503),
     }
 }
 fn invalid() -> HandError {

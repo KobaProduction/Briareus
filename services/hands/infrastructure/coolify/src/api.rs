@@ -389,7 +389,10 @@ impl<D: AccountDirectory> CoolifyApi<D> {
                 )
             }
         };
-        let raw = self.get(a, &[kind, id, "logs"], &query).await?;
+        let raw = self
+            .get(a, &[kind, id, "logs"], &query)
+            .await
+            .map_err(HandError::provider_rejection)?;
         object(&raw)?;
         Ok(merge(
             base,

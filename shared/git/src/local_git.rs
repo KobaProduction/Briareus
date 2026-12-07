@@ -147,7 +147,7 @@ fn invalid(s: &str) -> HandError {
     HandError::Invalid(s.into())
 }
 fn io_error(_: std::io::Error) -> HandError {
-    HandError::Invalid("local Git filesystem operation failed".into())
+    HandError::Runtime("local Git filesystem operation failed")
 }
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
@@ -175,8 +175,18 @@ impl GitFailure {
     fn error(self) -> HandError {
         if self.auth {
             invalid("local Git authentication failed; authorize the selected checkout")
-        } else {
+        } else if matches!(
+            self.reason,
+            "hook rejected the command"
+                | "remote ref rejected the update"
+                | "Server preflight rejected the checkout, binding or ref"
+        ) {
             invalid(&format!("local Git {} (exit {:?})", self.reason, self.code))
+        } else {
+            HandError::GitRuntime {
+                reason: self.reason,
+                code: self.code,
+            }
         }
     }
 

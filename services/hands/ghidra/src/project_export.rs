@@ -405,7 +405,7 @@ pub(crate) async fn export(
                 failed += 1;
                 json!({"event":"function","address":f.selector,"name":f.name,"status":"failed","error":"Native result identity or C output invalid"})
             }
-            Err(EngineError::Rejected(e)) if lease.confirmed() => {
+            Err(EngineError::Rejected(e) | EngineError::CallerRejected(e)) if lease.confirmed() => {
                 failed += 1;
                 json!({"event":"function","address":f.selector,"name":f.name,"status":"failed","error":e.chars().take(1024).collect::<String>()})
             }

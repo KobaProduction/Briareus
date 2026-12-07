@@ -22,7 +22,8 @@ impl GitHub {
         let metadata = access
             .http
             .json(Method::GET, &["repos", owner, repo], &[], None)
-            .await?;
+            .await
+            .map_err(HandError::resource_rejection)?;
         if metadata["private"].as_bool() != Some(false) {
             return Err(HandError::Forbidden);
         }
@@ -287,7 +288,8 @@ async fn get(
     segments.extend_from_slice(path);
     Ok(http
         .json_response(Method::GET, &segments, query, None)
-        .await?
+        .await
+        .map_err(HandError::resource_rejection)?
         .body)
 }
 

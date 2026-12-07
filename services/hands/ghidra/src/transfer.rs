@@ -746,7 +746,7 @@ impl Transfers {
             }
             let size = number(&output, "size_bytes")?;
             if size > self.max_bytes {
-                return Err(EngineError::Rejected(
+                return Err(EngineError::CallerRejected(
                     "Export exceeds workspace limit; native artifact retained".into(),
                 ));
             }
@@ -869,7 +869,9 @@ impl ProjectOutput {
             .checked_add(bytes.len() as u64)
             .filter(|n| *n <= self.limit)
             .ok_or_else(|| {
-                EngineError::Rejected("Project C artifact exceeds per-program storage bound".into())
+                EngineError::CallerRejected(
+                    "Project C artifact exceeds per-program storage bound".into(),
+                )
             })?;
         self.temp.file.write_all(&bytes).await.map_err(filesystem)?;
         self.hash.update(&bytes);

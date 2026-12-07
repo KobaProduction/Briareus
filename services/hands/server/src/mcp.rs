@@ -1,4 +1,5 @@
 //! Native wire boundary, using the catalog captured from the legacy Server.
+use crate::rejection::{RequestRejected, require_request};
 use crate::{
     ingress::{self, IngestRequest},
     jobs::{Jobs, StartRequest},
@@ -6,7 +7,7 @@ use crate::{
     terminal::{GitGuidance, PolicyClient},
     workspace::FileError,
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use briareus_hand_core::{AuditMetadata, AuditReporter, HandError, Telemetry};
 use rmcp::{
     ErrorData, ServerHandler,
@@ -35,10 +36,30 @@ pub fn catalog() -> &'static [Tool] {
 fn schema(name: &str) -> Option<&'static Tool> {
     catalog().iter().find(|t| t.name.as_ref() == name)
 }
+fn classify_error(error: &anyhow::Error) -> HandError {
+    if error.downcast_ref::<RequestRejected>().is_some()
+        || matches!(
+            error.downcast_ref::<FileError>(),
+            Some(FileError::Invalid(_))
+        )
+        || matches!(
+            error.downcast_ref::<ingress::IngressError>(),
+            Some(
+                ingress::IngressError::Invalid(_)
+                    | ingress::IngressError::File(FileError::Invalid(_))
+            )
+        )
+    {
+        HandError::Invalid("Server caller rejected".into())
+    } else {
+        HandError::Runtime("Server operation failed")
+    }
+}
+
 struct Args(Value);
 impl Args {
     fn new(name: &str, mut value: Value) -> Result<Self> {
-        let tool = schema(name).ok_or_else(|| anyhow::anyhow!("unknown Server tool"))?;
+        let tool = schema(name).ok_or_else(|| RequestRejected("unknown Server tool".into()))?;
         let schema = tool.input_schema.as_ref();
         let properties = schema
             .get("properties")
@@ -46,15 +67,15 @@ impl Args {
             .ok_or_else(|| anyhow::anyhow!("invalid tool schema"))?;
         let args = value
             .as_object_mut()
-            .ok_or_else(|| anyhow::anyhow!("tool arguments must be an object"))?;
-        ensure!(
+            .ok_or_else(|| RequestRejected("tool arguments must be an object".into()))?;
+        require_request!(
             args.keys().all(|key| properties.contains_key(key)),
             "unexpected tool argument"
         );
         if let Some(required) = schema.get("required").and_then(Value::as_array) {
             for key in required {
                 let key = key.as_str().unwrap_or("");
-                ensure!(args.contains_key(key), "missing required argument {key}");
+                require_request!(args.contains_key(key), "missing required argument {key}");
             }
         }
         for (key, property) in properties {
@@ -66,10 +87,11 @@ impl Args {
     }
     fn get<T: DeserializeOwned>(&self, key: &str) -> Result<T> {
         serde_json::from_value(self.0[key].clone())
-            .map_err(|_| anyhow::anyhow!("invalid argument {key}"))
+            .map_err(|_| RequestRejected(format!("invalid argument {key}")).into())
     }
     fn decode<T: DeserializeOwned>(self) -> Result<T> {
-        serde_json::from_value(self.0).map_err(|_| anyhow::anyhow!("invalid tool arguments"))
+        serde_json::from_value(self.0)
+            .map_err(|_| RequestRejected("invalid tool arguments".into()).into())
     }
 }
 #[derive(Clone)]
@@ -199,7 +221,7 @@ impl Hand {
                 args.get("cols")?,
                 args.get("rows")?,
             )?,
-            _ => anyhow::bail!("unknown Server tool"),
+            _ => return Err(RequestRejected("unknown Server tool".into()).into()),
         })
     }
 }
@@ -427,26 +449,11 @@ impl ServerHandler for Hand {
             _ => None,
         };
         let result = if request.input_responses.is_some() || request.request_state.is_some() {
-            Err(anyhow::anyhow!("invalid tool request"))
+            Err(RequestRejected("invalid tool request".into()).into())
         } else {
             self.dispatch(&name, arguments).await
         };
-        let outcome = match &result {
-            Ok(_) => Ok(()),
-            Err(error) => {
-                let runtime_error = error.downcast_ref::<std::io::Error>().is_some()
-                    || matches!(error.downcast_ref::<FileError>(), Some(FileError::Io(_)))
-                    || matches!(
-                        error.downcast_ref::<ingress::IngressError>(),
-                        Some(ingress::IngressError::Transport | ingress::IngressError::Io(_))
-                    );
-                Err(if runtime_error {
-                    HandError::Transport
-                } else {
-                    HandError::Invalid("Server caller rejected".into())
-                })
-            }
-        };
+        let outcome = result.as_ref().map(|_| ()).map_err(classify_error);
         let summary = result
             .as_ref()
             .map(|value| audit_fields(safe, value, false))
@@ -481,5 +488,24 @@ impl ServerHandler for Hand {
         };
         reply.result_type = Some(ResultType::COMPLETE);
         Ok(CallToolResponse::Complete(reply))
+    }
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+    #[test]
+    fn only_typed_server_rejections_are_warning() {
+        assert!(classify_error(&RequestRejected("bad input".into()).into()).is_caller_rejection());
+        assert!(
+            classify_error(&FileError::Invalid("bad path".into()).into()).is_caller_rejection()
+        );
+        assert!(!classify_error(&anyhow::anyhow!("registry unavailable")).is_caller_rejection());
+        assert!(
+            !classify_error(
+                &ingress::IngressError::File(FileError::Io(std::io::ErrorKind::Other)).into()
+            )
+            .is_caller_rejection()
+        );
     }
 }

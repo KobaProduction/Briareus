@@ -165,6 +165,13 @@ fn safe_error_type(error: &HandError) -> &'static str {
         HandError::InvalidResponse => "InvalidResponse",
         HandError::Configuration => "Configuration",
         HandError::MissingToken => "MissingToken",
+        HandError::Runtime(_) | HandError::GitRuntime { .. } => "Runtime",
+        HandError::ProviderRejected { cause } => match cause.root_cause() {
+            HandError::Unauthorized => "caller_rejected:Unauthorized",
+            HandError::Forbidden => "caller_rejected:Forbidden",
+            HandError::UpstreamStatus(404) => "caller_rejected:NotFound",
+            other => safe_error_type(other),
+        },
         HandError::Provisioning { cause, .. } => safe_error_type(cause),
     }
 }

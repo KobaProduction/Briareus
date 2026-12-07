@@ -77,6 +77,8 @@ fn endpoint(raw: &str) -> Result<Url> {
 pub enum ExternalError {
     #[error("external browser configuration is unavailable or disabled")]
     Configuration,
+    #[error("external browser configuration is unavailable or disabled")]
+    PolicyUnavailable,
     #[error("External Playwright MCP is not connected; use browser_external_connect")]
     Disconnected,
     #[error("unknown external Playwright tool")]
@@ -122,22 +124,24 @@ impl PolicyClient {
             .bearer_auth(self.token.as_ref())
             .send()
             .await
-            .map_err(|_| ExternalError::Configuration)?;
+            .map_err(|_| ExternalError::PolicyUnavailable)?;
         if !response.status().is_success() {
-            return Err(ExternalError::Configuration);
+            return Err(ExternalError::PolicyUnavailable);
         }
         let mut stream = response.bytes_stream();
         let mut data = Vec::new();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| ExternalError::Configuration)?;
+            let chunk = chunk.map_err(|_| ExternalError::PolicyUnavailable)?;
             if chunk.len() > POLICY_LIMIT.saturating_sub(data.len()) {
-                return Err(ExternalError::Configuration);
+                return Err(ExternalError::PolicyUnavailable);
             }
             data.extend_from_slice(&chunk);
         }
         let policy: ExternalPolicy =
-            serde_json::from_slice(&data).map_err(|_| ExternalError::Configuration)?;
-        policy.validate()?;
+            serde_json::from_slice(&data).map_err(|_| ExternalError::PolicyUnavailable)?;
+        policy
+            .validate()
+            .map_err(|_| ExternalError::PolicyUnavailable)?;
         Ok(policy)
     }
 }
@@ -188,7 +192,7 @@ fn now() -> String {
 }
 fn diagnostic(stage: &str, error: &ExternalError) -> Value {
     let (code, message, action, retryable) = match error {
-        ExternalError::Configuration => (
+        ExternalError::Configuration | ExternalError::PolicyUnavailable => (
             "CONFIGURATION_UNAVAILABLE",
             "External browser configuration is unavailable or disabled.",
             "Check External Browser settings before connecting.",
