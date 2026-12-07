@@ -102,12 +102,15 @@ pub async fn run() -> anyhow::Result<()> {
     // Gateway always owns MCP invocation history. This is not a switchable
     // runtime facility: a failed persistent journal prevents startup.
     let audit_root = if mode == GatewayMode::Test {
-        std::path::PathBuf::from(
-            std::env::var_os("HOME")
-                .ok_or_else(|| anyhow::anyhow!("Test Gateway needs a private HOME"))?,
-        )
-        .join(".local/state/briareus/gateway/audit")
-        .join(config.runtime.port.to_string())
+        std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                // Synthetic test processes can receive a deliberately minimal
+                // environment without HOME. Keep their journals process-local.
+                std::env::temp_dir().join(format!("briareus-gateway-test-{}", std::process::id()))
+            })
+            .join(".local/state/briareus/gateway/audit")
+            .join(config.runtime.port.to_string())
     } else {
         std::path::PathBuf::from("/var/lib/briareus/gateway/audit")
     };
