@@ -165,6 +165,7 @@ fn admin_routes() -> Router<SkillStore> {
             get(info).delete(remove_source),
         )
         .route("/private/skills/sources/{source}/stage", post(stage))
+        .route("/private/skills/sources/{source}/sync", post(sync))
         .route("/private/skills/sources/{source}/upstream", get(upstream))
         .route("/private/skills/sources/{source}/export", post(export))
         .route(
@@ -266,6 +267,28 @@ async fn stage(
     Json(q): Json<Stage>,
 ) -> std::result::Result<Json<SourceInfo>, ApiError> {
     Ok(Json(s.stage_github(&source, q.generation, q.commit).await?))
+}
+async fn sync(
+    State(s): State<SkillStore>,
+    Path(source): Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(q): Json<Generation>,
+) -> std::result::Result<Json<SourceInfo>, ApiError> {
+    // The operator principal comes only from the verified Gateway browser
+    // session through the Control Panel API and trusted service-token proxy.
+    let mut values = headers.get_all(SKILLS_OPERATOR_HEADER).iter();
+    let operator = values
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| valid_principal_key(v))
+        .ok_or(SkillError::Denied)?;
+    if values.next().is_some() {
+        return Err(SkillError::Denied.into());
+    }
+    Ok(Json(
+        s.sync_github(&source, q.generation, None, Some(operator.to_owned()))
+            .await?,
+    ))
 }
 async fn draft(
     State(s): State<SkillStore>,

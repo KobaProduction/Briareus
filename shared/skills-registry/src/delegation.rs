@@ -146,6 +146,9 @@ impl DelegatedMutation {
 
 pub(super) fn validate_grants(grants: &[SkillGrant]) -> Result<()> {
     if grants.len() > MAX_GRANTS
+        || grants
+            .iter()
+            .any(|g| g.permission == SkillPermission::Update)
         || grants.iter().any(|g| !g.valid())
         || grants.iter().collect::<BTreeSet<_>>().len() != grants.len()
     {
@@ -221,6 +224,7 @@ pub(super) fn observe(
     let row = ClientAccess {
         client: client.clone(),
         grants: vec![],
+        updates_enabled: true,
     };
     state.clients.push(row.clone());
     bump(state)?;
@@ -271,6 +275,9 @@ pub(super) fn update(
         state.clients.remove(index);
     } else {
         state.clients[index].grants = request.grants;
+        if let Some(enabled) = request.updates_enabled {
+            state.clients[index].updates_enabled = enabled;
+        }
     }
     bump(state)?;
     event(
@@ -300,10 +307,13 @@ pub(super) fn allowed(
         .ok_or(SkillError::Denied)?;
     if required.iter().any(|want| {
         !want.valid()
-            || !row
-                .grants
-                .iter()
-                .any(|g| g.permission == want.permission && g.scope.covers(&want.scope))
+            || if want.permission == SkillPermission::Update {
+                !row.updates_enabled || want.scope.source.is_none() || want.scope.package.is_some()
+            } else {
+                !row.grants
+                    .iter()
+                    .any(|g| g.permission == want.permission && g.scope.covers(&want.scope))
+            }
     }) {
         return Err(SkillError::Denied);
     }

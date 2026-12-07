@@ -82,6 +82,10 @@ const SNAPSHOT: &str = "SELECT snapshot_json FROM skill_revisions WHERE id=$1";
 const UPDATE: &str = "UPDATE skill_sources SET generation=$1,active_revision=$2,metadata_json=$3 WHERE id=$4 AND generation=$5";
 enum Change {
     Stage(Snapshot),
+    Sync {
+        snapshot: Snapshot,
+        operator: Option<String>,
+    },
     Draft {
         parent: Option<String>,
         edit: DraftEdit,
@@ -265,6 +269,125 @@ impl SkillStore {
         };
         self.edit_authorized(source, expected, change, Some(auth))
             .await
+    }
+
+    /// Synchronize exactly the operator-configured GitHub HEAD in one
+    /// transaction. The caller cannot choose a remote URL or commit.
+    /// A signed client is limited to this update permission, separately
+    /// revocable from all administrative grants.
+    pub async fn sync_github(
+        &self,
+        source: &str,
+        expected: u64,
+        actor: Option<VerifiedSkillClient>,
+        operator: Option<String>,
+    ) -> Result<SourceInfo> {
+        if actor.is_some() == operator.is_some()
+            || operator.as_ref().is_some_and(|id| !valid_principal_key(id))
+        {
+            return Err(SkillError::Denied);
+        }
+        let auth = actor.map(|actor| Authorization {
+            actor,
+            required: vec![SkillGrant {
+                permission: SkillPermission::Update,
+                scope: GrantScope::source(source),
+            }],
+            operation: "update_source",
+        });
+        if let Some(auth) = &auth {
+            delegation::allowed(&self.delegation_state().await?, &auth.actor, &auth.required)?;
+        }
+        let _slot = self
+            .imports
+            .try_acquire()
+            .map_err(|_| SkillError::Unavailable)?;
+        let before = self.info(source).await?;
+        if before.generation != expected {
+            return Err(SkillError::Conflict);
+        }
+        if before.source.kind != SourceKind::Github
+            || !before.settings.enabled
+            || before.active.is_none()
+        {
+            return Err(SkillError::Disabled);
+        }
+        let current = before
+            .revisions
+            .iter()
+            .find(|r| Some(&r.digest) == before.active.as_ref())
+            .ok_or(SkillError::Integrity)?;
+        if !current.approved || current.parent_revision.is_some() {
+            return Err(SkillError::Conflict);
+        }
+
+        let commit = super::import::fetch_github_head(&before.source).await?;
+        if current.commit.as_deref() == Some(commit.as_str()) {
+            // No source mutation, but still reject a revoked client or a
+            // stale generation after the potentially slow remote request.
+            if self.info(source).await?.generation != expected {
+                return Err(SkillError::Conflict);
+            }
+            if let Some(auth) = &auth {
+                delegation::allowed(&self.delegation_state().await?, &auth.actor, &auth.required)?;
+            }
+            return Ok(before);
+        }
+        let snapshot = fetch_github_archive(before.source, commit).await?;
+        self.edit_authorized(source, expected, Change::Sync { snapshot, operator }, auth)
+            .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn sync_fixture(
+        &self,
+        source: &str,
+        generation: u64,
+        snapshot: Snapshot,
+        actor: VerifiedSkillClient,
+    ) -> Result<SourceInfo> {
+        let auth = Authorization {
+            actor,
+            required: vec![SkillGrant {
+                permission: SkillPermission::Update,
+                scope: GrantScope::source(source),
+            }],
+            operation: "update_source",
+        };
+        delegation::allowed(&self.delegation_state().await?, &auth.actor, &auth.required)?;
+        self.edit_authorized(
+            source,
+            generation,
+            Change::Sync {
+                snapshot,
+                operator: None,
+            },
+            Some(auth),
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn sync_fixture_operator(
+        &self,
+        source: &str,
+        generation: u64,
+        snapshot: Snapshot,
+        operator: &str,
+    ) -> Result<SourceInfo> {
+        if !valid_principal_key(operator) {
+            return Err(SkillError::Denied);
+        }
+        self.edit_authorized(
+            source,
+            generation,
+            Change::Sync {
+                snapshot,
+                operator: Some(operator.to_owned()),
+            },
+            None,
+        )
+        .await
     }
 
     /// PostgreSQL uses the existing node database and credential, with a
@@ -582,6 +705,7 @@ impl SkillStore {
         }
         let mut insert = None;
         let mut remove = None;
+        let mut operator_update: Option<String> = None;
         let remove_source = matches!(change, Change::RemoveSource);
         // Build a candidate under the same generation check as every mutation.
         let change = match change {
@@ -594,6 +718,29 @@ impl SkillStore {
         };
         match change {
             Change::Draft { .. } | Change::DraftBatch { .. } | Change::Patch(_) => unreachable!(),
+            Change::Sync { snapshot, operator } => {
+                operator_update = operator;
+                let original = before.active.clone();
+                let new_revision = state.sync_upstream(expected, snapshot)?;
+                if new_revision.is_none() || state.info().active == original {
+                    if let Some(auth) = auth.as_ref() {
+                        delegation::allowed(
+                            &self.delegation_state().await?,
+                            &auth.actor,
+                            &auth.required,
+                        )?;
+                    }
+                    return Ok(before);
+                }
+                let digest = new_revision.ok_or(SkillError::Integrity)?;
+                if !before.revisions.iter().any(|r| r.digest == digest) {
+                    insert = Some((
+                        format!("{source}:{digest}"),
+                        digest.clone(),
+                        serialize_snapshot(state.snapshot(&digest)?)?,
+                    ));
+                }
+            }
             Change::Stage(snapshot) => {
                 let digest = state.stage(expected, snapshot)?;
                 if state.info().generation == expected {
@@ -631,6 +778,11 @@ impl SkillStore {
         macro_rules! edit{($p:expr)=>{{
             let mut tx=$p.begin().await.map_err(storage)?;
             commit_guard!(tx, auth.as_ref());
+            if let Some(operator) = operator_update.as_deref() {
+                let mut policy = policy_lock!(tx);
+                delegation::event(&mut policy, operator, "update_source", GrantScope::source(source), None)?;
+                policy_save!(tx, policy);
+            }
             let n=if remove_source{
                 sqlx::query("DELETE FROM skill_sources WHERE id=$1 AND generation=$2").bind(source).bind(old).execute(&mut *tx).await.map_err(storage)?.rows_affected()
             }else{

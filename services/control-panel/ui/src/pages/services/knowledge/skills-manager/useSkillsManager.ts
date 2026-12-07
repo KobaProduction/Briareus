@@ -229,6 +229,19 @@ export function useSkillsManager() {
       }
     })
   }
+  function syncSource(): Promise<void> {
+    return run(async () => {
+      const before = source.value
+      if (!before || before.source.kind !== "github" || !before.settings.enabled || !before.active || !await discardDirty()) return
+      const next = await skillsApi.sync(before)
+      if (!alive || sourceId.value !== before.source.id) return
+      updateSource(next)
+      // A confirmed discard must actually reset the editor even when the
+      // upstream HEAD is unchanged. Keep current skill/file if still present.
+      if (next.active) await loadRevision(next.active, skillId.value, filePath.value)
+      notice.value = t(next.active === before.active ? "skills.sourceCurrent" : "skills.sourceUpdated")
+    }, true)
+  }
   function stage(commit: string): Promise<void> {
     return run(async () => {
       const s = source.value
@@ -355,7 +368,7 @@ export function useSkillsManager() {
     t, sources, sourceId, source, revisionId, revision, skills, skillId, skill, packages, files, filePath, selectedFile, fileText,
     binaryFile, addingFile, newPath, filter, visibleSkills, dirty, busy, error, notice, refreshRequired,
     writable, canDraft, canSave, selectedIsActive, preview: runtimeConfig.preview,
-    refresh, selectSource, selectRevision, selectSkill, selectFile, createSource, stage, checkUpstream, canExport, exportArchive, createSkill, startFile, saveFile,
+    refresh, selectSource, selectRevision, selectSkill, selectFile, createSource, stage, syncSource, checkUpstream, canExport, exportArchive, createSkill, startFile, saveFile,
     activate, removeRevision, removeSource, removeSkill, removeFile, configure, packageEnabled, skillEnabled, effective, setPackage,
     setSkill, setPublic, addPolicy, keyOf, validSkillSlug,
   }

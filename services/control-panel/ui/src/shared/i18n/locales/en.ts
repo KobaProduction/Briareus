@@ -1,5 +1,12 @@
 export default {
   skills: {
+    "updateLibrary": "Update library",
+    "sourceUpdated": "Library updated; the new version is active.",
+    "sourceCurrent": "Library is already up to date.",
+    "agentUpdates": "Agent library updates",
+    "agentUpdatesHint": "Allowed by default: update approved GitHub libraries without import or editing rights.",
+    "agentUpdatesDefault": "Updates allowed",
+    "noExtraGrants": "No additional permissions",
     "skillCountForm": {"one":"{count} skill","few":"{count} skills","many":"{count} skills","other":"{count} skills"},
     "activeVersionOnly": "Enable or disable skills in the active version.",
     "showAllPackages": "Show all",

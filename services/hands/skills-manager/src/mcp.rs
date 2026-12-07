@@ -115,6 +115,13 @@ struct Upstream {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct SyncSource {
+    source: String,
+    generation: u64,
+    confirm: bool,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ArchiveRead {
     source: String,
     request: ExportRequest,
@@ -386,7 +393,7 @@ impl SkillsManager {
     }
     #[tool(
         name = "get_skill_permissions",
-        description = "Register this verified OAuth client identity (read-only by default) and return its current grants. The operator can grant or revoke permissions in Control Panel. No caller-supplied identity or self-grant.",
+        description = "Register this verified OAuth client and return its grants and built-in GitHub source update setting (enabled by default, operator can disable). Other administrative changes require explicit grants.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -399,7 +406,8 @@ impl SkillsManager {
         let r = async {
             let actor = self.actor(&context)?;
             let access = self.store.observe_client(&actor).await.map_err(registry_error)?;
-            Ok(json!({"access":access,"default_read_only":true,"identity_boundary":"verified OAuth subject and client; not individual chats"}))
+            let default_read_only = access.grants.is_empty() && !access.updates_enabled;
+            Ok(json!({"access":access,"default_read_only":default_read_only,"updates_enabled":access.updates_enabled,"identity_boundary":"verified OAuth subject and client; not individual chats"}))
         }.await;
         self.finish("get_skill_permissions", at, r)
     }
@@ -570,6 +578,49 @@ impl SkillsManager {
         }
         .await;
         self.finish("check_skill_upstream", at, r)
+    }
+    #[tool(
+        name = "update_skill_source",
+        description = "Update an existing enabled, approved GitHub skill source to its operator-configured upstream HEAD. Checks the current generation, validates the exact archive, and atomically activates the new snapshot; unchanged HEAD is a no-op. No arbitrary repository/commit input, no Import/Activate/Edit grant required. The operator may disable updates for this client in Control Panel. Locally edited versions or incompatible rules require manual operator review.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn update_source(
+        &self,
+        Parameters(p): Parameters<SyncSource>,
+        context: RequestContext<RoleServer>,
+    ) -> Output {
+        let at = Instant::now();
+        let r = async {
+            if !p.confirm || !slug(&p.source) {
+                return Err(invalid());
+            }
+            let actor = self.actor(&context)?;
+            // Authentication is enough to register for the default-on update
+            // switch; prior explicit registration is not required. Existing
+            // opt-outs survive re-registration and are checked at commit.
+            self.store
+                .observe_client(&actor)
+                .await
+                .map_err(registry_error)?;
+            let before = self.store.info(&p.source).await.map_err(registry_error)?;
+            let after = self
+                .store
+                .sync_github(&p.source, p.generation, Some(actor), None)
+                .await
+                .map_err(registry_error)?;
+            Ok(
+                json!({"source":p.source,"updated":before.active != after.active,
+                "generation":after.generation,"active":after.active,
+                "revisions":after.revisions}),
+            )
+        }
+        .await;
+        self.finish("update_skill_source", at, r)
     }
     #[tool(
         name = "mutate_skills",
@@ -812,7 +863,7 @@ mod tests {
         assert!(response.status().is_success());
         let listing: Value = response.json().await.unwrap();
         let tools = listing["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 14);
+        assert_eq!(tools.len(), 15);
         for name in [
             "list_skill_sources",
             "list_skills",
@@ -857,6 +908,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(admin_rows[0]["active"], revision);
+        // Browser-only operator sync route stays private and refuses local
+        // sources without touching the currently approved instructions.
+        let private_sync = format!("{root}/private/skills/sources/fixture/sync");
+        let denied_sync = client
+            .post(&private_sync)
+            .json(&json!({"generation":3}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied_sync.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let no_operator = client
+            .post(&private_sync)
+            .bearer_auth("fixture-only")
+            .json(&json!({"generation":3}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_operator.status(), reqwest::StatusCode::FORBIDDEN);
+        let local_sync = client
+            .post(&private_sync)
+            .bearer_auth("fixture-only")
+            .header(SKILLS_OPERATOR_HEADER, principal_key("operator", "browser"))
+            .json(&json!({"generation":3}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(local_sync.status(), reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(store.info("fixture").await.unwrap().generation, 3);
         // Actual calls remain successful without a running Control Panel,
         // including after the asynchronous audit sender attempts delivery.
         let cases = [
@@ -925,6 +1004,31 @@ mod tests {
         let state = store.delegation_state().await.unwrap();
         assert_eq!(state.clients.len(), 1);
         assert!(state.clients[0].grants.is_empty());
+        assert!(state.clients[0].updates_enabled);
+        assert_eq!(v["result"]["structuredContent"]["updates_enabled"], true);
+        assert_eq!(v["result"]["structuredContent"]["default_read_only"], false);
+        // Missing/forged assertions, unregistered identities and local
+        // libraries can never use the default source-update capability.
+        let refresh = json!({"source":"fixture","generation":3,"confirm":true});
+        for req in [
+            call("update_skill_source", refresh.clone()),
+            call("update_skill_source", refresh.clone()).header(SKILLS_IDENTITY_HEADER, "forged"),
+            call("update_skill_source", refresh.clone())
+                .header(SKILLS_IDENTITY_HEADER, &other_proof),
+            call("update_skill_source", refresh.clone()).header(SKILLS_IDENTITY_HEADER, &proof),
+            call(
+                "update_skill_source",
+                json!({"source":"fixture","generation":3,"confirm":false}),
+            )
+            .header(SKILLS_IDENTITY_HEADER, &proof),
+        ] {
+            let response: Value = req.send().await.unwrap().json().await.unwrap();
+            assert!(denied(&response), "update must fail closed: {response}");
+        }
+        assert_eq!(store.info("fixture").await.unwrap().generation, 3);
+        let state = store.delegation_state().await.unwrap();
+        assert_eq!(state.clients.len(), 2);
+        assert!(state.clients.iter().all(|client| client.updates_enabled));
         let change = json!({"source":"fixture","generation":3,"confirm":true,"action":{"operation":"draft","parent":revision,
             "edits":[{"operation":"put_text","skill":{"package":"local","name":"demo"},"path":"references/one.md","text":"One."},
             {"operation":"put_text","skill":{"package":"local","name":"demo"},"path":"references/two.md","text":"Two."}]}});
@@ -949,6 +1053,7 @@ mod tests {
             .json(&GrantUpdate {
                 generation: state.generation,
                 grants: vec![grant],
+                updates_enabled: None,
                 forget: false,
             })
             .send()
@@ -984,6 +1089,7 @@ mod tests {
             .json(&GrantUpdate {
                 generation: policy.generation,
                 grants: vec![],
+                updates_enabled: None,
                 forget: false,
             })
             .send()

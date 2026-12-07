@@ -30,6 +30,7 @@ repository or commit. For the selected source:
 
 - GET `/upstream?generation=...`: resolve public GitHub HEAD to an exact
   commit without changing the source or staging a revision.
+- POST `/sync`: one explicit action to fetch the operator-configured GitHub HEAD and atomically activate a validated replacement for an enabled, approved, unedited source. A source at the current commit is unchanged. An incompatible policy, retained-history limit, locally edited active revision or stale generation stops the update without partial publication.
 - POST `/stage`: fetch an explicit 40-hex commit from GitHub and store a
   candidate; does not change the active revision.
 - GET `/review`, `/review/files`, `/review/read`: inspect candidate metadata
@@ -154,7 +155,7 @@ The existing six active-revision reading tools are unchanged. Each verified
 OAuth subject and client pair may register with `get_skill_permissions` to
 view its own grants. The Permissions view in Control Panel lists registered
 clients, allows explicit scoped grants, revocation and forgetting a client.
-Registration never grants administrative authority. Different chats with the
+Registration never grants administrative authority other than a narrowly bounded GitHub source update, which is on by default and can be disabled per verified client by the operator. Different chats with the
 same verified subject/client share permissions; use distinct OAuth clients
 or users for isolation. Display names do not establish identity.
 
@@ -169,6 +170,7 @@ tools or an operator browser session.
 
 | Permission | MCP operations |
 | --- | --- |
+| Built-in update (on by default) | `update_skill_source`: refresh the already-approved GitHub source HEAD; no selectable repository/SHA, no arbitrary import/edit/delete or other grant |
 | Review | `inspect_skill_source`, `review_skill_revision`, `review_skill_files`, `review_skill_file` |
 | Edit | `mutate_skills`: draft (create skill, add or edit text files) |
 | Import | `check_skill_upstream`, `mutate_skills`: create source, import pinned commit |
@@ -178,12 +180,16 @@ tools or an operator browser session.
 | Delete | `mutate_skills`: draft removal of files/skills, delete inactive revision or disabled source |
 | Export | `export_skill_archive`: bounded base64 ZIP chunks with exact generation/revision/hash |
 
+The on/off update switch is distinct from grants. It is persisted with the verified client (old client rows decode with the enabled default), updated with the same operator generation CAS, and rechecked under the same PostgreSQL/SQLite row lock at commit as grant revocation. Clients may register with `get_skill_permissions` to view their state; the first verified `update_skill_source` call also registers the client automatically without a separate registration step. Only enabled GitHub sources that already have a clean, approved active revision are eligible; changing the contents of agent instructions from an operator-approved upstream is an explicit product-level trust choice. Removing a registered client does not grant durable denial: re-registration restores default-on, so use the switch to revoke updates. A client cannot supply an arbitrary repository, ref or code payload. Verified agent updates and operator-triggered updates are recorded in the Hand-owned delegation audit atomically with the source change; the operator identity is forwarded only from a verified browser session through the service-token boundary. No background polling.
+
 Grant scopes are global, source, package or skill (stable identifiers;
 recreated identifiers retain their grants until revoked). Source-wide actions
 require source or global permission. Every draft edit is checked independently;
 a batch has at most 64 edits and 16 MiB text, and creates one immutable
 candidate. A scoped draft starts from the active revision; basing a draft on
 another retained revision requires source-wide Review, Edit and Delete.
+The four-revision retention limit still applies to one-click updates; the system never silently deletes a retained revision. If history is full, an operator must remove an inactive revision before retrying. Approval and source settings remain unchanged after a failed remote import.
+
 The four-revision retention limit still applies. Edits do not activate drafts
 or publish to GitHub. All mutations require the exact observed generation
 and an explicit confirmation parameter; this parameter is not proof of
@@ -213,7 +219,7 @@ browser administration bearer boundary and retain the additive policy table.
 ## Marketplace and native export
 
 The panel Marketplace view lists packages in the selected source and supports
-an explicit upstream check. Import still stages an exact commit; approval
+an explicit upstream check. Manual Import still stages an exact commit; approval
 and activation remain separate. The Hand builds ZIP archives from verified
 original files of enabled skills, never drafts or disabled skills. Export
 does not alter the registry or publication intent. Private skills require

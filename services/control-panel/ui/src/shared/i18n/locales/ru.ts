@@ -1,5 +1,12 @@
 export default {
   skills: {
+    "updateLibrary": "Обновить библиотеку",
+    "sourceUpdated": "Библиотека обновлена, новая версия активна.",
+    "sourceCurrent": "Библиотека уже актуальна.",
+    "agentUpdates": "Обновления через агента",
+    "agentUpdatesHint": "Разрешено по умолчанию: обновлять утверждённые GitHub-библиотеки, без прав на импорт и редактирование.",
+    "agentUpdatesDefault": "Обновления разрешены",
+    "noExtraGrants": "Дополнительных прав нет",
     "skillCountForm": {"one":"{count} навык","few":"{count} навыка","many":"{count} навыков","other":"{count} навыка"},
     "activeVersionOnly": "Включение и отключение доступно только для активной версии.",
     "showAllPackages": "Все пакеты",

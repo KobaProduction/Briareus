@@ -179,8 +179,9 @@ unchanged.
 
 The Knowledge / Skills Manager screen is organized around direct tasks rather
 than an API representation: **Marketplace**, **Library**, **Versions**,
-**Policies** and **Permissions**. The source and selected version are available
-in a compact toolbar; exact revision digests and file hashes are behind
+**Policies** and **Permissions**. The source and active-version status are available in a compact toolbar;
+revision selection is in the Versions task view rather than a misleading
+"active version" drop-down. Exact revision digests and file hashes are behind
 explicit Technical details, not shown in the normal browsing path. Readable
 package and skill titles are presentation-only; the API still receives exact
 identifiers. The selected active version controls availability switches.
@@ -201,6 +202,8 @@ there is no new update. History limits and conflict failures remain explicit;
 manual pinned-commit import is still under Versions / Source settings. Native
 installation guidance is behind its own dialog rather than occupying card space.
 
+Library has a direct **Update library** action for enabled, already-approved GitHub sources. It calls the Hand owner-scoped `/sync` endpoint once, which checks upstream and atomically switches the active revision; no operator-supplied commit and no automatic polling. A current source is a no-op; modified active snapshots, full revision history or incompatible rules require review. The editor protects unsaved work before starting an update.
+
 Library starts with compact, collapsible package groups. Filtering, package
 navigation and the selected editor keep their prior guards. A source/package
 can suspend a skill without resetting its own switch; a focusable pause hint
@@ -210,7 +213,7 @@ activation, source/version deletion and export still use the existing
 confirmation/consent flows. Policies have their own task view and keep exact
 service IDs internally.
 
-Permissions shows human-readable agents and grouped actions, not OAuth hashes
+Permissions shows a separate default-on agent update switch, saved with the current client grants and revision check; disabling it revokes only the built-in source-update tool, not existing advanced import/activate grants. Permissions otherwise shows human-readable agents and grouped actions, not OAuth hashes
 or transport labels. An explicit Connection details disclosure retains the
 verified OAuth identity for disambiguation (and a collision-safe confirmation
 uses the exact identity). The same owner-backed grants, scope hierarchy,

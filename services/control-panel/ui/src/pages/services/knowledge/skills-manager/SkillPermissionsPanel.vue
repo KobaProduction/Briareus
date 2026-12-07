@@ -16,6 +16,7 @@ const { t } = useI18n()
 const data = ref<DelegationState | null>(null)
 const clientId = ref("")
 const draft = ref<SkillGrant[]>([])
+const draftUpdates = ref(true)
 const level = ref<"source" | "package" | "skill" | "all">("source")
 const sourceId = ref(props.currentSource)
 watch(() => props.currentSource, source => {
@@ -35,7 +36,8 @@ let epoch = 0
 const inputClass = "w-full min-w-0 rounded-md border border-input bg-background px-2.5 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
 const selected = computed(() => data.value?.clients.find(row => row.client.id === clientId.value))
 const clone = (grants: readonly SkillGrant[]) => grants.map(g => ({ permission: g.permission, scope: { ...g.scope } }))
-const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(selected.value?.grants ?? []))
+const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(selected.value?.grants ?? [])
+  || draftUpdates.value !== (selected.value?.updates_enabled ?? true))
 const scope = computed<GrantScope>(() => {
   if (level.value === "all") return globalSkillScope()
   return { source: sourceId.value, package: level.value === "source" ? null : packageId.value,
@@ -66,7 +68,9 @@ function status(permission: SkillPermission) {
 }
 function selectClient(id: string): void {
   clientId.value = id
-  draft.value = clone(data.value?.clients.find(row => row.client.id === id)?.grants ?? [])
+  const next = data.value?.clients.find(row => row.client.id === id)
+  draft.value = clone(next?.grants ?? [])
+  draftUpdates.value = next?.updates_enabled ?? true
   error.value = ""; notice.value = ""
 }
 async function chooseClient(id: string): Promise<void> {
@@ -105,6 +109,7 @@ async function save(forget = false): Promise<void> {
   const id = clientId.value
   const generation = data.value.generation
   const grants = forget ? [] : clone(draft.value)
+  const updates_enabled = draftUpdates.value
   const started = epoch
   busy.value = true; error.value = ""; notice.value = ""
   const description = forget ? t("skills.forgetClientConfirm", { name: clientLabel(selected.value) })
@@ -117,7 +122,7 @@ async function save(forget = false): Promise<void> {
     await confirmAction(description + exact, async () => {
       if (!alive || started !== epoch || clientId.value !== id) return
       try {
-        const next = await skillsApi.setPermissions(id, { generation, grants, forget })
+        const next = await skillsApi.setPermissions(id, { generation, grants, updates_enabled, forget })
         if (!alive || started !== epoch) return
         data.value = next
         selectClient(forget ? next.clients[0]?.client.id ?? "" : id)
@@ -130,7 +135,7 @@ async function save(forget = false): Promise<void> {
   } finally { if (alive && started === epoch) busy.value = false }
 }
 function clearSession(): void {
-  epoch++; data.value = null; clientId.value = ""; draft.value = []
+  epoch++; data.value = null; clientId.value = ""; draft.value = []; draftUpdates.value = true
   busy.value = false; stale.value = true; error.value = ""; notice.value = ""
 }
 onMounted(() => {
@@ -159,7 +164,7 @@ onBeforeUnmount(() => {
         <h3 class="px-2 py-1 text-xs font-medium text-muted-foreground">{{ t('skills.grantClients') }}</h3>
         <button v-for="row in data.clients" :key="row.client.id" type="button" class="flex w-full min-w-0 items-center gap-2 rounded-md p-2 text-left hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring" :class="clientId === row.client.id ? 'bg-muted' : ''" :aria-pressed="clientId === row.client.id" :disabled="busy" @click="chooseClient(row.client.id)">
           <div class="grid size-8 shrink-0 place-items-center rounded-md bg-muted"><UserRound class="size-4 text-muted-foreground" /></div>
-          <div class="min-w-0 flex-1"><span class="block truncate text-sm font-medium" :title="clientLabel(row)">{{ clientLabel(row) }}</span><span class="block text-xs text-muted-foreground">{{ row.grants.length ? t('skills.grantCount', { count: row.grants.length }) : t('skills.grantReadOnly') }}</span></div>
+          <div class="min-w-0 flex-1"><span class="block truncate text-sm font-medium" :title="clientLabel(row)">{{ clientLabel(row) }}</span><span class="block text-xs text-muted-foreground">{{ row.grants.length ? t('skills.grantCount', { count: row.grants.length }) : t(row.updates_enabled ? 'skills.agentUpdatesDefault' : 'skills.grantReadOnly') }}</span></div>
         </button>
       </aside>
       <section v-if="selected" class="min-w-0 space-y-3">
@@ -167,6 +172,10 @@ onBeforeUnmount(() => {
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 class="min-w-0 break-words font-medium">{{ clientLabel(selected) }}</h3>
             <details class="min-w-0 text-xs text-muted-foreground"><summary class="cursor-pointer rounded focus-visible:ring-2 focus-visible:ring-ring">{{ t('skills.identityDetails') }}</summary><dl class="mt-2 space-y-1"><dt>{{ t('skills.oauthClient') }}</dt><dd class="break-all font-mono">{{ selected.client.client_id }}</dd><dt>{{ t('skills.identityKey') }}</dt><dd class="break-all font-mono">{{ selected.client.id }}</dd></dl></details>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3">
+            <div class="min-w-0"><p class="text-sm font-medium">{{ t("skills.agentUpdates") }}</p><p class="text-xs text-muted-foreground">{{ t("skills.agentUpdatesHint") }}</p></div>
+            <Switch :model-value="draftUpdates" :disabled="!writable" :aria-label="t('skills.agentUpdates')" @update:model-value="value => draftUpdates = value" />
           </div>
           <div class="grid gap-2 sm:grid-cols-2">
             <label class="space-y-1 text-xs"><span>{{ t('skills.grantScope') }}</span>
@@ -201,7 +210,7 @@ onBeforeUnmount(() => {
         </div>
         <details class="rounded-lg border border-border p-3">
           <summary class="cursor-pointer text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">{{ t('skills.grantsList') }} <span class="ml-1 text-xs font-normal text-muted-foreground">{{ draft.length }}</span></summary>
-          <p v-if="!draft.length" class="mt-2 text-sm text-muted-foreground">{{ t('skills.grantReadOnly') }}</p>
+          <p v-if="!draft.length" class="mt-2 text-sm text-muted-foreground">{{ t('skills.noExtraGrants') }}</p>
           <div v-for="grant in draft" :key="grant.permission + ':' + JSON.stringify(grant.scope)" class="mt-2 flex min-w-0 items-center gap-2 border-t border-border pt-2 text-sm">
             <div class="min-w-0 flex-1"><p class="font-medium">{{ permissionLabel(grant.permission) }}</p><p class="break-words text-xs text-muted-foreground">{{ scopeLabel(grant.scope) }}</p></div>
             <Tooltip :label="t('skills.removeGrant')"><Button size="icon" variant="ghost" :disabled="!writable" :aria-label="t('skills.removeGrant')" @click="remove(grant)"><Trash2 class="size-3.5" /></Button></Tooltip>

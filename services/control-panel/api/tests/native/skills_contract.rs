@@ -416,6 +416,68 @@ pub async fn delegated(db: Database) {
     );
     assert!(store.observe_client(&a).await.unwrap().grants.is_empty());
     assert!(store.observe_client(&b).await.unwrap().grants.is_empty());
+    // Exercise the same owner-local persisted update switch on SQLite and
+    // PostgreSQL (this fixture is invoked by both native suites).
+    let source_scope = GrantScope::source(source);
+    assert!(
+        store
+            .require_grant(&a, SkillPermission::Update, source_scope.clone())
+            .await
+            .is_ok()
+    );
+    let before_toggle = store.delegation_state().await.unwrap();
+    let off = store
+        .update_grants(
+            &operator,
+            &a.client().id,
+            GrantUpdate {
+                generation: before_toggle.generation,
+                grants: vec![],
+                updates_enabled: Some(false),
+                forget: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .require_grant(&a, SkillPermission::Update, source_scope.clone())
+            .await,
+        Err(SkillError::Denied)
+    );
+    assert!(
+        store
+            .require_grant(&b, SkillPermission::Update, source_scope.clone())
+            .await
+            .is_ok()
+    );
+    let on = store
+        .update_grants(
+            &operator,
+            &a.client().id,
+            GrantUpdate {
+                generation: off.generation,
+                grants: vec![],
+                updates_enabled: Some(true),
+                forget: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .require_grant(&a, SkillPermission::Update, source_scope)
+            .await
+            .is_ok()
+    );
+    assert!(
+        on.clients
+            .iter()
+            .find(|c| c.client.id == a.client().id)
+            .unwrap()
+            .grants
+            .is_empty()
+    );
     let policy = store.delegation_state().await.unwrap();
     let grants = [
         SkillPermission::Edit,
@@ -433,6 +495,7 @@ pub async fn delegated(db: Database) {
     let update = GrantUpdate {
         generation: policy.generation,
         grants: grants.clone(),
+        updates_enabled: None,
         forget: false,
     };
     let granted = store
@@ -453,6 +516,7 @@ pub async fn delegated(db: Database) {
                     permission: SkillPermission::Activate,
                     scope: GrantScope::source(source),
                 }],
+                updates_enabled: None,
                 forget: false,
             },
         )
@@ -579,6 +643,7 @@ pub async fn delegated(db: Database) {
             GrantUpdate {
                 generation: policy.generation,
                 grants: vec![],
+                updates_enabled: None,
                 forget: false,
             },
         )
@@ -610,6 +675,7 @@ pub async fn delegated(db: Database) {
             GrantUpdate {
                 generation: revoked.generation,
                 grants: vec![],
+                updates_enabled: None,
                 forget: true,
             },
         )

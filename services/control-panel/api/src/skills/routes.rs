@@ -21,6 +21,7 @@ pub(crate) fn admin_routes() -> Router<AdminState> {
             get(admin).delete(admin),
         )
         .route("/admin/api/skills/sources/{source}/stage", post(admin))
+        .route("/admin/api/skills/sources/{source}/sync", post(admin))
         .route("/admin/api/skills/sources/{source}/upstream", get(admin))
         .route("/admin/api/skills/sources/{source}/export", post(admin))
         .route("/admin/api/skills/sources/{source}/draft", post(admin))
@@ -59,7 +60,9 @@ async fn relay(
     let body = axum::body::to_bytes(body, 16 * 1024 * 1024)
         .await
         .map_err(|_| ApiError::validation("invalid request body"))?;
-    let operator = if from == "/admin/api/skills/" && suffix.starts_with("permissions/") {
+    let operator = if from == "/admin/api/skills/"
+        && (suffix.starts_with("permissions/") || suffix.ends_with("/sync"))
+    {
         let principal = parts
             .extensions
             .get::<crate::identity::Principal>()

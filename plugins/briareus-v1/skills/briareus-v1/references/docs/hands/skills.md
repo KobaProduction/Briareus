@@ -12,6 +12,8 @@ This Hand deliberately exposes callable tools so a client need not support
 native Skill installation or a special Skills protocol. The independent
 AI Agent Workflow library remains the source owner.
 
+For normal updates of an already approved GitHub library, the operator presses **Update library** in Library. The Hand resolves the configured upstream HEAD and atomically activates a validated replacement if eligible. Signed agents can invoke `update_skill_source` for existing approved sources without a prior grants/registration step; a verified update invocation registers the client if needed and updates are enabled by default per client and can be disabled in Permissions without granting Import/Activate/Edit. A locally edited active revision or incompatible rule/history requires manual review; no scheduled polling is introduced. This bounded update changes the active instructions, so an approved repository is an explicit content trust boundary.
+
 The operator stages a pinned repository revision, reviews its contents,
 explicitly approves the snapshot digest and enables the source. Ordinary agent reads
 are limited to active approved snapshots. Explicitly delegated review and
@@ -34,8 +36,7 @@ startup, with exact source and snapshot preservation, according to
 the [owner cutover procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
 This source contract alone does not certify that a deployed node has migrated.
 
-The Permissions view manages verified MCP client grants; all administrative
-MCP operations are denied by default.
+The Permissions view manages verified MCP client grants; elevated administrative MCP operations are denied by default, except the limited source-update capability enabled by default for registered agents and revocable by the operator.
 
 The Marketplace view adds an explicit upstream check, package browsing and
 local ZIP export of enabled, approved skills with exact provenance. See the

@@ -202,6 +202,35 @@ impl SourceState {
         self.generation = next;
         Ok(digest)
     }
+    /// One bounded, atomic update of an operator-approved GitHub source.
+    /// A locally edited active revision must take the manual review path.
+    /// The caller cannot select a repository or commit; they can only refresh
+    /// the source configured by the operator. Settings and rules must still
+    /// validate against the exact fetched snapshot before activation.
+    pub fn sync_upstream(&mut self, expected: u64, snapshot: Snapshot) -> Result<Option<String>> {
+        self.compare(expected)?;
+        if self.spec.kind != SourceKind::Github || !self.settings.enabled {
+            return Err(SkillError::Disabled);
+        }
+        let (_, active) = self.active_snapshot()?.ok_or(SkillError::Disabled)?;
+        if active.parent_revision.is_some() {
+            return Err(SkillError::Conflict);
+        }
+        if snapshot.source != self.spec
+            || snapshot.parent_revision.is_some()
+            || snapshot.commit.is_none()
+        {
+            return Err(SkillError::InvalidSource);
+        }
+        snapshot.validate()?;
+        if snapshot.commit == active.commit {
+            return Ok(None);
+        }
+        let digest = self.stage(expected, snapshot)?;
+        self.activate(self.generation, &digest)?;
+        Ok(Some(digest))
+    }
+
     /// Operator confirms the exact candidate digest. Activating a previous
     /// approved snapshot is the same explicit action, without a network fetch.
     pub fn activate(&mut self, expected: u64, digest: &str) -> Result<()> {

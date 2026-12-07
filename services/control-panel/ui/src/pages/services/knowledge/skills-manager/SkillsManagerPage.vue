@@ -86,11 +86,6 @@ async function changeSource(event: Event): Promise<void> {
   await m.selectSource(target.value)
   target.value = m.sourceId
 }
-async function changeRevision(event: Event): Promise<void> {
-  const target = event.target as HTMLSelectElement
-  await m.selectRevision(target.value)
-  target.value = m.revisionId
-}
 async function changePolicySkill(event: Event): Promise<void> {
   const target = event.target as HTMLSelectElement
   await m.selectSkill(target.value)
@@ -179,8 +174,8 @@ function removePolicy(index: number): void {
         <template v-if="m.source">
           <label class="flex min-h-9 items-center gap-2 text-xs"><Switch :model-value="m.source.settings.enabled" :disabled="!m.writable || !m.source.active" :aria-label="t('skills.enableSource')" @update:model-value="setSourceEnabled" />{{ t(m.source.settings.enabled ? 'skills.enabled' : 'skills.disabled') }}</label>
           <div class="ml-auto flex min-w-0 flex-wrap items-center gap-2" v-if="m.source.revisions.length">
-            <label class="sr-only" for="skills-version">{{ t('skills.versions') }}</label>
-            <select id="skills-version" :value="m.revisionId" :class="inputClass + ' max-w-48'" :disabled="m.busy" @change="changeRevision"><option v-for="rev in m.source.revisions" :key="rev.digest" :value="rev.digest">{{ versionLabel(rev) }}</option></select>
+            <span class="text-xs text-muted-foreground">{{ m.selectedIsActive ? t('skills.active') : m.revision ? versionLabel(m.revision) : t('skills.versions') }}</span>
+            <Button size="sm" variant="outline" :disabled="m.busy" @click="section = 'versions'">{{ t('skills.versions') }}</Button>
           </div>
         </template>
       </div>
@@ -236,6 +231,7 @@ function removePolicy(index: number): void {
           <div class="flex flex-wrap items-center gap-2">
             <input v-model="m.filter" :class="inputClass + ' max-w-72'" :placeholder="t('skills.search')" :aria-label="t('skills.search')" />
             <Button v-if="libraryPackage" size="sm" variant="ghost" @click="libraryPackage = ''">{{ skillLabel(libraryPackage) }} · {{ t('skills.showAllPackages') }}</Button>
+            <Button v-if="m.source.source.kind === 'github'" size="sm" variant="outline" :disabled="!m.writable || !m.source.settings.enabled || !m.source.active" @click="m.syncSource()"><RefreshCw class="mr-1 size-4" :class="m.busy && 'animate-spin'" />{{ t('skills.updateLibrary') }}</Button>
             <Button size="sm" :disabled="!m.writable || !m.canDraft" @click="createSkillOpen = true; if (m.skill) skillDraft.package = m.skill.package"><Plus class="mr-1 size-4" />{{ t('skills.newSkill') }}</Button>
           </div>
           <AppDialog :open="createSkillOpen" :title="t('skills.newSkill')" :close-label="t('common.close')" @close="createSkillOpen = false">

@@ -146,6 +146,8 @@ impl SkillsIdentityKey {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum SkillPermission {
+    /// Existing, approved GitHub source update; not a user-issued grant.
+    Update,
     Review,
     Edit,
     Import,
@@ -226,7 +228,10 @@ impl SkillGrant {
 pub struct ClientAccess {
     pub client: SkillClient,
     pub grants: Vec<SkillGrant>,
+    #[serde(default = "updates_enabled_default")]
+    pub updates_enabled: bool,
 }
+fn updates_enabled_default() -> bool { true }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DelegationEvent {
@@ -248,6 +253,9 @@ pub struct DelegationState {
 pub struct GrantUpdate {
     pub generation: u64,
     pub grants: Vec<SkillGrant>,
+    /// Absence preserves the existing setting for older clients.
+    #[serde(default)]
+    pub updates_enabled: Option<bool>,
     #[serde(default)]
     pub forget: bool,
 }

@@ -1629,11 +1629,13 @@ async fn skills_grants_are_browser_only_and_operator_identity_is_not_caller_cont
             permission: SkillPermission::Edit,
             scope: GrantScope::source("fixture"),
         }],
+        updates_enabled: None,
         forget: false,
     };
     for (method, suffix) in [
         (reqwest::Method::GET, "/skills/permissions"),
         (reqwest::Method::GET, "/skills/sources"),
+        (reqwest::Method::POST, "/skills/sources/fixture/sync"),
         (reqwest::Method::PUT, path.as_str()),
     ] {
         let response = f
@@ -1648,6 +1650,16 @@ async fn skills_grants_are_browser_only_and_operator_identity_is_not_caller_cont
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
     assert_eq!(f.skills_store.delegation_state().await.unwrap(), before);
+    // The operator endpoint must forward the verified session principal.
+    // The fixture has no enabled approved GitHub source, so no sync occurs.
+    let browser_sync = f
+        .req(reqwest::Method::POST, "/skills/sources/fixture/sync")
+        .header(SKILLS_OPERATOR_HEADER, principal_key("forged", "operator"))
+        .json(&serde_json::json!({"generation":0}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(browser_sync.status(), StatusCode::NOT_FOUND);
     let response = f
         .req(reqwest::Method::PUT, &path)
         .header(SKILLS_OPERATOR_HEADER, principal_key("forged", "operator"))

@@ -68,10 +68,10 @@ export type SkillPermission = "review" | "edit" | "import" | "activate" | "confi
 export interface GrantScope { source: string | null; package: string | null; skill: string | null }
 export interface SkillGrant { permission: SkillPermission; scope: GrantScope }
 export interface SkillClient { id: string; client_id: string; display_name: string }
-export interface SkillClientAccess { client: SkillClient; grants: SkillGrant[] }
+export interface SkillClientAccess { client: SkillClient; grants: SkillGrant[]; updates_enabled: boolean }
 export interface DelegationEvent { actor: string; operation: string; scope: GrantScope; at: number; target_client: string | null }
 export interface DelegationState { generation: number; clients: SkillClientAccess[]; events: DelegationEvent[] }
-export interface SkillGrantUpdate { generation: number; grants: SkillGrant[]; forget?: boolean }
+export interface SkillGrantUpdate { generation: number; grants: SkillGrant[]; updates_enabled?: boolean; forget?: boolean }
 export type DraftEdit =
   | { operation: "create_skill"; package: string; name: string; description: string; body: string }
   | { operation: "put_text"; skill: SkillKey; path: string; text: string }
@@ -95,6 +95,9 @@ export const skillsApi = {
       method: "POST", body: jsonBody(payload), signal,
     }, quiet), signal,
   ),
+  sync: (source: SourceInfo) => request<SourceInfo>(sourcePath(source.source.id) + "/sync", {
+    method: "POST", body: jsonBody({ generation: source.generation }),
+  }, quiet),
   stage: (source: SourceInfo, commit: string) => request<SourceInfo>(sourcePath(source.source.id) + "/stage", {
     method: "POST", body: jsonBody({ generation: source.generation, commit }),
   }, quiet),

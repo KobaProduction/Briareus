@@ -628,3 +628,196 @@ fn export_rejects_drafts_stale_generations_disabled_and_private_skills() {
     request.allow_private = true;
     assert_eq!(state.export_archive(&request), Err(SkillError::Disabled));
 }
+
+#[tokio::test]
+async fn github_updates_are_atomic_default_enabled_and_revocable() {
+    use crate::database::{Database, DatabaseSettings};
+    let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+        .await
+        .unwrap();
+    db.initialize_empty().await.unwrap();
+    db.prepare_delegation().await.unwrap();
+    let store = SkillStore::new(db);
+    store.create(source()).await.unwrap();
+    let imported = store
+        .stage_snapshot("workflow", 0, snapshot('a', "First"))
+        .await
+        .unwrap();
+    let original = imported.revisions[0].digest.clone();
+    store
+        .activate("workflow", 1, original.clone())
+        .await
+        .unwrap();
+    store
+        .configure(
+            "workflow",
+            2,
+            Settings {
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let identity = SkillsIdentityKey::new("fixture-secret", "test").unwrap();
+    let proof = identity
+        .issue("alice", "client", "Alice", unix_now().unwrap() + 100)
+        .unwrap();
+    let actor = identity.verify(&proof).unwrap();
+    let registered = store.observe_client(&actor).await.unwrap();
+    assert!(registered.updates_enabled);
+    assert!(registered.grants.is_empty());
+    let no_change = store
+        .sync_fixture("workflow", 3, snapshot('a', "First"), actor.clone())
+        .await
+        .unwrap();
+    assert_eq!(no_change.generation, 3);
+    assert_eq!(no_change.active, Some(original.clone()));
+    let updated = store
+        .sync_fixture("workflow", 3, snapshot('b', "Second"), actor.clone())
+        .await
+        .unwrap();
+    assert_ne!(updated.active, Some(original.clone()));
+    assert_eq!(updated.generation, 5);
+    assert_eq!(updated.revisions.len(), 2);
+    assert_eq!(
+        store.bootstrap("workflow", None).await.unwrap().skills[0].revision,
+        updated.active.clone().unwrap()
+    );
+    assert_eq!(
+        store
+            .delegation_state()
+            .await
+            .unwrap()
+            .events
+            .iter()
+            .filter(|e| e.operation == "update_source")
+            .count(),
+        1
+    );
+    let policy = store.delegation_state().await.unwrap();
+    store
+        .update_grants(
+            &principal_key("operator", "browser"),
+            &actor.client().id,
+            GrantUpdate {
+                generation: policy.generation,
+                grants: vec![],
+                updates_enabled: Some(false),
+                forget: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .sync_fixture("workflow", 5, snapshot('c', "Third"), actor.clone())
+            .await,
+        Err(SkillError::Denied)
+    );
+    assert_eq!(store.info("workflow").await.unwrap(), updated);
+    assert_eq!(
+        store
+            .update_grants(
+                &principal_key("operator", "browser"),
+                &actor.client().id,
+                GrantUpdate {
+                    generation: policy.generation,
+                    grants: vec![],
+                    updates_enabled: Some(true),
+                    forget: false,
+                }
+            )
+            .await,
+        Err(SkillError::Conflict)
+    );
+    let policy = store.delegation_state().await.unwrap();
+    let denied_grant = store
+        .update_grants(
+            &principal_key("operator", "browser"),
+            &actor.client().id,
+            GrantUpdate {
+                generation: policy.generation,
+                grants: vec![SkillGrant {
+                    permission: SkillPermission::Update,
+                    scope: GrantScope::source("workflow"),
+                }],
+                updates_enabled: None,
+                forget: false,
+            },
+        )
+        .await;
+    assert_eq!(denied_grant, Err(SkillError::InvalidSource));
+    assert_eq!(store.info("workflow").await.unwrap(), updated);
+    let operator = principal_key("operator", "browser");
+    let operator_update = store
+        .sync_fixture_operator("workflow", 5, snapshot('c', "Third"), &operator)
+        .await
+        .unwrap();
+    assert_eq!(operator_update.generation, 7);
+    assert_eq!(
+        store
+            .delegation_state()
+            .await
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| event.operation == "update_source" && event.actor == operator)
+            .count(),
+        1
+    );
+    let encoded = serde_json::json!({"client":registered.client,"grants":[]});
+    let decoded: ClientAccess = serde_json::from_value(encoded).unwrap();
+    assert!(
+        decoded.updates_enabled,
+        "v1 registered clients remain update-enabled after migration"
+    );
+}
+
+#[test]
+fn safe_update_rejects_modified_disabled_and_incompatible_sources() {
+    let (mut original, old) = ready();
+    assert_eq!(
+        original.sync_upstream(3, snapshot('a', "First")).unwrap(),
+        None
+    );
+    assert_eq!(original.info().generation, 3);
+    let mut disabled = original.clone();
+    let mut settings = disabled.info().settings;
+    settings.enabled = false;
+    disabled.configure(3, settings).unwrap();
+    assert_eq!(
+        disabled.sync_upstream(4, snapshot('b', "Second")),
+        Err(SkillError::Disabled)
+    );
+    let mut edited = original.clone();
+    let edit = edited
+        .draft(
+            Some(&old),
+            DraftEdit::PutText {
+                skill: key(),
+                path: "references/other.md".into(),
+                text: "Local".into(),
+            },
+        )
+        .unwrap();
+    let d = edited.stage(3, edit).unwrap();
+    edited.activate(4, &d).unwrap();
+    assert_eq!(
+        edited.sync_upstream(5, snapshot('b', "Second")),
+        Err(SkillError::Conflict)
+    );
+    let mut protected = original.clone();
+    let mut settings = protected.info().settings;
+    settings.mandatory.push(MandatoryRule {
+        skill: key(),
+        scope: Applicability::All,
+        priority: 1,
+    });
+    protected.configure(3, settings).unwrap();
+    let mut next = snapshot('b', "Second");
+    next.packages.clear();
+    assert!(protected.sync_upstream(4, next).is_err());
+    assert_eq!(protected.info().generation, 4);
+    assert_eq!(protected.info().active, Some(old));
+}
