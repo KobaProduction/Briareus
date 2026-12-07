@@ -111,13 +111,19 @@ onBeforeUnmount(() => callStore.leaveView())
     </PageHeader>
 
     <div class="flex flex-wrap items-center gap-2 rounded-xl border border-border/70 bg-card p-3">
-      <Select :value="callStore.state.mode" :options="modeOptions" class="w-44" @change="changeMode(String($event))" />
+      <label class="sr-only" for="calls-view-mode">{{ t("calls.viewMode") }}</label>
+      <Select id="calls-view-mode" :aria-label="t('calls.viewMode')" :value="callStore.state.mode" :options="modeOptions" class="w-44" @change="changeMode(String($event))" />
       <input v-model="searchDraft" class="h-8 min-w-52 flex-1 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" :aria-label="t('calls.search')" :placeholder="String(t('calls.search'))" @keyup.enter="applySearch" />
-      <Select :value="callStore.state.filters.module" :options="moduleOptions" class="w-40" @change="updateFilter('module', String($event))" />
-      <Select :value="callStore.state.filters.tool" :options="toolOptions" class="w-48" @change="updateFilter('tool', String($event))" />
-      <Select :value="callStore.state.filters.provider" :options="providerOptions" class="w-36" @change="updateFilter('provider', String($event))" />
-      <Select :value="callStore.state.filters.account_id" :options="accountOptions" class="w-44" @change="updateFilter('account_id', String($event))" />
-      <Select :value="callStore.state.filters.status" :options="statusOptions" class="w-36" @change="updateFilter('status', String($event))" />
+      <label class="sr-only" for="calls-filter-module">{{ t("calls.module") }}</label>
+      <Select id="calls-filter-module" :aria-label="t('calls.module')" :value="callStore.state.filters.module" :options="moduleOptions" class="w-40" @change="updateFilter('module', String($event))" />
+      <label class="sr-only" for="calls-filter-tool">{{ t("calls.tool") }}</label>
+      <Select id="calls-filter-tool" :aria-label="t('calls.tool')" :value="callStore.state.filters.tool" :options="toolOptions" class="w-48" @change="updateFilter('tool', String($event))" />
+      <label class="sr-only" for="calls-filter-provider">{{ t("common.provider") }}</label>
+      <Select id="calls-filter-provider" :aria-label="t('common.provider')" :value="callStore.state.filters.provider" :options="providerOptions" class="w-36" @change="updateFilter('provider', String($event))" />
+      <label class="sr-only" for="calls-filter-account">{{ t("calls.account") }}</label>
+      <Select id="calls-filter-account" :aria-label="t('calls.account')" :value="callStore.state.filters.account_id" :options="accountOptions" class="w-44" @change="updateFilter('account_id', String($event))" />
+      <label class="sr-only" for="calls-filter-status">{{ t("common.status") }}</label>
+      <Select id="calls-filter-status" :aria-label="t('common.status')" :value="callStore.state.filters.status" :options="statusOptions" class="w-36" @change="updateFilter('status', String($event))" />
       <label class="ml-auto inline-flex items-center gap-2 text-xs text-muted-foreground"><Switch :model-value="callStore.state.relativeTime" @update:model-value="callStore.setRelativeTime" />{{ t("calls.relativeTime") }}</label>
     </div>
 

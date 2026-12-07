@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { AlertCircle, CheckCircle2, Info, TriangleAlert, X } from "lucide-vue-next"
 import { notifications } from "./bus"
+import { useI18n } from "vue-i18n"
+import Button from "@/shared/ui/Button.vue"
 const icons={info:Info,success:CheckCircle2,warning:TriangleAlert,error:AlertCircle}
+const { t } = useI18n()
 </script>
 <template>
   <div class="pointer-events-none fixed right-4 top-4 z-[1000] flex w-[min(420px,calc(100vw-2rem))] flex-col gap-2">
@@ -9,6 +12,9 @@ const icons={info:Info,success:CheckCircle2,warning:TriangleAlert,error:AlertCir
       <article
         v-for="item in notifications.items.value"
         :key="item.id"
+        :role="item.level === 'error' ? 'alert' : 'status'"
+        :aria-live="item.level === 'error' ? 'assertive' : 'polite'"
+        aria-atomic="true"
         class="pointer-events-auto rounded-xl border bg-card p-4 shadow-lg"
         :class="item.level==='error'?'border-destructive/50':item.level==='warning'?'border-amber-500/40':'border-border'"
       >
@@ -22,7 +28,7 @@ const icons={info:Info,success:CheckCircle2,warning:TriangleAlert,error:AlertCir
             <p v-if="item.description" class="mt-1 break-words text-xs text-muted-foreground">{{ item.description }}</p>
             <button v-if="item.action&&item.actionLabel" class="mt-2 text-xs font-medium underline" @click="item.action">{{item.actionLabel}}</button>
           </div>
-          <button class="rounded p-1 hover:bg-accent" @click="notifications.remove(item.id)"><X class="size-3.5"/></button>
+          <Button variant="ghost" size="icon" class="size-7 shrink-0" :aria-label="t('common.close') + ': ' + item.title" :title="t('common.close')" @click="notifications.remove(item.id)"><X class="size-3.5" aria-hidden="true" /></Button>
         </div>
       </article>
     </transition-group>

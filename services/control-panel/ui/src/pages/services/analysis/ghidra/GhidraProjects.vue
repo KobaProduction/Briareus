@@ -289,6 +289,7 @@ onMounted(load)
           ><template v-if="column.key === 'enabled'"
             ><Switch
               :checked="record.enabled !== false"
+              :aria-label="t('analysis.worker') + ' ' + record.worker_index + ': ' + t('common.enabled')"
               @change="
                 setWorker(Number(record.worker_index), $event as boolean)
               " /></template

@@ -1034,10 +1034,12 @@ onBeforeUnmount(() => {
         <p class="text-muted-foreground">{{ t("browser.displayScaleHint") }}</p>
       </div>
             <div class="flex items-center justify-between gap-2 px-2 py-1 text-xs">
-              <span class="inline-flex items-center gap-2"
-                ><Circle class="size-4" />{{ t("browser.browserTheme") }}</span
+              <label for="browser-theme-select" class="inline-flex items-center gap-2"
+                ><Circle class="size-4" />{{ t("browser.browserTheme") }}</label
               ><Select
+                id="browser-theme-select"
                 :value="themePreset"
+                :aria-label="t('browser.browserTheme')"
                 :options="[
                   { label: t('common.system'), value: 'system' },
                   { label: t('common.dark'), value: 'dark' },
@@ -1187,6 +1189,7 @@ onBeforeUnmount(() => {
         <BrowserConnectionInfo :scheme="connectionScheme" :open="connectionInfoOpen" :loading="Boolean(connectionInfoPending)" :details="connectionInfo" @update:open="setConnectionInfoOpen" />
         <input
           v-model="addressDraft"
+          :aria-label="t('browser.addressBar')"
           class="h-8 min-w-0 flex-1 bg-transparent text-xs outline-none"
           :placeholder="t('browser.addressPlaceholder')"
           :readonly="Boolean(pendingNavigation)"

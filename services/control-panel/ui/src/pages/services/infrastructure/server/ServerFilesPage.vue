@@ -180,7 +180,7 @@ onMounted(() => load(""))
       :title="t('files.uploadTitle')"
       @ok="upload"
       ><div class="space-y-3 py-3">
-        <input type="file" @change="selectUpload" /><label
+        <input type="file" :aria-label="t('files.uploadTitle')" @change="selectUpload" /><label
           class="flex items-center gap-2 text-sm"
           ><input v-model="overwrite" type="checkbox" />{{
             t("files.overwrite")
