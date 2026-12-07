@@ -1,0 +1,16 @@
+//! Independently owned encrypted account persistence for each V1 provider Hand.
+//!
+//! The Panel is only an authenticated administrative client. Its schema, key,
+//! availability, and runtime URL are not inputs to this crate. Each Hand uses a
+//! fixed schema and its own encryption key. Explicit staged transfer is sealed
+//! before operations; an empty or partial store never becomes live by accident.
+#![forbid(unsafe_code)]
+
+mod model;
+mod store;
+
+pub use model::{
+    AccountMutation, AccountPublic, CommitIdentity, ImportAccount, Owner, OwnerError,
+    RevisionedAccount,
+};
+pub use store::OwnerStore;

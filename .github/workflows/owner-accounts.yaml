@@ -1,0 +1,46 @@
+name: Owner Accounts Contracts
+
+on:
+  pull_request:
+    branches: [v1]
+    paths:
+      - 'shared/owner-accounts/**'
+      - 'shared/hand-core/**'
+      - 'scripts/quality-native/**'
+      - '.github/workflows/owner-accounts.yaml'
+  push:
+    branches: [v1]
+    paths:
+      - 'shared/owner-accounts/**'
+      - 'shared/hand-core/**'
+      - 'scripts/quality-native/**'
+      - '.github/workflows/owner-accounts.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: owner-accounts-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  owner-accounts-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.95.0
+      - name: Check owner Rust formatting and contracts
+        run: |
+          cargo fmt --check --manifest-path shared/owner-accounts/Cargo.toml
+          cargo test --locked --manifest-path shared/owner-accounts/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path shared/owner-accounts/Cargo.toml -- -D warnings
+      - name: Accept owner migration on disposable socket-only PostgreSQL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql
+          export BRIAREUS_TEST_PG_BIN_DIR="$(pg_config --bindir)"
+          cargo test --locked --manifest-path shared/owner-accounts/Cargo.toml --test postgres -- --ignored
