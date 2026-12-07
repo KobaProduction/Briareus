@@ -2159,6 +2159,7 @@ mod unified {
         clicked: String,
         reject_click: bool,
         drift_on_select: bool,
+        stall_next_list: bool,
     }
     impl UpstreamState {
         fn tabs_reply(&self) -> CallToolResult {
@@ -2215,6 +2216,19 @@ mod unified {
             request: CallToolRequestParams,
             _: RequestContext<RoleServer>,
         ) -> std::result::Result<CallToolResponse, ErrorData> {
+            // Deliberately keep the upstream HTTP session alive while a single
+            // tab inventory request exceeds the Hand's operation deadline.
+            let delayed = request.name == "browser_tabs"
+                && request
+                    .arguments
+                    .as_ref()
+                    .and_then(|args| args.get("action"))
+                    .and_then(Value::as_str)
+                    == Some("list")
+                && std::mem::take(&mut self.0.lock().unwrap().stall_next_list);
+            if delayed {
+                tokio::time::sleep(Duration::from_secs(6)).await;
+            }
             let mut s = self.0.lock().unwrap();
             let name = request.name.to_string();
             let args = Value::Object(request.arguments.unwrap_or_default());
@@ -2543,6 +2557,56 @@ mod unified {
         assert_eq!(h.external.status().await.unwrap()["connected"], true);
         a.cancel().await.unwrap();
         b.cancel().await.unwrap();
+        // An agent ending its MCP conversation must not stop the shared
+        // approved Chrome session. A later fresh MCP client reuses it.
+        let retained = h.external.status().await.unwrap();
+        assert_eq!(retained["connected"], true);
+        assert_eq!(retained["session_connect_count"], 1);
+        let c = h.client().await;
+        assert_eq!(
+            ok(&c, "browser_pages", json!({"mode":"external"})).await["count"],
+            2
+        );
+        assert_eq!(
+            ok(&c, "browser_status", json!({"mode":"external"})).await["session_connect_count"],
+            1
+        );
+        c.cancel().await.unwrap();
+        h.external.disconnect().await.unwrap();
+        h.browser.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn revalidation_on_same_upstream_session_preserves_page_ids() {
+        let h = Harness::new().await;
+        let client = h.client().await;
+        h.ready(&client).await;
+        let before = ok(&client, "browser_pages", json!({"mode":"external"})).await;
+        assert_eq!(before["count"], 2);
+        let id = before["pages"][0]["page_id"].as_str().unwrap().to_owned();
+
+        // The MCP session stays open but a single inventory request times
+        // out. A manual Connect must *not* erase the IDs for other agents.
+        h.upstream.lock().unwrap().stall_next_list = true;
+        error(&client, "browser_pages", json!({"mode":"external"})).await;
+        let failed = ok(&client, "browser_status", json!({"mode":"external"})).await;
+        assert_eq!(failed["connected"], true, "{failed}");
+        assert_eq!(failed["browser_ready"], false, "{failed}");
+        assert_eq!(failed["session_connect_count"], 1, "{failed}");
+
+        h.ready(&client).await;
+        let after = ok(&client, "browser_pages", json!({"mode":"external"})).await;
+        assert_eq!(after["pages"][0]["page_id"], id);
+        assert_eq!(after["pages"][1]["page_id"], before["pages"][1]["page_id"]);
+        assert_eq!(
+            ok(&client, "browser_status", json!({"mode":"external"})).await["session_connect_count"],
+            1,
+        );
+        assert_eq!(
+            ok(&client, "browser_snapshot", json!({"page_id":id})).await["page_id"],
+            id,
+        );
+        client.cancel().await.unwrap();
         h.external.disconnect().await.unwrap();
         h.browser.shutdown().await;
     }
@@ -2569,7 +2633,8 @@ mod unified {
         assert_eq!(action_count(&h, "browser_click"), 0);
         let pages = ok(&a, "browser_pages", json!({"mode":"external"})).await;
         assert_eq!(pages["count"], 3);
-        assert_ne!(pages["pages"][1]["page_id"], id);
+        assert_eq!(pages["pages"][1]["page_id"], id);
+        assert_eq!(pages["pages"][2]["page_id"], other);
         // Identical titles and URLs are indistinguishable in upstream's
         // textual index contract. No operation may guess between them.
         {
@@ -2620,10 +2685,19 @@ mod unified {
         let h = Harness::new().await;
         let a = h.client().await;
         h.ready(&a).await;
-        let opened = ok(
+        // A missing page_id must not silently multiply tabs already
+        // visible in the approved Chrome group.
+        error(
             &a,
             "browser_open",
             json!({"mode":"external","url":"https://new.example/"}),
+        )
+        .await;
+        assert_eq!(h.upstream.lock().unwrap().tabs.len(), 2);
+        let opened = ok(
+            &a,
+            "browser_open",
+            json!({"mode":"external","url":"https://new.example/","new_tab":true}),
         )
         .await;
         let id = opened["page_id"].as_str().unwrap().to_owned();

@@ -134,7 +134,7 @@
   {
     "name": "browser_pages",
     "title": "Browser pages",
-    "description": "List pages for the requested browser. External page IDs are opaque and inventory-scoped; refresh after tab or URL/title changes. Ambiguous External targets cannot be acted on.",
+    "description": "List existing pages BEFORE opening a URL. To navigate an existing tab, pass its page_id to browser_open; omitting page_id always opens another tab. External mode lists ONLY tabs in the Chrome Extension group explicitly approved for this MCP session, not all Chrome windows or orphan groups. Unchanged unique External pages retain their handles across unrelated tab additions, removals, and navigations; ambiguous targets cannot be acted on.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -166,7 +166,7 @@
   {
     "name": "browser_open",
     "title": "Browser open",
-    "description": "Open a URL in a new page, or navigate an existing page_id. Use the returned page_id after External navigation; changes to its inventory invalidate old handles.",
+    "description": "Use browser_pages before browser_open. With a page_id, navigate that existing tab. External mode refuses to open an additional tab when one is already available unless new_tab=true is explicitly set; this prevents accidental duplicates. With an empty group, creating its first tab needs no new_tab flag. Internal mode preserves its native behavior. Navigation changes only the target External page handle; other unchanged tabs keep theirs.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -177,6 +177,11 @@
         "page_id": {
           "default": "",
           "type": "string"
+        },
+        "new_tab": {
+          "default": false,
+          "type": "boolean",
+          "description": "For External Chrome: explicitly allow creating an additional tab when the approved group already has pages; otherwise provide page_id to navigate an existing tab."
         },
         "mode": {
           "type": "string",

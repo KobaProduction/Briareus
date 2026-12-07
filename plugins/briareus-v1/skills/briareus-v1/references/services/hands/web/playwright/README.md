@@ -45,10 +45,28 @@ per call; connecting External never changes another caller's default.
   The four old Control Panel lifecycle RPC names remain unadvertised compatibility
   entry points for independently deployed existing consumers.
 
-External page handles are scoped to a verified ordered inventory, not raw tab
-indices. A changed inventory, title, URL, or upstream session invalidates prior
-handles; refresh the inventory and snapshots after such changes. Identical tab
-identities are not addressable. Page selection, verification and an action are
+External page handles represent uniquely identifiable upstream tab titles and
+URLs, not raw positional indices. Unchanged unique tabs retain their page IDs
+across unrelated additions, removals, reordering and neighboring navigation;
+the changed tab gets a new handle. Read-only revalidation of the same
+approved MCP session also preserves these page IDs while invalidating element
+references. A new upstream MCP session or explicit Disconnect invalidates all
+old page IDs. Element references are invalidated on inventory change and must
+be refreshed through a snapshot. Equal title/URL
+pairs are ambiguous and cannot be acted on. The official extension does not
+expose stable physical Chrome tab IDs through Playwright MCP, so a deleted tab
+replaced by an indistinguishable tab between inventories cannot be detected.
+
+**Agent workflow:** start with `browser_status(mode=external)` and
+`browser_pages(mode=external)`. Reuse the returned `page_id` for
+`browser_open(url,page_id)` when navigating an existing tab. Calling
+`browser_open(url)` with no page ID is **rejected in External mode whenever
+an approved tab already exists**, preventing accidental duplicates. Set
+`new_tab=true` to explicitly add another Chrome tab; if the approved group
+is empty, the first tab may be created without it. It is not a way to select
+an already open Chrome group. Calls without `mode=external`
+and without an external page handle route to Internal Chromium regardless of
+the previous Connect result. Page selection, verification and an action are
 serialized through the existing upstream connection owner. References belong to
 the latest External snapshot and exact page; refresh after actions or another
 snapshot. This cannot make independent physical browser changes atomic. Stale
@@ -71,6 +89,13 @@ and prompts retain their namespace and existing connection lifecycle.
 
 The user owns deployment, availability and access configuration of the external
 MCP. Briareus only connects to it and operates within the configured session.
+The official Chrome Extension grants a particular selected group or set of
+tabs, not all Chrome windows: the upstream `browser_tabs` API has no
+`list_groups`, `reattach_group`, or `ungroup_orphan` operation. Briareus cannot
+truthfully list or clean groups it has never been granted. The official
+Extension 0.6.0 intentionally colors orphan groups gray when its relay channel
+closes; it does not destroy them. Closing actual user tabs just to hide a
+gray group is not an acceptable replacement for group-only cleanup.
 
 ### External extension connection continuity
 

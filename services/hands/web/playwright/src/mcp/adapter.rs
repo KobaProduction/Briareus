@@ -349,6 +349,10 @@ fn empty_object() -> Value {
 }
 
 impl Adapter {
+    pub(crate) fn invalidate_references(&mut self) {
+        self.refs.clear();
+    }
+
     fn reconcile(&mut self, tabs: Vec<Tab>) {
         let unchanged = tabs.len() == self.pages.len()
             && tabs.iter().zip(&self.pages).all(|(a, b)| a.same(&b.tab));
@@ -356,16 +360,38 @@ impl Adapter {
             for (p, t) in self.pages.iter_mut().zip(tabs) {
                 p.tab.current = t.current;
             }
-        } else {
-            self.refs.clear();
-            self.pages = tabs
-                .into_iter()
-                .map(|tab| PageHandle {
-                    id: format!("{PAGE_PREFIX}{}", Uuid::new_v4().simple()),
-                    tab,
-                })
-                .collect();
+            return;
         }
+
+        // Upstream exposes positional indices, not stable tab IDs. A changed
+        // neighbor must not invalidate every other agent-owned page handle.
+        // Reuse a handle only for an identity unique in BOTH inventories;
+        // duplicate title/URL pairs are deliberately unaddressable.
+        self.refs.clear();
+        let previous = std::mem::take(&mut self.pages);
+        self.pages = tabs
+            .iter()
+            .map(|tab| {
+                let old_matches = previous
+                    .iter()
+                    .filter(|page| page.tab.identity(tab))
+                    .count();
+                let new_matches = tabs.iter().filter(|other| other.identity(tab)).count();
+                let id = if old_matches == 1 && new_matches == 1 {
+                    previous
+                        .iter()
+                        .find(|page| page.tab.identity(tab))
+                        .map(|page| page.id.clone())
+                } else {
+                    None
+                }
+                .unwrap_or_else(|| format!("{PAGE_PREFIX}{}", Uuid::new_v4().simple()));
+                PageHandle {
+                    id,
+                    tab: tab.clone(),
+                }
+            })
+            .collect();
     }
     fn addressable(&self, tab: &Tab) -> bool {
         self.pages.iter().filter(|p| p.tab.identity(tab)).count() == 1
@@ -449,6 +475,9 @@ impl Adapter {
         let url =
             super::super::browser::navigation_url(&args.url).map_err(|_| ExternalError::Invalid)?;
         if !args.page_id.is_empty() {
+            if args.new_tab {
+                return Err(ExternalError::Invalid.into());
+            }
             let page = self.select(external, &args.page_id).await?;
             let before = self.identities();
             self.invalidate(&page.id);
@@ -456,6 +485,12 @@ impl Adapter {
             return self.after(external, &before, page.tab.index).await;
         }
         self.refresh(external).await?;
+        // Never create another Chrome tab just because the caller omitted a
+        // page handle. Explicit new_tab is required when the approved group
+        // already has a usable page.
+        if !self.pages.is_empty() && !args.new_tab {
+            return Err(ExternalError::NewTabConfirmationRequired.into());
+        }
         let before = self.identities();
         let reply = rpc(external, "browser_tabs", json!({"action":"new","url":url})).await?;
         let tabs = parse_tabs(&reply).map_err(|_| ExternalError::OutcomeUnverified)?;
@@ -850,5 +885,54 @@ mod tests {
         )]);
         assert!(a.normalize_snapshot(&p, &duplicate, 4096, 20).is_err());
         assert!(a.refs.is_empty());
+    }
+
+    #[test]
+    fn unrelated_tab_changes_preserve_other_external_handles() {
+        let tab = |index, title: &str, url: &str, current| Tab {
+            index,
+            title: title.into(),
+            url: url.into(),
+            current,
+        };
+        let mut adapter = Adapter::default();
+        adapter.reconcile(vec![
+            tab(0, "One", "https://one.example/", true),
+            tab(1, "Two", "https://two.example/", false),
+        ]);
+        let one = adapter.pages[0].id.clone();
+        let two = adapter.pages[1].id.clone();
+
+        // An inserted or reordered neighboring tab must not make an agent
+        // lose a still-identifiable Chrome tab.
+        adapter.reconcile(vec![
+            tab(0, "Three", "https://three.example/", false),
+            tab(1, "Two", "https://two.example/", true),
+            tab(2, "One", "https://one.example/", false),
+        ]);
+        assert_eq!(adapter.pages[1].id, two);
+        assert_eq!(adapter.pages[2].id, one);
+        assert_eq!(adapter.pages[1].tab.index, 1);
+        assert_eq!(adapter.pages[2].tab.index, 2);
+
+        // Navigation invalidates just the changed page, not other tabs.
+        adapter.reconcile(vec![
+            tab(0, "Three", "https://three.example/", false),
+            tab(1, "Two", "https://changed.example/", true),
+            tab(2, "One", "https://one.example/", false),
+        ]);
+        assert_ne!(adapter.pages[1].id, two);
+        assert_eq!(adapter.pages[2].id, one);
+        assert!(adapter.lookup(&one).is_ok());
+        assert!(adapter.lookup(&two).is_err());
+
+        // Indistinguishable tabs must never retain a guessed handle.
+        adapter.reconcile(vec![
+            tab(0, "One", "https://one.example/", true),
+            tab(1, "One", "https://one.example/", false),
+        ]);
+        assert!(!adapter.addressable(&adapter.pages[0].tab));
+        assert!(!adapter.addressable(&adapter.pages[1].tab));
+        assert!(adapter.lookup(&one).is_err());
     }
 }
