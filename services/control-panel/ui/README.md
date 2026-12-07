@@ -197,6 +197,15 @@ and aborts when the page or account changes. Native upload and installation
 remain separate client actions; no automatic publication, private repository
 integration or anonymous serving is implied.
 
+The Skills Manager Permissions view lists verified subject/OAuth-client
+registrations. Use `get_skill_permissions` in the agent to appear in the list.
+The UI shows exact and inherited grants at global/source/package/skill scope,
+with explicit save/revoke/forget confirmation and a generation check. It
+preserves unsaved changes while switching between Registry and Permissions;
+a client/account change invalidates pending writes. The authoritative
+[delegation contract](../../hands/skills-manager/README.md#delegated-administration-591)
+and enforcement belong to Skills Manager.
+
 ### SigNoz alert permissions
 
 The SigNoz Parameters tab edits the persisted per-account rule-write and

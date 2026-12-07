@@ -1,8 +1,9 @@
 //! Operator edits are new immutable candidates, never writes into an approved
 //! snapshot or upstream repository. Local libraries have no fabricated commit.
 use super::*;
+use schemars::JsonSchema;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DraftEdit {
     CreateSkill {
@@ -185,6 +186,16 @@ impl Snapshot {
 
 impl SourceState {
     pub(super) fn draft(&self, parent: Option<&str>, edit: DraftEdit) -> Result<Snapshot> {
+        self.draft_batch(parent, vec![edit])
+    }
+    pub(super) fn draft_batch(
+        &self,
+        parent: Option<&str>,
+        edits: Vec<DraftEdit>,
+    ) -> Result<Snapshot> {
+        if edits.is_empty() || edits.len() > 64 {
+            return Err(SkillError::Limit);
+        }
         let mut candidate = if let Some(parent) = parent {
             let mut snapshot = self.snapshot(parent)?.clone();
             snapshot.parent_revision = Some(parent.into());
@@ -201,7 +212,9 @@ impl SourceState {
                 packages: BTreeMap::new(),
             }
         };
-        candidate.apply(edit)?;
+        for edit in edits {
+            candidate.apply(edit)?;
+        }
         Ok(candidate)
     }
 }

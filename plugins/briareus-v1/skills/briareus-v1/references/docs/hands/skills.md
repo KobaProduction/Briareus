@@ -13,8 +13,9 @@ native Skill installation or a special Skills protocol. The independent
 AI Agent Workflow library remains the source owner.
 
 The operator stages a pinned repository revision, reviews its contents,
-explicitly approves the snapshot digest and enables the source. Agent reads
-are limited to active approved snapshots. Imported content is data, never
+explicitly approves the snapshot digest and enables the source. Ordinary agent reads
+are limited to active approved snapshots. Explicitly delegated review and
+mutation grants follow the [owner authorization contract](../../services/hands/skills-manager/README.md#delegated-administration-591). Imported content is data, never
 server configuration or executable code. Updates do not require rebuilding
 the Hand. See the owner contract for scope, limits, and authorization.
 
@@ -32,6 +33,9 @@ the panel uses its private management API. The legacy registry is transferred tr
 startup, with exact source and snapshot preservation, according to
 the [owner cutover procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
 This source contract alone does not certify that a deployed node has migrated.
+
+The Permissions view manages verified MCP client grants; all administrative
+MCP operations are denied by default.
 
 The Marketplace view adds an explicit upstream check, package browsing and
 local ZIP export of enabled, approved skills with exact provenance. See the

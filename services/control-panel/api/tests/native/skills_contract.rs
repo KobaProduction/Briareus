@@ -335,3 +335,292 @@ pub async fn migration(legacy: Database, target: Database) {
     assert_eq!(transferred.info(source).await.unwrap().active, Some(second));
     assert_eq!(store.info(source).await.unwrap().active, Some(first));
 }
+
+pub async fn delegated(db: Database) {
+    use briareus_skills_contracts::*;
+    db.prepare_delegation().await.unwrap();
+    let store = SkillStore::new(db.clone());
+    let before = store.sources().await.unwrap();
+    let key = SkillsIdentityKey::new("fixture-token", "fixture-node").unwrap();
+    let actor = |name: &str| {
+        key.verify(
+            &key.issue(name, "agent", name, unix_now().unwrap() + 600)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let a = actor("editor");
+    let b = actor("approver");
+    let operator = principal_key("operator", "browser");
+    let source = "delegation-fixture";
+    let scope = GrantScope::skill(source, "local", "demo");
+    let spec = SourceSpec {
+        kind: SourceKind::Local,
+        id: source.into(),
+        repository: String::new(),
+        marketplace_root: String::new(),
+    };
+    store.create(spec).await.unwrap();
+    let staged = store
+        .stage_edit(
+            source,
+            0,
+            None,
+            DraftEdit::CreateSkill {
+                package: "local".into(),
+                name: "demo".into(),
+                description: "Demo".into(),
+                body: "Original.".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let revision = staged.revisions[0].digest.clone();
+    store.activate(source, 1, revision.clone()).await.unwrap();
+    store
+        .configure(
+            source,
+            2,
+            Settings {
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let call = |generation, action| DelegatedMutation {
+        source: source.into(),
+        generation,
+        confirm: true,
+        action,
+    };
+    let edit = |name: &str, path: &str| DraftEdit::PutText {
+        skill: SkillKey {
+            package: "local".into(),
+            name: name.into(),
+        },
+        path: path.into(),
+        text: "New reference.".into(),
+    };
+    let draft = |parent: String, edits| DelegatedAction::Draft {
+        parent: Some(parent),
+        edits,
+    };
+    let change = call(
+        3,
+        draft(revision.clone(), vec![edit("demo", "references/new.md")]),
+    );
+    assert_eq!(
+        store.delegated_mutation(a.clone(), change.clone()).await,
+        Err(SkillError::Denied)
+    );
+    assert!(store.observe_client(&a).await.unwrap().grants.is_empty());
+    assert!(store.observe_client(&b).await.unwrap().grants.is_empty());
+    let policy = store.delegation_state().await.unwrap();
+    let grants = [
+        SkillPermission::Edit,
+        SkillPermission::Review,
+        SkillPermission::Configure,
+        SkillPermission::Policy,
+        SkillPermission::Delete,
+    ]
+    .into_iter()
+    .map(|permission| SkillGrant {
+        permission,
+        scope: scope.clone(),
+    })
+    .collect::<Vec<_>>();
+    let update = GrantUpdate {
+        generation: policy.generation,
+        grants: grants.clone(),
+        forget: false,
+    };
+    let granted = store
+        .update_grants(&operator, &a.client().id, update.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        store.update_grants(&operator, &b.client().id, update).await,
+        Err(SkillError::Conflict)
+    );
+    let granted = store
+        .update_grants(
+            &operator,
+            &b.client().id,
+            GrantUpdate {
+                generation: granted.generation,
+                grants: vec![SkillGrant {
+                    permission: SkillPermission::Activate,
+                    scope: GrantScope::source(source),
+                }],
+                forget: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .delegated_mutation(
+                a.clone(),
+                call(
+                    3,
+                    draft(
+                        revision.clone(),
+                        vec![
+                            edit("demo", "references/new.md"),
+                            edit("other", "references/new.md")
+                        ]
+                    )
+                )
+            )
+            .await,
+        Err(SkillError::Denied)
+    );
+    assert_eq!(
+        store
+            .delegated_mutation(
+                a.clone(),
+                call(
+                    3,
+                    DelegatedAction::SetEnabled {
+                        package: None,
+                        skill: None,
+                        enabled: false
+                    }
+                )
+            )
+            .await,
+        Err(SkillError::Denied)
+    );
+    let staged = store
+        .delegated_mutation(
+            a.clone(),
+            call(
+                3,
+                draft(
+                    revision.clone(),
+                    vec![
+                        edit("demo", "references/new.md"),
+                        edit("demo", "references/next.md"),
+                    ],
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(staged.active.as_deref(), Some(revision.as_str()));
+    assert_eq!(staged.generation, 4);
+    let candidate = staged
+        .revisions
+        .iter()
+        .find(|r| r.digest != revision)
+        .unwrap()
+        .digest
+        .clone();
+    assert_eq!(
+        store
+            .delegated_mutation(
+                a.clone(),
+                call(
+                    4,
+                    draft(candidate.clone(), vec![edit("demo", "references/third.md")])
+                )
+            )
+            .await,
+        Err(SkillError::Denied)
+    );
+    let activate = call(
+        4,
+        DelegatedAction::Activate {
+            revision: candidate.clone(),
+        },
+    );
+    assert_eq!(
+        store.delegated_mutation(a.clone(), activate.clone()).await,
+        Err(SkillError::Denied)
+    );
+    assert_eq!(
+        store
+            .delegated_mutation(b.clone(), activate)
+            .await
+            .unwrap()
+            .active,
+        Some(candidate.clone())
+    );
+    let changed = store
+        .delegated_mutation(
+            a.clone(),
+            call(
+                5,
+                DelegatedAction::SetEnabled {
+                    package: Some("local".into()),
+                    skill: Some("demo".into()),
+                    enabled: false,
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed.generation, 6);
+    let policy = store.delegation_state().await.unwrap();
+    assert_eq!(policy.generation, granted.generation);
+    db.prepare_delegation().await.unwrap();
+    assert_eq!(
+        SkillStore::new(db.clone())
+            .delegation_state()
+            .await
+            .unwrap(),
+        policy
+    );
+    let revoked = store
+        .update_grants(
+            &operator,
+            &a.client().id,
+            GrantUpdate {
+                generation: policy.generation,
+                grants: vec![],
+                forget: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .delegated_mutation(
+                a.clone(),
+                call(
+                    6,
+                    draft(candidate.clone(), vec![edit("demo", "references/third.md")])
+                )
+            )
+            .await,
+        Err(SkillError::Denied)
+    );
+    assert_eq!(store.info(source).await.unwrap(), changed);
+    assert!(
+        revoked
+            .events
+            .iter()
+            .any(|e| e.actor == a.client().id && e.operation == "draft")
+    );
+    store
+        .update_grants(
+            &operator,
+            &a.client().id,
+            GrantUpdate {
+                generation: revoked.generation,
+                grants: vec![],
+                forget: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(store.observe_client(&a).await.unwrap().grants.is_empty());
+    let all = store.sources().await.unwrap();
+    assert_eq!(
+        all.into_iter()
+            .filter(|s| s.source.id != source)
+            .collect::<Vec<_>>(),
+        before
+    );
+}

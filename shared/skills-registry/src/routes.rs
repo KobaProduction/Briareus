@@ -1,4 +1,4 @@
-//! Hand-owned private management surface. Public MCP remains read-only.
+//! Hand-owned private operator management surface.
 //! The Control Panel forwards admitted administrative requests using the service token.
 use super::*;
 use axum::{
@@ -29,7 +29,7 @@ impl IntoResponse for ApiError {
             | SkillError::Range
             | SkillError::Limit
             | SkillError::ExportPath => StatusCode::UNPROCESSABLE_ENTITY,
-            SkillError::PrivateExport => StatusCode::FORBIDDEN,
+            SkillError::PrivateExport | SkillError::Denied => StatusCode::FORBIDDEN,
             SkillError::NotFound | SkillError::Disabled => StatusCode::NOT_FOUND,
             SkillError::Conflict | SkillError::Policy => StatusCode::CONFLICT,
             SkillError::Unavailable | SkillError::Storage | SkillError::Integrity => {
@@ -157,6 +157,8 @@ struct Removed {
 
 fn admin_routes() -> Router<SkillStore> {
     Router::new()
+        .route("/private/skills/permissions", get(permissions))
+        .route("/private/skills/permissions/{client}", put(set_permissions))
         .route("/private/skills/sources", get(admin_sources).post(create))
         .route(
             "/private/skills/sources/{source}",
@@ -194,6 +196,28 @@ fn internal_routes() -> Router<SkillStore> {
         )
         .route("/private/skills/readers/sources/{source}/files", get(files))
         .route("/private/skills/readers/sources/{source}/read", get(read))
+}
+async fn permissions(
+    State(s): State<SkillStore>,
+) -> std::result::Result<Json<DelegationState>, ApiError> {
+    Ok(Json(s.delegation_state().await?))
+}
+async fn set_permissions(
+    State(s): State<SkillStore>,
+    Path(client): Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<GrantUpdate>,
+) -> std::result::Result<Json<DelegationState>, ApiError> {
+    let mut values = headers.get_all(SKILLS_OPERATOR_HEADER).iter();
+    let actor = values
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| valid_principal_key(v))
+        .ok_or(SkillError::Denied)?;
+    if values.next().is_some() {
+        return Err(SkillError::Denied.into());
+    }
+    Ok(Json(s.update_grants(actor, &client, request).await?))
 }
 async fn admin_sources(
     State(s): State<SkillStore>,

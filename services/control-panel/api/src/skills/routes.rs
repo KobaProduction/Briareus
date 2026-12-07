@@ -13,6 +13,8 @@ use axum::{
 
 pub(crate) fn admin_routes() -> Router<AdminState> {
     Router::new()
+        .route("/admin/api/skills/permissions", get(admin))
+        .route("/admin/api/skills/permissions/{client}", put(admin))
         .route("/admin/api/skills/sources", get(admin).post(admin))
         .route(
             "/admin/api/skills/sources/{source}",
@@ -57,8 +59,26 @@ async fn relay(
     let body = axum::body::to_bytes(body, 16 * 1024 * 1024)
         .await
         .map_err(|_| ApiError::validation("invalid request body"))?;
+    let operator = if from == "/admin/api/skills/" && suffix.starts_with("permissions/") {
+        let principal = parts
+            .extensions
+            .get::<crate::identity::Principal>()
+            .ok_or_else(|| ApiError::validation("verified operator required"))?;
+        Some(briareus_skills_contracts::principal_key(
+            &principal.subject,
+            &principal.client_id,
+        ))
+    } else {
+        None
+    };
     client
-        .forward(parts.method, &path, parts.uri.query(), body)
+        .forward(
+            parts.method,
+            &path,
+            parts.uri.query(),
+            body,
+            operator.as_deref(),
+        )
         .await
 }
 async fn admin(State(s): State<AdminState>, req: Request) -> Result<Response, ApiError> {

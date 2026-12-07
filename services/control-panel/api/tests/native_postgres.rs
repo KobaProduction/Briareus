@@ -183,6 +183,7 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
             .unwrap(),
     );
     skills_contract::migration(legacy, target.clone()).await;
+    skills_contract::delegated(target.clone()).await;
     assert!(
         sqlx::query("UPDATE public.skill_sources SET generation=generation")
             .execute(&pool)

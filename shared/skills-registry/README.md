@@ -14,3 +14,8 @@ The separate Cargo lock supports reproducible native domain tests.
 The owner also builds bounded local skill-only ZIP exports from active
 approved snapshots, with generation checks, explicit private-content consent
 and original file SHA-256 verification. Export has no publication side effect.
+
+Delegated writes use the same domain store, snapshot validation and source
+generation CAS as operator writes. The additive owner-local delegation table
+and commit-time permission/audit transaction are described by the
+[Hand's delegation contract](../../services/hands/skills-manager/README.md#delegated-administration-591).

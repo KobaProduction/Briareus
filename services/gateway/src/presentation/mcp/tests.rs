@@ -339,3 +339,47 @@ async fn upstream_http_and_local_capacity_have_distinct_failure_categories() {
     );
     task.abort();
 }
+
+#[test]
+fn skills_assertions_are_private_and_bound_to_verified_principal() {
+    let key = SkillsIdentityKey::new("fixture-token", "fixture-environment").unwrap();
+    let gateway = McpGateway::new().unwrap().with_skills_identity(key.clone());
+    let skills = ServiceIdentity::new("skills-manager", "Skills Manager", "knowledge").unwrap();
+    let owner = principal("alice", "client", 60);
+    let canonical = Url::parse("http://skills-manager-mcp-hand:8000/mcp").unwrap();
+    let assertion = gateway
+        .skills_context(&skills, &canonical, &Method::POST, &owner)
+        .unwrap();
+    assert_eq!(
+        key.verify(&assertion).unwrap().client().id,
+        briareus_skills_contracts::principal_key("alice", "client")
+    );
+    assert!(
+        gateway
+            .skills_context(&service(), &canonical, &Method::POST, &owner)
+            .is_none()
+    );
+    assert!(
+        gateway
+            .skills_context(&skills, &canonical, &Method::GET, &owner)
+            .is_none()
+    );
+    for url in [
+        "https://skills-manager-mcp-hand:8000/mcp",
+        "http://skills-manager-mcp-hand:9000/mcp",
+        "http://another-hand:8000/mcp",
+    ] {
+        assert!(
+            gateway
+                .skills_context(&skills, &Url::parse(url).unwrap(), &Method::POST, &owner)
+                .is_none()
+        );
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert(SKILLS_IDENTITY_HEADER, "forged".parse().unwrap());
+    headers.insert(
+        briareus_skills_contracts::SKILLS_OPERATOR_HEADER,
+        "forged".parse().unwrap(),
+    );
+    assert!(transport_headers(&headers).is_empty());
+}

@@ -50,11 +50,17 @@ async fn main() -> anyhow::Result<()> {
         SkillStore::prepare_postgres(&db).await?;
     }
     db.require_ready().await?;
+    db.prepare_delegation().await?;
     let store = SkillStore::new(db.clone());
     let audit = AuditReporter::start(&config.panel_url, &config.service_token, config.audit)?;
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(config.telemetry)).await??;
-    let handler = SkillsManager::new(store.clone(), audit.clone(), telemetry.clone());
+    let identity_key = briareus_skills_contracts::SkillsIdentityKey::new(
+        &config.service_token,
+        &config.discovery.environment,
+    );
+    let handler = SkillsManager::new(store.clone(), audit.clone(), telemetry.clone())
+        .with_identity(identity_key);
     let audit_status = audit.clone();
     let otel_enabled = telemetry.enabled();
     let app = private_mcp_router(

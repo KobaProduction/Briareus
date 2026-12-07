@@ -2,6 +2,7 @@
 //! MCP reads load only the active revision; management can inspect candidates.
 use super::*;
 use crate::database::Database;
+use crate::delegation::{self, Authorization};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{Mutex, Semaphore};
 
@@ -85,6 +86,11 @@ enum Change {
         parent: Option<String>,
         edit: DraftEdit,
     },
+    DraftBatch {
+        parent: Option<String>,
+        edits: Vec<DraftEdit>,
+    },
+    Patch(DelegatedAction),
     Activate(String),
     Configure(Settings),
     RemoveRevision(String),
@@ -116,7 +122,151 @@ fn validate_transfer(id: &str, info: SourceInfo, rows: &[MigrationRow]) -> Resul
     SourceState::restore(info, snapshots, false)?;
     Ok(())
 }
+// UPDATE obtains the row write lock in both backends. It serializes grant
+// revocation and delegated commits, including across owner instances.
+macro_rules! policy_lock {
+    ($tx:expr) => {{
+        let n = sqlx::query("UPDATE skill_delegation SET version=version WHERE id=1 AND version=1")
+            .execute(&mut *$tx)
+            .await
+            .map_err(storage)?
+            .rows_affected();
+        if n != 1 {
+            return Err(SkillError::Integrity);
+        }
+        let raw: String =
+            sqlx::query_scalar("SELECT state_json FROM skill_delegation WHERE id=1 AND version=1")
+                .fetch_one(&mut *$tx)
+                .await
+                .map_err(storage)?;
+        delegation::decode(&raw)?
+    }};
+}
+macro_rules! policy_save {
+    ($tx:expr, $state:expr) => {{
+        let raw = delegation::encode(&$state)?;
+        let n = sqlx::query("UPDATE skill_delegation SET state_json=$1 WHERE id=1 AND version=1")
+            .bind(raw)
+            .execute(&mut *$tx)
+            .await
+            .map_err(storage)?
+            .rows_affected();
+        if n != 1 {
+            return Err(SkillError::Integrity);
+        }
+    }};
+}
+macro_rules! commit_guard {
+    ($tx:expr, $auth:expr) => {
+        if let Some(auth) = $auth {
+            let mut state = policy_lock!($tx);
+            auth.record(&mut state)?;
+            policy_save!($tx, state);
+        }
+    };
+}
+
 impl SkillStore {
+    pub async fn delegation_state(&self) -> Result<DelegationState> {
+        let q = "SELECT state_json FROM skill_delegation WHERE id=1 AND version=1";
+        let raw: String = match &self.db {
+            Database::Postgres(p) => sqlx::query_scalar(q).fetch_one(p).await,
+            Database::Sqlite(p) => sqlx::query_scalar(q).fetch_one(p).await,
+        }
+        .map_err(storage)?;
+        delegation::decode(&raw)
+    }
+    pub async fn observe_client(&self, actor: &VerifiedSkillClient) -> Result<ClientAccess> {
+        macro_rules! observe {
+            ($p:expr) => {{
+                let mut tx = $p.begin().await.map_err(storage)?;
+                let mut state = policy_lock!(tx);
+                let row = delegation::observe(&mut state, actor)?;
+                policy_save!(tx, state);
+                tx.commit().await.map_err(storage)?;
+                Ok(row)
+            }};
+        }
+        match &self.db {
+            Database::Postgres(p) => observe!(p),
+            Database::Sqlite(p) => observe!(p),
+        }
+    }
+    pub async fn update_grants(
+        &self,
+        operator: &str,
+        client: &str,
+        request: GrantUpdate,
+    ) -> Result<DelegationState> {
+        macro_rules! update {
+            ($p:expr) => {{
+                let mut tx = $p.begin().await.map_err(storage)?;
+                let mut state = policy_lock!(tx);
+                delegation::update(&mut state, operator, client, request)?;
+                policy_save!(tx, state);
+                tx.commit().await.map_err(storage)?;
+                Ok(state)
+            }};
+        }
+        match &self.db {
+            Database::Postgres(p) => update!(p),
+            Database::Sqlite(p) => update!(p),
+        }
+    }
+    pub async fn require_grant(
+        &self,
+        actor: &VerifiedSkillClient,
+        permission: SkillPermission,
+        scope: GrantScope,
+    ) -> Result<()> {
+        delegation::allowed(
+            &self.delegation_state().await?,
+            actor,
+            &[SkillGrant { permission, scope }],
+        )
+    }
+    pub async fn delegated_mutation(
+        &self,
+        actor: VerifiedSkillClient,
+        request: DelegatedMutation,
+    ) -> Result<SourceInfo> {
+        let required = request.required()?;
+        let auth = Authorization {
+            actor,
+            required,
+            operation: request.operation(),
+        };
+        delegation::allowed(&self.delegation_state().await?, &auth.actor, &auth.required)?;
+        let source = &request.source;
+        let expected = request.generation;
+        let change = match request.action {
+            DelegatedAction::CreateSource { spec } => {
+                return self.create_authorized(spec, Some(&auth)).await;
+            }
+            DelegatedAction::Import { commit } => {
+                let _slot = self
+                    .imports
+                    .try_acquire()
+                    .map_err(|_| SkillError::Unavailable)?;
+                let info = self.info(source).await?;
+                if info.generation != expected {
+                    return Err(SkillError::Conflict);
+                }
+                let snapshot = fetch_github_archive(info.source, commit).await?;
+                return self
+                    .edit_authorized(source, expected, Change::Stage(snapshot), Some(auth))
+                    .await;
+            }
+            DelegatedAction::Draft { parent, edits } => Change::DraftBatch { parent, edits },
+            DelegatedAction::Activate { revision } => Change::Activate(revision),
+            DelegatedAction::RemoveRevision { revision } => Change::RemoveRevision(revision),
+            DelegatedAction::RemoveSource => Change::RemoveSource,
+            patch => Change::Patch(patch),
+        };
+        self.edit_authorized(source, expected, change, Some(auth))
+            .await
+    }
+
     /// PostgreSQL uses the existing node database and credential, with a
     /// fixed owner search_path. Startup initializes or transfers atomically.
     /// Once the owner schema exists, no legacy table is read by this method.
@@ -276,11 +426,19 @@ impl SkillStore {
         }
     }
     pub async fn create(&self, spec: SourceSpec) -> Result<SourceInfo> {
+        self.create_authorized(spec, None).await
+    }
+    async fn create_authorized(
+        &self,
+        spec: SourceSpec,
+        auth: Option<&Authorization>,
+    ) -> Result<SourceInfo> {
         let _lock = self.writes.lock().await;
         let info = SourceState::new(spec)?.info();
         let json = serialize_meta(&info)?;
         macro_rules! create{($pool:expr)=>{{
             let mut tx=$pool.begin().await.map_err(storage)?;
+            commit_guard!(tx, auth);
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM skill_sources").fetch_one(&mut *tx).await.map_err(storage)?;
             if count>=MAX_SOURCES{return Err(SkillError::Limit);}
             let rows=sqlx::query("INSERT INTO skill_sources(id,generation,active_revision,metadata_json) VALUES($1,0,'',$2) ON CONFLICT(id) DO NOTHING")
@@ -403,11 +561,24 @@ impl SkillStore {
         SourceState::restore(info, snapshots, true)
     }
     async fn edit(&self, source: &str, expected: u64, change: Change) -> Result<SourceInfo> {
+        self.edit_authorized(source, expected, change, None).await
+    }
+    async fn edit_authorized(
+        &self,
+        source: &str,
+        expected: u64,
+        change: Change,
+        mut auth: Option<Authorization>,
+    ) -> Result<SourceInfo> {
         let _lock = self.writes.lock().await;
         let mut state = self.full(source).await?;
         let before = state.info();
         if before.generation != expected {
             return Err(SkillError::Conflict);
+        }
+        if let (Change::DraftBatch { parent, .. }, Some(auth)) = (&change, auth.as_mut()) {
+            delegation::parent_requirements(source, &before, parent.as_deref(), auth);
+            delegation::allowed(&self.delegation_state().await?, &auth.actor, &auth.required)?;
         }
         let mut insert = None;
         let mut remove = None;
@@ -415,13 +586,24 @@ impl SkillStore {
         // Build a candidate under the same generation check as every mutation.
         let change = match change {
             Change::Draft { parent, edit } => Change::Stage(state.draft(parent.as_deref(), edit)?),
+            Change::DraftBatch { parent, edits } => {
+                Change::Stage(state.draft_batch(parent.as_deref(), edits)?)
+            }
+            Change::Patch(patch) => Change::Configure(delegation::patch_settings(&before, &patch)?),
             other => other,
         };
         match change {
-            Change::Draft { .. } => unreachable!(),
+            Change::Draft { .. } | Change::DraftBatch { .. } | Change::Patch(_) => unreachable!(),
             Change::Stage(snapshot) => {
                 let digest = state.stage(expected, snapshot)?;
                 if state.info().generation == expected {
+                    if let Some(auth) = auth.as_ref() {
+                        delegation::allowed(
+                            &self.delegation_state().await?,
+                            &auth.actor,
+                            &auth.required,
+                        )?;
+                    }
                     return Ok(before);
                 }
                 insert = Some((
@@ -448,6 +630,7 @@ impl SkillStore {
         let old = generation(&before)?;
         macro_rules! edit{($p:expr)=>{{
             let mut tx=$p.begin().await.map_err(storage)?;
+            commit_guard!(tx, auth.as_ref());
             let n=if remove_source{
                 sqlx::query("DELETE FROM skill_sources WHERE id=$1 AND generation=$2").bind(source).bind(old).execute(&mut *tx).await.map_err(storage)?.rows_affected()
             }else{

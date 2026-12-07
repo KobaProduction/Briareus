@@ -20,6 +20,7 @@ async fn sqlite_skills_registry() {
         .await
         .unwrap();
     skills_contract::migration(legacy, target.clone()).await;
+    skills_contract::delegated(target.clone()).await;
     target.close().await;
     db.close().await;
 }

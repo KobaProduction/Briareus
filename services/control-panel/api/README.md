@@ -13,7 +13,12 @@ domain nor queries the Hand-owned schema. Compatibility internal reader
 routes only forward reads; the Hand does not use them. Legacy migration
 0006 tables retain their original rows for recovery; the Hand freezes legacy
 writes when it commits the schema transfer. The
-browser administration route and schema are preserved.
+browser administration route and schema are preserved. Skills administration
+(including grant changes) requires a verified Gateway browser-session ticket;
+ordinary external access bearers are rejected for these routes. The API
+derives the operator identity from the admitted principal, never a request
+header supplied by the caller. Grant persistence and enforcement belong to
+the [Hand](../../hands/skills-manager/README.md#delegated-administration-591).
 
 Gateway is the sole OIDC authority. API has no OIDC configuration, verifier,
 provider token exchange or provisioning credential. It uses the authenticated

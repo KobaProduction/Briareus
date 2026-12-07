@@ -1,12 +1,13 @@
 //! Versioned operator-owned registry state; persistence uses this typed domain.
 //! Staging does not publish; approval pins a content digest and preserves history.
 use super::*;
+use schemars::JsonSchema;
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_REVISIONS: usize = 4;
 const MAX_RULES: usize = 512;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SkillKey {
     pub package: String,
@@ -20,7 +21,7 @@ impl SkillKey {
         Ok(format!("{}/{}", self.package, self.name))
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MandatoryRule {
     pub skill: SkillKey,

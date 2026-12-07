@@ -68,6 +68,11 @@ bytes at the Gateway boundary; they do not justify weakening core contracts.
   Backend URL/identity changes invalidate bindings; a backend 404 drops its
   binding, without replay. Public Bearer, cookies, client-supplied identity and
   Origin are not forwarded; the private request uses the upstream Host.
+  For Skills Manager alone, POST to the canonical private origin carries a
+  newly signed short-lived verified subject/client assertion, bound to the
+  existing deployment environment and node service token. Caller-supplied
+  identity headers are discarded. The Hand owns all grants; see the
+  [Skills Manager authorization contract](../hands/skills-manager/README.md#delegated-administration-591).
   Redirects are rejected, not followed. Streaming honors backpressure and the
   admitting token's expiry. Gateway does not retrieve a global tool-call
   timeout or depend on the Control Panel API for MCP relay admission.

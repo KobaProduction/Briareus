@@ -64,6 +64,14 @@ export interface ExportRequest {
   allow_private: boolean
 }
 export interface UpstreamCommit { generation: number; commit: string }
+export type SkillPermission = "review" | "edit" | "import" | "activate" | "configure" | "policy" | "delete" | "export"
+export interface GrantScope { source: string | null; package: string | null; skill: string | null }
+export interface SkillGrant { permission: SkillPermission; scope: GrantScope }
+export interface SkillClient { id: string; client_id: string; display_name: string }
+export interface SkillClientAccess { client: SkillClient; grants: SkillGrant[] }
+export interface DelegationEvent { actor: string; operation: string; scope: GrantScope; at: number; target_client: string | null }
+export interface DelegationState { generation: number; clients: SkillClientAccess[]; events: DelegationEvent[] }
+export interface SkillGrantUpdate { generation: number; grants: SkillGrant[]; forget?: boolean }
 export type DraftEdit =
   | { operation: "create_skill"; package: string; name: string; description: string; body: string }
   | { operation: "put_text"; skill: SkillKey; path: string; text: string }
@@ -77,6 +85,8 @@ function query(values: Record<string, string | number>): string {
 }
 const quiet = { notifyErrors: false }
 export const skillsApi = {
+  permissions: () => request<DelegationState>("/api/skills/permissions", {}, quiet),
+  setPermissions: (client: string, update: SkillGrantUpdate) => request<DelegationState>("/api/skills/permissions/" + encodeURIComponent(client), { method: "PUT", body: jsonBody(update) }, quiet),
   list: () => request<SourceInfo[]>(root, {}, quiet),
   create: (source: SourceSpec) => request<SourceInfo>(root, { method: "POST", body: jsonBody(source) }, quiet),
   upstream: (source: SourceInfo) => request<UpstreamCommit>(sourcePath(source.source.id) + "/upstream?" + query({ generation: source.generation }), {}, quiet),

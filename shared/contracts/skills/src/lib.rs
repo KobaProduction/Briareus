@@ -1,7 +1,10 @@
-//! Typed read-only Skills Manager wire contract shared by API and Hand.
+//! Typed Skills Manager wire and verified delegation contracts.
+mod delegation;
+pub use delegation::*;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FileInfo {
     pub path: String,
@@ -9,14 +12,14 @@ pub struct FileInfo {
     pub sha256: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Encoding {
     Utf8,
     Base64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadChunk {
     pub revision: String,
@@ -29,14 +32,14 @@ pub struct ReadChunk {
     pub data: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Applicability {
     All,
     Service { id: String },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SkillSummary {
     pub source: String,
@@ -50,7 +53,7 @@ pub struct SkillSummary {
     pub public: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RequiredSkill {
     pub skill: SkillSummary,
@@ -58,7 +61,7 @@ pub struct RequiredSkill {
     pub scope: Applicability,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Bootstrap {
     pub generation: u64,
@@ -69,7 +72,7 @@ pub struct Bootstrap {
     pub advisory_only: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EnabledSource {
     pub source: String,
@@ -80,7 +83,7 @@ pub struct EnabledSource {
 /// Archive responses are allowed only on the explicit authenticated export route.
 pub const MAX_SKILL_EXPORT_BYTES: usize = 32 * 1024 * 1024;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExportTarget {
     Skill { package: String, name: String },
@@ -88,7 +91,7 @@ pub enum ExportTarget {
     Marketplace,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportRequest {
     pub generation: u64,
@@ -99,7 +102,7 @@ pub struct ExportRequest {
     pub allow_private: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamCommit {
     pub generation: u64,

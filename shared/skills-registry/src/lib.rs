@@ -1,6 +1,7 @@
 //! Skills Manager domain. Skills Manager owns approval and persistence.
 //! Imported files are data, never executed or treated as server instructions.
 pub mod database;
+mod delegation;
 mod editor;
 mod export;
 mod import;
@@ -9,12 +10,14 @@ pub mod routes;
 mod store;
 
 pub use briareus_skills_contracts::*;
+pub use delegation::{DelegatedAction, DelegatedMutation};
 pub use editor::DraftEdit;
 pub use import::{fetch_github_archive, import_archive, import_files};
 pub use registry::*;
 pub use store::SkillStore;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -27,6 +30,8 @@ pub const MAX_CHUNK_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SkillError {
+    #[error("delegated skill permission denied")]
+    Denied,
     #[error("invalid skill source or path")]
     InvalidSource,
     #[error("invalid or unsupported marketplace manifest")]
@@ -105,7 +110,7 @@ pub fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
     #[default]
@@ -113,7 +118,7 @@ pub enum SourceKind {
     Local,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceSpec {
     /// Stable operator-assigned identifier, independent of upstream branch names.

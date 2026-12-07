@@ -1,6 +1,6 @@
 # Skills Manager Hand
 
-Native Rust Skills Manager for issue #563. The Hand owns domain logic,
+Native Rust Skills Manager (issues #563, #587, #591). The Hand owns domain logic,
 persistence, and private administration; the panel is a management client.
 Source presence does not certify deployment or migration acceptance.
 
@@ -21,7 +21,7 @@ public flag is publication intent, not an anonymous access grant.
 The Hand exposes a service-token-protected administrative contract at
 `/private/skills/sources`. Gateway never publishes this route. Control Panel
 preserves the existing authenticated `/admin/api/skills/sources` proxy
-(browser path `/api/skills/sources`) and admits the operator before forwarding.
+(browser path `/api/skills/sources`) and admits the operator through a verified Gateway browser-session ticket before forwarding. Ordinary MCP access bearers cannot use the Skills Manager administrative HTTP API.
 The private reader endpoints are under `/private/skills/readers/sources`;
 MCP tools use the in-process registry directly.
 Create a GitHub source with a stable ID, owner/repository, and optional
@@ -148,6 +148,68 @@ revision that removes skills. This is
 advisory workflow data, not a permission grant or proof that a model has read,
 obeyed or reconciled instructions. No gate on unrelated Hands is introduced.
 
+## Delegated administration (#591)
+
+The existing six active-revision reading tools are unchanged. Each verified
+OAuth subject and client pair may register with `get_skill_permissions` to
+view its own grants. The Permissions view in Control Panel lists registered
+clients, allows explicit scoped grants, revocation and forgetting a client.
+Registration never grants administrative authority. Different chats with the
+same verified subject/client share permissions; use distinct OAuth clients
+or users for isolation. Display names do not establish identity.
+
+The Gateway signs a short-lived internal assertion using the existing node
+service token, bound to the deployment environment and verified principal.
+The assertion is delivered only on POST to the canonical private Skills
+Manager route. Public identity headers are discarded. No bearer is forwarded.
+The Hand checks each assertion and its current grants; no Control Panel
+callback is needed. The existing private service-token/network trust boundary
+remains; these grants are not a sandbox against privileged infrastructure
+tools or an operator browser session.
+
+| Permission | MCP operations |
+| --- | --- |
+| Review | `inspect_skill_source`, `review_skill_revision`, `review_skill_files`, `review_skill_file` |
+| Edit | `mutate_skills`: draft (create skill, add or edit text files) |
+| Import | `check_skill_upstream`, `mutate_skills`: create source, import pinned commit |
+| Activate | `mutate_skills`: approve/activate/rollback exact revision |
+| Configure | `mutate_skills`: targeted enable/disable |
+| Policy | `mutate_skills`: mandatory rules, publication-intent metadata |
+| Delete | `mutate_skills`: draft removal of files/skills, delete inactive revision or disabled source |
+| Export | `export_skill_archive`: bounded base64 ZIP chunks with exact generation/revision/hash |
+
+Grant scopes are global, source, package or skill (stable identifiers;
+recreated identifiers retain their grants until revoked). Source-wide actions
+require source or global permission. Every draft edit is checked independently;
+a batch has at most 64 edits and 16 MiB text, and creates one immutable
+candidate. A scoped draft starts from the active revision; basing a draft on
+another retained revision requires source-wide Review, Edit and Delete.
+The four-revision retention limit still applies. Edits do not activate drafts
+or publish to GitHub. All mutations require the exact observed generation
+and an explicit confirmation parameter; this parameter is not proof of
+independent human review. Review and activation are independently granted.
+Agent mutations cannot change their own grants.
+
+On startup the Hand creates the additive owner-local `skill_delegation`
+table (version 1) if absent, leaving registry schema marker 0001, source rows,
+revisions, and legacy write fences intact. New policy starts empty; invalid
+stored policy fails closed. Grants are generation-checked and persisted in
+the same existing PostgreSQL/SQLite database. Grant revocation and delegated
+write authorization share a row lock; the authorized mutation and its audit
+event commit atomically. In-progress reads check grants again before return.
+Limits: 128 registered identities, 64 grants per identity, 2 MiB policy,
+256 recent persisted grant/mutation events. Existing invocation audit is
+separate. No automatic pruning of grants; forgetting revokes and removes a
+client, and re-registration begins read-only.
+
+Roll out matching Gateway, API, UI and Hand before granting any live agent
+permissions. A missing assertion fails closed for administrative MCP tools;
+older versions still have their original six reading tools. Gateway rollout
+must follow its [node-by-node acceptance](../../gateway/README.md#deployment-acceptance).
+Validate normal browser administration and rejection of ordinary bearer
+requests before enabling agent writes. Rollback must account for the original
+browser administration bearer boundary and retain the additive policy table.
+
 ## Marketplace and native export
 
 The panel Marketplace view lists packages in the selected source and supports
@@ -191,7 +253,7 @@ validated before integration and deployment.
 Acceptance: source import of pinned AI Agent Workflow archive; independent
 review/activation; authorized admin and agent reads; disabled/revision and
 path/integrity negative tests; persisted restart; actual PostgreSQL transfer
-with retained draft and policy; all six MCP tools without Control Panel;
+with retained draft and policy; the six reading tools and delegated mutation/revocation without Control Panel;
 local MCP schema and calls; then an ordinary ChatGPT chat using the published
 node endpoint. Do not equate unit tests or container health with the final
 consumer check.

@@ -12,6 +12,7 @@ use axum::{
 };
 use briareus_oidc_verifier_rs::VerifiedPrincipal;
 use briareus_service_discovery_rs::ServiceIdentity;
+use briareus_skills_contracts::{SKILLS_IDENTITY_HEADER, SkillsIdentityKey};
 use futures_util::StreamExt;
 use session::SessionBoundary;
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -36,6 +37,7 @@ pub struct McpGateway {
     inner: Arc<Mutex<HashMap<String, ProviderSurface>>>,
     client: reqwest::Client,
     in_flight: Arc<Semaphore>,
+    skills_identity: Option<SkillsIdentityKey>,
 }
 
 fn failure(status: StatusCode, reason: ProxyFailure) -> Response {
@@ -121,7 +123,41 @@ impl McpGateway {
                 .pool_max_idle_per_host(16)
                 .build()?,
             in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            skills_identity: None,
         })
+    }
+
+    pub fn with_skills_identity(mut self, key: SkillsIdentityKey) -> Self {
+        self.skills_identity = Some(key);
+        self
+    }
+
+    fn skills_context(
+        &self,
+        service: &ServiceIdentity,
+        target: &Url,
+        method: &Method,
+        principal: &VerifiedPrincipal,
+    ) -> Option<String> {
+        // The public transport allowlist never forwards client-supplied identity headers.
+        // Only the canonical private Skills Manager receives a new verified assertion.
+        if service.id == "skills-manager"
+            && target.scheme() == "http"
+            && target.host_str() == Some("skills-manager-mcp-hand")
+            && target.port_or_known_default() == Some(8000)
+            && *method == Method::POST
+        {
+            self.skills_identity.as_ref().and_then(|key| {
+                key.issue(
+                    &principal.subject,
+                    &principal.client_id,
+                    &principal.display_name,
+                    principal.expires_at,
+                )
+            })
+        } else {
+            None
+        }
     }
 
     async fn boundary(
@@ -193,6 +229,7 @@ impl McpGateway {
         let Some(target) = backend_target(&backend_url, request.uri().query()) else {
             return failure(StatusCode::BAD_GATEWAY, ProxyFailure::ResponseBuild);
         };
+        let skills_context = self.skills_context(&service, &target, &method, principal);
         let Some(boundary) = self.boundary(service, &backend_url).await else {
             return status_failure(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -212,11 +249,17 @@ impl McpGateway {
             authority_deadline.min(Instant::now() + Duration::from_secs(30))
         };
         let (parts, body) = request.into_parts();
-        let outbound = self
+        let mut outbound = self
             .client
             .request(method.clone(), target)
             .headers(transport_headers(&parts.headers))
             .body(reqwest::Body::wrap_stream(body.into_data_stream()));
+        if let Some(context) = skills_context
+            && let Ok(mut value) = axum::http::HeaderValue::from_str(&context)
+        {
+            value.set_sensitive(true);
+            outbound = outbound.header(SKILLS_IDENTITY_HEADER, value);
+        }
         let result = tokio::select! {
             biased;
             _=boundary.invalidated()=>return status_failure(StatusCode::SERVICE_UNAVAILABLE, ProxyFailure::McpBoundaryInvalidated),

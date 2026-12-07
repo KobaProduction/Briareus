@@ -6,6 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+base64 = "0.22"
 anyhow = "1"
 axum = "0.8"
 briareus-hand-core = { path = "../../../shared/hand-core" }

@@ -42,6 +42,7 @@ use tokio_tungstenite::{
 
 const ORIGIN: &str = "https://panel.fixture.test";
 const TOKEN: &str = "fixture-user";
+const SKILL_PANEL_TOKEN: &str = "briareus-session.fixture";
 const SERVICE: &str = "fixture-service";
 const API: &str = "/admin/api";
 
@@ -56,7 +57,7 @@ async fn verify(headers: HeaderMap, Json(v): Json<Value>) -> Response {
     if token == "denied" {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if token != "fixture-short" && token != TOKEN {
+    if token != "fixture-short" && token != TOKEN && token != SKILL_PANEL_TOKEN {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     Json(json!({"version":1,"node_id":"fixture-node","subject":"fixture-sub","username":"fixture","display_name":"Fixture User","roles":["fixture-node"],"expires_at":chrono::Utc::now().timestamp()+if token=="fixture-short"{2}else{120},"client_id":"fixture","scopes":["openid"]})).into_response()
@@ -244,6 +245,7 @@ impl Fixture {
         .await
         .unwrap();
         skills_db.initialize_empty().await.unwrap();
+        skills_db.prepare_delegation().await.unwrap();
         let skills_store = briareus_skills_registry::SkillStore::new(skills_db);
         let (skills_origin, t4) =
             serve(briareus_skills_registry::routes::router(skills_store.clone(), SERVICE).unwrap())
@@ -280,7 +282,11 @@ impl Fixture {
     fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         self.http
             .request(method, format!("{}{API}{path}", self.base))
-            .bearer_auth(TOKEN)
+            .bearer_auth(if path.starts_with("/skills/") {
+                SKILL_PANEL_TOKEN
+            } else {
+                TOKEN
+            })
             .header("Origin", ORIGIN)
     }
     async fn get(&self, path: &str) -> Value {
@@ -1601,4 +1607,68 @@ async fn skills_local_editor_http_contract() {
         .unwrap();
     assert_eq!(bootstrap["skills"][0]["revision"], new_digest);
     assert_eq!(bootstrap["mandatory"][0]["priority"], 5);
+}
+
+#[tokio::test]
+async fn skills_grants_are_browser_only_and_operator_identity_is_not_caller_controlled() {
+    use briareus_skills_contracts::*;
+    let f = Fixture::start().await;
+    let key = SkillsIdentityKey::new("fixture-token", "fixture-node").unwrap();
+    let actor = key
+        .verify(
+            &key.issue("agent", "client", "Agent", unix_now().unwrap() + 600)
+                .unwrap(),
+        )
+        .unwrap();
+    f.skills_store.observe_client(&actor).await.unwrap();
+    let before = f.skills_store.delegation_state().await.unwrap();
+    let path = format!("/skills/permissions/{}", actor.client().id);
+    let payload = GrantUpdate {
+        generation: before.generation,
+        grants: vec![SkillGrant {
+            permission: SkillPermission::Edit,
+            scope: GrantScope::source("fixture"),
+        }],
+        forget: false,
+    };
+    for (method, suffix) in [
+        (reqwest::Method::GET, "/skills/permissions"),
+        (reqwest::Method::GET, "/skills/sources"),
+        (reqwest::Method::PUT, path.as_str()),
+    ] {
+        let response = f
+            .http
+            .request(method, format!("{}{API}{suffix}", f.base))
+            .bearer_auth(TOKEN)
+            .header("Origin", ORIGIN)
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    assert_eq!(f.skills_store.delegation_state().await.unwrap(), before);
+    let response = f
+        .req(reqwest::Method::PUT, &path)
+        .header(SKILLS_OPERATOR_HEADER, principal_key("forged", "operator"))
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{}",
+        response.text().await.unwrap()
+    );
+    let after = f.skills_store.delegation_state().await.unwrap();
+    assert_eq!(after.clients[0].grants, payload.grants);
+    assert_eq!(
+        after.events.last().unwrap().actor,
+        principal_key("fixture-sub", "fixture")
+    );
+    assert_eq!(
+        f.get("/skills/permissions").await["generation"],
+        after.generation
+    );
 }

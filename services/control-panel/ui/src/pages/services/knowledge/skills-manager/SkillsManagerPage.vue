@@ -11,11 +11,16 @@ import Button from "@/shared/ui/Button.vue"
 import Switch from "@/shared/ui/Switch.vue"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
 import { useSkillsManager } from "./useSkillsManager"
+import SkillPermissionsPanel from "./SkillPermissionsPanel.vue"
 
 const { t } = useI18n()
 const m = reactive(useSkillsManager())
 const catalog = useServiceCatalog()
 const section = ref("library")
+const view = ref("registry")
+const permissionsVisited = ref(false)
+watch(view, value => { if (value === "permissions") permissionsVisited.value = true })
+const views = computed(() => [{ id: "registry", label: t("skills.registry") }, { id: "permissions", label: t("skills.permissions") }])
 const marketplaceFilter = ref("")
 const createSourceOpen = ref(false)
 const createSkillOpen = ref(false)
@@ -92,9 +97,12 @@ function removePolicy(index: number): void {
   <div class="space-y-4">
     <PageHeader :title="t('skills.title')" :description="t('skills.subtitle')">
       <Button variant="outline" size="sm" @click="navigation.navigate('connections')">{{ t('skills.connection') }}</Button>
-      <Button variant="outline" size="sm" :disabled="m.busy || m.preview" @click="m.refresh()"><RefreshCw class="mr-1.5 size-3.5" />{{ t('skills.refresh') }}</Button>
-      <Button size="sm" :disabled="!m.writable" @click="createSourceOpen = !createSourceOpen"><Plus class="mr-1.5 size-4" />{{ t('skills.addSource') }}</Button>
+      <Button v-if="view === 'registry'" variant="outline" size="sm" :disabled="m.busy || m.preview" @click="m.refresh()"><RefreshCw class="mr-1.5 size-3.5" />{{ t('skills.refresh') }}</Button>
+      <Button v-if="view === 'registry'" size="sm" :disabled="!m.writable" @click="createSourceOpen = !createSourceOpen"><Plus class="mr-1.5 size-4" />{{ t('skills.addSource') }}</Button>
     </PageHeader>
+    <SectionTabs v-if="!m.preview" v-model="view" :items="views" />
+    <SkillPermissionsPanel v-if="permissionsVisited && !m.preview" v-show="view === 'permissions'" :sources="m.sources" :skills="m.skills" :current-source="m.sourceId" />
+    <div v-show="view === 'registry' || m.preview" class="space-y-4">
     <p v-if="m.preview" class="rounded-md border border-border p-3 text-sm text-muted-foreground">{{ t('skills.preview') }}</p>
     <div v-if="m.error" role="alert" class="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
       {{ m.error }}<p v-if="m.refreshRequired" class="mt-1">{{ t('skills.refreshRequired') }}</p>
@@ -291,6 +299,7 @@ function removePolicy(index: number): void {
           </div>
         </div>
       </section>
+    </div>
     </div>
   </div>
 </template>

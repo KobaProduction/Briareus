@@ -43,6 +43,7 @@ impl SkillsClient {
         path: &str,
         query: Option<&str>,
         body: axum::body::Bytes,
+        operator: Option<&str>,
     ) -> Result<axum::response::Response, ApiError> {
         use axum::response::IntoResponse;
         const MAX_RESPONSE: usize = 4 * 1024 * 1024;
@@ -74,6 +75,9 @@ impl SkillsClient {
             .map_err(|_| ApiError::validation("invalid skill route"))?;
         url.set_query(query);
         let mut request = self.http.request(method, url);
+        if let Some(operator) = operator {
+            request = request.header(briareus_skills_contracts::SKILLS_OPERATOR_HEADER, operator);
+        }
         if !body.is_empty() {
             request = request
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -150,6 +154,7 @@ impl SkillsClient {
                         | "skill or source is not enabled and approved"
                         | "invalid read offset or chunk size"
                         | "mandatory policy references an unavailable skill"
+                        | "delegated skill permission denied"
                         | "private skill export requires explicit consent"
                         | "skill paths cannot be represented safely in a portable archive"
                 )
