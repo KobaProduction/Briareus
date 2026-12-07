@@ -2,8 +2,11 @@
 
 Independent native MCP backend for Grafana, exposed by the Gateway at
 `/observability/grafana/mcp`. Register a Grafana service account token and
-base URL in Control Panel. Each tool resolves an explicit `account_id` using
-the shared account directory; no provider credentials are exposed to agents.
+base URL through the administrator UI. The pending owner migration resolves
+`account_id` directly from its encrypted `grafana_hand.owner_accounts` table;
+its existing independent tool-policy schema is preserved. The live deployment
+remains on Panel credentials until the new storage key and accounts are verified.
+No provider credentials are exposed to agents.
 
 The first development stage ports the official Go MCP
 [grafana/mcp-grafana v2.5.0](https://github.com/grafana/mcp-grafana/tree/v2.5.0)

@@ -22,6 +22,12 @@ services:
       OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"
       OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
       OTEL_SERVICE_NAME: briareus-github
+      OWNER_ACCOUNT_ENCRYPTION_KEY: "${OWNER_ACCOUNT_ENCRYPTION_KEY:?}"
+      POSTGRES_DATABASE: "${POSTGRES_DATABASE:-briareus}"
+      POSTGRES_HOST: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}"
+      POSTGRES_PORT: "5432"
+      POSTGRES_USERNAME: "${POSTGRES_USERNAME:-postgres}"
       SERVER_MOUNT_PATH: /workspace
       SOURCE_COMMIT: "${SOURCE_COMMIT:-}"
       TZ: "${TZ:-Europe/Moscow}"

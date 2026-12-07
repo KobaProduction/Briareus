@@ -9,10 +9,11 @@ use std::{
 
 use axum::{Router, routing::get};
 use briareus_hand_core::{
-    DiscoveryConfig, DiscoveryRegistry, HandError, PanelAccountDirectory, ServiceIdentity,
-    Telemetry, TelemetryConfig,
+    AccountDirectory, DiscoveryConfig, DiscoveryRegistry, HandError, ServiceIdentity, Telemetry,
+    TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
+use briareus_owner_accounts::{Owner, OwnerStore, owner_accounts_router};
 use rmcp::{
     Json, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -194,16 +195,25 @@ fn provider_output(result: Result<Value, HandError>) -> Result<CallToolResult, S
         .map_err(|error| error.to_string())
 }
 
-#[derive(Clone)]
-pub struct SigNozHand {
-    api: Arc<SigNozApi<PanelAccountDirectory>>,
+pub struct SigNozHand<D: AccountDirectory> {
+    api: Arc<SigNozApi<D>>,
     telemetry: Telemetry,
     tool_router: ToolRouter<Self>,
 }
 
+impl<D: AccountDirectory> Clone for SigNozHand<D> {
+    fn clone(&self) -> Self {
+        Self {
+            api: Arc::clone(&self.api),
+            telemetry: self.telemetry.clone(),
+            tool_router: self.tool_router.clone(),
+        }
+    }
+}
+
 #[tool_router(router = tool_router)]
-impl SigNozHand {
-    fn new(api: SigNozApi<PanelAccountDirectory>, telemetry: Telemetry) -> Self {
+impl<D: AccountDirectory + 'static> SigNozHand<D> {
+    fn new(api: SigNozApi<D>, telemetry: Telemetry) -> Self {
         let mut tool_router = Self::tool_router();
         // The public contract has two object tools and six JsonValue tools.
         // Match its tools/list output schemas, not only the payload bodies:
@@ -681,7 +691,7 @@ impl SigNozHand {
 }
 
 #[tool_handler(router = self.tool_router)]
-impl ServerHandler for SigNozHand {
+impl<D: AccountDirectory + 'static> ServerHandler for SigNozHand<D> {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("signoz", env!("CARGO_PKG_VERSION")))
@@ -689,7 +699,11 @@ impl ServerHandler for SigNozHand {
     }
 }
 
-fn router(server: SigNozHand, settings: PrivateMcpSettings, environment: String) -> Router {
+fn router<D: AccountDirectory + 'static>(
+    server: SigNozHand<D>,
+    settings: PrivateMcpSettings,
+    environment: String,
+) -> Router {
     // Provider-specific internal diagnostics are secret-safe. MCP transport and
     // readiness/identity routes belong to the shared runtime.
     let otel_enabled = server.telemetry.enabled();
@@ -710,16 +724,16 @@ fn router(server: SigNozHand, settings: PrivateMcpSettings, environment: String)
 
 pub async fn run() -> anyhow::Result<()> {
     // Intentionally no fallback to guest privileges or a baked-in service token.
-    let panel_url =
-        env::var("CONTROL_PANEL_URL").unwrap_or_else(|_| "http://control-panel-api:8000".into());
     let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
-    let directory = PanelAccountDirectory::new(&panel_url, &token, "signoz")?;
+    let directory = OwnerStore::from_env(Owner::Signoz).await?;
+    let owner_management = owner_accounts_router(directory.clone(), &token)?;
+    let panel_url = "http://control-panel-api:8000"; // SigNoz policy migration follows accounts.
     // Reuse provider HTTP connection pools only after every account lookup;
     // zero disables pooling. Bounded to avoid uncontrolled per-account memory.
     let configured_capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
     let cache_entries = configured_http_cache_capacity(configured_capacity.as_deref())?;
     let api = SigNozApi::with_http_cache_capacity(directory, cache_entries)
-        .with_policy(&panel_url, &token)?;
+        .with_policy(panel_url, &token)?;
     let telemetry_config = TelemetryConfig {
         endpoint: env::var("OTEL_ENDPOINT").unwrap_or_default(),
         bearer_token: env::var("OTEL_BEARER_TOKEN").unwrap_or_default(),
@@ -758,7 +772,8 @@ pub async fn run() -> anyhow::Result<()> {
         server,
         settings,
         env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
-    );
+    )
+    .merge(owner_management);
     let discovery_enabled = matches!(
         env::var("RUST_MCP_DISCOVERY_ENABLED").as_deref(),
         Ok("true")
@@ -815,6 +830,7 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use briareus_hand_core::PanelAccountDirectory;
     use serde_json::json;
 
     fn sse_json(body: &str) -> Value {

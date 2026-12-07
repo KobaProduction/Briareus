@@ -37,6 +37,11 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.95.0
+      - name: Provision isolated PostgreSQL test toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql
+          echo "BRIAREUS_TEST_PG_BIN_DIR=$(pg_config --bindir)" >> "$GITHUB_ENV"
       - name: Check Rust formatting
         run: cargo fmt --check --manifest-path services/hands/infrastructure/coolify/Cargo.toml
       - name: Run frozen Rust unit and MCP integration tests and lints

@@ -2,8 +2,11 @@
 
 The native SigNoz Hand provides 19 tools for telemetry and account-scoped alert management on
 `/observability/signoz/mcp` through Gateway. Its canonical private service is
-`signoz-mcp-hand`. The Hand resolves the selected provider account through
-Control Panel for every call; it owns neither credentials nor a database.
+`signoz-mcp-hand`. The pending owner-storage migration resolves credentials
+from `signoz_hand.owner_accounts` in PostgreSQL, rather than via Panel API.
+Alert-mutation policies still require separate transfer from Panel, so #594 is
+not complete. Live deployment must retain its old binary until accounts,
+encryption key, database grants and owner policies are accepted.
 
 ## Runtime contract
 

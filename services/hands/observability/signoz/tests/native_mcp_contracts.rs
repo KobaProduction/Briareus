@@ -1,6 +1,9 @@
 //! Complete offline SigNoz MCP, audit, alert-policy and telemetry wire contract.
 //! Uses the real binary and disposable local panel/provider/collector fixtures.
 #![cfg(unix)]
+#[path = "../../../../../shared/owner-accounts/tests/support/ephemeral.rs"]
+mod owner_pg;
+use briareus_owner_accounts::Owner;
 
 use axum::{
     Router,
@@ -145,7 +148,7 @@ fn rule_payload() -> Value {
 fn account_args(mut args: Value) -> Value {
     args.as_object_mut()
         .unwrap()
-        .insert("account_id".into(), json!("test-id"));
+        .insert("account_id".into(), json!(owner_pg::ACCOUNT_ID));
     args
 }
 fn rule_args(args: Value) -> Value {
@@ -275,20 +278,16 @@ async fn handler(
     });
     match (role, method) {
         (Role::Panel, Method::GET) => {
-            let account = json!({"id":"test-id","alias":"fixture","provider":"signoz",
-                "auth_type":"signoz_api_key","base_url":state.provider_url,
-                "credential":KEY,"verify_tls":true,"enabled":true,
-                "created_at":"created","updated_at":"updated"});
+            // The Panel is only the temporary policy authority. A credential
+            // lookup here is a migration regression and must receive 404.
             match path {
-                "/internal/accounts" => {
-                    respond(StatusCode::OK, json!({"accounts":[account],"count":1}))
-                }
-                "/internal/accounts/test-id/resolve" => respond(StatusCode::OK, account),
                 "/internal/runtime-settings/signoz" => respond(
                     StatusCode::OK,
                     json!({
-                        "account_id":"test-id","account_revision":"updated",
-                        "writes_enabled":state.writes,"test_notifications_enabled":state.delivery
+                        "account_id":owner_pg::ACCOUNT_ID,
+                        "account_revision":"2026-12-07T01:00:00Z",
+                        "writes_enabled":state.writes,
+                        "test_notifications_enabled":state.delivery,
                     }),
                 ),
                 _ => respond(StatusCode::NOT_FOUND, json!({})),
@@ -711,7 +710,7 @@ async fn check_audit_and_otel(
     ] {
         assert_eq!(health[key], 0, "{key}");
     }
-    for secret in [PANEL_TOKEN, KEY, "test-id", "logs", "provider"] {
+    for secret in [PANEL_TOKEN, KEY, owner_pg::ACCOUNT_ID, "logs", "provider"] {
         assert!(
             !health.to_string().contains(secret),
             "health exposes {secret}"
@@ -1030,10 +1029,21 @@ async fn real_synthetic_mcp_provider_alert_audit_and_otel_contracts() {
     shared.lock().unwrap().provider_url = provider.url.clone();
     let panel = FixtureServer::start(Role::Panel, Arc::clone(&shared)).await;
     let collector = FixtureServer::start(Role::Collector, Arc::clone(&shared)).await;
+    let owner = owner_pg::PgTestFixture::start(
+        Owner::Signoz,
+        Some(owner_pg::Account {
+            id: owner_pg::ACCOUNT_ID,
+            alias: "fixture",
+            base_url: &provider.url,
+            credential: KEY,
+        }),
+    )
+    .await;
     let port = unused_port();
     let mut process = Process(
         Command::new(env!("CARGO_BIN_EXE_briareus-signoz"))
             .env_clear()
+            .envs(owner.envs())
             .env("BRIAREUS_SERVICE_TOKEN", PANEL_TOKEN)
             .env("CONTROL_PANEL_URL", &panel.url)
             .env("PORT", port.to_string())
@@ -1080,4 +1090,13 @@ async fn real_synthetic_mcp_provider_alert_audit_and_otel_contracts() {
     check_audit_and_otel(&shared, &http, port).await;
     check_alert_permissions(&mut client, &shared).await;
     check_mutation_failure_classification(&mut client, &shared).await;
+    assert!(
+        !shared
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .any(|request| request.path.starts_with("/internal/accounts")),
+        "SigNoz account resolution unexpectedly requested Panel credentials"
+    );
 }

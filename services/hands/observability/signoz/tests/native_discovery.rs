@@ -1,6 +1,9 @@
 //! Real SigNoz binary against a disposable in-process Valkey RESP fixture.
 //! Equivalent to the historical Python discovery/lease lifecycle contract.
 #![cfg(unix)]
+#[path = "../../../../../shared/owner-accounts/tests/support/ephemeral.rs"]
+mod owner_pg;
+use briareus_owner_accounts::Owner;
 
 use serde_json::{Value, json};
 use std::{
@@ -119,12 +122,13 @@ impl FakeValkey {
 #[tokio::test]
 async fn real_resp_auth_inventory_renewal_and_graceful_withdraw() {
     let fake = FakeValkey::start().await;
+    let owner = owner_pg::PgTestFixture::start(Owner::Signoz, None).await;
     let port = unused_port();
     let mut process = Process(
         Command::new(env!("CARGO_BIN_EXE_briareus-signoz"))
             .env_clear()
+            .envs(owner.envs())
             .env("BRIAREUS_SERVICE_TOKEN", "synthetic-panel-token")
-            .env("CONTROL_PANEL_URL", "http://127.0.0.1:1")
             .env("RUST_MCP_DISCOVERY_ENABLED", "true")
             .env("VALKEY_URL", format!("redis://127.0.0.1:{}/0", fake.port))
             .env("VALKEY_USERNAME", "default")

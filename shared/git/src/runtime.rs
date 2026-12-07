@@ -9,10 +9,12 @@ use std::{
 };
 
 use briareus_hand_core::{
-    DiscoveryConfig, DiscoveryRegistry, HandError, PanelAccountDirectory, Telemetry,
+    AccountDirectory, DiscoveryConfig, DiscoveryRegistry, HandError, ResolvedAccount, Telemetry,
     TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
+use briareus_owner_accounts::{Owner, OwnerStore, owner_accounts_router};
+use serde_json::{Value, json};
 
 use crate::{
     application::{SourceControl, SourceControlProvider},
@@ -21,6 +23,36 @@ use crate::{
 };
 
 type RuntimeResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Only explicit loopback --local mode may run without configured accounts.
+/// It has no credentials, no Panel callback, and no authority to read/write
+/// provider resources. Private/production startup always requires OwnerStore.
+#[derive(Clone)]
+enum AccountSource {
+    Owner(OwnerStore),
+    EmptyLocal(&'static str),
+}
+impl AccountDirectory for AccountSource {
+    fn provider(&self) -> &str {
+        match self {
+            Self::Owner(owner) => owner.provider(),
+            Self::EmptyLocal(provider) => provider,
+        }
+    }
+    async fn sources(&self) -> Result<Value, HandError> {
+        match self {
+            Self::Owner(owner) => owner.sources().await,
+            Self::EmptyLocal(_) => Ok(json!({"accounts":[],"count":0})),
+        }
+    }
+    async fn resolve(&self, selector: &str) -> Result<ResolvedAccount, HandError> {
+        match self {
+            Self::Owner(owner) => AccountDirectory::resolve(owner, selector).await,
+            Self::EmptyLocal(_) => Err(HandError::AccountUnavailable),
+        }
+    }
+}
+
 fn value(name: &str, default: &str) -> String {
     env::var(name).unwrap_or_else(|_| default.into())
 }
@@ -112,7 +144,20 @@ pub async fn run<P: SourceControlProvider + 'static>(provider: P, mode: Mode) ->
         return Err(HandError::Invalid("local loopback validation only".into()).into());
     }
     let service_token = value("BRIAREUS_SERVICE_TOKEN", "");
-    let directory = PanelAccountDirectory::new(&url, &service_token, id)?;
+    let owner = match id {
+        "github" => Owner::Github,
+        "gitlab" => Owner::Gitlab,
+        _ => return Err(HandError::Configuration.into()),
+    };
+    let (directory, owner_management) = if private {
+        let directory = OwnerStore::from_env(owner).await?;
+        let management = owner_accounts_router(directory.clone(), &service_token)?;
+        (AccountSource::Owner(directory), Some(management))
+    } else {
+        // Loopback-only test/local startup has zero configured accounts.
+        // Never allow this mode on the private production listener.
+        (AccountSource::EmptyLocal(owner.provider()), None)
+    };
     let policy = PolicyClient::new(&url, &service_token)?;
     let identity = briareus_service_catalog::builtin_services()?
         .into_iter()
@@ -169,6 +214,10 @@ pub async fn run<P: SourceControlProvider + 'static>(provider: P, mode: Mode) ->
         )
     };
     let router = private_mcp_router(handler, identity, environment, settings);
+    let router = match owner_management {
+        Some(management) => router.merge(management),
+        None => router,
+    };
     let (discovery_stop, receiver) = tokio::sync::watch::channel(false);
     let registration = if let Some(discovery) = discovery {
         discovery.announce().await?;

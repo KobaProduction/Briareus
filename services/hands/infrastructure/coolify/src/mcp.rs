@@ -2,10 +2,10 @@
 use crate::{api::CoolifyApi, operations::Operation, variables::Confirmations};
 use axum::{Router, routing::get};
 use briareus_hand_core::{
-    DiscoveryConfig, DiscoveryRegistry, HandError, PanelAccountDirectory, ServiceIdentity,
-    Telemetry, TelemetryConfig,
+    DiscoveryConfig, DiscoveryRegistry, HandError, ServiceIdentity, Telemetry, TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
+use briareus_owner_accounts::{Owner, OwnerStore, owner_accounts_router};
 use rmcp::{
     ErrorData, ServerHandler,
     model::*,
@@ -87,12 +87,12 @@ fn error_text(error: &HandError, permission: &str) -> String {
 }
 #[derive(Clone)]
 struct CoolifyHand {
-    api: Arc<CoolifyApi<PanelAccountDirectory>>,
+    api: Arc<CoolifyApi<OwnerStore>>,
     telemetry: Telemetry,
     version: String,
 }
 impl CoolifyHand {
-    fn new(api: CoolifyApi<PanelAccountDirectory>, telemetry: Telemetry) -> Self {
+    fn new(api: CoolifyApi<OwnerStore>, telemetry: Telemetry) -> Self {
         Self {
             api: Arc::new(api),
             telemetry,
@@ -291,10 +291,9 @@ fn router(server: CoolifyHand, settings: PrivateMcpSettings, environment: String
 
 pub async fn run() -> anyhow::Result<()> {
     // Intentionally no fallback to guest privileges or a baked-in service token.
-    let panel_url =
-        env::var("CONTROL_PANEL_URL").unwrap_or_else(|_| "http://control-panel-api:8000".into());
     let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
-    let directory = PanelAccountDirectory::new(&panel_url, &token, "coolify")?;
+    let directory = OwnerStore::from_env(Owner::Coolify).await?;
+    let owner_management = owner_accounts_router(directory.clone(), &token)?;
     // Reuse provider HTTP connection pools only after every account lookup;
     // zero disables pooling. Bounded to avoid uncontrolled per-account memory.
     let configured_capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
@@ -353,7 +352,8 @@ pub async fn run() -> anyhow::Result<()> {
         server,
         settings,
         env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
-    );
+    )
+    .merge(owner_management);
     let discovery_enabled = matches!(
         env::var("RUST_MCP_DISCOVERY_ENABLED").as_deref(),
         Ok("true")

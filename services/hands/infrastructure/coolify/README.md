@@ -1,8 +1,12 @@
 # Briareus V1 Coolify MCP — read, operate and protect secrets
 
 Coolify is an independently deployed **Infrastructure Hand** at
-`/infrastructure/coolify/mcp`. Its selected account and encrypted API credential
-belong to Control Panel API; the Hand does not open the Control Panel database.
+`/infrastructure/coolify/mcp`. The pending owner-storage migration switches
+credential lookup to its own encrypted `coolify_hand.owner_accounts` table.
+The active production deployment still uses Panel until the nine original
+provider accounts have been transferred and separately verified. Do not deploy
+this pending source revision before its owner key, scoped PostgreSQL role and
+migration receipt exist.
 
 ## Permission and application scope
 

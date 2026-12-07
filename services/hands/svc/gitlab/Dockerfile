@@ -5,6 +5,8 @@ COPY shared/git/Cargo.toml shared/git/Cargo.toml
 COPY shared/git/src/ shared/git/src/
 COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml
 COPY shared/hand-core/src/ shared/hand-core/src/
+COPY shared/owner-accounts/Cargo.toml shared/owner-accounts/Cargo.toml
+COPY shared/owner-accounts/src/ shared/owner-accounts/src/
 COPY shared/mcp-runtime/Cargo.toml shared/mcp-runtime/Cargo.toml
 COPY shared/mcp-runtime/src/ shared/mcp-runtime/src/
 COPY shared/service-discovery/Cargo.toml shared/service-discovery/Cargo.toml

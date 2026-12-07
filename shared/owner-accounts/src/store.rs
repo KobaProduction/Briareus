@@ -73,6 +73,47 @@ impl OwnerStore {
         Ok(store)
     }
 
+    /// Runtime connects directly to its fixed owner-local PostgreSQL schema.
+    /// No Control Panel URI or credential is consumed; a missing owner key or
+    /// absent schema is fatal rather than triggering fallback.
+    pub async fn from_env(owner: Owner) -> Result<Self, OwnerError> {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::{env, time::Duration};
+        use zeroize::Zeroizing;
+
+        let required = |key| -> Result<String, OwnerError> {
+            env::var(key)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .ok_or(OwnerError::Credential)
+        };
+        let key = Zeroizing::new(required("OWNER_ACCOUNT_ENCRYPTION_KEY")?);
+        let password = Zeroizing::new(required("POSTGRES_PASSWORD")?);
+        let user = required("POSTGRES_USERNAME")?;
+        let database = required("POSTGRES_DATABASE")?;
+        let host = required("POSTGRES_HOST")?;
+        let port = required("POSTGRES_PORT")?
+            .parse::<u16>()
+            .map_err(|_| OwnerError::Invalid)?;
+        if port == 0 {
+            return Err(OwnerError::Invalid);
+        }
+        let options = PgConnectOptions::new_without_pgpass()
+            .host(&host)
+            .port(port)
+            .username(&user)
+            .password(&password)
+            .database(&database)
+            .options([("search_path", owner.schema())]);
+        let pool = PgPoolOptions::new()
+            .max_connections(4)
+            .acquire_timeout(Duration::from_secs(8))
+            .connect_with(options)
+            .await
+            .map_err(|_| OwnerError::Storage)?;
+        Self::new(pool, owner, &key).await
+    }
+
     async fn ensure_schema_search_path(&self) -> Result<(), OwnerError> {
         let path: String = sqlx::query_scalar("SHOW search_path")
             .fetch_one(&self.pool)
@@ -480,6 +521,25 @@ impl OwnerStore {
     }
 }
 
+/// Maintain the exact established MCP sources wire shape. The owner schema
+/// carries additional management fields, but caller-facing discovery must not
+/// leak revision/commit-identity internals or silently rename 'accounts'.
+fn source_projection(a: &AccountPublic) -> serde_json::Value {
+    serde_json::json!({
+        "id":a.id,
+        "alias":a.alias,
+        "provider":a.provider,
+        "auth_type":a.auth_type,
+        "base_url":a.base_url,
+        "external_id":a.external_id,
+        "verify_tls":a.verify_tls,
+        "ca_cert_pem":a.ca_cert_pem,
+        "enabled":a.enabled,
+        "created_at":a.created_at,
+        "updated_at":a.updated_at,
+    })
+}
+
 /// Existing Hands can keep their unchanged account selector and provider
 /// client contracts. The DB is read on each invocation, not an authority cache.
 impl AccountDirectory for OwnerStore {
@@ -487,9 +547,15 @@ impl AccountDirectory for OwnerStore {
         self.owner.provider()
     }
     async fn sources(&self) -> Result<serde_json::Value, HandError> {
-        let rows = self.list().await.map_err(map_hand_error)?;
-        let n = rows.len();
-        Ok(serde_json::json!({"sources":rows,"count":n}))
+        let accounts: Vec<_> = self
+            .list()
+            .await
+            .map_err(map_hand_error)?
+            .iter()
+            .map(source_projection)
+            .collect();
+        let count = accounts.len();
+        Ok(serde_json::json!({"accounts":accounts,"count":count}))
     }
     async fn resolve(&self, selector: &str) -> Result<ResolvedAccount, HandError> {
         let record = OwnerStore::resolve(self, selector)
@@ -629,6 +695,51 @@ mod manifest_tests {
             digest,
             manifest_digest(&[ciphertext_only], Owner::Coolify).unwrap()
         );
+    }
+
+    #[test]
+    fn mcp_account_sources_match_legacy_public_wire_exactly() {
+        let account = AccountPublic {
+            id: "00000000-0000-4000-8000-000000000001".into(),
+            alias: "test".into(),
+            provider: "coolify".into(),
+            auth_type: "coolify_api_token".into(),
+            base_url: "https://coolify.example.test".into(),
+            external_id: None,
+            verify_tls: true,
+            ca_cert_pem: None,
+            enabled: false,
+            created_at: "2026-12-07T01:00:00Z".into(),
+            updated_at: "2026-12-07T01:00:00Z".into(),
+            commit_identity: None,
+            revision: 3,
+        };
+        let row = source_projection(&account);
+        let keys: Vec<_> = row
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "alias",
+                "auth_type",
+                "base_url",
+                "ca_cert_pem",
+                "created_at",
+                "enabled",
+                "external_id",
+                "id",
+                "provider",
+                "updated_at",
+                "verify_tls",
+            ],
+        );
+        assert!(row.get("revision").is_none());
+        assert!(row.get("commit_identity").is_none());
+        assert!(row.get("credential").is_none());
     }
 
     #[test]

@@ -1,4 +1,5 @@
 //! Isolated synthetic providers and a real private MCP binary. No live credentials.
+mod postgres;
 use axum::{
     Router,
     body::Bytes,
@@ -6,6 +7,8 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
+use briareus_owner_accounts::{AccountMutation, AccountPublic, ImportAccount, Owner, OwnerStore};
+use postgres::FixturePostgres;
 use serde_json::{Value, json};
 use std::{
     net::TcpListener,
@@ -14,8 +17,10 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{net::TcpListener as AsyncListener, task::JoinHandle, time::sleep};
+use zeroize::Zeroizing;
 
 pub const PANEL_TOKEN: &str = "synthetic-panel-token";
+pub const ACCOUNT_ID: &str = "00000000-0000-4000-8000-000000000001";
 pub const PROVIDER_TOKEN: &str = "synthetic-provider-token";
 pub const LOCAL_VALUE: &str = "synthetic-local-value";
 pub fn variables() -> Value {
@@ -72,7 +77,7 @@ fn panel_response(
     body: Bytes,
 ) -> Response {
     let account = json!({
-        "id":"test-id","alias":"fixture","provider":"coolify","auth_type":"coolify_api_token",
+        "id":ACCOUNT_ID,"alias":"fixture","provider":"coolify","auth_type":"coolify_api_token",
         "credential":PROVIDER_TOKEN,"base_url":p.provider_url,"enabled":state.enabled,
         "verify_tls":true,"ca_cert_pem":null,"created_at":"created","updated_at":state.revision,"external_id":null
     });
@@ -80,7 +85,9 @@ fn panel_response(
         (&Method::GET, "/internal/accounts") => {
             json_response(200, json!({"accounts":[account],"count":1}))
         }
-        (&Method::GET, "/internal/accounts/test-id/resolve") => json_response(200, account),
+        (&Method::GET, "/internal/accounts/00000000-0000-4000-8000-000000000001/resolve") => {
+            json_response(200, account)
+        }
         (&Method::POST, "/internal/events/batch") => {
             state.audit.push(serde_json::from_slice(&body).unwrap());
             StatusCode::NO_CONTENT.into_response()
@@ -187,6 +194,9 @@ pub struct Fixture {
     pub state: Arc<Mutex<FixtureState>>,
     pub url: String,
     child: Child,
+    owner: OwnerStore,
+    _database: sqlx::PgPool,
+    _postgres: FixturePostgres,
     servers: [JoinHandle<()>; 2],
 }
 impl Fixture {
@@ -202,12 +212,44 @@ impl Fixture {
             provider_url: String::new(),
         })
         .await;
-        let (panel_url, panel) = serve(Provider {
+        let (_panel_url, panel) = serve(Provider {
             shared: state.clone(),
             panel: true,
-            provider_url,
+            provider_url: provider_url.clone(),
         })
         .await;
+        let postgres = FixturePostgres::start();
+        let database = postgres.pool().await;
+        OwnerStore::prepare_empty(&database, Owner::Coolify)
+            .await
+            .unwrap();
+        let owner_key = fernet::Fernet::generate_key();
+        let owner = OwnerStore::new(database.clone(), Owner::Coolify, &owner_key)
+            .await
+            .unwrap();
+        owner
+            .stage(ImportAccount {
+                public: AccountPublic {
+                    id: ACCOUNT_ID.into(),
+                    alias: "fixture".into(),
+                    provider: "coolify".into(),
+                    auth_type: "coolify_api_token".into(),
+                    base_url: provider_url.clone(),
+                    external_id: None,
+                    verify_tls: true,
+                    ca_cert_pem: None,
+                    enabled: true,
+                    created_at: "2026-12-07T01:00:00Z".into(),
+                    updated_at: "2026-12-07T01:00:00Z".into(),
+                    commit_identity: None,
+                    revision: 1,
+                },
+                credential: Zeroizing::new(PROVIDER_TOKEN.into()),
+            })
+            .await
+            .unwrap();
+        let (count, digest) = owner.manifest().await.unwrap();
+        owner.activate(count, &digest).await.unwrap();
         let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = reservation.local_addr().unwrap().port();
         drop(reservation);
@@ -226,7 +268,14 @@ impl Fixture {
         let child = Command::new(binary)
             .env_clear()
             .envs([
-                ("CONTROL_PANEL_URL", panel_url.as_str()),
+                // No Control Panel origin is supplied: owner metadata and
+                // credentials come only from the disposable PostgreSQL state.
+                ("OWNER_ACCOUNT_ENCRYPTION_KEY", owner_key.as_str()),
+                ("POSTGRES_HOST", "127.0.0.1"),
+                ("POSTGRES_PORT", &postgres.port.to_string()),
+                ("POSTGRES_DATABASE", "postgres"),
+                ("POSTGRES_USERNAME", "postgres"),
+                ("POSTGRES_PASSWORD", "synthetic-unused-no-live-token"),
                 ("BRIAREUS_SERVICE_TOKEN", PANEL_TOKEN),
                 ("PORT", &port.to_string()),
                 ("BIND_HOST", "127.0.0.1"),
@@ -244,6 +293,9 @@ impl Fixture {
             state,
             url: format!("http://127.0.0.1:{port}"),
             child,
+            owner,
+            _database: database,
+            _postgres: postgres,
             servers: [panel, provider],
         };
         let client = http();
@@ -274,8 +326,49 @@ impl Fixture {
             .filter(|(panel, _, _)| !*panel)
             .count()
     }
-    pub fn update(&self, f: impl FnOnce(&mut FixtureState)) {
-        f(&mut self.state.lock().unwrap());
+    pub async fn update(&self, f: impl FnOnce(&mut FixtureState)) {
+        let (was_enabled, enabled, previous_revision, next_revision) = {
+            let mut state = self.state.lock().unwrap();
+            let was_enabled = state.enabled;
+            let previous_revision = state.revision;
+            f(&mut state);
+            (
+                was_enabled,
+                state.enabled,
+                previous_revision,
+                state.revision,
+            )
+        };
+        // Test a durable owner-side revision change, not fake Panel state.
+        if previous_revision != next_revision && next_revision == "r2" {
+            let original = self.owner.resolve(ACCOUNT_ID).await.unwrap().public;
+            let mut updated = original.clone();
+            updated.revision += 1;
+            self.owner
+                .upsert(AccountMutation {
+                    public: updated,
+                    expected_revision: Some(original.revision),
+                    credential: None,
+                })
+                .await
+                .unwrap();
+        }
+        if was_enabled && !enabled {
+            let original = self.owner.resolve(ACCOUNT_ID).await.unwrap().public;
+            self.owner
+                .revoke(ACCOUNT_ID, original.revision)
+                .await
+                .unwrap();
+        }
+    }
+    pub fn panel_count(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .filter(|(panel, _, _)| *panel)
+            .count()
     }
     pub async fn audit(&self, minimum: usize) -> String {
         let deadline = Instant::now() + Duration::from_secs(5);

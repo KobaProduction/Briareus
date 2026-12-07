@@ -1,5 +1,12 @@
 # GitHub and GitLab Hands
 
+> **Pending #594 owner-account cutover (not deployed):** The migration branch
+> switches GitHub/GitLab credentials to encrypted `github_hand`/`gitlab_hand`
+> PostgreSQL schemas. Live Tambov accounts and keys have not been transferred.
+> Git runtime-policy administration remains separately dependent on Panel.
+> Do not deploy the pending branch until owner accounts, keys, grants and
+> private management contracts are accepted.
+
 **Catalog:** `github`, `gitlab`. **Sources:** [GitHub](../../services/hands/svc/github/README.md), [GitLab](../../services/hands/svc/gitlab/README.md).
 
 The source-control providers expose independent MCP surfaces at `/svc/github/mcp` and `/svc/gitlab/mcp`. Named accounts and encrypted credentials are owned by Control Panel API; Hands request only the explicitly selected account and enforce provider permissions at invocation time. A tool's presence or an account's declared capabilities does not grant permission.
