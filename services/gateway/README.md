@@ -136,7 +136,7 @@ cargo clippy --locked --all-targets --manifest-path services/gateway/Cargo.toml 
 cargo build --locked --manifest-path services/gateway/Cargo.toml
 .venv/bin/ruff check services/gateway/tests
 .venv/bin/python services/gateway/tests/check_oidc_contracts.py -q
-.venv/bin/python services/gateway/tests/check_mcp_sessions.py -q
+cargo test --locked --manifest-path services/gateway/Cargo.toml --test native_mcp_sessions
 cargo test --locked --manifest-path services/gateway/Cargo.toml --test native_websocket
 cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
 ```
