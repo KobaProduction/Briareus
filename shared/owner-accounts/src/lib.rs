@@ -6,10 +6,12 @@
 //! before operations; an empty or partial store never becomes live by accident.
 #![forbid(unsafe_code)]
 
+mod client;
 mod http;
 mod model;
 mod store;
 
+pub use client::OwnerAdminClient;
 pub use http::{Manifest, OWNER_ACCOUNTS_PATH, OwnershipStatus, Revoke, owner_accounts_router};
 pub use model::{
     AccountMutation, AccountPublic, CommitIdentity, ImportAccount, Owner, OwnerError,

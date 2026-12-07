@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Request, State},
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -34,15 +34,15 @@ pub struct Revoke {
     pub expected_revision: i64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OwnershipStatus {
     pub active: bool,
     pub generation: i64,
 }
 
-/// Mount ONLY on the private Hand router already protected by network and
-/// canonical Host admission. Every route is additionally guarded by the
-/// existing private service token. An ordinary public OAuth bearer is not
+/// Mount ONLY on the Hand's private listener and network. Canonical Host and
+/// private service-token checks are enforced at this route boundary. An ordinary public OAuth bearer is not
 /// accepted. Never expose raw provider credentials in handler responses.
 pub fn owner_accounts_router(store: OwnerStore, service_token: &str) -> Result<Router, OwnerError> {
     if service_token.is_empty()
@@ -51,7 +51,11 @@ pub fn owner_accounts_router(store: OwnerStore, service_token: &str) -> Result<R
     {
         return Err(OwnerError::Invalid);
     }
-    let expected = Arc::new(Zeroizing::new(format!("Bearer {service_token}")));
+    let expected = Admission {
+        bearer: Arc::new(Zeroizing::new(format!("Bearer {service_token}"))),
+        host: HeaderValue::from_str(&format!("{}:8000", store.owner().private_host()))
+            .map_err(|_| OwnerError::Invalid)?,
+    };
     Ok(Router::new()
         .route(&format!("{OWNER_ACCOUNTS_PATH}/state"), get(state))
         .route(&format!("{OWNER_ACCOUNTS_PATH}/manifest"), get(manifest))
@@ -71,20 +75,28 @@ pub fn owner_accounts_router(store: OwnerStore, service_token: &str) -> Result<R
         .with_state(store))
 }
 
-async fn authorize(
-    State(expected): State<Arc<Zeroizing<String>>>,
-    request: Request,
-    next: Next,
-) -> Response {
+#[derive(Clone)]
+struct Admission {
+    bearer: Arc<Zeroizing<String>>,
+    host: HeaderValue,
+}
+
+async fn authorize(State(expected): State<Admission>, request: Request, next: Next) -> Response {
     let mut values = request.headers().get_all(header::AUTHORIZATION).iter();
     let allowed = values.next().is_some_and(|h| {
         let v = h.as_bytes();
-        v.len() == expected.len() && bool::from(v.ct_eq(expected.as_bytes()))
+        v.len() == expected.bearer.len() && bool::from(v.ct_eq(expected.bearer.as_bytes()))
     }) && values.next().is_none();
-    let mut response = if allowed {
-        next.run(request).await
-    } else {
+    // The shared MCP runtime's Host admission applies only to /mcp. Owner
+    // management paths must enforce their own exact private Host boundary.
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    let host_ok = hosts.next().is_some_and(|h| h == expected.host) && hosts.next().is_none();
+    let mut response = if !allowed {
         StatusCode::UNAUTHORIZED.into_response()
+    } else if !host_ok {
+        StatusCode::FORBIDDEN.into_response()
+    } else {
+        next.run(request).await
     };
     response.headers_mut().insert(
         header::CACHE_CONTROL,

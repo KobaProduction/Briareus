@@ -29,8 +29,8 @@ or signoz_hand. Grafana's existing tool-policy tables are not replaced.
 ## Current implementation boundary
 
 The owner-local private transfer routes are implemented and tested but not
-mounted into active Hands. The legacy Panel write fence, authenticated Panel
-client and admin proxy, actual lossless data transfer, scoped PostgreSQL role
+mounted into active Hands. The legacy Panel write fence, wiring the provided client into Panel API
+and its admin proxy, actual lossless data transfer, scoped PostgreSQL role
 grants and per-provider runtime cutover remain separate unimplemented steps.
 PostgreSQL transaction and recovery acceptance uses an isolated Unix-socket
 CI cluster; that is not acceptance of production data.
@@ -41,9 +41,10 @@ legacy fallback, process feature toggle or implicit production migration.
 ## Private management HTTP contract (not yet mounted in active Hands)
 
 The library exports `owner_accounts_router(store, service_token)`, intended
-for **only** the existing Hand's private listener with its canonical Host and
-network protections, never the Gateway public MCP router. It reuses the
-private bearer identity boundary with constant-time comparison, rejects
+for **only** the existing Hand's private listener and network, never the
+Gateway public MCP router. It independently enforces the exact canonical
+private Host for its fixed Hand identity and validates the service bearer
+with constant-time comparison. It rejects
 missing/duplicate/invalid Authorization headers, and marks responses
 `Cache-Control: no-store`. JSON bodies are limited to 256 KiB; the HTTP
 service never returns plaintext or encrypted credentials.
@@ -70,3 +71,16 @@ not itself prove the legacy Panel was frozen.
 The existing PostgreSQL CI acceptance fixture now exercises the HTTP contract
 in a disposable Unix-socket cluster with a loopback-only HTTP listener;
 production databases, real credentials and live account mutations are not used.
+
+## Fixed-destination Panel administration client
+
+The library also provides `OwnerAdminClient::new(owner, private_token)`, a
+closed-provider HTTP client that targets exactly the selected Hand's private
+Compose hostname and `/internal/owner-accounts/v1` routes. It cannot forward a
+caller-supplied URL, account provider `base_url`, absolute path, redirect or
+proxy. The service token is a sensitive HTTP header; requests have bounded
+connection/response deadlines and responses are size-limited and validated
+against the exact owner identity. It exposes typed state/manifest, public list,
+import, activation, CAS update and durable revocation, with no generic forward
+or raw secret response. The Panel API does **not** call this client yet; its
+management wiring and migration write fence must be implemented together.

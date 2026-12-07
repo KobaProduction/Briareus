@@ -40,6 +40,18 @@ impl Owner {
             Self::Signoz => "signoz_hand",
         }
     }
+
+    /// Fixed private Compose hostname. No caller-supplied origin, provider
+    /// URL, or user account alias may redirect administrative credentials.
+    pub const fn private_host(self) -> &'static str {
+        match self {
+            Self::Coolify => "coolify-mcp-hand",
+            Self::Github => "github-mcp-hand",
+            Self::Gitlab => "gitlab-mcp-hand",
+            Self::Grafana => "grafana-mcp-hand",
+            Self::Signoz => "signoz-mcp-hand",
+        }
+    }
     pub const fn lock_suffix(self) -> i32 {
         match self {
             Self::Coolify => 736011,

@@ -159,6 +159,11 @@ impl OwnerStore {
         Ok(())
     }
 
+    /// The closed provider identity required by the owner HTTP Host boundary.
+    pub(crate) fn owner(&self) -> Owner {
+        self.owner
+    }
+
     /// Operator inspection only: this never infers activation from whether the
     /// schema or some accounts happen to exist.
     pub async fn ownership_state(&self) -> Result<(bool, i64), OwnerError> {

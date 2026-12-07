@@ -147,6 +147,10 @@ async fn owner_handoff_durability_cas_revocation_and_namespace_isolation() {
     let private = |method: reqwest::Method, route: &str| {
         client
             .request(method, format!("{base}/{route}"))
+            .header(
+                reqwest::header::HOST,
+                format!("{}:8000", owner.private_host()),
+            )
             .bearer_auth("fixture-owner-service")
     };
     assert_eq!(
@@ -186,6 +190,27 @@ async fn owner_handoff_durability_cas_revocation_and_namespace_isolation() {
             .unwrap()
             .status(),
         reqwest::StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/state"))
+            .bearer_auth("fixture-owner-service")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/state"))
+            .header(reqwest::header::HOST, "another-hand:8000")
+            .bearer_auth("fixture-owner-service")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::FORBIDDEN
     );
     let status = private(reqwest::Method::GET, "state").send().await.unwrap();
     assert_eq!(status.status(), reqwest::StatusCode::OK);
@@ -567,7 +592,8 @@ async fn owner_handoff_durability_cas_revocation_and_namespace_isolation() {
     let (gh_count, gh_digest) = github.manifest().await.unwrap();
     github.activate(gh_count, &gh_digest).await.unwrap();
     assert_eq!(github.list().await.unwrap().len(), 1);
-    assert_eq!(reopened.list().await.unwrap().len(), 3);
+    // The fourth HTTP-created account remains as a disabled tombstone.
+    assert_eq!(reopened.list().await.unwrap().len(), 4);
     assert_eq!(
         github.resolve("fixture-renamed").await.err(),
         Some(OwnerError::Unavailable)
