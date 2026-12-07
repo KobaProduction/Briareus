@@ -12,11 +12,12 @@ or signoz_hand. Grafana's existing tool-policy tables are not replaced.
   search_path. A missing, inactive or corrupt schema cannot resolve accounts.
 - The Hand uses its own Fernet key; it does not read Panel encryption keys,
   Panel-owned tables, Panel HTTP endpoints or Valkey authorization caches.
-- First freeze legacy Panel account writes, preserve a database and key
-  backup, then stage typed accounts with exact UUID, alias, timestamp,
-  revision, TLS metadata, commit identity and plaintext credential via a
-  separately authenticated private transfer. The owner encrypts the
-  credential immediately under its key; plaintext is never returned.
+- Preserve a database and source-key backup before transfer. For the operator-approved
+  static nine-account Tambov set, use direct, verified transfer without adding a
+  permanent legacy write-fence mechanism. Recheck the source rows and decrypted
+  credentials before activation; abort on drift. Import exact UUID, alias,
+  timestamps, revision, TLS metadata and commit identity. Each owner immediately
+  encrypts the credential under its distinct key; plaintext is never returned.
 - Stage retries of identical records succeed; conflicting retries fail.
   Sealing requires the exact account count and deterministic complete
   public-metadata digest. A partially imported set stays inactive.
@@ -28,17 +29,19 @@ or signoz_hand. Grafana's existing tool-policy tables are not replaced.
 
 ## Current implementation boundary
 
-The owner-local private transfer routes are implemented and tested but not
-mounted into active Hands. The legacy Panel write fence, wiring the provided client into Panel API
-and its admin proxy, actual lossless data transfer, scoped PostgreSQL role
-grants and per-provider runtime cutover remain separate unimplemented steps.
+The owner-local private transfer routes are implemented and mounted by the
+five Hands in the unpublished-to-`v1` feature branch `feat/v1-owner-accounts-594`.
+Their production deployments still run the previously accepted Panel-backed
+revisions. Wiring the typed client into Panel API administration, actual lossless
+account transfer, scoped PostgreSQL grants, per-provider production cutover and
+remaining runtime-policy migration are not completed.
 PostgreSQL transaction and recovery acceptance uses an isolated Unix-socket
 CI cluster; that is not acceptance of production data.
 Do not select this store in a live Hand or turn off
 the Panel until each stage is verified. This library introduces no
 legacy fallback, process feature toggle or implicit production migration.
 
-## Private management HTTP contract (not yet mounted in active Hands)
+## Private management HTTP contract (mounted in feature-branch Hands)
 
 The library exports `owner_accounts_router(store, service_token)`, intended
 for **only** the existing Hand's private listener and network, never the
@@ -63,10 +66,11 @@ Provider URLs, keys, credentials and SQL errors are never copied into error
 bodies. Invalid changes fail 422, stale writes or aliases fail 409, absent
 accounts return 404, and unavailable/unencrypted state fails 503. All routes
 require private service authorization, including state and manifest readers.
-The authentication requirement is **not** an authorization to expose these
-endpoints on the public Gateway or to bypass operator approval and Panel write
-fencing. Activation is an explicit single-shot maintenance operation and does
-not itself prove the legacy Panel was frozen.
+Authentication does **not** authorize exposing these endpoints on the public
+Gateway or bypassing the operator-approved data transfer procedure. Activation
+is an explicit single-shot maintenance operation; its count/digest verification
+must be combined with a fresh source-state and secret comparison, not treated
+as proof that all legacy writers were disabled.
 
 The existing PostgreSQL CI acceptance fixture now exercises the HTTP contract
 in a disposable Unix-socket cluster with a loopback-only HTTP listener;
