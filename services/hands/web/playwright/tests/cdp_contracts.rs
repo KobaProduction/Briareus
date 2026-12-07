@@ -44,6 +44,7 @@ struct FixtureState {
     special_attach_sequence: AtomicUsize,
     reject_inventory_once: AtomicBool,
     reject_screencast_once: AtomicBool,
+    fail_snapshot_evaluation_once: AtomicBool,
     first_request: Notify,
     targets: Mutex<Vec<Value>>,
     download_next: AtomicBool,
@@ -337,6 +338,18 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
             }
             "Runtime.evaluate" => {
                 let script = req["params"]["expression"].as_str().unwrap_or("");
+                if script.contains("const body = document.body")
+                    && state
+                        .fail_snapshot_evaluation_once
+                        .swap(false, Ordering::Relaxed)
+                {
+                    // Simulate a renderer-side exception without passing its
+                    // potentially private text into exported diagnostics.
+                    reply["result"] =
+                        json!({"exceptionDetails":{"text":"synthetic-private-page-content"}});
+                    let _ = tx.send(Message::Text(reply.to_string().into())).await;
+                    continue;
+                }
                 let value = if script.contains("chrome.developerPrivate") {
                     json!({"inDeveloperMode":false,"extensions":[],"eligibleExtensionIds":[]})
                 } else if script.contains("document.readyState") {
@@ -699,6 +712,92 @@ fn browser_fixture(fixture: &Fixture) -> (tempfile::TempDir, Browser) {
     })
     .unwrap();
     (root, browser)
+}
+
+#[tokio::test]
+async fn snapshot_failure_reports_exact_stage_without_replaying_or_leaking_page_text() {
+    let fixture = Fixture::new().await;
+    let (_root, browser) = browser_fixture(&fixture);
+    let id = browser
+        .open("https://fixture.example/page".into(), String::new())
+        .await
+        .unwrap()["page_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fixture
+        .state
+        .fail_snapshot_evaluation_once
+        .store(true, Ordering::Relaxed);
+    let before = fixture
+        .state
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|req| {
+            req["method"] == "Runtime.evaluate"
+                && req["params"]["expression"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("const body = document.body")
+        })
+        .count();
+    let error = browser
+        .snapshot(id.clone(), Some(100), Some(10))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        briareus_playwright::browser::BrowserError::Snapshot {
+            stage: "evaluate",
+            source: _
+        }
+    ));
+    assert_eq!(error.failure_category(), "javascript_exception");
+    assert!(!error.to_string().contains("synthetic-private-page-content"));
+    let after = fixture
+        .state
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|req| {
+            req["method"] == "Runtime.evaluate"
+                && req["params"]["expression"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("const body = document.body")
+        })
+        .count();
+    assert_eq!(
+        after - before,
+        1,
+        "failed snapshot must not be automatically replayed"
+    );
+    let recovery = browser.snapshot(id, Some(100), Some(10)).await.unwrap();
+    assert_eq!(recovery["text"], "fixture body");
+    {
+        let requests = fixture.state.requests.lock().unwrap();
+        let snapshot_requests: Vec<_> = requests
+            .iter()
+            .filter(|req| {
+                req["method"] == "Runtime.evaluate"
+                    && req["params"]["expression"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("const body = document.body")
+            })
+            .collect();
+        assert_eq!(snapshot_requests.len(), 2);
+        assert!(
+            snapshot_requests
+                .iter()
+                .all(|req| req.get("sessionId").is_none()),
+            "DOM snapshot must use a dedicated page socket, never the global CDP session"
+        );
+    }
+    browser.shutdown().await;
 }
 
 #[tokio::test]

@@ -72,7 +72,7 @@
     "services/hands/skills-manager/README.md": "322c1168ee0736b05aadec4e6c7618a680a33c5fa5ff7c829a9cb03f966892fa",
     "services/hands/svc/github/README.md": "019cea890683a5973c7dc816f26f0973d5b82fe1e71c65fb076be60132ecd2c6",
     "services/hands/svc/gitlab/README.md": "13e4b160c3c1070ea8c013a2e555a305fa95c13bc9cfa6107612cc93713fce6c",
-    "services/hands/web/playwright/README.md": "b66a619f0e0e3b8654cf5ea35e9fb4b37a83a9fc0370b5a65bdaacd595eed79c"
+    "services/hands/web/playwright/README.md": "fc12346d8e8c7d3c009350aadf3e25cf7777445f76d2454c41b1dcee68ff2145"
   },
   "original_files": {
     "AGENTS.md": "3a4b4ff742c9d3b2892d9791ac671aca8b54472c50675610458f9b7b95805a1f",
@@ -145,6 +145,6 @@
     "services/hands/skills-manager/README.md": "322c1168ee0736b05aadec4e6c7618a680a33c5fa5ff7c829a9cb03f966892fa",
     "services/hands/svc/github/README.md": "089f944f18c8933d67a1732a4ff9f527fa2eed97e05e07496ab335cea7cdc756",
     "services/hands/svc/gitlab/README.md": "606a173e330eaa4e60e36865e07608aec8d943d527d7c4001c1debcf0c7c563c",
-    "services/hands/web/playwright/README.md": "888d953732b6d6f3d71b1f6a7b8824cc5c14690c78e9f4bc601ad0f52bb876e9"
+    "services/hands/web/playwright/README.md": "4bab899131755a9b1f77fbcc9b96bd876f31a7747799ac24fbb8c2903f3bb11f"
   }
 }

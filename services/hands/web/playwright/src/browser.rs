@@ -56,6 +56,74 @@ pub enum BrowserError {
     Protocol,
     #[error("browser operation worker stopped")]
     Worker,
+    /// Snapshot stage is a fixed code label. The original source is preserved
+    /// so the caller still receives the precise failure without page content.
+    #[error("{source}")]
+    Snapshot {
+        stage: &'static str,
+        #[source]
+        source: Box<BrowserError>,
+    },
+}
+
+impl BrowserError {
+    fn at_snapshot_stage(self, stage: &'static str) -> Self {
+        // Caller-state denials retain their original expected/rejection mapping.
+        if matches!(
+            self,
+            Self::Policy(
+                PolicyError::AgentDisabled
+                    | PolicyError::DeveloperDisabled
+                    | PolicyError::PageLocked
+                    | PolicyError::Invalid
+            ) | Self::Tab(
+                TabError::Missing
+                    | TabError::Closing
+                    | TabError::Limit(_)
+                    | TabError::Label
+                    | TabError::Operator
+            ) | Self::Page(PageError::Input | PageError::StaleRef | PageError::Overlay)
+        ) {
+            return self;
+        }
+        Self::Snapshot {
+            stage,
+            source: Box::new(self),
+        }
+    }
+
+    /// Safe, fixed, bounded failure taxonomy; never serialize error messages.
+    pub fn failure_category(&self) -> &'static str {
+        match self {
+            Self::Snapshot { source, .. } => source.failure_category(),
+            Self::Cdp(CdpError::Deadline) | Self::Page(PageError::Cdp(CdpError::Deadline)) => {
+                "cdp_deadline"
+            }
+            Self::Cdp(CdpError::Disconnected)
+            | Self::Page(PageError::Cdp(CdpError::Disconnected)) => "cdp_disconnected",
+            Self::Cdp(CdpError::Rejected(_))
+            | Self::Page(PageError::Cdp(CdpError::Rejected(_))) => "cdp_rejected",
+            Self::Cdp(_) | Self::Page(PageError::Cdp(_)) => "cdp_protocol",
+            Self::Page(PageError::Evaluation) => "javascript_exception",
+            Self::Page(PageError::Protocol) | Self::Protocol => "invalid_result",
+            Self::Page(PageError::LoadTimeout) => "load_deadline",
+            Self::Page(PageError::EventLoss) => "event_loss",
+            Self::Page(PageError::Worker) | Self::Worker => "worker_stopped",
+            Self::Lifecycle(_) => "browser_lifecycle",
+            Self::Control(_) => "browser_control",
+            Self::Policy(_) => "policy",
+            Self::Tab(_) => "target_state",
+            Self::File(_) | Self::Download(_) => "workspace",
+            Self::Url => "invalid_url",
+            Self::DeveloperSync => "developer_sync",
+            Self::NoClosedTab => "missing_history",
+            Self::ProfileReset => "profile_reset",
+            Self::Page(PageError::Navigation(_)) => "navigation",
+            Self::Page(PageError::StaleRef | PageError::Overlay | PageError::Input) => {
+                "caller_state"
+            }
+        }
+    }
 }
 type Result<T> = std::result::Result<T, BrowserError>;
 
@@ -628,23 +696,50 @@ impl Browser {
     ) -> Result<Value> {
         let owner = self.clone();
         tokio::spawn(async move {
-            let (_activity, page) = owner.page_session(&page_id, false).await?;
+            let (_activity, page_operation) = owner
+                .page_session(&page_id, false)
+                .await
+                .map_err(|error| error.at_snapshot_stage("acquire"))?;
             let max_text = owner.0.settings.max_snapshot_text_chars;
             let max_elements = owner.0.settings.max_snapshot_elements;
-            let data = page
-                .snapshot(
-                    text_limit.unwrap_or(max_text).min(max_text),
-                    element_limit.unwrap_or(max_elements).min(max_elements),
-                )
-                .await?;
-            drop(page);
-            let mut result = owner.summary(&page_id, false).await?;
+            // Keep the existing page lock while using a short-lived target
+            // socket for the DOM snapshot, never the global browser channel.
+            let cdp = Cdp::connect_page(
+                &owner.0.settings.endpoint,
+                &page_id,
+                owner.0.settings.timeout,
+            )
+            .await
+            .map_err(|error| BrowserError::from(error).at_snapshot_stage("connect"))?;
+            let data = PageSession::snapshot(
+                &cdp,
+                owner.0.settings.timeout,
+                text_limit.unwrap_or(max_text).min(max_text),
+                element_limit.unwrap_or(max_elements).min(max_elements),
+            )
+            .await
+            .map_err(|error| BrowserError::from(error).at_snapshot_stage("evaluate"))?;
+            drop(page_operation);
+            let mut result = owner
+                .summary(&page_id, false)
+                .await
+                .map_err(|error| error.at_snapshot_stage("summary"))?;
             // If the operator revoked access while the snapshot ran, do not
             // expose the collected page content.
-            owner.0.policy.snapshot()?.require_agent(&page_id)?;
-            let fields = data.as_object().ok_or(BrowserError::Protocol)?;
+            owner
+                .0
+                .policy
+                .snapshot()
+                .and_then(|policy| policy.require_agent(&page_id))
+                .map_err(|error| BrowserError::from(error).at_snapshot_stage("policy"))?;
+            let fields = data
+                .as_object()
+                .ok_or_else(|| BrowserError::Protocol.at_snapshot_stage("normalize"))?;
             for key in ["text", "text_truncated", "elements", "element_count"] {
-                result[key] = fields.get(key).ok_or(BrowserError::Protocol)?.clone();
+                result[key] = fields
+                    .get(key)
+                    .ok_or_else(|| BrowserError::Protocol.at_snapshot_stage("normalize"))?
+                    .clone();
             }
             Ok(result)
         })

@@ -649,14 +649,46 @@ impl PageSession {
         self.evaluate("({width:window.innerWidth,height:window.innerHeight})")
             .await
     }
-    pub async fn snapshot(&self, text_limit: usize, element_limit: usize) -> Result<Value> {
+    pub async fn snapshot(
+        cdp: &Cdp,
+        deadline: Duration,
+        text_limit: usize,
+        element_limit: usize,
+    ) -> Result<Value> {
         if text_limit == 0 || element_limit == 0 {
             return Err(PageError::Input);
         }
-        self.evaluate_with(
+        // Snapshot operates on an independent page CDP socket while the Browser
+        // owner keeps its existing per-page activity/operation guard. This
+        // prevents large DOM replies or busy shared sessions from interfering
+        // with browser inventory, screencast and other independent targets.
+        let expression = format!(
+            "({})({})",
             include_str!("scripts/snapshot.js"),
-            &json!({"textLimit":text_limit,"elementLimit":element_limit}),
-        )
-        .await
+            serde_json::to_string(&json!({
+                "textLimit": text_limit,
+                "elementLimit": element_limit,
+            }))
+            .map_err(|_| PageError::Input)?
+        );
+        let reply = cdp
+            .call(
+                "Runtime.evaluate",
+                json!({
+                    "expression": expression,
+                    "returnByValue": true,
+                    "awaitPromise": true,
+                }),
+                deadline,
+            )
+            .await?;
+        if reply.get("exceptionDetails").is_some() {
+            return Err(PageError::Evaluation);
+        }
+        reply
+            .get("result")
+            .and_then(|value| value.get("value"))
+            .cloned()
+            .ok_or(PageError::Protocol)
     }
 }

@@ -210,6 +210,40 @@ impl Telemetry {
         report_rejection: bool,
         report_failure: bool,
     ) {
+        self.record_outcome_core(
+            scope,
+            tool,
+            started,
+            outcome,
+            (report_rejection, report_failure),
+            None,
+        );
+    }
+
+    /// Enrich the existing OTLP span and single ERROR with fixed source-defined
+    /// failure stage/category labels, without a second event or untrusted data.
+    /// Expected caller rejections are not emitted as warnings by this API.
+    pub fn record_outcome_with_safe_details(
+        &self,
+        scope: &'static str,
+        tool: &str,
+        started: Instant,
+        outcome: Result<(), &HandError>,
+        failure_detail: Option<(&'static str, &'static str)>,
+    ) {
+        self.record_outcome_core(scope, tool, started, outcome, (false, true), failure_detail);
+    }
+
+    fn record_outcome_core(
+        &self,
+        scope: &'static str,
+        tool: &str,
+        started: Instant,
+        outcome: Result<(), &HandError>,
+        diagnostic_policy: (bool, bool),
+        failure_detail: Option<(&'static str, &'static str)>,
+    ) {
+        let (report_rejection, report_failure) = diagnostic_policy;
         let Some(inner) = &self.inner else { return };
         let elapsed = started.elapsed();
         let rejected = matches!(outcome, Err(error) if error.is_caller_rejection());
@@ -277,6 +311,13 @@ impl Telemetry {
         if let Some(kind) = &error_type {
             span_attrs.push(KeyValue::new("error.type", kind.clone()));
         }
+        let failure_detail = failure_detail.filter(|_| outcome.is_err());
+        if let Some((stage, category)) = failure_detail {
+            span_attrs.extend([
+                KeyValue::new("mcp.failure.stage", stage),
+                KeyValue::new("mcp.failure.category", category),
+            ]);
+        }
         let now = SystemTime::now();
         let started_at = now.checked_sub(elapsed).unwrap_or(now);
         let trace_context = ACTIVE_TOOL
@@ -335,30 +376,74 @@ impl Telemetry {
                 ("mcp.outcome", outcome_name.to_owned()),
                 ("error.type", error_type),
             ];
-            if let Some(detail) = response_shape {
-                let [scope_attr, tool_attr, outcome_attr, error_attr] = diagnostic_attrs;
-                emit_diagnostic(
-                    &inner.logger,
-                    severity,
-                    message,
-                    [
-                        scope_attr,
-                        tool_attr,
-                        outcome_attr,
-                        error_attr,
-                        ("provider.response.stage", detail.stage.to_owned()),
-                        (
-                            "provider.response.expected_shape",
-                            detail.expected.to_owned(),
-                        ),
-                        (
-                            "provider.response.observed_shape",
-                            detail.observed.to_owned(),
-                        ),
-                    ],
-                );
-            } else {
-                emit_diagnostic(&inner.logger, severity, message, diagnostic_attrs);
+            match (response_shape, failure_detail) {
+                (Some(detail), Some((stage, category))) => {
+                    let [scope, tool, outcome, error] = diagnostic_attrs;
+                    emit_diagnostic(
+                        &inner.logger,
+                        severity,
+                        message,
+                        [
+                            scope,
+                            tool,
+                            outcome,
+                            error,
+                            ("provider.response.stage", detail.stage.to_owned()),
+                            (
+                                "provider.response.expected_shape",
+                                detail.expected.to_owned(),
+                            ),
+                            (
+                                "provider.response.observed_shape",
+                                detail.observed.to_owned(),
+                            ),
+                            ("mcp.failure.stage", stage.to_owned()),
+                            ("mcp.failure.category", category.to_owned()),
+                        ],
+                    );
+                }
+                (Some(detail), None) => {
+                    let [scope, tool, outcome, error] = diagnostic_attrs;
+                    emit_diagnostic(
+                        &inner.logger,
+                        severity,
+                        message,
+                        [
+                            scope,
+                            tool,
+                            outcome,
+                            error,
+                            ("provider.response.stage", detail.stage.to_owned()),
+                            (
+                                "provider.response.expected_shape",
+                                detail.expected.to_owned(),
+                            ),
+                            (
+                                "provider.response.observed_shape",
+                                detail.observed.to_owned(),
+                            ),
+                        ],
+                    );
+                }
+                (None, Some((stage, category))) => {
+                    let [scope, tool, outcome, error] = diagnostic_attrs;
+                    emit_diagnostic(
+                        &inner.logger,
+                        severity,
+                        message,
+                        [
+                            scope,
+                            tool,
+                            outcome,
+                            error,
+                            ("mcp.failure.stage", stage.to_owned()),
+                            ("mcp.failure.category", category.to_owned()),
+                        ],
+                    );
+                }
+                (None, None) => {
+                    emit_diagnostic(&inner.logger, severity, message, diagnostic_attrs);
+                }
             }
         }
     }

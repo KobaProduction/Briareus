@@ -102,6 +102,20 @@ enum Failure {
     External(#[from] ExternalError),
 }
 impl Failure {
+    /// Tool-scoped, allowlisted observability dimensions, never the source
+    /// error's Display string (which may contain private provider/page text).
+    fn safe_diagnostics(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Browser(BrowserError::Snapshot { stage, source }) => {
+                (stage, source.failure_category())
+            }
+            Self::Browser(error) => ("operation", error.failure_category()),
+            Self::External(_) => ("external", "upstream"),
+            Self::Invalid => ("arguments", "invalid"),
+            Self::Unknown => ("dispatch", "unknown"),
+        }
+    }
+
     fn expected(&self) -> bool {
         matches!(
             self,
@@ -588,12 +602,15 @@ impl Hand {
             }
             Err(_) => Err(HandError::Transport),
         };
-        self.telemetry.record_outcome_with_rejection_warning(
+        // Preserve the Gateway-owned audit boundary. Only bounded static
+        // failure categories enrich the existing single telemetry record.
+        let detail = result.as_ref().err().map(Failure::safe_diagnostics);
+        self.telemetry.record_outcome_with_safe_details(
             "playwright",
             safe,
             started,
             outcome.as_ref().map(|_| ()),
-            false,
+            detail,
         );
         let mut reply = result
             .unwrap_or_else(|e| CallToolResult::error(vec![ContentBlock::text(e.to_string())]));
@@ -691,6 +708,34 @@ impl ServerHandler for Hand {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn safe_diagnostics_are_static_and_keep_real_failures_as_errors() {
+        let evaluation = Failure::Browser(BrowserError::Snapshot {
+            stage: "evaluate",
+            source: Box::new(BrowserError::Page(PageError::Evaluation)),
+        });
+        assert!(!evaluation.expected());
+        assert_eq!(
+            evaluation.safe_diagnostics(),
+            ("evaluate", "javascript_exception")
+        );
+        let private = Failure::Browser(BrowserError::Page(PageError::Navigation(
+            "private destination and customer data".into(),
+        )));
+        assert_eq!(private.safe_diagnostics().1, "navigation");
+        assert!(!format!("{:?}", private.safe_diagnostics()).contains("customer"));
+        let open_transport =
+            Failure::Browser(BrowserError::Cdp(crate::cdp::CdpError::Disconnected));
+        assert_eq!(
+            open_transport.safe_diagnostics(),
+            ("operation", "cdp_disconnected")
+        );
+        assert!(!open_transport.expected());
+        let caller = Failure::Browser(BrowserError::Tab(TabError::Missing));
+        assert!(caller.expected());
+        assert_eq!(caller.safe_diagnostics().1, "target_state");
+    }
+
     #[test]
     fn captured_catalog_is_exact_and_unique() {
         let tools = catalog();
