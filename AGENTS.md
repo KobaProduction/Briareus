@@ -26,6 +26,34 @@ Read any adjacent owner domain required by the change; never substitute a histor
 - Existing owned Python sources and CI/quality invocations are transitional migration debt, tracked by [#597](https://github.com/KobaProduction/Briareus/issues/597). Replace them with tested native equivalents and remove retired inputs; preserve the mandatory validation gates until equivalent coverage exists. Do not extend or recreate the legacy Python tooling.
 - External upstream engines retain their required native runtime (for example upstream Serena); this exception does not authorize new Briareus-owned Python glue or Python in a Rust Hand. The general-purpose Server toolchain may still run users' Python projects.
 
+## Serena semantic code analysis — mandatory for refactoring
+
+For Briareus V1 implementation, improvement, dependency cleanup, code deletion,
+rename or symbol-level refactoring, **use the Serena MCP Hand** before editing
+code. After creating or selecting the task's linked Git worktree:
+
+1. Register that **exact existing worktree** with Serena (`register_project`),
+   using a distinct project ID; do not point analysis at the outdated canonical
+   checkout or create a new clone. Call `initial_instructions` to start/activate
+   its per-project Serena process and verify the project is `running` or `busy`
+   (`list_projects`). Reuse a running matching project instead of restarting it.
+2. Use Serena's symbol overview, `find_symbol`, references/implementations and
+   relevant diagnostics before changing Rust symbols. Use its rename, guarded
+   delete and symbol-editing operations where appropriate; verify cross-owner
+   consumers and actual entrypoints. For code or file types not supported by
+   the active language server, supplement with source-wide import/reference,
+   manifest, configuration, CI and test discovery via the Server Hand. **No
+   references found in Serena alone is not proof of an unused component.**
+3. Run the relevant native/CI contracts and mandatory aggregate validation;
+   semantic analysis never replaces runtime, security or deployment acceptance.
+   Stop the per-task Serena process when finished if no other work depends on it.
+
+If Serena cannot register, start or analyze the target, report the exact
+limitation before making an affected refactor; do not silently substitute
+plain text search. Proceed without it only after explicit task-specific
+operator approval. This requirement concerns source-code refactoring; it does
+not require starting Serena for a purely textual or administrative task.
+
 ## Native analysis integration scope
 
 For analysis work, follow the binding [integration boundary](docs/hands/analysis.md#integration-boundary--operator-decision-2026-12-06).

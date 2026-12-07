@@ -2,7 +2,7 @@
   "repository": "KobaProduction/Briareus",
   "branch": "v1",
   "files": {
-    "AGENTS.md": "9451ad840f07f45a35a6be8f6967bbbfea93e8994d3e7827dfd43b0218d29991",
+    "AGENTS.md": "ce85cc8fb1db3803673ebbae9e01860d2e732923585340994a14b716f0db4e0d",
     "README.md": "55cc802c14f891374f4eef2bc3eb5c1ec9b300f7dc9adc5db6feef6ecf3dab0c",
     "docs/README.md": "edc737751f73ae6d477680de84e9abcae0fe5fb2dbba817d04ce8f0b1828553b",
     "docs/architecture/components.md": "81ff169cef33e1ceccb40bc4bc095b5b33a05792256d73d9910cbd6851484d71",
@@ -25,7 +25,7 @@
     "docs/hands/analysis/analyzer-r.md": "86d0f1d829c1884e283db57620fa8d8e0a30d47f0766c6de683e1dad351fb56e",
     "docs/hands/analysis.md": "92543d387f4beb41eee6099e407952f6d6dac80d52d018bad9487560dd4ef133",
     "docs/hands/browser.md": "4785303bf2c47d65566a634760a1698e542c9fbb97e8e1a67968d021f8bbd532",
-    "docs/hands/semantic.md": "4cad7353b68afad7395627eb70aa613f9ba760fb20d69d2f34bb4815dd3ba6fe",
+    "docs/hands/semantic.md": "f3a99767410e93a53fed62424d42df2ee7346db9a0736d58f76bef668f0fde7f",
     "docs/hands/server.md": "8ee72b6ebaa5dea69306d94dfc59bcd1f829baff03aa68256e8f1bc6dd1c8139",
     "docs/hands/skills.md": "18d9dcb538c5da42eb0d77112857bcf46f80ebea1def2557d420e477158af33d",
     "docs/hands/source-control.md": "b8214c042f5766e6f1b14f47c86e47571c500b6f092bdae9b1fb5fe2b00f1279",
@@ -75,7 +75,7 @@
     "services/hands/web/playwright/README.md": "963f7a9b9c5a2173bff0c1ad2ac44af15be263b62c39e4bbc7781dacde33e972"
   },
   "original_files": {
-    "AGENTS.md": "e537b8598273da5d7701de2bac6ed06e72fed4b7c445cdec804ef8393717f4cb",
+    "AGENTS.md": "dc193fb34b0ecbbd45e3f09d1b0d6381d39c03bde1b105a662c6d892e86b82ea",
     "README.md": "35f0b1235155e93b40aafe966ee38f5a643328e9ae0b02d4dca3d7cecf0fc9ea",
     "docs/README.md": "edc737751f73ae6d477680de84e9abcae0fe5fb2dbba817d04ce8f0b1828553b",
     "docs/architecture/components.md": "87d73d3bb6d015faf0f3934b181ad144e6b8e02d44d9063ec6212eff830fb8f9",
@@ -98,7 +98,7 @@
     "docs/hands/analysis/analyzer-r.md": "86d0f1d829c1884e283db57620fa8d8e0a30d47f0766c6de683e1dad351fb56e",
     "docs/hands/analysis.md": "92543d387f4beb41eee6099e407952f6d6dac80d52d018bad9487560dd4ef133",
     "docs/hands/browser.md": "5bb1ebe698a8e4f4afdd8ca4a1d2ef0b74755b3251857085568507198a7905a6",
-    "docs/hands/semantic.md": "4cad7353b68afad7395627eb70aa613f9ba760fb20d69d2f34bb4815dd3ba6fe",
+    "docs/hands/semantic.md": "f3a99767410e93a53fed62424d42df2ee7346db9a0736d58f76bef668f0fde7f",
     "docs/hands/server.md": "0f05833b02a6a3fb93b92e270bf8a592d05aa2148e84a0d5a6ef410ae67b4be9",
     "docs/hands/skills.md": "18d9dcb538c5da42eb0d77112857bcf46f80ebea1def2557d420e477158af33d",
     "docs/hands/source-control.md": "bf36400aa1875f6a7b154b123ee717f821297a03bbd638ea577e016d5f26cefe",
