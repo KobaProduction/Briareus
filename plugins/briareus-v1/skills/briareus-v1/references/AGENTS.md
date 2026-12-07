@@ -60,6 +60,42 @@ For analysis work, follow the binding [integration boundary](docs/hands/analysis
 MCP capability completeness is not perfect native analysis. Keep engine
 algorithm development and board-specific recovery outside ordinary integration.
 
+## GitHub issue hygiene — mandatory operator decision 2026-12-07
+
+**Work in the existing task; do not create an issue for every step.** An issue
+tracks a deliverable or an independently managed long-lived decision, not a
+tool call, review phase, UI symptom, component, test, or agent handoff.
+
+1. Before creating an issue, search existing open and closed issues and inspect
+   the current task's scope, owner and history. Reuse its body/checklist for
+   planned stages and acceptance criteria. Record investigation results, partial
+   progress, evidence, blockers, decisions, test receipts and deployment checks
+   as **comments on that same issue**. Update the checklist as work advances;
+   do not stop after posting an interim report.
+2. **Do not create nested/child issues by default.** Do not split audits into
+   separate issues for FSD, components, routes, tables, errors or P1/P2/P3
+   findings when they belong to the same application-wide review. Group them as
+   sections/checklists and comments instead. Fix related defects together where
+   dependencies justify it, with scoped tests and owner review.
+3. A separate issue requires an **actually independent deliverable** with a
+   distinct owner, acceptance or release lifecycle, or the operator's explicit
+   request. State why existing issue comments/checklists are insufficient and
+   link both sides. Uncertainty alone is not a reason to create a new issue.
+4. Never mark a review or implementation issue complete because a subset of
+   routes opened, a checklist was written, CI passed, or related fixes merged.
+   Close only after verifying the issue's own acceptance criteria and obtaining
+   any required owner acceptance. State unresolved scenarios as unverified, not
+   silently finished.
+5. If duplicate issues were created by mistake, first check for unique work,
+   owners and unpublished evidence. Consolidate their useful content into the
+   original task, then close only verified redundant issues with a link back;
+   do not delete work or lose provenance. No additional issue is needed merely
+   to report that consolidation.
+
+These tracking rules apply to GitHub and GitLab tasks. Preserve source-specific
+owner contracts and the other agent requirements in this file; do not copy
+repository-wide agent rules into issue comments as a second source of authority.
+
 ## Work, validation and publication
 
 Use one canonical checkout per repository and linked worktrees for concurrent work. Never modify or delete another agent's unpublished work without explicit owner coordination and recovery assessment. Keep workspace paths stable; do not generate task-named clones.

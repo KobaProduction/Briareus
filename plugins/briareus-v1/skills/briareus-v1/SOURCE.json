@@ -2,7 +2,7 @@
   "repository": "KobaProduction/Briareus",
   "branch": "v1",
   "files": {
-    "AGENTS.md": "ce85cc8fb1db3803673ebbae9e01860d2e732923585340994a14b716f0db4e0d",
+    "AGENTS.md": "574178f74a46e4f340cb151908d904fe6abe9fb3c1d05c1afa1c3659903e5c09",
     "README.md": "55cc802c14f891374f4eef2bc3eb5c1ec9b300f7dc9adc5db6feef6ecf3dab0c",
     "docs/README.md": "edc737751f73ae6d477680de84e9abcae0fe5fb2dbba817d04ce8f0b1828553b",
     "docs/architecture/components.md": "81ff169cef33e1ceccb40bc4bc095b5b33a05792256d73d9910cbd6851484d71",
@@ -75,7 +75,7 @@
     "services/hands/web/playwright/README.md": "b66a619f0e0e3b8654cf5ea35e9fb4b37a83a9fc0370b5a65bdaacd595eed79c"
   },
   "original_files": {
-    "AGENTS.md": "dc193fb34b0ecbbd45e3f09d1b0d6381d39c03bde1b105a662c6d892e86b82ea",
+    "AGENTS.md": "3a4b4ff742c9d3b2892d9791ac671aca8b54472c50675610458f9b7b95805a1f",
     "README.md": "35f0b1235155e93b40aafe966ee38f5a643328e9ae0b02d4dca3d7cecf0fc9ea",
     "docs/README.md": "edc737751f73ae6d477680de84e9abcae0fe5fb2dbba817d04ce8f0b1828553b",
     "docs/architecture/components.md": "87d73d3bb6d015faf0f3934b181ad144e6b8e02d44d9063ec6212eff830fb8f9",
