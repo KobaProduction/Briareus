@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Briareus · Chrome Groups</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="app">
+    <header class="header">
+      <div class="brand-mark" aria-hidden="true">B</div>
+      <div class="heading">
+        <h1>Группы браузера</h1>
+        <p>Briareus · Playwright</p>
+      </div>
+      <button id="refresh" class="icon-button" title="Обновить список" aria-label="Обновить список">↻</button>
+    </header>
+
+    <section class="summary" aria-label="Сводка">
+      <div><strong id="groups-count">—</strong><span>Групп</span></div>
+      <div><strong id="orphans-count">—</strong><span>Серых</span></div>
+      <div><strong id="managed-count">—</strong><span>Под контролем</span></div>
+    </section>
+
+    <div class="toolbar">
+      <h2>Сессии и группы</h2>
+      <label class="show-all"><input id="show-all" type="checkbox"> Все группы</label>
+    </div>
+
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+    <div id="groups" class="groups" aria-label="Группы вкладок"></div>
+
+    <footer>
+      <div class="shield" aria-hidden="true">✓</div>
+      <p>Уборка удаляет только <b>группировку</b>. Вкладки, сайты и авторизация сохраняются. Новые группы не берутся под управление автоматически. Не перекрашивайте активную группу вручную в серый цвет.</p>
+    </footer>
+  </main>
+  <dialog id="confirm">
+    <div class="dialog-body">
+      <h2>Разгруппировать вкладки?</h2>
+      <p id="confirm-detail"></p>
+      <p class="notice">Вкладки останутся открытыми. Сессии Playwright не будут переподключаться автоматически.</p>
+      <div class="dialog-actions">
+        <button id="cancel" class="button secondary">Отмена</button>
+        <button id="confirm-cleanup" class="button danger">Разгруппировать</button>
+      </div>
+    </div>
+  </dialog>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

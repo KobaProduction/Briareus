@@ -1,0 +1,42 @@
+name: Chrome Group Companion
+
+on:
+  pull_request:
+    branches: [v1]
+    paths:
+      - 'clients/chrome-groups/**'
+      - '.github/workflows/chrome-groups.yaml'
+  push:
+    branches: [v1]
+    paths:
+      - 'clients/chrome-groups/**'
+      - '.github/workflows/chrome-groups.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chrome-groups-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chrome-groups:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clients/chrome-groups
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+      - run: bun install --frozen-lockfile
+      - run: bun run pack
+      - name: Publish installable unpacked Chrome companion
+        uses: actions/upload-artifact@v4
+        with:
+          name: briareus-chrome-groups
+          path: clients/chrome-groups/briareus-chrome-groups-0.1.0.zip
+          if-no-files-found: error
+          retention-days: 30
