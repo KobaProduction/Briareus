@@ -39,14 +39,14 @@ pub fn note_response_shape_mismatch(
     observed: &'static str,
 ) {
     let _ = ACTIVE_TOOL.try_with(|active| {
-        if active.scope == scope {
-            if let Ok(mut current) = active.response_shape.lock() {
-                *current = Some(ResponseShapeMismatch {
-                    stage,
-                    expected,
-                    observed,
-                });
-            }
+        if active.scope == scope
+            && let Ok(mut current) = active.response_shape.lock()
+        {
+            *current = Some(ResponseShapeMismatch {
+                stage,
+                expected,
+                observed,
+            });
         }
     });
 }
