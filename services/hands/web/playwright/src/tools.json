@@ -6,7 +6,16 @@
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {}
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        }
+      }
     },
     "outputSchema": {
       "additionalProperties": {},
@@ -25,11 +34,20 @@
   {
     "name": "browser_status",
     "title": "Browser status",
-    "description": "Report Chromium and attached browser/page status without initiating CDP recovery.",
+    "description": "Report the requested backend connection (Internal by default). Pass mode explicitly to include mode and supported capabilities; never initializes or falls back to another browser.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {}
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        }
+      }
     },
     "outputSchema": {
       "additionalProperties": {},
@@ -48,11 +66,20 @@
   {
     "name": "browser_restart",
     "title": "Browser restart",
-    "description": "Restart Chromium while preserving profile, cookies, storage and dev extensions.",
+    "description": "Restart Chromium while preserving profile, cookies, storage and dev extensions. Internal-only: External returns an explicit unsupported-capability error; inspect browser_status.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {}
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        }
+      }
     },
     "outputSchema": {
       "additionalProperties": {},
@@ -73,11 +100,20 @@
   {
     "name": "browser_hard_stop",
     "title": "Browser hard stop",
-    "description": "Force-kill the independent Chromium process group without deleting its profile.",
+    "description": "Force-kill the independent Chromium process group without deleting its profile. Internal-only: External returns an explicit unsupported-capability error; inspect browser_status.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {}
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        }
+      }
     },
     "outputSchema": {
       "additionalProperties": {},
@@ -98,11 +134,20 @@
   {
     "name": "browser_pages",
     "title": "Browser pages",
-    "description": "List open browser pages/tabs in the persistent browser context.",
+    "description": "List pages for the requested browser. External page IDs are opaque and inventory-scoped; refresh after tab or URL/title changes. Ambiguous External targets cannot be acted on.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {}
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        }
+      }
     },
     "outputSchema": {
       "additionalProperties": {},
@@ -121,7 +166,7 @@
   {
     "name": "browser_open",
     "title": "Browser open",
-    "description": "Open a URL in a new page, or navigate an existing page_id.",
+    "description": "Open a URL in a new page, or navigate an existing page_id. Use the returned page_id after External navigation; changes to its inventory invalidate old handles.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -132,6 +177,14 @@
         "page_id": {
           "default": "",
           "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -157,7 +210,7 @@
   {
     "name": "browser_set_tab_policy",
     "title": "Browser tab policy",
-    "description": "Persist tab limit and idle closure (seconds); active work is protected.",
+    "description": "Persist tab limit and idle closure (seconds); active work is protected. Internal-only: External returns an explicit unsupported-capability error; inspect browser_status.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -170,6 +223,14 @@
         },
         "idle_timeout_seconds": {
           "type": "integer"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -197,11 +258,20 @@
   {
     "name": "browser_close_all",
     "title": "Browser close all tabs",
-    "description": "Explicitly close all managed tabs, preserving the browser profile.",
+    "description": "Explicitly close all managed tabs, preserving the browser profile. Internal-only: External returns an explicit unsupported-capability error; inspect browser_status.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {}
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        }
+      }
     },
     "outputSchema": {
       "additionalProperties": {},
@@ -222,13 +292,21 @@
   {
     "name": "browser_set_theme",
     "title": "Browser set theme",
-    "description": "Set persistent browser color scheme: dark, light, or system.",
+    "description": "Set persistent browser color scheme: dark, light, or system. Internal-only: External returns an explicit unsupported-capability error; inspect browser_status.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "color_scheme": {
           "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -254,13 +332,21 @@
   {
     "name": "browser_debug_target",
     "title": "Browser remote debug target",
-    "description": "Resolve the CDP target for one application page without exposing the raw debug port.",
+    "description": "Resolve the CDP target for one application page without exposing the raw debug port. Internal-only: External returns an explicit unsupported-capability error; inspect browser_status.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "page_id": {
           "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -284,7 +370,7 @@
   {
     "name": "browser_set_viewport",
     "title": "Browser set viewport",
-    "description": "Set one browser page viewport and return the effective measured viewport.",
+    "description": "Set one browser page viewport and return the effective measured viewport. Internal-only: External returns an explicit unsupported-capability error; inspect browser_status.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -297,6 +383,14 @@
         },
         "height": {
           "type": "integer"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -324,7 +418,7 @@
   {
     "name": "browser_set_page_label",
     "title": "Browser set page label",
-    "description": "Assign or clear a short human-readable label for one browser tab.",
+    "description": "Assign or clear a short human-readable label for one browser tab. Internal-only: External returns an explicit unsupported-capability error; inspect browser_status.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -334,6 +428,14 @@
         },
         "label": {
           "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -360,7 +462,7 @@
   {
     "name": "browser_snapshot",
     "title": "Browser snapshot",
-    "description": "Return bounded page text plus visible interactive elements with short refs.\n\nRefs are intentionally ephemeral. Take a fresh snapshot after meaningful DOM\nchanges before clicking/filling again.",
+    "description": "Return bounded page text and element refs for the requested backend. External uses its accessibility snapshot; refs are opaque, page-bound and must be refreshed after actions or inventory changes.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -389,6 +491,14 @@
             }
           ],
           "default": null
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -422,6 +532,14 @@
         },
         "ref": {
           "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -465,6 +583,14 @@
         "press_enter": {
           "default": false,
           "type": "boolean"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -505,6 +631,14 @@
         },
         "key": {
           "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -545,6 +679,14 @@
         },
         "value": {
           "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -572,7 +714,7 @@
   {
     "name": "browser_upload",
     "title": "Browser upload",
-    "description": "Attach one existing shared-workspace file to a file-input element ref.",
+    "description": "Attach one existing shared-workspace file to a file-input element ref. Internal-only: External returns an explicit unsupported-capability error; inspect browser_status.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -585,6 +727,14 @@
         },
         "workspace_path": {
           "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -612,7 +762,7 @@
   {
     "name": "browser_download",
     "title": "Browser download",
-    "description": "Download into Server browser/downloads, or move the saved file to workspace_path.",
+    "description": "Download into Server browser/downloads, or move the saved file to workspace_path. Internal-only: External returns an explicit unsupported-capability error; inspect browser_status.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -630,6 +780,14 @@
         "overwrite": {
           "default": false,
           "type": "boolean"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -656,7 +814,7 @@
   {
     "name": "browser_screenshot",
     "title": "Browser screenshot",
-    "description": "Capture a PNG screenshot directly into the shared workspace.",
+    "description": "Capture a PNG screenshot directly into the shared workspace. External requires actual inline PNG bytes from the provider. Remote-only captures are available as the remote_screenshot capability; never interpret a remote path as a Server file.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -674,6 +832,14 @@
         "overwrite": {
           "default": false,
           "type": "boolean"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -700,7 +866,7 @@
   {
     "name": "browser_wait",
     "title": "Browser wait",
-    "description": "Wait for a browser page load state without repeatedly polling snapshots.",
+    "description": "Wait for a browser page load state without repeatedly polling snapshots. Internal-only: External returns an explicit unsupported-capability error; inspect browser_status.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -715,6 +881,14 @@
         "timeout_seconds": {
           "default": 30,
           "type": "number"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -745,6 +919,14 @@
       "properties": {
         "page_id": {
           "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -770,13 +952,21 @@
   {
     "name": "browser_reload",
     "title": "Browser reload",
-    "description": "Reload one browser page.",
+    "description": "Reload one browser page. Internal-only: External returns an explicit unsupported-capability error; inspect browser_status.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "page_id": {
           "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -809,6 +999,14 @@
       "properties": {
         "page_id": {
           "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
         }
       },
       "required": [
@@ -832,97 +1030,94 @@
     }
   },
   {
-    "name": "browser_external_status",
-    "title": "External Playwright status",
+    "name": "browser_connect",
+    "description": "Connect or select a backend explicitly. Internal is the default managed browser; External starts/reuses the configured shared upstream and may await approval. Poll browser_status(mode=external). Returns a per-call routing descriptor; pass mode=external for subsequent External operations without a page_id. No global selection.",
     "inputSchema": {
       "type": "object",
-      "additionalProperties": false,
-      "properties": {}
-    },
-    "outputSchema": {
-      "additionalProperties": {},
-      "type": "object"
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
-    "_meta": {
-      "fastmcp": {
-        "tags": []
-      }
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "additionalProperties": false
     }
   },
   {
-    "name": "browser_external_connect",
-    "title": "Connect external Playwright",
+    "name": "browser_disconnect",
+    "description": "Explicitly disconnect the Hand-owned shared External MCP session. This affects other External callers but never stops Internal Chromium. Internal is persistent and cannot be disconnected by this tool.",
     "inputSchema": {
       "type": "object",
-      "additionalProperties": false,
-      "properties": {}
-    },
-    "outputSchema": {
-      "additionalProperties": {},
-      "type": "object"
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": true
-    },
-    "_meta": {
-      "fastmcp": {
-        "tags": []
-      }
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "external"
+          ],
+          "description": "Explicit shared External disconnect."
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "additionalProperties": false
     }
   },
   {
-    "name": "browser_external_disconnect",
-    "title": "Disconnect external Playwright",
+    "name": "browser_capability",
+    "description": "Invoke a genuinely provider-specific capability advertised by browser_status, not a second catalog of common methods. External target arguments use opaque snapshot refs or explicit selector: prefixes. Remote file paths remain on the external machine. run_code_unsafe is explicitly RCE-equivalent; never use it to implement ordinary browser actions.",
     "inputSchema": {
       "type": "object",
-      "additionalProperties": false,
-      "properties": {}
-    },
-    "outputSchema": {
-      "additionalProperties": {},
-      "type": "object"
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": true
-    },
-    "_meta": {
-      "fastmcp": {
-        "tags": []
-      }
-    }
-  },
-  {
-    "name": "browser_external_reset",
-    "title": "Reset external Playwright",
-    "inputSchema": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {}
-    },
-    "outputSchema": {
-      "additionalProperties": {},
-      "type": "object"
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": true
-    },
-    "_meta": {
-      "fastmcp": {
-        "tags": []
-      }
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "page_id": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "evaluate",
+            "find",
+            "hover",
+            "drag",
+            "fill_form",
+            "handle_dialog",
+            "emulate_media",
+            "console_messages",
+            "network_requests",
+            "network_request",
+            "remote_file_upload",
+            "drop",
+            "resize_window",
+            "remote_screenshot",
+            "wait_for",
+            "run_code_unsafe"
+          ]
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "page_id",
+        "operation"
+      ],
+      "additionalProperties": false
     }
   }
 ]

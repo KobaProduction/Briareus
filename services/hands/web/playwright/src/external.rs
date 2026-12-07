@@ -1,5 +1,6 @@
 //! An explicitly connected external MCP session, separate from local CDP.
 //! Catalog discovery and status never initialize an external browser.
+use crate::mcp::adapter::{self, Adapter};
 use futures_util::StreamExt;
 use rmcp::{
     ServiceExt,
@@ -79,10 +80,32 @@ pub enum ExternalError {
     Configuration,
     #[error("external browser configuration is unavailable or disabled")]
     PolicyUnavailable,
-    #[error("External Playwright MCP is not connected; use browser_external_connect")]
+    #[error("External Playwright MCP is not connected; use browser_connect with mode=external")]
     Disconnected,
     #[error("unknown external Playwright tool")]
     Unknown,
+    #[error("invalid browser arguments for the selected backend")]
+    Invalid,
+    #[error(
+        "operation is not supported by the selected backend; inspect browser_status capabilities"
+    )]
+    Unsupported,
+    #[error(
+        "external page or element reference is stale or ambiguous; obtain a fresh browser_pages/snapshot"
+    )]
+    StaleTarget,
+    #[error("external provider returned an unsupported browser response")]
+    InvalidReply,
+    #[error(
+        "external operation returned but its target outcome could not be verified; inspect browser_pages before retrying"
+    )]
+    OutcomeUnverified,
+    #[error(
+        "external screenshot did not include inline PNG bytes; use the remote_screenshot capability"
+    )]
+    RemoteScreenshot,
+    #[error("external screenshot could not be published to the Server workspace")]
+    Workspace,
     #[error("external Playwright MCP operation timed out; outcome may be unknown")]
     Timeout,
     #[error("external Playwright MCP transport failed; outcome may be unknown")]
@@ -184,6 +207,7 @@ struct Inner {
     state: Mutex<State>,
     operation: Mutex<()>,
     transition: Mutex<()>,
+    adapter: Mutex<Adapter>,
 }
 #[derive(Clone)]
 pub struct External(Arc<Inner>);
@@ -236,6 +260,7 @@ impl External {
             state: Mutex::new(State::default()),
             operation: Mutex::new(()),
             transition: Mutex::new(()),
+            adapter: Mutex::new(Adapter::default()),
         }))
     }
     fn describe(state: &State, policy: &ExternalPolicy) -> Value {
@@ -486,6 +511,8 @@ impl External {
             _=token.cancelled()=>None,
             result=result=>Some(result),
         };
+        // A newly accepted upstream session invalidates all previous target/ref handles.
+        *self.0.adapter.lock().await = Adapter::default();
         let mut state = self.0.state.lock().await;
         state.pending = None;
         match outcome {
@@ -530,8 +557,38 @@ impl External {
             let _ = session.close_with_timeout(Duration::from_secs(3)).await;
         }
     }
+    // Keep select/inventory verification/action under the same operation lock.
+    // The old namespaced upstream catalog is private to the adapter; it is
+    // never appended to the public Hand catalog.
+    pub(crate) async fn unified_call(
+        &self,
+        name: &str,
+        args: Value,
+        settings: &crate::settings::Settings,
+    ) -> Result<CallToolResult> {
+        let _operation = self.0.operation.lock().await;
+        let status = self.status().await?;
+        if status["connected"] != true || status["browser_ready"] != true {
+            return Err(ExternalError::Disconnected);
+        }
+        if !adapter::supports(&self.tools().await, name, &args) {
+            return Err(ExternalError::Unsupported);
+        }
+        let mut adapter = self.0.adapter.lock().await;
+        adapter.dispatch(self, name, args, settings).await
+    }
+
     pub async fn call(&self, request: CallToolRequestParams) -> Result<CallToolResult> {
         let _operation = self.0.operation.lock().await;
+        self.call_locked(request).await
+    }
+
+    // Only call under operation lock; adapter transactions may issue multiple
+    // upstream RPCs but must never interleave selection with another call.
+    pub(crate) async fn call_locked(
+        &self,
+        request: CallToolRequestParams,
+    ) -> Result<CallToolResult> {
         let policy = self.0.policies.policy().await?;
         let mut state = self.0.state.lock().await;
         if !policy.external_enabled

@@ -10,6 +10,12 @@ The default suite uses isolated HTTP, CDP/WebSocket, Supervisor and external
 MCP fixtures and temporary files. It does not connect to any deployed browser.
 The Control Panel consumes the disabled external-status fixture to verify the
 same strict response shape tested by the Rust producer.
+The unified-catalog HTTP contracts verify stable discovery before/after External
+attachment, independent default routing for two callers, opaque handle/ref
+validation, upstream navigation and interaction, error preservation, capability
+boundaries, disconnect and reconnect. External fixtures implement the upstream
+MCP wire contract; they do not prove live compatibility with a particular
+user-managed browser installation.
 
 `real_chromium.rs` is an opt-in acceptance test of real Chromium, including
 navigation, snapshot/ref actions, form input, overlay refusal, upload,

@@ -66,6 +66,9 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
+        Self::with_external(None).await
+    }
+    async fn with_external(upstream: Option<String>) -> Self {
         let state = Arc::new(FixtureState::default());
         state.supervisor.store(20, Ordering::Relaxed);
         let app = Router::new()
@@ -73,9 +76,12 @@ impl Fixture {
             .route("/devtools/browser/fixture", get(socket))
             .route("/devtools/page/{id}", get(socket))
             .route("/RPC2", post(supervisor))
-            .route("/internal/runtime-settings/browser",get(||async{
-                axum::Json(json!({"external_enabled":false,"external_mcp_url":"","call_timeout_seconds":300,
-                    "auto_disconnect_enabled":false,"idle_timeout_seconds":300,"profile_dir_name":"Default","extension_token_configured":false}))
+            .route("/internal/runtime-settings/browser",get(move || {
+                let upstream=upstream.clone();
+                async move {
+                    axum::Json(json!({"external_enabled":upstream.is_some(),"external_mcp_url":upstream.unwrap_or_default(),"call_timeout_seconds":5,
+                        "auto_disconnect_enabled":false,"idle_timeout_seconds":300,"profile_dir_name":"Default","extension_token_configured":false}))
+                }
             }))
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -904,7 +910,7 @@ async fn native_http_mcp_and_operator_contract() {
         .await
         .unwrap();
     let tools = client.peer().list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 28);
+    assert_eq!(tools.len(), 27);
     let result = client
         .peer()
         .call_tool(CallToolRequestParams::new("browser_status"))
@@ -2001,4 +2007,548 @@ async fn failed_inventory_and_renderer_recover_on_the_same_operator_socket() {
     drop(socket);
     browser.shutdown().await;
     server.abort();
+}
+
+// The actual MCP transport is exercised on both sides of the Hand. The
+// upstream deliberately uses the official Playwright textual tab/AX wire
+// contract, not our normalized JSON. No production service is contacted.
+mod unified {
+    use super::*;
+    use briareus_hand_core::{
+        AuditReporter, AuditReporterConfig, ServiceIdentity, Telemetry, TelemetryConfig,
+    };
+    use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
+    use briareus_playwright::{
+        external::{External, PolicyClient},
+        mcp::Hand,
+    };
+    use rmcp::{
+        ErrorData, ServerHandler, ServiceExt,
+        model::*,
+        service::{RequestContext, RoleClient, RoleServer, RunningService},
+        transport::StreamableHttpClientTransport,
+    };
+
+    #[derive(Default)]
+    struct UpstreamState {
+        tabs: Vec<(String, String)>,
+        selected: usize,
+        calls: Vec<(String, Value)>,
+        input: String,
+        clicked: String,
+        reject_click: bool,
+        drift_on_select: bool,
+    }
+    impl UpstreamState {
+        fn tabs_reply(&self) -> CallToolResult {
+            let lines = self
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(i, (title, url))| {
+                    format!(
+                        "- {i}: {}[{title}]({url})",
+                        if i == self.selected { "(current) " } else { "" }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            CallToolResult::success(vec![ContentBlock::text(format!("### Result\n{lines}"))])
+        }
+    }
+    #[derive(Clone)]
+    struct Upstream(Arc<Mutex<UpstreamState>>);
+    impl ServerHandler for Upstream {
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+                .with_server_info(Implementation::new("official-playwright-fixture", "1"))
+        }
+        async fn list_tools(
+            &self,
+            _: Option<PaginatedRequestParams>,
+            _: RequestContext<RoleServer>,
+        ) -> std::result::Result<ListToolsResult, ErrorData> {
+            let names = [
+                "browser_tabs",
+                "browser_navigate",
+                "browser_snapshot",
+                "browser_click",
+                "browser_type",
+                "browser_evaluate",
+                "browser_press_key",
+                "browser_select_option",
+                "browser_navigate_back",
+                "browser_take_screenshot",
+                "browser_hover",
+                "browser_run_code_unsafe",
+                "future_unknown_tool",
+            ];
+            let tools: Vec<Tool> = serde_json::from_value(json!(names.iter().map(|n|json!({
+                "name":n,"inputSchema":{"type":"object","properties":{},"additionalProperties":true}
+            })).collect::<Vec<_>>()))
+            .unwrap();
+            Ok(ListToolsResult::with_all_items(tools))
+        }
+        async fn call_tool(
+            &self,
+            request: CallToolRequestParams,
+            _: RequestContext<RoleServer>,
+        ) -> std::result::Result<CallToolResponse, ErrorData> {
+            let mut s = self.0.lock().unwrap();
+            let name = request.name.to_string();
+            let args = Value::Object(request.arguments.unwrap_or_default());
+            s.calls.push((name.clone(), args.clone()));
+            let response = match name.as_str() {
+                "browser_tabs" => {
+                    match args["action"].as_str().unwrap_or("") {
+                        "list" => {}
+                        "select" => {
+                            let index = args["index"].as_u64().unwrap() as usize;
+                            if s.drift_on_select {
+                                s.drift_on_select = false;
+                                s.tabs.insert(
+                                    0,
+                                    ("Intruder".into(), "https://drift.example/".into()),
+                                );
+                            }
+                            if index >= s.tabs.len() {
+                                return Err(ErrorData::invalid_params(
+                                    "invalid fixture index",
+                                    None,
+                                ));
+                            }
+                            s.selected = index;
+                        }
+                        "new" => {
+                            let url = args["url"].as_str().unwrap().to_owned();
+                            s.tabs.push(("New fixture".into(), url));
+                            s.selected = s.tabs.len() - 1;
+                        }
+                        "close" => {
+                            let index = args["index"].as_u64().unwrap() as usize;
+                            s.tabs.remove(index);
+                            s.selected = 0;
+                        }
+                        _ => return Err(ErrorData::invalid_params("invalid fixture action", None)),
+                    }
+                    s.tabs_reply()
+                }
+                "browser_navigate" => {
+                    let index = s.selected;
+                    s.tabs[index].1 = args["url"].as_str().unwrap().to_owned();
+                    CallToolResult::success(vec![ContentBlock::text("navigated")])
+                }
+                "browser_navigate_back" => {
+                    let index = s.selected;
+                    s.tabs[index].1 = "https://back.example/".into();
+                    CallToolResult::success(vec![ContentBlock::text("back")])
+                }
+                "browser_snapshot" => CallToolResult::success(vec![ContentBlock::text(format!(
+                    "### Page\n- Page URL: {}\n### Snapshot\n```yaml\n- generic [ref=e1]:\n  - textbox \"Value\" [ref=e2]: {}\n  - button \"Apply\" [ref=e3]\n  - paragraph [ref=e4]: {}\n```",
+                    s.tabs[s.selected].1, s.input, s.clicked
+                ))]),
+                "browser_type" => {
+                    assert_eq!(args["target"], "e2");
+                    s.input = args["text"].as_str().unwrap().into();
+                    CallToolResult::success(vec![ContentBlock::text("filled")])
+                }
+                "browser_click" => {
+                    assert_eq!(args["target"], "e3");
+                    if s.reject_click {
+                        CallToolResult::error(vec![ContentBlock::text(
+                            "fixture upstream action rejected",
+                        )])
+                    } else {
+                        s.clicked = s.input.clone();
+                        CallToolResult::success(vec![ContentBlock::text("clicked")])
+                    }
+                }
+                "browser_evaluate" => CallToolResult::success(vec![ContentBlock::text(
+                    "### Result\ntrue\n### Ran Playwright code",
+                )]),
+                "browser_press_key" | "browser_select_option" | "browser_hover" => {
+                    CallToolResult::success(vec![ContentBlock::text("action")])
+                }
+                "browser_take_screenshot" => {
+                    CallToolResult::success(vec![ContentBlock::text("remote output path only")])
+                }
+                _ => return Err(ErrorData::invalid_params("unexpected fixture tool", None)),
+            };
+            Ok(CallToolResponse::Complete(response))
+        }
+    }
+
+    struct Harness {
+        _root: tempfile::TempDir,
+        native: Fixture,
+        browser: Browser,
+        external: External,
+        upstream: Arc<Mutex<UpstreamState>>,
+        upstream_task: tokio::task::JoinHandle<()>,
+        hand_task: tokio::task::JoinHandle<()>,
+        url: String,
+    }
+    impl Harness {
+        async fn new() -> Self {
+            let upstream = Arc::new(Mutex::new(UpstreamState {
+                tabs: vec![
+                    ("First".into(), "https://one.example/".into()),
+                    ("Second".into(), "https://two.example/".into()),
+                ],
+                ..Default::default()
+            }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let upurl = format!("http://{}/mcp", listener.local_addr().unwrap());
+            let app = private_mcp_router(
+                Upstream(upstream.clone()),
+                ServiceIdentity::new("playwright", "Upstream fixture", "web").unwrap(),
+                "test".into(),
+                PrivateMcpSettings::from_csv(None, None),
+            );
+            let upstream_task =
+                tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let native = Fixture::with_external(Some(upurl)).await;
+            let (root, browser) = browser_fixture(&native);
+            let external =
+                External::new(PolicyClient::new(&native.address, "fixture-token".into()).unwrap());
+            let audit = AuditReporter::start(
+                &native.address,
+                "fixture-token",
+                AuditReporterConfig::default(),
+            )
+            .unwrap();
+            let telemetry = Telemetry::start(TelemetryConfig {
+                endpoint: String::new(),
+                bearer_token: String::new(),
+                environment: "test".into(),
+                service_name: "briareus-playwright".into(),
+                scope: "playwright".into(),
+                namespace: "test".into(),
+                metric_interval: Duration::from_secs(30),
+            })
+            .unwrap();
+            let app = private_mcp_router(
+                Hand {
+                    browser: browser.clone(),
+                    external: external.clone(),
+                    telemetry,
+                    audit,
+                },
+                ServiceIdentity::new("playwright", "Playwright", "web").unwrap(),
+                "test".into(),
+                PrivateMcpSettings::from_csv(None, None),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+            let hand_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self {
+                _root: root,
+                native,
+                browser,
+                external,
+                upstream,
+                upstream_task,
+                hand_task,
+                url,
+            }
+        }
+        async fn client(&self) -> RunningService<RoleClient, ()> {
+            ().serve(StreamableHttpClientTransport::from_uri(self.url.clone()))
+                .await
+                .unwrap()
+        }
+        async fn ready(&self, client: &RunningService<RoleClient, ()>) {
+            call(client, "browser_connect", json!({"mode":"external"})).await;
+            tokio::time::timeout(Duration::from_secs(7), async {
+                loop {
+                    let status = ok(client, "browser_status", json!({"mode":"external"})).await;
+                    assert_eq!(status["mode"], "external");
+                    if status["connecting"] == false {
+                        assert_eq!(status["browser_ready"], true, "{status}");
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            self.upstream_task.abort();
+            self.hand_task.abort();
+        }
+    }
+    async fn call(c: &RunningService<RoleClient, ()>, name: &str, args: Value) -> CallToolResult {
+        c.peer()
+            .call_tool(
+                CallToolRequestParams::new(name.to_owned())
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap()
+    }
+    async fn ok(c: &RunningService<RoleClient, ()>, name: &str, args: Value) -> Value {
+        let r = call(c, name, args).await;
+        assert_ne!(r.is_error, Some(true), "{name}: {r:?}");
+        r.structured_content.unwrap()
+    }
+    async fn error(c: &RunningService<RoleClient, ()>, name: &str, args: Value) -> CallToolResult {
+        let r = call(c, name, args).await;
+        assert_eq!(r.is_error, Some(true), "{name}: {r:?}");
+        r
+    }
+    fn ref_for(s: &Value, name: &str) -> String {
+        s["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name)
+            .unwrap()["ref"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+    fn action_count(h: &Harness, name: &str) -> usize {
+        h.upstream
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|(n, _)| n == name)
+            .count()
+    }
+
+    #[tokio::test]
+    async fn unified_catalog_session_routing_and_real_upstream_roundtrip() {
+        let h = Harness::new().await;
+        let a = h.client().await;
+        let b = h.client().await;
+        let initial = a.peer().list_all_tools().await.unwrap();
+        assert_eq!(initial.len(), 27);
+        assert!(
+            initial
+                .iter()
+                .all(|t| !t.name.starts_with("external_")
+                    && !t.name.starts_with("browser_external_"))
+        );
+        assert!(h.upstream.lock().unwrap().calls.is_empty());
+        let internal = ok(
+            &b,
+            "browser_open",
+            json!({"url":"https://internal.example/"}),
+        )
+        .await;
+        let internal_id = internal["page_id"].as_str().unwrap().to_owned();
+        h.ready(&a).await;
+        assert_eq!(
+            serde_json::to_value(a.peer().list_all_tools().await.unwrap()).unwrap(),
+            serde_json::to_value(initial).unwrap()
+        );
+        assert_eq!(b.peer().list_all_tools().await.unwrap().len(), 27);
+        assert_eq!(ok(&b, "browser_pages", json!({})).await["count"], 1);
+        assert_eq!(ok(&b, "browser_status", json!({})).await["running"], true);
+        let inventory = ok(&a, "browser_pages", json!({"mode":"external"})).await;
+        assert_eq!(inventory["count"], 2);
+        let id = inventory["pages"][1]["page_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(id.starts_with("ext_"));
+        // Unambiguous page handles can route a fresh stateless MCP session
+        // without changing its default. Explicit contradictory mode fails.
+        assert_eq!(
+            ok(&b, "browser_snapshot", json!({"page_id":id})).await["page_id"],
+            id
+        );
+        assert_eq!(ok(&b, "browser_pages", json!({})).await["count"], 1);
+        error(
+            &a,
+            "browser_snapshot",
+            json!({"page_id":internal_id,"mode":"external"}),
+        )
+        .await;
+        error(
+            &b,
+            "browser_snapshot",
+            json!({"page_id":id,"mode":"internal"}),
+        )
+        .await;
+        let snap = ok(&a, "browser_snapshot", json!({"page_id":id})).await;
+        let input = ref_for(&snap, "Value");
+        let stale = ref_for(&snap, "Apply");
+        assert!(input.starts_with("xref_"));
+        ok(
+            &a,
+            "browser_fill",
+            json!({"page_id":id,"ref":input,"value":"roundtrip"}),
+        )
+        .await;
+        let n = action_count(&h, "browser_click");
+        error(&a, "browser_click", json!({"page_id":id,"ref":stale})).await;
+        assert_eq!(action_count(&h, "browser_click"), n);
+        let snap = ok(&a, "browser_snapshot", json!({"page_id":id})).await;
+        let button = ref_for(&snap, "Apply");
+        ok(&a, "browser_click", json!({"page_id":id,"ref":button})).await;
+        let read = ok(&a, "browser_snapshot", json!({"page_id":id})).await;
+        assert!(read["text"].as_str().unwrap().contains("roundtrip"));
+        assert_eq!(h.upstream.lock().unwrap().clicked, "roundtrip");
+        assert_eq!(h.upstream.lock().unwrap().selected, 1);
+        // Tool-level rejection must be forwarded, not disconnect the
+        // upstream or execute against native Chromium.
+        h.upstream.lock().unwrap().reject_click = true;
+        let ref_ = ref_for(&read, "Apply");
+        let rejected = error(&a, "browser_click", json!({"page_id":id,"ref":ref_})).await;
+        assert!(rejected.content.iter().any(|c| {
+            c.as_text()
+                .is_some_and(|t| t.text.contains("fixture upstream action rejected"))
+        }));
+        assert_eq!(
+            ok(&a, "browser_status", json!({"mode":"external"})).await["connected"],
+            true
+        );
+        let native_calls = h.native.state.requests.lock().unwrap().len();
+        error(&a, "browser_restart", json!({"mode":"external"})).await;
+        error(
+            &a,
+            "browser_upload",
+            json!({"page_id":id,"ref":"e1","workspace_path":"secret"}),
+        )
+        .await;
+        error(&a, "external_browser_click", json!({"target":"e3"})).await;
+        assert_eq!(h.native.state.requests.lock().unwrap().len(), native_calls);
+        // A connect is not a global switch. Both stateless callers retain
+        // Internal by default and can explicitly route to External.
+        assert_eq!(ok(&a, "browser_pages", json!({})).await["count"], 1);
+        assert_eq!(
+            ok(&b, "browser_pages", json!({"mode":"external"})).await["count"],
+            2
+        );
+        assert_eq!(ok(&b, "browser_pages", json!({})).await["count"], 1);
+        assert_eq!(h.external.status().await.unwrap()["connected"], true);
+        a.cancel().await.unwrap();
+        b.cancel().await.unwrap();
+        h.external.disconnect().await.unwrap();
+        h.browser.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn external_handles_reject_inventory_drift_ambiguity_and_disconnect() {
+        let h = Harness::new().await;
+        let a = h.client().await;
+        h.ready(&a).await;
+        let inventory = ok(&a, "browser_pages", json!({"mode":"external"})).await;
+        let id = inventory["pages"][0]["page_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let other = inventory["pages"][1]["page_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let s = ok(&a, "browser_snapshot", json!({"page_id":id})).await;
+        let ref_ = ref_for(&s, "Apply");
+        error(&a, "browser_click", json!({"page_id":other,"ref":ref_})).await;
+        h.upstream.lock().unwrap().drift_on_select = true;
+        error(&a, "browser_click", json!({"page_id":id,"ref":ref_})).await;
+        assert_eq!(action_count(&h, "browser_click"), 0);
+        let pages = ok(&a, "browser_pages", json!({"mode":"external"})).await;
+        assert_eq!(pages["count"], 3);
+        assert_ne!(pages["pages"][1]["page_id"], id);
+        // Identical titles and URLs are indistinguishable in upstream's
+        // textual index contract. No operation may guess between them.
+        {
+            let mut s = h.upstream.lock().unwrap();
+            s.tabs.push(("First".into(), "https://one.example/".into()));
+        }
+        let pages = ok(&a, "browser_pages", json!({"mode":"external"})).await;
+        assert_eq!(pages["pages"][1]["addressable"], false);
+        error(
+            &a,
+            "browser_close_page",
+            json!({"page_id":pages["pages"][1]["page_id"]}),
+        )
+        .await;
+        assert_eq!(h.upstream.lock().unwrap().tabs.len(), 4);
+        let before = h.upstream.lock().unwrap().calls.len();
+        error(&a,"browser_capability",json!({"page_id":pages["pages"][0]["page_id"],"operation":"future_unknown_tool","arguments":{}})).await;
+        assert_eq!(h.upstream.lock().unwrap().calls.len(), before);
+        // Explicit disconnect of the shared upstream must not cause another
+        // session selected External to silently operate Internal.
+        let b = h.client().await;
+        h.ready(&b).await;
+        ok(&a, "browser_disconnect", json!({"mode":"external"})).await;
+        error(&b, "browser_pages", json!({"mode":"external"})).await;
+        assert_eq!(
+            ok(&b, "browser_status", json!({"mode":"external"})).await["mode"],
+            "external"
+        );
+        assert_eq!(
+            ok(&b, "browser_status", json!({"mode":"external"})).await["connected"],
+            false
+        );
+        h.ready(&b).await;
+        error(
+            &b,
+            "browser_snapshot",
+            json!({"page_id":pages["pages"][0]["page_id"]}),
+        )
+        .await;
+        a.cancel().await.unwrap();
+        b.cancel().await.unwrap();
+        h.external.disconnect().await.unwrap();
+        h.browser.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn external_navigation_and_capability_semantics_are_explicit() {
+        let h = Harness::new().await;
+        let a = h.client().await;
+        h.ready(&a).await;
+        let opened = ok(
+            &a,
+            "browser_open",
+            json!({"mode":"external","url":"https://new.example/"}),
+        )
+        .await;
+        let id = opened["page_id"].as_str().unwrap().to_owned();
+        let navigated = ok(
+            &a,
+            "browser_open",
+            json!({"page_id":id,"url":"https://navigated.example/"}),
+        )
+        .await;
+        assert_eq!(navigated["url"], "https://navigated.example/");
+        let new_id = navigated["page_id"].as_str().unwrap().to_owned();
+        assert_ne!(new_id, id);
+        error(&a, "browser_snapshot", json!({"page_id":id})).await;
+        let snap = ok(&a, "browser_snapshot", json!({"page_id":new_id})).await;
+        let ref_ = ref_for(&snap, "Apply");
+        let cap = call(
+            &a,
+            "browser_capability",
+            json!({"page_id":new_id,"operation":"hover","arguments":{"target":ref_}}),
+        )
+        .await;
+        assert_ne!(cap.is_error, Some(true));
+        assert_eq!(action_count(&h, "browser_hover"), 1);
+        // A remote filename is not a local Server file.
+        error(
+            &a,
+            "browser_screenshot",
+            json!({"page_id":new_id,"workspace_path":"capture.png"}),
+        )
+        .await;
+        assert!(!h.browser.settings().workspace.join("capture.png").exists());
+        let closed = ok(&a, "browser_close_page", json!({"page_id":new_id})).await;
+        assert_eq!(closed["closed"], true);
+        assert_eq!(
+            ok(&a, "browser_pages", json!({"mode":"external"})).await["count"],
+            2
+        );
+        a.cancel().await.unwrap();
+        h.external.disconnect().await.unwrap();
+        h.browser.shutdown().await;
+    }
 }

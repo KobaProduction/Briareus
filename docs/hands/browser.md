@@ -6,6 +6,13 @@ A single Playwright MCP supports the internal Chromium dependency and an explici
 
 The Hand is native Rust and connects directly to Chromium's private CDP transport, without a Python/Node driver process. Browser downloads are placed in the shared Server workspace; browser profile and transient transfer volumes remain separate. Playwright holds session state and configurable connection/click deadlines; the independent Dependencies resource owns the running Chromium process and its cgroup limits. A Playwright redeploy need not restart Chromium.
 
+## Unified browser contract
+
+The public catalog contains 27 tools regardless of external connection state. Internal
+is the default; External is an explicit routing choice, not a second catalog or a
+process-global switch. See the [tool contract and limitations](../../services/hands/web/playwright/README.md#backend-routing)
+for connection, page handles, capability discovery and backend-specific behavior.
+
 ## Failure classification
 
 A blocked click is a caller-action warning when another element intercepts pointer events; the Hand does not force-click through overlays. A disconnected/OOM Chromium, CDP handshake timeout, failed context or transport failure is a **real runtime error**; do not conceal it as caller misuse. Foreground and background reconnects share a single recovery task and bounded backoff; status polling does not initiate attachment. Check Chromium `memory.events` and actual cgroup state before changing timeouts or memory.

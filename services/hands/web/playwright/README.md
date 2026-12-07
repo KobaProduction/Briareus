@@ -2,7 +2,7 @@
 
 One browser provider with internal and external modes at `/mcp`. Internal browser tools
 and the Browser Operator attach to the independent Chromium dependency. External mode
-proxies the explicitly configured official Playwright MCP under the `external` namespace.
+adapts an explicitly configured, user-managed official Playwright MCP to the same public tools.
 The provider owns Browser Operator `/operator/ws` and private `/cdp/page/{target_id}` routes.
 The native CDP transport does not require Google's Chrome DevTools MCP package.
 
@@ -19,9 +19,58 @@ limit before assuming a provider bug or increasing timeouts.
 
 The Hand is a native Rust service. It attaches directly to Chromium's private
 browser CDP WebSocket; no Python or Node.js driver is part of the production
-image. The original 28 internal MCP tools keep their schemas. External tools,
-resources, resource templates and prompts retain the `external` namespace and
-are visible only after an explicit upstream connection.
+image. The existing external session owner is reused, without changing the
+upstream application, browser extension, authentication, or network settings.
+
+## Backend routing
+
+The public MCP catalog has a fixed 27 tools. It does not append the upstream
+browser tool catalog or advertise duplicate `external_*` browser tools. Internal
+is the default. The shared MCP HTTP transport is stateless, so mode is explicit
+per call; connecting External never changes another caller's default.
+
+- `browser_connect({"mode":"external"})` starts/reuses the configured upstream
+  connection. The owner may need to approve access in the existing browser.
+  Poll `browser_status({"mode":"external"})` to observe readiness and capabilities.
+- `browser_pages({"mode":"external"})` and
+  `browser_open({"mode":"external","url":"https://example.com"})` explicitly
+  choose External when no page handle is supplied.
+- Use the returned `page_id` for `browser_snapshot`, `browser_click`, `browser_fill`,
+  `browser_press`, `browser_select_option`, navigation, or close. Opaque External
+  handles imply External; a contradictory explicit mode is rejected. Calls without
+  mode or an External handle use Internal. Status without mode preserves the
+  existing Control Panel response contract; explicit mode adds routing capabilities.
+- `browser_disconnect({"mode":"external"})` explicitly disconnects the shared
+  upstream session, affecting other External callers. It does not stop Chromium.
+  The four old Control Panel lifecycle RPC names remain unadvertised compatibility
+  entry points for independently deployed existing consumers.
+
+External page handles are scoped to a verified ordered inventory, not raw tab
+indices. A changed inventory, title, URL, or upstream session invalidates prior
+handles; refresh the inventory and snapshots after such changes. Identical tab
+identities are not addressable. Page selection, verification and an action are
+serialized through the existing upstream connection owner. References belong to
+the latest External snapshot and exact page; refresh after actions or another
+snapshot. This cannot make independent physical browser changes atomic. Stale
+or ambiguous identities are rejected; an uncertain outcome is not automatically
+replayed, and an External failure never falls back to Internal.
+
+Status reports the supported common operations and explicitly available
+provider-specific capabilities. `browser_capability` invokes a named advanced
+operation on an External page using the advertised argument schema; its reply is
+the actual provider result. Target arguments use opaque snapshot references or an
+explicit `selector:` prefix. Remote paths are not shared-workspace files. Native
+workspace upload/download, native load-state wait, native viewport override,
+managed process controls and other native-only operations are not silently
+emulated. Shared-workspace screenshots require actual inline PNG data; when the
+provider returns only a remote file path, use the explicitly remote screenshot
+capability instead. The provider's unsafe code capability is never used to
+implement normal browser actions. Whole external browser shutdown is not mapped
+to managed Chromium's close-all operation. External resources, resource templates
+and prompts retain their namespace and existing connection lifecycle.
+
+The user owns deployment, availability and access configuration of the external
+MCP. Briareus only connects to it and operates within the configured session.
 
 Foreground operations and idle cleanup share one owned CDP connection, bounded
 startup deadlines and a reconnect cooldown. Dropping an MCP request cannot
