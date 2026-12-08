@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { confirmAction } from "@/shared/ui/confirmation"
-import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { Trash2 } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import { Select } from "ant-design-vue"
@@ -62,11 +62,14 @@ function applyPending(): void { callStore.applyPending() }
 async function load(): Promise<void> {
   try { await callStore.refresh() } catch { /* store owns local error */ }
 }
-async function changeMode(value: string): Promise<void> { await callStore.setMode(value as CallViewMode) }
-async function updateFilter(key: "module" | "tool" | "provider" | "account_id" | "status", value: string): Promise<void> {
-  await callStore.setFilters({ [key]: value })
+function changeMode(value: string): void { void callStore.setMode(value as CallViewMode).catch(() => undefined) }
+function updateFilter(key: "module" | "tool" | "provider" | "account_id" | "status", value: string): void {
+  void callStore.setFilters({ [key]: value }).catch(() => undefined)
 }
-async function applySearch(): Promise<void> { await callStore.setFilters({ search: searchDraft.value.trim() }) }
+function applySearch(): void { void callStore.setFilters({ search: searchDraft.value.trim() }).catch(() => undefined) }
+function changePage(page: number): void { void callStore.setPage(page).catch(() => undefined) }
+function changePageSize(size: number): void { void callStore.setPageSize(size).catch(() => undefined) }
+function loadMore(): void { void callStore.loadMore().catch(() => undefined) }
 
 function inspect(item: unknown): void {
   selected.value = item as InvocationRecord
@@ -89,6 +92,7 @@ async function remove(item: InvocationRecord): Promise<void> {
   await confirmAction(t("confirmations.deleteCall", { tool: item.module + "/" + item.tool, id: item.id }), async () => {
     await callsApi.deleteCall(item.id)
     callStore.remove(item.id)
+    if (selected.value?.id === item.id) selected.value = null
     notifications.success(String(t("notifications.deleted")))
   })
 }
@@ -99,7 +103,12 @@ onMounted(() => {
   if (!callStore.state.hydrated) void callStore.ensure().catch(() => undefined)
   if (callStore.state.mode === "pagination" && !callStore.state.pageRows.length) void callStore.setPage(1).catch(() => undefined)
 })
-onBeforeUnmount(() => callStore.leaveView())
+watch(() => callStore.state.filters.search, value => { searchDraft.value = value })
+watch(() => [callStore.state.hydrated, callStore.state.recentHydrated] as const, ([hydrated, recentHydrated]) => {
+  // Account/session clear removes the old journal; do not retain its details.
+  if (!hydrated && !recentHydrated) selected.value = null
+})
+onBeforeUnmount(() => { selected.value = null; callStore.leaveView() })
 </script>
 
 <template>
@@ -113,7 +122,7 @@ onBeforeUnmount(() => callStore.leaveView())
     <div class="flex flex-wrap items-center gap-2 rounded-xl border border-border/70 bg-card p-3">
       <label class="sr-only" for="calls-view-mode">{{ t("calls.viewMode") }}</label>
       <Select id="calls-view-mode" :aria-label="t('calls.viewMode')" :value="callStore.state.mode" :options="modeOptions" class="w-44" @change="changeMode(String($event))" />
-      <input v-model="searchDraft" class="h-8 min-w-52 flex-1 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" :aria-label="t('calls.search')" :placeholder="String(t('calls.search'))" @keyup.enter="applySearch" />
+      <input v-model="searchDraft" class="h-8 min-w-0 basis-52 flex-1 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" :aria-label="t('calls.search')" :placeholder="String(t('calls.search'))" @keyup.enter="applySearch" />
       <label class="sr-only" for="calls-filter-module">{{ t("calls.module") }}</label>
       <Select id="calls-filter-module" :aria-label="t('calls.module')" :value="callStore.state.filters.module" :options="moduleOptions" class="w-40" @change="updateFilter('module', String($event))" />
       <label class="sr-only" for="calls-filter-tool">{{ t("calls.tool") }}</label>
@@ -127,7 +136,8 @@ onBeforeUnmount(() => callStore.leaveView())
       <label class="ml-auto inline-flex items-center gap-2 text-xs text-muted-foreground"><Switch :model-value="callStore.state.relativeTime" @update:model-value="callStore.setRelativeTime" />{{ t("calls.relativeTime") }}</label>
     </div>
 
-    <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
+    <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
+    <p v-if="callStore.state.recentError" role="alert" class="text-sm text-destructive">{{ callStore.state.recentError }}</p>
 
     <PaginatedTable
       v-if="callStore.state.mode === 'pagination'"
@@ -140,8 +150,8 @@ onBeforeUnmount(() => callStore.leaveView())
       :total-rows="callStore.state.pageTotal"
       :row-key="(record: any) => record.id"
       clickable
-      @update:page="callStore.setPage"
-      @update:page-size="callStore.setPageSize"
+      @update:page="changePage"
+      @update:page-size="changePageSize"
       @row-click="inspect"
     >
       <template #bodyCell="{ column, record, value }">
@@ -154,7 +164,7 @@ onBeforeUnmount(() => callStore.leaveView())
         </template>
         <template v-else-if="column.key === 'duration_ms'"><span class="tabular-nums">{{ formatDuration(record.duration_ms) }}</span></template>
         <template v-else-if="column.key === 'account_id'">{{ accountDisplay(record as InvocationRecord) }}</template>
-        <template v-else-if="column.key === 'actions'"><button data-row-action class="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive" :title="String(t('common.delete'))" @click.stop="remove(record as InvocationRecord)"><Trash2 class="size-4" /></button></template>
+        <template v-else-if="column.key === 'actions'"><button data-row-action class="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive" :aria-label="String(t('common.delete'))" :title="String(t('common.delete'))" @click.stop="remove(record as InvocationRecord)"><Trash2 class="size-4" /></button></template>
         <template v-else><span class="truncate">{{ value ?? "—" }}</span></template>
       </template>
     </PaginatedTable>
@@ -170,7 +180,7 @@ onBeforeUnmount(() => callStore.leaveView())
       :row-key="(record: any) => record.id"
       :scroll-y="650"
       clickable
-      @end-reached="callStore.loadMore"
+      @end-reached="loadMore"
       @row-click="inspect"
       @scroll-position="callStore.setFollowingLive"
     >
@@ -184,7 +194,7 @@ onBeforeUnmount(() => callStore.leaveView())
         </template>
         <template v-else-if="column.key === 'duration_ms'"><span class="tabular-nums">{{ formatDuration(record.duration_ms) }}</span></template>
         <template v-else-if="column.key === 'account_id'">{{ accountDisplay(record as InvocationRecord) }}</template>
-        <template v-else-if="column.key === 'actions'"><button data-row-action class="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive" :title="String(t('common.delete'))" @click.stop="remove(record as InvocationRecord)"><Trash2 class="size-4" /></button></template>
+        <template v-else-if="column.key === 'actions'"><button data-row-action class="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive" :aria-label="String(t('common.delete'))" :title="String(t('common.delete'))" @click.stop="remove(record as InvocationRecord)"><Trash2 class="size-4" /></button></template>
         <template v-else><span class="truncate">{{ value ?? "—" }}</span></template>
       </template>
     </VirtualInfiniteTable>

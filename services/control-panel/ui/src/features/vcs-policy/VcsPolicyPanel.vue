@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue"
+import { requestConfirmation } from "@/shared/ui/confirmation"
 import Switch from "@/shared/ui/Switch.vue"
 import LoadingSkeleton from "@/shared/ui/LoadingSkeleton.vue"
 import { AlertTriangle, GitCommitHorizontal, RotateCcw, Save, ShieldCheck } from "lucide-vue-next"
@@ -21,6 +22,7 @@ const saving = ref(false)
 const loading = ref(false)
 const error = ref("")
 const baseline = ref("")
+let viewEpoch = 0
 const draft = reactive<VcsPolicyState>({
   local_first_guidance: true,
   local_git_transport_enabled: false,
@@ -42,8 +44,8 @@ function applyPolicy(policy: VcsPolicyState): void {
   error.value = ""
 }
 
-function policyOverrides(): Partial<SettingsUpdatePayload> {
-  if (props.provider === "github") return {
+function policyOverrides(provider: Provider): Partial<SettingsUpdatePayload> {
+  if (provider === "github") return {
     github_local_first_guidance: draft.local_first_guidance,
     github_local_git_transport_enabled: draft.local_git_transport_enabled,
     github_remote_source_mutations_enabled: draft.remote_source_mutations_enabled,
@@ -56,36 +58,60 @@ function policyOverrides(): Partial<SettingsUpdatePayload> {
 }
 
 async function refresh(): Promise<void> {
+  if (loading.value || saving.value) return
+  const provider = props.provider
+  const epoch = viewEpoch
+  const draftAtStart = encodedDraft.value
+  if (dirty.value && !await requestConfirmation(String(t("git.discardPolicyChanges")))) return
+  // A route/provider change or an edit while confirming cancels the discard.
+  if (provider !== props.provider || epoch !== viewEpoch || draftAtStart !== encodedDraft.value || saving.value) return
   loading.value = true
   error.value = ""
   try {
     const value = await settingsStore.refresh()
-    applyPolicy(value[props.provider])
+    if (provider === props.provider && epoch === viewEpoch)
+      applyPolicy((settingsStore.state.value ?? value)[provider])
   } catch (caught) {
-    error.value = caught instanceof Error ? caught.message : String(t("git.policyLoadError"))
+    if (provider === props.provider && epoch === viewEpoch)
+      error.value = caught instanceof Error ? caught.message : String(t("git.policyLoadError"))
   } finally {
     loading.value = false
   }
 }
 
+async function resetPolicy(): Promise<void> {
+  if (!serverPolicy.value || loading.value || saving.value || !dirty.value) return
+  const provider = props.provider
+  const epoch = viewEpoch
+  const draftAtStart = encodedDraft.value
+  if (!await requestConfirmation(String(t("git.discardPolicyChanges")))) return
+  if (provider !== props.provider || epoch !== viewEpoch || draftAtStart !== encodedDraft.value || saving.value) return
+  if (serverPolicy.value) applyPolicy(serverPolicy.value)
+}
+
 async function save(): Promise<void> {
   const snapshot = settingsStore.state.value
-  if (!snapshot || !dirty.value || saving.value || serverChanged.value) return
+  if (!snapshot || !dirty.value || saving.value || loading.value || serverChanged.value) return
+  const provider = props.provider
+  const epoch = viewEpoch
+  // Capture the provider and edits before awaiting the server; a route switch
+  // must not apply the previous provider's result to the newly opened form.
+  const overrides = policyOverrides(provider)
   saving.value = true
   error.value = ""
   try {
-    const saved = await settingsApi.updateSettings(
-      settingsUpdatePayload(snapshot, policyOverrides()),
-    )
+    const saved = await settingsApi.updateSettings(settingsUpdatePayload(snapshot, overrides))
     settingsStore.accept(saved)
-    applyPolicy(saved[props.provider])
-    notifications.success(String(t("notifications.saved")), providerLabel.value)
+    if (provider === props.provider && epoch === viewEpoch) applyPolicy(saved[provider])
+    notifications.success(String(t("notifications.saved")), provider === "github" ? "GitHub" : "GitLab")
   } catch (caught) {
-    if (caught instanceof ControlPanelApiError && caught.status === 409) {
-      error.value = String(t("git.policyConflict"))
-      await settingsStore.refresh().catch(() => undefined)
-    } else {
-      error.value = caught instanceof Error ? caught.message : String(t("git.policySaveError"))
+    if (provider === props.provider && epoch === viewEpoch) {
+      if (caught instanceof ControlPanelApiError && caught.status === 409) {
+        error.value = String(t("git.policyConflict"))
+        await settingsStore.refresh().catch(() => undefined)
+      } else {
+        error.value = caught instanceof Error ? caught.message : String(t("git.policySaveError"))
+      }
     }
   } finally {
     saving.value = false
@@ -98,7 +124,9 @@ watch(serverPolicy, (policy) => {
 }, { immediate: true })
 
 watch(() => props.provider, () => {
+  viewEpoch += 1
   baseline.value = ""
+  error.value = ""
   const policy = serverPolicy.value
   if (policy) applyPolicy(policy)
 })
@@ -112,23 +140,23 @@ watch(() => props.provider, () => {
         <p class="mt-1 max-w-3xl text-sm text-muted-foreground">{{ t("git.policyDescription") }}</p>
       </div>
       <div class="flex min-w-0 flex-wrap items-center gap-2">
-        <RefreshAction :synced="settingsStore.state.synced && !serverChanged" :loading="loading || settingsStore.state.loading" @refresh="refresh" />
-        <Button v-if="dirty" variant="outline" size="sm" @click="serverPolicy && applyPolicy(serverPolicy)">
+        <RefreshAction :synced="settingsStore.state.synced && !serverChanged" :loading="loading || saving || settingsStore.state.loading" @refresh="refresh" />
+        <Button v-if="dirty" variant="outline" size="sm" :disabled="saving || loading" @click="resetPolicy">
           <RotateCcw class="mr-2 size-4" />{{ t("git.resetPolicy") }}
         </Button>
-        <Button size="sm" :disabled="!dirty || saving || serverChanged || !settingsStore.state.value" @click="save">
+        <Button size="sm" :disabled="!dirty || saving || loading || serverChanged || !settingsStore.state.value" @click="save">
           <Save class="mr-2 size-4" />{{ t("common.save") }}
         </Button>
       </div>
     </div>
 
-    <p v-if="serverChanged" class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
+    <p v-if="serverChanged" role="alert" class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
       {{ t("git.policyConflict") }}
     </p>
-    <p v-if="error" class="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">{{ error }}</p>
+    <p v-if="error" role="alert" class="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">{{ error }}</p>
 
     <LoadingSkeleton v-if="!settingsStore.state.value" :rows="6" :columns="2" />
-    <div v-else class="overflow-hidden rounded-xl border border-border/70 bg-card">
+    <div v-else :aria-busy="saving || loading" class="overflow-hidden rounded-xl border border-border/70 bg-card">
       <label class="setting-row border-b border-border/60 px-4 py-4">
         <span class="flex min-w-0 gap-3">
           <ShieldCheck class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
@@ -137,7 +165,7 @@ watch(() => props.provider, () => {
             <small>{{ t("git.localFirstGuidanceHint") }}</small>
           </span>
         </span>
-        <Switch v-model="draft.local_first_guidance" />
+        <Switch v-model="draft.local_first_guidance" :disabled="saving || loading" />
       </label>
       <label class="setting-row border-b border-border/60 px-4 py-4">
         <span class="flex min-w-0 gap-3">
@@ -147,7 +175,7 @@ watch(() => props.provider, () => {
             <small>{{ t("git.localGitTransportHint") }}</small>
           </span>
         </span>
-        <Switch v-model="draft.local_git_transport_enabled" />
+        <Switch v-model="draft.local_git_transport_enabled" :disabled="saving || loading" />
       </label>
       <label class="setting-row px-4 py-4">
         <span class="flex min-w-0 gap-3">
@@ -157,7 +185,7 @@ watch(() => props.provider, () => {
             <small>{{ t("git.remoteSourceMutationsHint") }}</small>
           </span>
         </span>
-        <Switch v-model="draft.remote_source_mutations_enabled" />
+        <Switch v-model="draft.remote_source_mutations_enabled" :disabled="saving || loading" />
       </label>
     </div>
 

@@ -13,6 +13,7 @@ import { RelativeTime } from "@/shared/ui/relative-time"
 import { VirtualInfiniteTable, type DataTableColumn } from "@/shared/ui/table"
 import { CallStatus } from "@/entities/invocation"
 import PageHeader from "@/shared/ui/PageHeader.vue"
+import Button from "@/shared/ui/Button.vue"
 import RefreshAction from "@/shared/ui/RefreshAction.vue"
 import StatCard from "@/shared/ui/StatCard.vue"
 import { dashboardCountKey, formatDashboardRate, snapshotMetric, snapshotStatus, type DashboardCountKind } from "./snapshot-display"
@@ -34,6 +35,7 @@ const recentCallColumns = computed<DataTableColumn[]>(() => [
 ])
 
 function openCalls(): void { navigation.navigate("calls") }
+function refreshRecentCalls(): void { void callStore.refresh().catch(() => undefined) }
 
 const snapshotWarnings = computed(() => {
   if (!data.value) return []
@@ -83,7 +85,7 @@ async function load(): Promise<void> {
       synced.value = liveTransport.value
     }
   } catch (caught) {
-    if (run === loadRun) error.value = caught instanceof Error ? caught.message : "Unable to load dashboard"
+    if (run === loadRun && startedAtEpoch === eventEpoch) error.value = caught instanceof Error ? caught.message : "Unable to load dashboard"
   } finally {
     if (run === loadRun) loading.value = false
   }
@@ -114,10 +116,10 @@ onBeforeUnmount(() => { loadRun += 1; unsubscribe?.() })
       <RefreshAction :synced="synced" :loading="loading" @refresh="load" />
     </PageHeader>
 
-    <p v-if="error" class="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+    <p v-if="error" role="alert" class="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
       {{ error }}
     </p>
-    <p v-for="source in snapshotWarnings" :key="source.label" class="rounded-lg border border-amber-500/20 bg-amber-500/10 px-4 py-2 text-xs text-amber-700 dark:text-amber-300">
+    <p v-for="source in snapshotWarnings" :key="source.label" role="status" class="rounded-lg border border-amber-500/20 bg-amber-500/10 px-4 py-2 text-xs text-amber-700 dark:text-amber-300">
       {{ t(source.status === "unavailable" ? "dashboard.snapshotUnavailable" : "dashboard.staleData") }}: {{ source.label }}
     </p>
 
@@ -207,6 +209,10 @@ onBeforeUnmount(() => { loadRun += 1; unsubscribe?.() })
     <section class="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
       <div class="border-b border-border/70 px-4 py-3">
         <h2 class="text-sm font-semibold">{{ t("nav.calls") }}</h2>
+      </div>
+      <div v-if="callStore.state.recentError" class="flex flex-wrap items-center gap-2 px-4 py-3" role="alert">
+        <p class="min-w-0 flex-1 break-words text-sm text-destructive">{{ callStore.state.recentError }}</p>
+        <Button size="sm" variant="outline" :disabled="callStore.state.recentLoading" @click="refreshRecentCalls">{{ t("common.refresh") }}</Button>
       </div>
       <VirtualInfiniteTable
         :columns="recentCallColumns"
