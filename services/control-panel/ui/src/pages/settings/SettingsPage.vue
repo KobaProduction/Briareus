@@ -14,7 +14,7 @@ import {
 } from "@/shared/settings/payload"
 import { settingsStore } from "@/shared/settings/store"
 import InterfaceSettingsPanel from "./interface/InterfaceSettingsPanel.vue"
-import TelemetryPanel from "@/features/telemetry/TelemetryPanel.vue"
+import { TelemetryPanel } from "@/features/telemetry"
 import McpCallsSettingsPanel from "./mcp/McpCallsSettingsPanel.vue"
 import type { McpCallsSettingsForm } from "./mcp/types"
 import Button from "@/shared/ui/Button.vue"
@@ -77,7 +77,7 @@ function apply(value: SettingsState): void {
 }
 function select(value: string): void {
   if (!sections.value.some(item => item.id === value)) return
-  navigation.navigate(`settings/${value}`, true)
+  navigation.navigate(`settings/${value}`)
 }
 async function load(): Promise<void> {
   loading.value = true

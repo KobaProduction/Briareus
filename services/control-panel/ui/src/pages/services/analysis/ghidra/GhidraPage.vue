@@ -14,7 +14,7 @@ const sections = computed(() => [
 ])
 function select(value: string): void {
   if (value !== "projects" && value !== "workers") return
-  navigation.navigate(`services/ghidra/${value}`, true)
+  navigation.navigate(`services/ghidra/${value}`)
 }
 </script>
 <template>

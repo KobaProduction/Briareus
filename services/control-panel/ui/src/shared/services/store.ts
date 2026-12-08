@@ -16,6 +16,8 @@ const useCatalog = defineStore("mcp-service-catalog", {
     collapsedGroups: [] as string[],
     loading: false,
     error: false,
+    // Invalidates discovery responses when the authenticated session or source changes.
+    requestEpoch: 0,
   }),
   getters: {
     groups: (state) => groupedServices(state.services, state.showUnavailable),
@@ -37,24 +39,30 @@ const useCatalog = defineStore("mcp-service-catalog", {
       return this.services.find((service) => service.id === id)
     },
     accept(value: ControlPanelBootstrap): void {
+      this.requestEpoch += 1
+      this.loading = false
       this.services = Array.isArray(value.services) ? value.services : []
       this.checkedAt = value.checked_at ?? ""
       this.error = false
     },
     clear(): void {
+      this.requestEpoch += 1
+      this.loading = false
       this.services = []
       this.checkedAt = ""
       this.error = false
     },
     async refresh(): Promise<void> {
       if (this.loading) return
+      const requestEpoch = ++this.requestEpoch
       this.loading = true
       try {
-        this.accept(await panelApi.bootstrap({ notifyErrors: false }))
+        const next = await panelApi.bootstrap({ notifyErrors: false })
+        if (requestEpoch === this.requestEpoch) this.accept(next)
       } catch {
-        this.error = true
+        if (requestEpoch === this.requestEpoch) this.error = true
       } finally {
-        this.loading = false
+        if (requestEpoch === this.requestEpoch) this.loading = false
       }
     },
   },

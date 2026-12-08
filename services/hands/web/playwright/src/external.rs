@@ -93,6 +93,10 @@ pub enum ExternalError {
     #[error("invalid browser arguments for the selected backend")]
     Invalid,
     #[error(
+        "An external Chrome tab is already available. Call browser_pages and pass its page_id to navigate, or set new_tab=true to explicitly create another tab."
+    )]
+    NewTabConfirmationRequired,
+    #[error(
         "operation is not supported by the selected backend; inspect browser_status capabilities"
     )]
     Unsupported,
@@ -483,6 +487,9 @@ impl External {
                 session.filter(|s| !s.is_closed())
             }
         };
+        // Rechecking a retained upstream session must not erase the handles
+        // of tabs that still belong to that same approved Chrome group.
+        let reused_session = session.is_some();
         let deadline = policy.deadline();
         let mut stage = "mcp_initialize";
         let result = async {
@@ -556,8 +563,16 @@ impl External {
             _=token.cancelled()=>None,
             result=result=>Some(result),
         };
-        // A newly accepted upstream session invalidates all previous target/ref handles.
-        *self.0.adapter.lock().await = Adapter::default();
+        // A genuinely new MCP transport invalidates old physical tab handles.
+        // Revalidation on the same transport invalidates only snapshot refs;
+        // every later operation must still refresh and verify tab identity.
+        let mut adapter = self.0.adapter.lock().await;
+        if reused_session {
+            adapter.invalidate_references();
+        } else {
+            *adapter = Adapter::default();
+        }
+        drop(adapter);
         let mut state = self.0.state.lock().await;
         state.pending = None;
         match outcome {
@@ -870,6 +885,8 @@ impl External {
         if let Some(mut session) = session {
             let _ = session.close_with_timeout(Duration::from_secs(3)).await;
         }
+        // Explicit disconnect discards ownership and every target/reference.
+        *self.0.adapter.lock().await = Adapter::default();
         let mut result = self.status().await?;
         result["ok"] = json!(true);
         Ok(result)
@@ -897,6 +914,7 @@ impl External {
         state.connected = false;
         state.catalog.clear();
         drop(state);
+        *self.0.adapter.lock().await = Adapter::default();
         if let Some(mut session) = session {
             let _ = session.close_with_timeout(Duration::from_secs(3)).await;
         }

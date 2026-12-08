@@ -126,6 +126,7 @@ impl Failure {
                         | ExternalError::Disconnected
                         | ExternalError::Unknown
                         | ExternalError::Invalid
+                        | ExternalError::NewTabConfirmationRequired
                         | ExternalError::Unsupported
                         | ExternalError::StaleTarget
                         | ExternalError::RemoteScreenshot
@@ -178,6 +179,8 @@ struct Open {
     url: String,
     #[serde(default)]
     page_id: String,
+    #[serde(default)]
+    new_tab: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

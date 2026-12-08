@@ -34,6 +34,7 @@ SVG рядом с PNG предназначен для использования
 | Название | Description (English) | MCP Server URL (Tambov) | Картинка PNG |
 | --- | --- | --- | --- |
 | Briareus V1 / Playwright | Automate browser interactions, navigate pages, inspect content, and capture screenshots with Playwright. | `https://briareus.tmb.koba.nexus/web/playwright/mcp` | [playwright.png](../assets/brand/services/playwright.png) |
+| Briareus V1 / Appium | Automate operator-approved Android and iOS mobile test devices through native Rust and Appium WebDriver. | `https://briareus.tmb.koba.nexus/mobile/appium/mcp` | [appium.png](../assets/brand/services/appium.png) |
 | Briareus V1 / Server | Work with workspace files, execute terminal commands, and manage background jobs. | `https://briareus.tmb.koba.nexus/infrastructure/server/mcp` | [server.png](../assets/brand/services/server.png) |
 | Briareus V1 / GitHub | Work with GitHub repositories, branches, commits, issues, and pull requests. | `https://briareus.tmb.koba.nexus/svc/github/mcp` | [github.png](../assets/brand/services/github.png) |
 | Briareus V1 / GitLab | Work with GitLab projects, repositories, merge requests, and pipelines. | `https://briareus.tmb.koba.nexus/svc/gitlab/mcp` | [gitlab.png](../assets/brand/services/gitlab.png) |

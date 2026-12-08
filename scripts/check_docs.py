@@ -16,7 +16,7 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 CORE = frozenset({"control-panel-ui", "control-panel-api", "gateway", "dependencies"})
 # Reviewed deployment catalog includes Skills Manager; owner docs agree.
-EXPECTED_HANDS = 13
+EXPECTED_HANDS = 14
 EXPECTED_RESOURCES = len(CORE) + EXPECTED_HANDS
 DOCS = (
     "AGENTS.md",

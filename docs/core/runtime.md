@@ -2,7 +2,7 @@
 
 ## Service ownership
 
-Briareus V1 is a collection of independently deployed applications on one node network, not a monolithic MCP Bridge. Its service-owned Compose directories currently define **17 resources: 4 core services and 13 optional MCP Hands**. Source presence is **not** a statement that all Hands run on every node.
+Briareus V1 is a collection of independently deployed applications on one node network, not a monolithic MCP Bridge. Its service-owned Compose directories currently define **18 resources: 4 core services and 14 optional MCP Hands**. Source presence is **not** a statement that all Hands run on every node.
 
 Core services:
 

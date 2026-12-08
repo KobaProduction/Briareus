@@ -128,7 +128,7 @@ test("unfocused open tab receives realtime and recovers silent socket failure", 
     expect(eventBus.state.resumeEpoch).toBe(1)
     await advance(0)
     expect(sockets[1].sent.some(value => JSON.parse(value).type === "ping")).toBe(true)
-    const { callStore } = await import("../src/pages/calls/model/call-store")
+    const { callStore } = await import("../src/features/call-history")
     const { callsApi } = await import("../src/shared/api/calls")
     const originalCalls = callsApi.calls
     const record = (id: string) => ({

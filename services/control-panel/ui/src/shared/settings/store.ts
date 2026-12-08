@@ -20,6 +20,7 @@ let unsubscribe: undefined | (() => void)
 let stopStatus: WatchStopHandle | undefined
 let requestRun = 0
 let eventEpoch = 0
+let acceptedEpoch = 0
 let reconcileTimer = 0
 
 function liveTransport(): boolean {
@@ -31,6 +32,10 @@ function setSynced(value: boolean): void {
 }
 
 function accept(value: SettingsState, authoritative = true): void {
+  // A saved or realtime-authoritative revision supersedes a pending older GET.
+  acceptedEpoch += 1
+  state.loading = false
+  state.error = ""
   if (state.value?.revision !== value.revision) state.value = value
   state.hydrated = true
   if (authoritative) setSynced(true)
@@ -63,25 +68,26 @@ function handle(event: BusEvent): void {
 async function reconcile(notifyErrors = false): Promise<SettingsState> {
   const run = ++requestRun
   const startedAtEpoch = eventEpoch
+  const startedAtAcceptedEpoch = acceptedEpoch
   state.loading = true
   state.error = ""
   try {
     const value = await settingsApi.settings({ notifyErrors })
-    if (run !== requestRun) return value
+    if (run !== requestRun || startedAtAcceptedEpoch !== acceptedEpoch) return state.value ?? value
     if (startedAtEpoch !== eventEpoch) {
       scheduleReconcile(0)
-      return value
+      return state.value ?? value
     }
     accept(value)
     return value
   } catch (caught) {
-    if (run === requestRun) {
+    if (run === requestRun && startedAtAcceptedEpoch === acceptedEpoch) {
       state.error = caught instanceof Error ? caught.message : "Unable to load settings"
       setSynced(false)
     }
     throw caught
   } finally {
-    if (run === requestRun) state.loading = false
+    if (run === requestRun && startedAtAcceptedEpoch === acceptedEpoch) state.loading = false
   }
 }
 

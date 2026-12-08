@@ -49,13 +49,14 @@ def catalog_areas() -> dict[str, Area]:
 AREAS = catalog_areas()
 
 CONTRACTS: dict[str, tuple[str, ...]] = {
-    "gateway": ("test_briareus_gateway_runtime",),
-    "control-panel-api": ("test_briareus_gateway_runtime",),
+    # Native Gateway contracts and native API tests replace the old Python suite.
+    "gateway": (),
+    "control-panel-api": (),
     "server": ("test_briareus_deployment_boundaries",),
     "dependencies": ("test_briareus_deployment_boundaries", "test_briareus_image_packaging"),
     # Native Playwright's own workflow covers its CDP, operator and external MCP.
     "playwright": (),
-    "skills-manager": ("test_briareus_gateway_runtime",),
+    "skills-manager": (),
     "analysis-r": ("test_briareus_deployment_boundaries",),
     "analysis-g": ("test_briareus_deployment_boundaries",),
     "ghidra": ("test_briareus_deployment_boundaries",),

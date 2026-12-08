@@ -1,0 +1,44 @@
+# Independent Appium MCP Hand: one Rust service, private network, no host ports.
+# Native Android/iOS device drivers and Appium servers run on remote hosts.
+services:
+  appium-mcp-hand:
+    extends:
+      file: ../../../deploy/templates/mcp-service.yaml
+      service: mcp-service
+    image: briareus-v1-appium:local
+    build:
+      context: ../../..
+      dockerfile: services/hands/appium/Dockerfile
+    init: true
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=16m
+    stop_grace_period: 35s
+    environment:
+      PORT: "8000"
+      BIND_HOST: "0.0.0.0"
+      RUST_MCP_DISCOVERY_ENABLED: "true"
+      APPIUM_PROFILES_PATH: /etc/briareus-appium/profiles.json
+      APPIUM_STATE_PATH: /var/lib/appium-hand/reservations.json
+      PRIVATE_MCP_ALLOWED_HOSTS: "appium-mcp-hand:*,localhost:*,127.0.0.1:*"
+      PRIVATE_MCP_ALLOWED_ORIGINS: "http://appium-mcp-hand:*,http://localhost:*"
+    volumes:
+      - type: bind
+        source: ${APPIUM_PROFILES_HOST_PATH:?}
+        target: /etc/briareus-appium/profiles.json
+        read_only: true
+      - type: volume
+        source: appium-state
+        target: /var/lib/appium-hand
+    networks:
+      - briareus-private
+networks:
+  briareus-private:
+    external: true
+    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-private
+volumes:
+  appium-state:
+    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-appium-state

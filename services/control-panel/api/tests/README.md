@@ -27,7 +27,7 @@ cargo test --locked --manifest-path services/control-panel/api/Cargo.toml --test
 The aggregate gate selects `BRIAREUS_TEST_DATABASE_BACKEND=sqlite`,
 `postgresql` or `both`. PostgreSQL and both require the real native
 PostgreSQL test; a missing toolchain or failed test cannot produce a receipt.
-The [Gateway runtime tests](../../../../tests/integration/contracts/test_briareus_gateway_runtime.py)
+The [native Gateway/API runtime contracts](../../../gateway/tests/native_control_panel_runtime.rs)
 exercise the built native API and Gateway with isolated identity fixtures.
 See [migration ownership](../migrations/README.md) and
 [database/recovery](../../../../docs/operations/database-and-recovery.md).

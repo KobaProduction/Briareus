@@ -7,7 +7,7 @@ identity fixtures in `tests/fixtures`, and reusable harnesses in `tests/support`
 Run one suite from the repository root:
 
 ```sh
-python tests/run_briareus_contracts.py test_briareus_panel_identity
+python tests/run_briareus_contracts.py test_briareus_deployment_boundaries
 ```
 
 Native Compose rendering and Coolify deployment-model tests run with
@@ -53,3 +53,9 @@ default). PostgreSQL-specific acceptance is retained in CI with native PostgreSQ
 when database components change. A SQLite receipt **does not** claim Postgres
 advisory-lock or transaction-rollback coverage. For native/external test-only
 PostgreSQL and backend configuration, see `services/control-panel/api/tests/README.md`.
+
+The former Python Gateway/API runtime integration suite and its issuer fixtures
+were retired in favor of `services/gateway/tests/native_control_panel_runtime.rs`.
+The aggregate runs this Rust contract against the actual built Gateway/API
+fixtures before the remaining Python suite; the dedicated Gateway workflow
+also invokes it after building the native binaries.

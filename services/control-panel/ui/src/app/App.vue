@@ -27,8 +27,8 @@ import {
 import { setLocale } from "@/shared/i18n"
 import { runtimeConfig } from "@/shared/config/runtime"
 import { panelFailure, type PanelFailure } from "@/shared/auth/errors"
-import { accountStore } from "@/features/accounts/model/account-store"
-import { callStore } from "@/pages/calls/model/call-store"
+import { accountStore } from "@/entities/provider-account"
+import { callStore } from "@/features/call-history"
 import { settingsStore } from "@/shared/settings/store"
 import { useUiPreferences } from "@/shared/lib/preferences"
 import { frontendTelemetry } from "@/shared/telemetry/client"
@@ -39,9 +39,9 @@ import {
 } from "@/shared/notifications/bus"
 import Button from "@/shared/ui/Button.vue"
 import Tooltip from "@/shared/ui/Tooltip.vue"
-import AuthLocaleSwitch from "@/shared/ui/AuthLocaleSwitch.vue"
-import RealtimeStatus from "@/shared/ui/RealtimeStatus.vue"
-import SidebarNav from "@/shared/ui/SidebarNav.vue"
+import AuthLocaleSwitch from "./ui/AuthLocaleSwitch.vue"
+import RealtimeStatus from "./ui/RealtimeStatus.vue"
+import SidebarNav from "./ui/SidebarNav.vue"
 import ConfirmationHost from "@/shared/ui/ConfirmationHost.vue"
 import { discardConfirmations } from "@/shared/ui/confirmation"
 import LoadingSkeleton from "@/shared/ui/LoadingSkeleton.vue"
@@ -90,14 +90,8 @@ const providerPages: Record<string, ReturnType<typeof defineAsyncComponent>> = {
   playwright: defineAsyncComponent(
     () => import("@/pages/services/web/playwright/PlaywrightPage.vue"),
   ),
-  analysis: defineAsyncComponent(
-    () => import("@/pages/services/analysis/analysis/AnalysisPage.vue"),
-  ),
   radare2: defineAsyncComponent(
     () => import("@/pages/services/analysis/radare2/Radare2Page.vue"),
-  ),
-  "analysis-g": defineAsyncComponent(
-    () => import("@/pages/services/analysis/analysis/AnalysisPage.vue"),
   ),
   serena: defineAsyncComponent(
     () => import("@/pages/services/development/serena/SerenaPage.vue"),
@@ -300,6 +294,7 @@ async function load(): Promise<void> {
   }
 }
 async function login(selectAccount = false): Promise<void> {
+  if (runtimeConfig.preview) return
   try {
     failure.value = null
     await signIn(locale.value === "ru" ? "ru" : "en", selectAccount)
@@ -466,7 +461,7 @@ onBeforeUnmount(() => {
             <Sun v-if="theme === 'dark'" class="size-4" /><Moon v-else class="size-4" />
           </Button>
         </Tooltip>
-        <Tooltip :label="t('app.switchAccount')" side="bottom">
+        <Tooltip v-if="!runtimeConfig.preview" :label="t('app.switchAccount')" side="bottom">
           <Button variant="outline" size="sm" class="gap-1.5 px-2" :aria-label="t('app.switchAccount')" @click="login(true)">
             <UserRound class="size-3.5 sm:hidden" /><span class="hidden sm:inline">{{ t("app.switchAccount") }}</span>
           </Button>
