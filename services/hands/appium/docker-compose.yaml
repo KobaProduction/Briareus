@@ -39,7 +39,7 @@ services:
       PRIVATE_MCP_ALLOWED_ORIGINS: "http://appium-mcp-hand:*,http://localhost:*"
     volumes:
       - type: bind
-        source: ${APPIUM_PROFILES_HOST_PATH:?}
+        source: /etc/briareus/appium/profiles.json
         target: /etc/briareus-appium/profiles.json
         read_only: true
       - type: volume

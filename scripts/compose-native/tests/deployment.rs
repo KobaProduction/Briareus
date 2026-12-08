@@ -308,6 +308,42 @@ fn appium_hand_has_no_control_panel_runtime_environment_or_dependency() {
         );
     }
 }
+
+#[test]
+fn appium_profiles_mount_uses_static_coolify_safe_operator_file() {
+    let root = root();
+    let owner = root.join("services/hands/appium/docker-compose.yaml");
+    for (stage, model) in [
+        ("owner", read(&owner).unwrap()),
+        ("resolved", resolve(&root, &owner).unwrap()),
+        (
+            "coolify",
+            read(&root.join("services/hands/appium/docker-compose.coolify.yaml")).unwrap(),
+        ),
+    ] {
+        let mounts = mounts(&model["services"]["appium-mcp-hand"]);
+        assert!(
+            mounts.contains(&(
+                "/etc/briareus/appium/profiles.json".into(),
+                "/etc/briareus-appium/profiles.json".into(),
+                "bind".into(),
+                true,
+            )),
+            "{stage}: Appium must bind the approved read-only operator profile"
+        );
+        assert!(
+            mounts.iter().all(|(source, _, _, _)| !source.contains('$')),
+            "{stage}: Coolify must not parse variable substitutions in volume sources"
+        );
+        assert!(
+            !model["services"]["appium-mcp-hand"]["environment"]
+                .as_object()
+                .unwrap()
+                .contains_key("APPIUM_PROFILES_HOST_PATH"),
+            "{stage}: path is an operator-managed file, not a runtime variable"
+        );
+    }
+}
 #[test]
 fn valkey_is_ram_only_and_retains_previous_disk_volume() {
     let root = root();

@@ -16,8 +16,11 @@ the Hand is reachable only through the private V1 network, not host ports.
 ## Trust and access
 
 The operator, not the agent, selects each approved device and server.
-Set `APPIUM_PROFILES_HOST_PATH` to an absolute path on the deployment host
-containing a UTF-8 JSON array, for example:
+Provision `/etc/briareus/appium/profiles.json` on the deployment host as
+a protected, immutable-to-the-Hand regular file owned by the operator and
+readable by the container UID/GID 10001. This fixed bind source is needed for
+Coolify 4.7.10: the parser rejects variable interpolation in volume sources.
+The file contains a UTF-8 JSON array, for example:
 
 ```json
 [
