@@ -1,7 +1,6 @@
 use anyhow::{Result, bail};
-use briareus_quality::{
-    Backend, Mode, hook_paths, native_checks, python, require_receipt, root, validate,
-};
+use briareus_quality::{Backend, Mode, hook_paths, native_checks, require_receipt, root, validate};
+use briareus_quality::{ci_plan, marketplace, native_validation};
 use std::io::Read;
 
 fn main() -> Result<()> {
@@ -9,6 +8,37 @@ fn main() -> Result<()> {
     let root = root()?;
     if let Some(first) = args.first() {
         match first.as_str() {
+            "--ci-plan" => {
+                return ci_plan::emit(&root, &args[1..]);
+            }
+            "--marketplace" => {
+                if args.len() != 1 {
+                    bail!("--marketplace takes no arguments");
+                }
+                marketplace::update(&root, false)?;
+                return Ok(());
+            }
+            "--marketplace-check" => {
+                if args.len() != 1 {
+                    bail!("--marketplace-check takes no arguments");
+                }
+                marketplace::update(&root, true)?;
+                return Ok(());
+            }
+            "--check-docs" => {
+                if args.len() != 1 {
+                    bail!("--check-docs takes no arguments");
+                }
+                return native_validation::check_docs(&root);
+            }
+            "--validate-locks" => {
+                let selected = match args.as_slice() {
+                    [_, flag, path] if flag == "--project" => Some(std::path::Path::new(path)),
+                    [_] => None,
+                    _ => bail!("--validate-locks [--project PATH]"),
+                };
+                return native_validation::validate_locks(&root, selected);
+            }
             "--native-only" => {
                 if args.len() != 2 {
                     bail!("--native-only requires one Cargo.toml path")
@@ -16,11 +46,6 @@ fn main() -> Result<()> {
                 native_checks(&root, &args[1])?;
                 println!("Native component checks passed; no aggregate release receipt issued.");
                 return Ok(());
-            }
-            "--cognitive-only" => {
-                let mut leaf = vec!["scripts/python_quality_checks.py", "--cognitive-only"];
-                leaf.extend(args[1..].iter().map(String::as_str));
-                return python(&root, &leaf);
             }
             _ => {}
         }

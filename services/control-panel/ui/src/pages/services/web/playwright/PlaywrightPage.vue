@@ -38,7 +38,7 @@ function select(value: string): void {
       <div v-else class="space-y-4">
         <ManagedSessions />
         <details class="rounded-xl border border-border p-3">
-          <summary class="cursor-pointer text-sm font-medium">Legacy shared External connector (compatibility)</summary>
+          <summary class="cursor-pointer text-sm font-medium">{{ t("managedSessions.legacyExternal") }}</summary>
           <div class="mt-3"><ExternalBrowserSettings /></div>
         </details>
       </div>

@@ -1,51 +1,37 @@
-# Serena native contracts
+# Serena Hand native contracts
 
-The Rust unit tests cover persisted registry compatibility, atomic registry
-updates, catalog filtering and precise expected edit rejection classification.
+The production Hand is **Rust-only**. Its native tests cover durable registry,
+project isolation, catalog filtering, owner authorization and precise rejected
+edit classification. The private multi-project runtime is now independently
+owned by [`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp).
+No upstream Python supervisor, Dockerfile, wheel downloader or test harness is
+kept in the Briareus repository.
 
-The Rust integration suite and its isolated stdio fixture are built with
-the test-only `contract-fixture` feature. They exercise the real private
-HTTP listener, Unix-socket engine supervisor and child process transport, project isolation, persistence,
-path and symlink rejection, MCP schemas and result shape, blocked tools,
-busy and unlimited process limits, idle reaping, no replay after transport
-loss, upstream errors and descendant cleanup. Independent restart tests verify that
-Hand replacement does not replace the Engine and Engine replacement refreshes
-the catalog without losing the Hand registry.
-
-From the repository root, with the protected operator-owned fixture
-workspace provisioned:
+The `contract-fixture` tests run real native HTTP/stdio Hand behavior against
+the fork's private supervisor in an **isolated disposable workspace and state**.
+The upstream Python executable under test is supplied by the fork, not by the
+Briareus production image. Select the reviewed checkout explicitly:
 
 ```sh
+export SERENA_MANAGED_ENGINE_SCRIPT=/workspace/projects/serena-mcp/src/serena/managed_engine.py
 cargo test --locked --features contract-fixture --manifest-path services/hands/serena/Cargo.toml
 cargo clippy --locked --all-targets --features contract-fixture --manifest-path services/hands/serena/Cargo.toml -- -D warnings
 ```
 
-The tests run the same Python supervisor as the Engine, with only the
-operator-controlled executable replaced by a Rust stdio fixture. The engine
-admission tests run with:
+GitHub's dedicated `serena.yaml` checks out `KobaProduction/serena-mcp` for
+these tests. Fork-owned Python admission and multi-project contracts run in its
+own workflow; none of those tests or implementation files live in Briareus.
+A synthetic Rust stdio fixture is not proof of real language-server behavior.
 
-```sh
-python3 -m unittest discover -s engines/serena/tests -v
-```
+For integration, set `SERENA_TEST_WORKSPACE` (defaults to `/workspace`) and
+optionally `SERENA_TEST_TEMP_ROOT` to a disposable writable directory beneath
+it. Its operator-owned `toolchains/bin` and `toolchains/serena/serena_config.yml`
+are read-only; CI provisions a separate fixture. Do not change production
+workspace permissions, state volume or trust patterns to make tests pass.
 
-Set `SERENA_TEST_WORKSPACE` (defaults to `/workspace`) and, optionally,
-`SERENA_TEST_TEMP_ROOT` to an existing writable directory inside it.
-The workspace must be root-owned and sticky, with a root-owned read-only
-`toolchains/bin` and `toolchains/serena/serena_config.yml`; CI provisions a
-separate test workspace. Do not change real toolchain permissions.
-Tests create disposable projects and private state, never real provider
-credentials or live Serena state. The fixture feature is not enabled
-in the production image.
-
-The Hand and Engine images build independently. The Engine image checks the
-frozen upstream dependency recipe. Separate real Serena/LSP acceptance requires a pinned upstream
-executable, disposable project, isolated state directory and approved
-operator configuration; do not reuse the production state volume.
-
-For the real upstream acceptance, install the exact upstream revision and
-frozen dependencies specified by the Engine Dockerfile outside the runtime
-state volume. Use the existing operator-provisioned Rust Analyzer and
-Pyright. Run from the repository root:
+The real upstream symbols/references/edit test additionally requires the
+approved, installed executable from the **same reviewed fork revision** and
+operator-provisioned language servers:
 
 ```sh
 SERENA_REAL_COMMAND=/absolute/path/to/serena \
@@ -54,7 +40,7 @@ SERENA_REAL_COMMAND=/absolute/path/to/serena \
   real_upstream_symbols_references_and_edit -- --ignored --nocapture
 ```
 
-This verifies the complete pinned tool inventory (31 scoped tools), Rust
-document symbols, cross-crate references, Pyright symbols, successful
-editing, a rejected replacement and project shutdown. No trust patterns,
-production credentials or production state are modified.
+The real test verifies Rust symbols, cross-crate references, Pyright symbols,
+an accepted edit, rejected replacement and project shutdown. Container health,
+unit fixtures and repo CI are not production consumer acceptance. The old
+Engine must be stopped before starting the fork provider on existing volumes.

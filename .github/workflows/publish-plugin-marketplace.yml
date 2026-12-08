@@ -9,9 +9,10 @@ on:
       - 'docs/**'
       - 'services/**/README.md'
       - 'services/**/docker-compose.yaml'
-      - 'scripts/deployment_layout.py'
       - 'assets/brand/base/briareus.svg'
-      - 'scripts/briareus_marketplace.py'
+      - 'scripts/quality-native/src/marketplace.rs'
+      - 'scripts/quality-native/templates/**'
+      - 'scripts/quality-native/src/native_validation.rs'
       - '.github/workflows/publish-plugin-marketplace.yml'
   workflow_dispatch:
 
@@ -32,22 +33,20 @@ jobs:
           ref: v1
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-      - name: Rebuild the Briareus-owned project Skill
+      - name: Install pinned Rust toolchain
         run: |
-          python3 scripts/briareus_marketplace.py
-          python3 scripts/briareus_marketplace.py --check
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.95.0
+
+      - name: Rebuild the Briareus-owned project Skill with native Rust
+        run: |
+          cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --marketplace
+          cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --marketplace-check
 
       - name: Verify the project Skill and its references
         run: |
-          uv sync --frozen --python 3.13 --no-install-project
-          .venv/bin/python scripts/check_docs.py
-          python3 -m unittest discover -s tests/integration/contracts -p test_briareus_marketplace.py -v
+          cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --check-docs
+          cargo test --locked --manifest-path scripts/quality-native/Cargo.toml marketplace::tests
           git diff --check
 
       - name: Publish only native Briareus project Skill snapshots

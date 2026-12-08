@@ -10,7 +10,7 @@ use std::{
 
 const API: &str = "services/control-panel/api";
 const HAND: &str = "services/hands/serena";
-const ENGINE: &str = "engines/serena";
+const ENGINE: &str = "external/providers/serena";
 const SHARED: &str = "shared/hand-core";
 const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -116,10 +116,13 @@ fn multi_owner_and_range_only_matches() {
     let r = run(
         s,
         changes(
-            &["services/control-panel/api/a", "engines/serena/a"],
             &[
                 "services/control-panel/api/a",
-                "engines/serena/a",
+                "external/providers/serena/a",
+            ],
+            &[
+                "services/control-panel/api/a",
+                "external/providers/serena/a",
                 "services/hands/serena/a",
             ],
         ),
@@ -252,11 +255,11 @@ fn verified_runtime_identity_and_unaffected_changes() {
     assert_eq!(row(&r, HAND)["runtime_identity_match"], true);
 }
 #[test]
-fn real_catalog_contains_native_cargo_transitive_dependencies_and_separate_engine() {
+fn real_catalog_contains_native_hand_but_not_independently_owned_provider() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = owners(&root).unwrap();
     assert!(source.contains_key(HAND));
-    assert_eq!(source[ENGINE].dependencies, set(&[ENGINE]));
+    assert!(!source.contains_key(ENGINE));
     assert!(source[HAND].dependencies.contains(SHARED));
     assert!(
         source[HAND]
@@ -333,12 +336,12 @@ fn merge_selects_already_published_parent_and_rename_includes_both_paths() {
     let result = read_changes(&f.0, &base, &head).unwrap();
     assert_eq!(result.net, set(&["docs/readme.md"]));
     assert_eq!(result.net, result.introduced);
-    f.write("engines/serena/a", "base");
+    f.write("external/providers/serena/a", "base");
     fs::remove_file(f.0.join("services/hands/serena/a")).unwrap();
     let renamed = f.commit("rename");
     assert_eq!(
         read_changes(&f.0, &head, &renamed).unwrap().net,
-        set(&["services/hands/serena/a", "engines/serena/a"])
+        set(&["services/hands/serena/a", "external/providers/serena/a"])
     );
 }
 #[test]

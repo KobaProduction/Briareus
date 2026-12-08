@@ -118,7 +118,7 @@ pub(crate) fn capabilities(tools: &[Tool]) -> Value {
     };
     json!({"common":common,"advanced":advanced,
     "limitations":{
-        "page_ids":"inventory-scoped; refresh after tab or URL/title changes",
+        "page_ids":"verified Hand navigation keeps tab handles; external title/URL changes rotate handles",
         "references":"latest External snapshot only; refresh after actions or another snapshot",
         "screenshot":"requires inline PNG from upstream; remote_screenshot saves remotely",
         "workspace_upload_download":false,
@@ -453,20 +453,45 @@ impl Adapter {
                 .enumerate()
                 .all(|(i, (p, b))| i == index || p.tab.same(b))
     }
-    async fn after(&mut self, external: &External, before: &[Tab], index: usize) -> Result<Value> {
-        // The operation has been dispatched. A later inconsistent inventory
-        // means unknown target outcome, never permission to replay.
+    async fn after(
+        &mut self,
+        external: &External,
+        before: &[Tab],
+        index: usize,
+        original_id: &str,
+    ) -> Result<Value> {
+        // Upstream exposes positional indices, not physical tab IDs.
+        // Preserve the authorized handle only for an action we ourselves
+        // dispatched, after proving every other tab is unchanged and that
+        // the selected result is uniquely addressable. An out-of-band
+        // navigation still receives a new handle from reconcile().
         self.refresh(external)
             .await
             .map_err(|_| ExternalError::OutcomeUnverified)?;
         if !self.same_other_tabs(before, index) {
             return Err(ExternalError::OutcomeUnverified.into());
         }
-        let page = self
+        if !self
             .pages
             .get(index)
-            .filter(|p| p.tab.current && self.addressable(&p.tab))
+            .is_some_and(|p| p.tab.current && self.addressable(&p.tab))
+        {
+            return Err(ExternalError::OutcomeUnverified.into());
+        }
+        if self
+            .pages
+            .iter()
+            .any(|other| other.id == original_id && other.tab.index != index)
+        {
+            // The original identity was assigned to a different tab.
+            // Never steal its handle or relax a tab-specific permission.
+            return Err(ExternalError::OutcomeUnverified.into());
+        }
+        let page = self
+            .pages
+            .get_mut(index)
             .ok_or(ExternalError::OutcomeUnverified)?;
+        page.id = original_id.to_owned();
         Ok(page.summary(true))
     }
     async fn open(&mut self, external: &External, args: Open) -> Result<Value> {
@@ -482,7 +507,9 @@ impl Adapter {
             let before = self.identities();
             self.invalidate(&page.id);
             rpc(external, "browser_navigate", json!({"url":url})).await?;
-            return self.after(external, &before, page.tab.index).await;
+            return self
+                .after(external, &before, page.tab.index, &page.id)
+                .await;
         }
         self.refresh(external).await?;
         // Never create another Chrome tab just because the caller omitted a
@@ -600,7 +627,8 @@ impl Adapter {
             json!({"type":"png","scale":"css","fullPage":args.full_page}),
         )
         .await?;
-        self.after(external, &before, page.tab.index).await?;
+        self.after(external, &before, page.tab.index, &page.id)
+            .await?;
         let image = reply
             .content
             .iter()
@@ -817,7 +845,8 @@ impl Adapter {
         self.invalidate(&page.id);
         rpc(external, method, params).await?;
         Ok(CallToolResult::structured(
-            self.after(external, &before, page.tab.index).await?,
+            self.after(external, &before, page.tab.index, &page.id)
+                .await?,
         ))
     }
     pub(crate) async fn dispatch(

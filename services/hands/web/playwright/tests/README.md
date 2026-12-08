@@ -14,8 +14,11 @@ The unified-catalog HTTP contracts verify stable discovery before/after External
 attachment, independent default routing for two callers, opaque handle/ref
 validation, upstream navigation and interaction, error preservation, capability
 boundaries, disconnect and reconnect. External fixtures implement the upstream
-MCP wire contract; they do not prove live compatibility with a particular
-user-managed browser installation.
+MCP wire contract. The named-session fixture verifies that per-tab restrictions
+survive verified agent navigation, out-of-band identity changes block all
+managed operations, an administrator can rebind a stale override, and removing
+it restores parent session grants. These fixtures do not prove live compatibility
+with a particular user-managed browser installation.
 
 `real_chromium.rs` is an opt-in acceptance test of real Chromium, including
 navigation, snapshot/ref actions, form input, overlay refusal, upload,

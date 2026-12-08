@@ -15,7 +15,7 @@
 | `tests/` | Cross-owner contracts, fixture code and validation |
 | `scripts/` | Directory discovery, build validation, local launcher and quality checks |
 
-There is no standalone Management source owner, independent Curl MCP, root `bridge` runtime or central `common` application package. Gateway, Control Panel API and all MCP Hands are native Rust owners. Each builds from its own locked Cargo manifest and copies only required shared inputs. The UI has its own Bun lock; Python tooling and compatibility tests are development inputs, not production MCP runtimes.
+There is no standalone Management source owner, independent Curl MCP, root `bridge` runtime, Briareus-owned `engines/` tree or central `common` application package. Gateway, Control Panel API and all MCP Hands are native Rust owners. Each builds from its own locked Cargo manifest and copies only required shared inputs. The UI has its own Bun lock; Briareus V1 has no Python sources or root Python development/quality dependencies. Independently maintained native provider runtimes use their own repository, dependency locks and lifecycle (see [ADR 0005](decisions/0005-external-native-providers.md)).
 
 ## Documentation
 

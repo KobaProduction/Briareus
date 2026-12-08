@@ -19,7 +19,7 @@ The active version is maintained on Git branch `v1`; **`v2` is a separate, futur
 
 ## What exists in V1
 
-The independent [service directories](services/) currently contain **18 independent resources**: 4 core services and 14 **optional** MCP Hands. Not every Hand is deployed on every node; a resource's source presence does not confirm live availability.
+The independent [service directories](services/) currently contain **18 independent resources**: 4 core services and 14 **optional** MCP Hands. There is **no Briareus-owned `engines/` layer or deployable Engine service**. Native upstream runtimes for Serena, Java Ghidra and radare2 are maintained and deployed outside this repository; they are prerequisites for their respective Hands, **not additional Briareus catalog entries**. Not every Hand or upstream prerequisite is installed on every node; source presence does not confirm live availability. See [ADR 0005](docs/decisions/0005-external-native-providers.md).
 
 - **Control Panel UI** — web frontend at `/admin/*`.
 - **Control Panel API** — node administration, encrypted account credentials, persistence and realtime at `/api/*`.
@@ -27,7 +27,9 @@ The independent [service directories](services/) currently contain **18 independ
 - **Dependencies** — private PostgreSQL, Valkey and persistent Chromium.
 - **Hands** — separately deployed file/terminal/jobs, Playwright, provider source control, program analysis, SigNoz/Grafana observation and authorized Coolify operations and optional semantic tools.
 
-There is **no independent Management container, local OAuth issuer, legacy root MCP Bridge, separate Files/Terminal/Curl MCP, or aggregate Web/Observability MCP**. System `curl` can still be used as a Server terminal command. Serena is an optional semantic code-navigation and refactoring Hand; verify its live availability through the [owner contract](docs/hands/semantic.md).
+There is **no independent Management container, local OAuth issuer, legacy root MCP Bridge, separate Files/Terminal/Curl MCP, or aggregate Web/Observability MCP**. System `curl` can still be used as a Server terminal command. Serena is an optional semantic code-navigation and refactoring Hand; verify its live availability through the [owner contract](docs/hands/semantic.md). Its upstream runtime is built and tested separately in
+[`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp),
+not in this repository.
 
 The binding [runtime independence contract](docs/core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) requires Gateway and Hands to operate with both Control Panel applications absent. Existing account/policy/audit coupling is transitional migration debt (#594); the current implementation is not yet certified against that requirement.
 

@@ -7,6 +7,7 @@ export interface ServiceGroup {
 const GROUP_ORDER = [
   "svc",
   "web",
+  "emulators",
   "development",
   "knowledge",
   "infrastructure",
@@ -15,6 +16,7 @@ const GROUP_ORDER = [
 ]
 // UI taxonomy is independent of the transport namespace advertised by Gateway.
 export function serviceDisplayGroup(service: Pick<McpServiceDescriptor, "id" | "group">): string {
+  if (service.id === "appium") return "emulators"
   if (service.id === "skills-manager") return "knowledge"
   if (service.id === "serena") return "development"
   if (service.id === "server" || service.group === "server") return "infrastructure"

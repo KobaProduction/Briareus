@@ -29,9 +29,9 @@ cross-repository secret or rebuild Docker.
 
 Local contributors can regenerate the exact snapshot before committing via:
 
-    python scripts/briareus_marketplace.py
+    cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --marketplace
 
-The same command with --check verifies a deterministic package. CI regenerates
+Run the same native CLI with `--marketplace-check` to verify an exact deterministic package. CI regenerates
 for validation, while the event-driven publisher commits the packaged result.
 The installed ChatGPT/Codex client's refresh schedule remains a separate
 product concern, not a guarantee of immediate Skill activation.

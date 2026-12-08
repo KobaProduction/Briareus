@@ -83,9 +83,17 @@ impl Fixture {
 
     async fn start_engine(&mut self, limit: usize, engine: &Path) {
         assert!(self.engine_process.is_none());
-        let supervisor =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../engines/serena/supervisor.py");
-        assert!(supervisor.is_file());
+        // The private multi-project runtime is owned and versioned by the
+        // independently checked out KobaProduction/serena-mcp repository.
+        let supervisor = PathBuf::from(
+            std::env::var_os("SERENA_MANAGED_ENGINE_SCRIPT").expect(
+                "Set SERENA_MANAGED_ENGINE_SCRIPT to the pinned serena-mcp/src/serena/managed_engine.py fixture",
+            ),
+        );
+        assert!(
+            supervisor.is_file(),
+            "missing external Serena manager fixture"
+        );
         self.engine_process = Some(
             Command::new("python3")
                 .arg(supervisor)

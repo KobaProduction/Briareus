@@ -92,7 +92,8 @@ Unknown connected providers get their own MCP connection URL without requiring a
 new hardcoded navigation entry.
 
 Provider pages follow the UI groups under `pages/services/`: Version control
-(`svc`), Web, Development, Infrastructure, Observability and Analysis. The
+(`svc`), Web, Emulators and Simulators (`appium`), Development, Infrastructure,
+Observability and Analysis. The
 presentation groups do not change discovery IDs, permissions or transport
 namespaces. Serena belongs to Development, and Server belongs to Infrastructure.
 The Server page has Files and Terminal sections under `services/server/files`
@@ -255,7 +256,7 @@ presentation taxonomy.
 The overlay always starts closed. Its transient state is no longer persisted;
 existing sidebar group and unavailable-service preferences are retained.
 Service logos are generated SVG exports from the repository brand owner
-(`python scripts/brand_assets.py frontend --check`); the UI uses a single
+(`cargo run --locked --manifest-path scripts/brand-native/Cargo.toml -- frontend --check`) ; the UI uses a single
 `ServiceLogo` component and an unknown-provider fallback. Analyzer-G and Analyzer-R are canonical service names supplied by discovery;
 the UI renders them without renaming. Discovery IDs and public paths remain
 unchanged.

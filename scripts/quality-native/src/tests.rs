@@ -48,6 +48,20 @@ fn rejects_unstaged_and_untracked_source() {
 }
 
 #[test]
+fn rejects_reintroduced_python_in_index_or_worktree() {
+    let dir = fixture();
+    let root = dir.path();
+    verify_implementation_language(root).unwrap();
+    fs::write(root.join("legacy.py"), "print('legacy')\n").unwrap();
+    let error = verify_implementation_language(root).unwrap_err();
+    assert!(error.to_string().contains("legacy.py"));
+    git(root, &["add", "legacy.py"]).unwrap();
+    fs::remove_file(root.join("legacy.py")).unwrap();
+    let error = verify_implementation_language(root).unwrap_err();
+    assert!(error.to_string().contains("legacy.py"));
+}
+
+#[test]
 fn outgoing_non_head_and_dirty_push_are_rejected() {
     let dir = fixture();
     let root = dir.path();
@@ -261,7 +275,8 @@ fn aggregate_builds_all_runtime_fixtures_before_contracts() {
                 [
                     "briareus-gateway",
                     "briareus-control-panel-api",
-                    "briareus-gitlab"
+                    "briareus-gitlab",
+                    "briareus-server"
                 ]
             );
             assert_eq!(
@@ -276,6 +291,7 @@ fn aggregate_builds_all_runtime_fixtures_before_contracts() {
                         root.join("briareus-control-panel-api")
                     ),
                     ("BRIAREUS_TEST_GITLAB_BINARY", root.join("briareus-gitlab")),
+                    ("BRIAREUS_TEST_SERVER_BINARY", root.join("briareus-server")),
                 ]
             );
             Ok(())

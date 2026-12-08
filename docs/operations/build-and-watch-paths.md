@@ -1,22 +1,26 @@
 # Build inputs, Compose and Watch Paths — V1
 
-Each directory under `services/` containing a canonical `docker-compose.yaml` is an independently deployable owner. There is no central deployment registry or per-owner descriptor. Discovery reads the existing Compose service identity and the owner's actual image recipe/manifests. There are currently four core resources and thirteen optional Hands. Hand images may consume `deploy/templates/mcp-service.yaml` as a build input, not as a deployment owner. Independently managed upstream utilities are outside the public service catalog; [Serena Engine](../../engines/serena/README.md) owns its separate `engines/serena/` image and Compose inputs.
+Each directory under `services/` containing a canonical `docker-compose.yaml` is an independently deployable owner. There is no central deployment registry or per-owner descriptor. Discovery reads the existing Compose service identity and the owner's actual image recipe/manifests. There are currently four core resources and fourteen optional Hands. Hand images may consume `deploy/templates/mcp-service.yaml` as a build input, not as a deployment owner. Independently managed upstream utilities are outside the public service catalog; the
+[`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp)
+fork owns its private runtime image, multi-project manager, Compose and Watch
+Paths. Briareus owns only the Rust Serena Hand.
 
 ## Generating and validating inputs
 
 From the repository root:
 
 ```sh
-uv run --frozen --no-env-file --group quality python scripts/briareus_catalog.py --check
-uv run --frozen --no-env-file --group quality python scripts/briareus_dockerfiles.py --check
+cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --catalog-check
 cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
+cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --check-docs
+cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --validate-locks
 ```
 
 The native Compose renderer lives in `scripts/compose-native`. Run the same Cargo command with `--write` instead of `--check` to regenerate the owned Coolify entrypoints. Its integration contracts run with `cargo test --locked --manifest-path scripts/compose-native/Cargo.toml`. No Python generator or compatibility wrapper is used. The same Rust resolver validates the root, generic, generated and fixture Compose entrypoints with `--validate`; use `--validate-docker` for opt-in Docker Compose config conformance without interpolation or environment/path resolution.
 
-When changing actual imports or dependencies, regenerate the relevant owner Dockerfile/Coolify inputs with their corresponding scripts, review generated changes, then rerun `--check`. Validation of generated files does not update Coolify's saved Application variables or Watch Paths.
+When changing actual imports or dependencies, regenerate the relevant owner Dockerfile/Coolify inputs with the native Compose/catalog tooling, review generated changes, then rerun `--check`. Validation of generated files does not update Coolify's saved Application variables or Watch Paths.
 
-Each source owner owns its manifest, frozen dependency lock, Dockerfile and Compose entrypoints. The native Rust Gateway, API and Hands use their owner-specific `Cargo.lock`; the UI uses its own Bun lock. Python locks remain development/test inputs or explicit upstream dependency inputs, not a second production Hand implementation. Production installs the **service-owned lock**, not an arbitrary resolution from root development dependencies. Dependency images must not copy shared Briareus application source.
+Each source owner owns its manifest, frozen dependency lock, Dockerfile and Compose entrypoints. The native Rust Gateway, API and Hands use their owner-specific `Cargo.lock`; the UI uses its own Bun lock. Briareus V1 has no Python source, root Python lock or Python quality environment. Independently maintained upstream providers keep their own toolchains and locks in their own repositories; their source may be selected as an isolated CI contract fixture but is not bundled into Briareus production Hand images. Production installs the **service-owned lock**, not an arbitrary resolution from root development dependencies. Dependency images must not copy shared Briareus application source.
 
 ## Watch Paths and isolation
 
@@ -26,7 +30,7 @@ Configure each Coolify resource using its own directory:
 - Compose Location: `/docker-compose.coolify.yaml`.
 - Watch Paths: `services/hands/analysis-r/**` only.
 
-Do not watch other services, shared directories or the repository root. CI separately derives the actual dependency closure from Python imports, Cargo path dependencies and Compose template references. Shared library/template changes do not trigger directory-only Coolify watches: validate affected consumers, regenerate their owner inputs if necessary, and explicitly deploy only the consumers that need the change. Do not copy shared implementation into each service to trigger builds.
+Do not watch other services, shared directories or the repository root. CI separately derives the actual dependency closure from Cargo path dependencies and Compose template references. Shared library/template changes do not trigger directory-only Coolify watches: validate affected consumers, regenerate their owner inputs if necessary, and explicitly deploy only the consumers that need the change. Do not copy shared implementation into each service to trigger builds.
 
 ### Mandatory deployment isolation verification — operator decision 2026-12-07
 
@@ -35,15 +39,15 @@ enforcement and production acceptance. For every installed application on
 each V1 node, compare the actual saved repository, branch, Base Directory,
 Compose Location, Auto Deploy and Watch Paths with its independent owner
 contract. Discover owners from source and live resources; do not introduce
-a duplicate deployment registry. Independent engines have their own repository
-or directory contract.
+a duplicate deployment registry. Independently maintained external providers have their own repository
+or private runtime contract; they are not additional Briareus service owners.
 
 For each release compare the full pushed commit range and real changed paths
 (including merges, renames, deletions and generated inputs) with the expected
 affected owner/dependency closure and actual deploy triggers. A source
 filter check alone does not establish correct webhook behavior; correlate
 deployment revision, cause and affected resource. Check single-owner,
-docs-only, multi-owner, shared-library, and engine-only/Hand-only changes.
+docs-only, multi-owner, shared-library, and external-provider-only/Hand-only changes.
 Shared library changes may legitimately affect many consumers; deploy exactly
 those requiring the change, never use broad watches as a shortcut.
 
@@ -87,7 +91,7 @@ candidates are explicit review items rather than proof of a false trigger.
 Cargo metadata and the native Compose resolver supply current-source CI/build dependency candidates;
 historical dependency removal and actual runtime image inputs require separate
 review. Other repositories (for example independently maintained analysis
-engines) require their own owner contracts. The report distinguishes
+providers) require their own owner contracts. The report distinguishes
 configuration/trigger mismatches, actual release deployment observations and
 unverified evidence; exit 1 means a violation, exit 2 with
 `--require-complete` means incomplete evidence. No settings, deployments
@@ -98,7 +102,7 @@ Use the correct source Build/Base Directory and service-owned generated `docker-
 The operator may export a private Watch Path handout with:
 
 ```sh
-uv run --frozen --no-env-file --group quality python scripts/briareus_catalog.py --export .local/briareus-v1-coolify/watch-paths.txt
+cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --catalog-export .local/briareus-v1-coolify/watch-paths.txt
 ```
 
 That export is ignored local state and should be deleted after use; it is not a source of truth for automatically saved Coolify settings. Do not create extra project clones or persistent ad-hoc workspaces for handouts.

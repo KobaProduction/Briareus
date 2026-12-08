@@ -269,26 +269,27 @@ pub fn native_checks(root: &Path, manifest: &str) -> Result<()> {
     cargo(root, "test", manifest, &[])
 }
 
-// Legacy checks remain actual validators, never receipt or Git-hook owners.
-const UV: &[&str] = &["run", "--frozen", "--no-env-file", "--group", "quality"];
-pub fn python(root: &Path, extra: &[&str]) -> Result<()> {
-    python_with_env(root, extra, &[])
+pub fn verify_implementation_language(root: &Path) -> Result<()> {
+    let owned_python: Vec<_> = inputs(root)?
+        .into_iter()
+        .filter(|name| name.ends_with(".py"))
+        .collect();
+    ensure!(
+        owned_python.is_empty(),
+        "Briareus V1 must not contain Python-owned sources: {}",
+        owned_python.join(", ")
+    );
+    Ok(())
 }
 
-fn python_with_env(root: &Path, extra: &[&str], env: &[(&str, PathBuf)]) -> Result<()> {
-    let mut args = UV.to_vec();
-    args.push("python");
-    args.extend_from_slice(extra);
-    run_with_env(root, "uv", &args, env)
-}
 pub fn static_checks(root: &Path) -> Result<()> {
-    native_checks(root, "scripts/quality-native/Cargo.toml")?;
-    python(root, &["scripts/python_quality_checks.py", "--static-all"])
+    verify_implementation_language(root)?;
+    native_checks(root, "scripts/quality-native/Cargo.toml")
 }
 const API_MANIFEST: &str = "services/control-panel/api/Cargo.toml";
 const POSTGRES_ARGS: &[&str] = &["--test", "native_postgres", "--", "--ignored"];
 
-// The Python aggregate runs actual native processes. Build every required
+// The native aggregate runs actual service processes. Build every required
 // executable before starting it, independent of incidental target artifacts.
 #[derive(Clone, Copy)]
 struct RuntimeFixture {
@@ -312,6 +313,11 @@ const RUNTIME_FIXTURES: &[RuntimeFixture] = &[
         manifest: "services/hands/svc/gitlab/Cargo.toml",
         binary: "briareus-gitlab",
         variable: "BRIAREUS_TEST_GITLAB_BINARY",
+    },
+    RuntimeFixture {
+        manifest: "services/hands/server/Cargo.toml",
+        binary: "briareus-server",
+        variable: "BRIAREUS_TEST_SERVER_BINARY",
     },
 ];
 
@@ -380,7 +386,7 @@ fn native_runtime_contracts_with(
 fn native_runtime_contracts(root: &Path) -> Result<()> {
     native_runtime_contracts_with(root, build_runtime_fixture, |root, env| {
         // Real Gateway/API cross-process acceptance is owned by native Rust.
-        // Run only after all three Cargo-reported fixture binaries exist.
+        // Run only after all four Cargo-reported fixture binaries exist.
         run_with_env(
             root,
             "cargo",
@@ -397,9 +403,24 @@ fn native_runtime_contracts(root: &Path) -> Result<()> {
             ],
             env,
         )?;
-        // Remaining independent Python deployment/tooling contracts are
-        // retained until their native owners replace them.
-        python_with_env(root, &["tests/run_briareus_contracts.py", "--all"], env)
+        // The real native Hand relay remains separate from the Gateway/API
+        // browser and persistence contract. Both run against built binaries.
+        run_with_env(
+            root,
+            "cargo",
+            &[
+                "test",
+                "--locked",
+                "--manifest-path",
+                "services/gateway/Cargo.toml",
+                "--lib",
+                "native_hands::real_server_and_gitlab_hands_preserve_native_tools_across_gateway_restart",
+                "--",
+                "--ignored",
+                "--nocapture",
+            ],
+            env,
+        )
     })
 }
 
@@ -412,16 +433,21 @@ fn api_database_checks(root: &Path, backend: Backend) -> Result<()> {
 }
 
 pub fn full_tests(root: &Path, backend: Backend) -> Result<()> {
+    native_validation::check_docs(root)?;
+    marketplace::update(root, true)?;
+    native_checks(root, "scripts/brand-native/Cargo.toml")?;
+    cargo(
+        root,
+        "run",
+        "scripts/brand-native/Cargo.toml",
+        &["--", "frontend", "--check"],
+    )?;
+    native_checks(root, "scripts/local-native/Cargo.toml")?;
     let compose = "scripts/compose-native/Cargo.toml";
-    for script in [
-        "scripts/briareus_catalog.py",
-        "scripts/briareus_dockerfiles.py",
-    ] {
-        python(root, &[script, "--check"])?;
-    }
+    briareus_compose::catalog::check(root)?;
     cargo(root, "test", compose, &[])?;
     cargo(root, "run", compose, &["--", "--check"])?;
-    python(root, &["scripts/validate_locks.py"])?;
+    native_validation::validate_locks(root, None)?;
     cargo(root, "run", compose, &["--", "--validate"])?;
     native_runtime_contracts(root)?;
     api_database_checks(root, backend)?;
@@ -457,6 +483,10 @@ fn validate_with(
     }
     record(root, &before, backend, tests)
 }
+
+pub mod ci_plan;
+pub mod marketplace;
+pub mod native_validation;
 
 #[cfg(test)]
 mod tests;

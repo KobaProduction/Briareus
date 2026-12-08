@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>#598 managed session editor acceptance</title>
+<style>body{font:13px system-ui;margin:12px}pre{white-space:pre-wrap}iframe{display:block;width:390px;height:760px;border:1px solid #888}</style>
+<pre id="result" role="status">RUNNING</pre><iframe id="preview" title="Synthetic managed sessions"></iframe>
+<script type="module">
+const frame=document.querySelector('#preview'),out=document.querySelector('#result');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms)),doc=()=>frame.contentDocument,win=()=>frame.contentWindow;
+const report=s=>out.textContent+='\n'+s,assert=(v,m)=>{if(!v)throw Error(m)};
+async function until(fn,message){for(let i=0;i<120;i++){if(fn())return;await sleep(50)}throw Error(message)}
+function button(name){const b=[...doc().querySelectorAll('button')].find(x=>x.textContent.trim()===name);assert(b,'Missing button '+name);return b}
+function change(input,value){assert(input,'Missing editable field');input.value=value;input.dispatchEvent(new(win().Event)('input',{bubbles:true}))}
+try{
+ frame.src='/tests/managed-sessions-598.fixture.html';
+ await new Promise(resolve=>frame.addEventListener('load',resolve,{once:true}));
+ await until(()=>doc()?.querySelector('h3')?.textContent?.includes('Managed browser sessions'),'Managed sessions did not mount');
+ const f=win().managedSessionsFixture;assert(f&&f.loads===1,'Missing isolated API fixture');
+ const original='Use Internal unless the user requests External.';
+ const textarea=()=>doc().querySelector('textarea[lang="en"]');
+ change(textarea(),'Это не ASCII');
+ await until(()=>button('Save changes').disabled,'Non-ASCII agent guidance was accepted');
+ assert(doc().querySelector('[role="alert"]')?.textContent.includes('ASCII'),'Invalid English prompt has no accessible error');
+ change(textarea(),'Edited guidance in English');
+ await until(()=>!button('Save changes').disabled,'Corrected guidance remains invalid');
+ button('Reload').click();
+ await until(()=>doc()?.querySelector('[role="alertdialog"]'),'Unsaved reload has no confirmation');
+ button('Cancel').click();
+ await until(()=>!doc().querySelector('[role="alertdialog"]'),'Cancel confirmation did not dismiss');
+ assert(textarea().value==='Edited guidance in English'&&f.loads===1,'Cancel lost the unsaved guidance');
+ report('PASS ASCII validation and cancelled reload retain draft');
+ button('Reload').click();
+ await until(()=>doc()?.querySelector('[role="alertdialog"]'),'Reload confirmation was not reopened');
+ button('Confirm').click();
+ await until(()=>textarea().value===original&&f.loads===2,'Confirmed reload did not restore authoritative text');
+ report('PASS confirmed reload retrieves authoritative policy');
+ f.deferSave=true;
+ const name=[...doc().querySelectorAll("input")].find(x=>x.value==="Existing session");
+ change(name,'Safe pending save');
+ await until(()=>!button('Save changes').disabled,'Modified session label did not mark draft dirty');
+ button('Save changes').click();
+ await until(()=>f.saves===1&&doc().querySelector('fieldset[disabled]'),'Saving did not freeze policy fields');
+ assert(name.matches(':disabled')&&button('Reload').disabled&&button('Saving…').disabled,'Pending mutation leaves active editing or duplicate submit');
+ button('Saving…').click();
+ await sleep(100);
+ assert(f.saves===1,'Duplicate save was sent while prior request was unresolved');
+ report('PASS saving freezes editable policy and blocks duplicate write');
+ f.deferSave=false;f.releaseSave();
+ await until(()=>!button('Reload').disabled&&doc().body.textContent.includes('Saved to Playwright-owned storage.'),'Successful response not acknowledged');
+ f.setLocale('ru');
+ await until(()=>doc().querySelector('h3')?.textContent?.includes('Управляемые сессии'),'Russian locale not applied');
+ assert(doc().body.textContent.includes('Настройки сохранены в хранилище Playwright.'),'Saved status did not update after locale change');
+ assert(doc().body.textContent.includes('Права сессии')&&doc().body.textContent.includes('Устаревшее')===false,'Russian form labels not rendered');
+ button('Показать подключённые вкладки').click();
+ await until(()=>doc().body.textContent.includes('Подключённых вкладок нет.'),'Empty tabs state not localized');
+ for(const width of [320,390,768,1280]){
+   frame.style.width=width+'px';
+   await until(()=>win().innerWidth===width,'Fixture viewport resize failed at '+width);
+   assert(doc().documentElement.scrollWidth<=width+1,'Managed policy overflows '+width+'px viewport');
+ }
+ report('PASS RU locale, empty connected tabs and 320/390/768/1280px responsive layout');
+ document.title='PASS — managed sessions';report('ALL CHECKS PASSED');
+}catch(e){document.title='FAIL — managed sessions';report('FAIL: '+String(e.message||e))}
+</script></html>

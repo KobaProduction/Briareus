@@ -1,5 +1,8 @@
 //! One-off operator-invoked direct PostgreSQL account transfer (#594).
 //! Usage: `migrate_live --check` (read-only) or `migrate_live --transfer`.
+//! For a node running one provider only, pass e.g.
+//! `--check --owner gitlab --expected-count 1` or the transfer equivalent.
+//! The default without owner selection remains the strict Tambov 9-account set.
 //! Source settings are piped on stdin from an authorized operator-only local
 //! Coolify process; they are never written to a migration ENV file or logs.
 //! The protected BRIAREUS_ENCRYPTION_KEY must be the EXISTING Panel Fernet key.
@@ -176,14 +179,37 @@ fn expected_digest(rows: &[(AccountPublic, Zeroizing<String>)]) -> Result<String
     Ok(format!("{:x}", hash.finalize()))
 }
 
+fn selection(args: &[String]) -> Result<(bool, Vec<Owner>, usize)> {
+    let apply = match args.first().map(String::as_str) {
+        Some("--check") => false,
+        Some("--transfer") => true,
+        _ => bail!("expected --check or --transfer (protected config via stdin)"),
+    };
+    match &args[1..] {
+        [] => Ok((apply, Owner::ALL.to_vec(), 9)),
+        [owner_flag, name, count_flag, count]
+            if owner_flag == "--owner" && count_flag == "--expected-count" =>
+        {
+            let owner = Owner::ALL
+                .iter()
+                .copied()
+                .find(|candidate| candidate.provider() == name.as_str())
+                .context("unrecognized provider owner")?;
+            let expected: usize = count.parse().context("invalid expected account count")?;
+            ensure!(
+                (1..=64).contains(&expected),
+                "expected count outside permitted bounds"
+            );
+            Ok((apply, vec![owner], expected))
+        }
+        _ => bail!("expected --check|--transfer [--owner PROVIDER --expected-count COUNT]"),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let apply = match args.as_slice() {
-        [cmd] if cmd == "--check" => false,
-        [cmd] if cmd == "--transfer" => true,
-        _ => bail!("expected --check or --transfer (protected config via stdin)"),
-    };
+    let (apply, owners, expected_total) = selection(&args)?;
     let vars = stdin_settings()?;
     let shared_key = Zeroizing::new(setting(&vars, "BRIAREUS_ENCRYPTION_KEY", "").to_owned());
     let cipher = Fernet::new(&shared_key).context("invalid shared Fernet encryption key")?;
@@ -197,15 +223,15 @@ async fn main() -> Result<()> {
     // owner schema. A wrong source database must not partially activate owners.
     let mut batches = Vec::new();
     let mut total = 0usize;
-    for owner in Owner::ALL {
+    for owner in owners {
         let rows = read_source(&source, owner, &cipher).await?;
         let expected = expected_digest(&rows)?;
         total += rows.len();
         batches.push((owner, rows, expected));
     }
     ensure!(
-        total == 9,
-        "expected nine production accounts; stopped with {total} encountered"
+        total == expected_total,
+        "expected {expected_total} source accounts; stopped with {total} encountered"
     );
     if !apply {
         for (owner, rows, digest) in &batches {
@@ -320,6 +346,37 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod source_env_tests {
     use super::*;
+
+    #[test]
+    fn explicit_single_owner_requires_exact_expected_count() {
+        let parse = |values: &[&str]| -> Result<(bool, Vec<Owner>, usize)> {
+            selection(&values.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        let (apply, owners, expected) = parse(&["--check"]).unwrap();
+        assert!(!apply);
+        assert_eq!(owners.len(), 5);
+        assert_eq!(expected, 9);
+        let (apply, owners, expected) =
+            parse(&["--transfer", "--owner", "gitlab", "--expected-count", "1"]).unwrap();
+        assert!(apply);
+        assert_eq!(owners, vec![Owner::Gitlab]);
+        assert_eq!(expected, 1);
+        for invalid in [
+            vec!["--transfer", "--owner", "gitlab"],
+            vec!["--check", "--owner", "gitlab", "--expected-count", "0"],
+            vec!["--check", "--owner", "unknown", "--expected-count", "1"],
+            vec![
+                "--transfer",
+                "--owner",
+                "gitlab",
+                "--expected-count",
+                "9",
+                "extra",
+            ],
+        ] {
+            assert!(parse(&invalid).is_err());
+        }
+    }
 
     #[test]
     fn piped_source_requires_complete_unique_bounded_settings() {

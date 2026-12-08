@@ -693,6 +693,11 @@ fn source_projection(a: &AccountPublic) -> serde_json::Value {
     })
 }
 
+fn source_list(accounts: Vec<serde_json::Value>) -> serde_json::Value {
+    let count = accounts.len();
+    serde_json::json!({"sources":accounts,"count":count})
+}
+
 /// Existing Hands can keep their unchanged account selector and provider
 /// client contracts. The DB is read on each invocation, not an authority cache.
 impl AccountDirectory for OwnerStore {
@@ -707,8 +712,7 @@ impl AccountDirectory for OwnerStore {
             .iter()
             .map(source_projection)
             .collect();
-        let count = accounts.len();
-        Ok(serde_json::json!({"accounts":accounts,"count":count}))
+        Ok(source_list(accounts))
     }
     async fn resolve(&self, selector: &str) -> Result<ResolvedAccount, HandError> {
         let record = OwnerStore::resolve(self, selector)

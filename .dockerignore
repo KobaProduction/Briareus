@@ -1,5 +1,2 @@
-# Root context belongs only to the development/contract image.
+# Fallback build context is intentionally empty. Native services own per-Dockerfile allowlists.
 **
-!Dockerfile
-!pyproject.toml
-!uv.lock

@@ -9,7 +9,6 @@ on:
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
       - 'services/hands/serena/**'
-      - 'engines/serena/**'
       - '.github/workflows/serena.yaml'
   push:
     branches: [v1]
@@ -19,7 +18,6 @@ on:
       - 'shared/service-discovery/**'
       - 'shared/telemetry/**'
       - 'services/hands/serena/**'
-      - 'engines/serena/**'
       - '.github/workflows/serena.yaml'
   workflow_dispatch:
 
@@ -35,6 +33,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout independent Serena runtime fixture
+        uses: actions/checkout@v4
+        with:
+          repository: KobaProduction/serena-mcp
+          ref: main
+          path: serena-provider
+          persist-credentials: false
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -48,13 +53,13 @@ jobs:
           sudo chmod 0644 "$workspace/toolchains/serena/serena_config.yml"
           echo "SERENA_TEST_WORKSPACE=$workspace" >> "$GITHUB_ENV"
           echo "SERENA_TEST_TEMP_ROOT=$workspace" >> "$GITHUB_ENV"
-      - name: Check frozen native runtime and HTTP/stdio contracts
+      - name: Check frozen native Hand and fork-owned private transport
+        env:
+          SERENA_MANAGED_ENGINE_SCRIPT: ${{ github.workspace }}/serena-provider/src/serena/managed_engine.py
         run: |
           cargo fmt --check --manifest-path services/hands/serena/Cargo.toml
           cargo clippy --locked --all-targets --features contract-fixture --manifest-path services/hands/serena/Cargo.toml -- -D warnings
           cargo test --locked --features contract-fixture --manifest-path services/hands/serena/Cargo.toml
           cargo build --locked --manifest-path services/hands/serena/Cargo.toml
-      - name: Verify the private engine supervisor
-        run: python3 -m unittest discover -s engines/serena/tests -v
       - name: Build Rust-only Hand image
         run: docker build -f services/hands/serena/Dockerfile -t briareus-serena-contract .

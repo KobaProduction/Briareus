@@ -129,6 +129,7 @@ impl Failure {
                 | Self::Unknown
                 | Self::Session(
                     SessionError::Denied
+                        | SessionError::TabIdentityChanged
                         | SessionError::Policy(
                             crate::session_policy::StoreError::NotFound
                                 | crate::session_policy::StoreError::Invalid

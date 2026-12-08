@@ -103,8 +103,9 @@ pub struct Configuration {
     pub revision: i32,
     pub prompt_english: String,
     pub external_mcp_url: String,
-    /// Effective external transport and timeout policy, owned by this Hand.
-    /// Absent only for pre-cutover owner configurations.
+    /// Owner-backed policy for the unnamed External connector, independent
+    /// of the managed-session endpoint and its per-session/tab grants.
+    /// Preserved across legacy administration updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_runtime_policy: Option<ExternalPolicy>,
     #[serde(default)]
@@ -494,6 +495,56 @@ mod persistence_tests {
         assert_eq!(
             store.read().await.unwrap().external_runtime_policy,
             Some(unnamed)
+        );
+    }
+
+    #[tokio::test]
+    async fn stored_external_runtime_metadata_survives_legacy_config_reads_and_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let filename = dir.path().join("forward-compatible.sqlite");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(filename)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut raw = serde_json::to_value(Configuration::default()).unwrap();
+        raw["external_runtime_policy"] = serde_json::json!({
+            "external_enabled": true,
+            "external_mcp_url": "http://192.168.1.11:8931/mcp",
+            "call_timeout_seconds": 300,
+            "auto_disconnect_enabled": false,
+            "idle_timeout_seconds": 300,
+            "profile_dir_name": "Default",
+            "extension_token_configured": false
+        });
+        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
+            .bind(raw.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let store = Store::Sqlite(pool);
+        let config = store.read().await.unwrap();
+        config.validate().unwrap();
+        assert_eq!(
+            serde_json::to_value(&config).unwrap()["external_runtime_policy"],
+            raw["external_runtime_policy"]
+        );
+        let updated = store.replace(config).await.unwrap();
+        assert_eq!(updated.revision, 2);
+        assert_eq!(
+            serde_json::to_value(store.read().await.unwrap()).unwrap()["external_runtime_policy"],
+            raw["external_runtime_policy"]
         );
     }
 

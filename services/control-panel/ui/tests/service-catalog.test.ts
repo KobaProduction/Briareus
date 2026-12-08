@@ -73,6 +73,19 @@ describe("discovered MCP catalog", () => {
     expect(serviceDisplayGroup({ id: "serena", group: "development" })).toBe("development")
     expect(groupedServices([server, { ...serena, connected: false }], false).map(group => group.id)).toEqual(["infrastructure"])
   })
+  test("Appium is presented under Emulators without changing its live MCP route", () => {
+    const appium: McpServiceDescriptor = {
+      id: "appium", name: "Appium", group: "mobile", connected: true,
+      mcp_path: "/mobile/appium/mcp",
+    }
+    expect(serviceDisplayGroup(appium)).toBe("emulators")
+    const groups = groupedServices([appium], true)
+    expect(groups).toEqual([{ id: "emulators", services: [{ ...appium, group: "emulators" }] }])
+    expect(appium.group).toBe("mobile")
+    expect(appium.mcp_path).toBe("/mobile/appium/mcp")
+    expect(serviceConnectionUrl(appium.mcp_path, "https://briareus.tmb.koba.nexus"))
+      .toBe("https://briareus.tmb.koba.nexus/mobile/appium/mcp")
+  })
   test("Skills Manager belongs to an independent Knowledge group", () => {
     const skills: McpServiceDescriptor = { id: "skills-manager", name: "Skills Manager", group: "knowledge", connected: true, mcp_path: "/knowledge/skills-manager/mcp" }
     const serena: McpServiceDescriptor = { id: "serena", name: "Serena", group: "server", connected: true, mcp_path: "/server/serena/mcp" }

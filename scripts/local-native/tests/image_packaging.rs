@@ -1,0 +1,146 @@
+//! Native executable ownership and immutable image inputs. These contracts
+//! replace the former Python-only image-packaging tests.
+use briareus_local::local::{ensure_dependency_environment, runtime_values};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+#[test]
+fn native_panel_api_docker_context_keeps_nested_rust_modules_and_excludes_secrets() {
+    let root = root();
+    let owner = "services/control-panel/api";
+    let dockerfile = fs::read_to_string(root.join(owner).join("Dockerfile")).unwrap();
+    let ignores = fs::read_to_string(root.join(owner).join("Dockerfile.dockerignore")).unwrap();
+    assert!(
+        dockerfile
+            .lines()
+            .any(|line| line == format!("COPY {owner}/src/ {owner}/src/"))
+    );
+    for value in [
+        format!("!{owner}/src/**"),
+        "**/.env".into(),
+        "**/secrets/**".into(),
+    ] {
+        assert!(
+            ignores.lines().any(|line| line == value),
+            "missing safe build input {value}"
+        );
+    }
+}
+
+#[test]
+fn radare2_hand_packages_a_private_engine_client_without_engine_lifecycle() {
+    let owner = root().join("services/hands/radare2");
+    let recipe = fs::read_to_string(owner.join("Dockerfile")).unwrap();
+    let ignores = fs::read_to_string(owner.join("Dockerfile.dockerignore")).unwrap();
+    let compose = fs::read_to_string(owner.join("docker-compose.yaml")).unwrap();
+    let backend = fs::read_to_string(owner.join("src/backend.rs")).unwrap();
+    for text in [
+        "ARG CARGO_BUILD_JOBS=8",
+        "COPY --from=build /out/briareus-radare2",
+    ] {
+        assert!(
+            recipe.contains(text),
+            "missing native packaging input {text}"
+        );
+    }
+    for text in ["RADARE2_ENGINE_URL:", "RADARE2_ENGINE_TOKEN:"] {
+        assert!(
+            compose.contains(text),
+            "missing private engine setting {text}"
+        );
+    }
+    for text in [
+        "AS engine-build",
+        "AS engine-artifact",
+        "make -j",
+        "r2pm -i",
+        "R2GHIDRA_COMMIT",
+        "ADD --checksum",
+    ] {
+        assert!(
+            !recipe.contains(text),
+            "Hand must not build the external engine: {text}"
+        );
+    }
+    for text in [
+        "analysis-state",
+        "SERVER_MOUNT_PATH",
+        "BRIAREUS_RADARE2_STATE_DIR",
+        "source: workspace",
+    ] {
+        assert!(
+            !compose.contains(text),
+            "Hand owns no engine state volume: {text}"
+        );
+    }
+    for text in [
+        "ChildStdin",
+        "Command::new",
+        "kill_on_drop",
+        "fn terminate",
+        "BRIAREUS_RADARE2_STATE_DIR",
+    ] {
+        assert!(
+            !backend.contains(text),
+            "Hand should only forward to engine: {text}"
+        );
+    }
+    for text in [
+        "native-patches/",
+        "tests/native-engine/",
+        "system-packages.txt",
+    ] {
+        assert!(
+            !ignores.contains(text),
+            "retired bundled engine input: {text}"
+        );
+    }
+    assert!(!owner.join("native-patches").exists());
+    assert!(!owner.join("tests/native-engine").exists());
+}
+
+#[test]
+fn git_provider_runtime_images_include_shellcheck_for_repository_hooks() {
+    for name in ["github", "gitlab"] {
+        let recipe =
+            fs::read_to_string(root().join(format!("services/hands/svc/{name}/Dockerfile")))
+                .unwrap();
+        assert!(
+            recipe.contains("apt-get install -y --no-install-recommends git shellcheck"),
+            "native {name} provider needs ShellCheck when running user repository hooks"
+        );
+    }
+}
+
+#[test]
+fn dependency_environment_is_idempotent_and_does_not_invent_retired_runtime_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runtime.env");
+    fs::write(&path, "POSTGRES_PASSWORD=keep-this\n").unwrap();
+    ensure_dependency_environment(&path).unwrap();
+    let first = fs::read(&path).unwrap();
+    ensure_dependency_environment(&path).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), first);
+    let values = runtime_values(&path).unwrap();
+    assert_eq!(values["POSTGRES_PASSWORD"], "keep-this");
+    for retired in [
+        "BRIAREUS_RUNTIME_BASE",
+        "BRIAREUS_GHIDRA_ENGINE_TOKEN",
+        "GHIDRA_MCP_URL",
+        "GHIDRA_DIRECT_UPLOAD_URL",
+    ] {
+        assert!(
+            !values.contains_key(retired),
+            "unexpected legacy runtime authority: {retired}"
+        );
+    }
+}

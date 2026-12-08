@@ -42,7 +42,7 @@ impl AccountDirectory for AccountSource {
     async fn sources(&self) -> Result<Value, HandError> {
         match self {
             Self::Owner(owner) => owner.sources().await,
-            Self::EmptyLocal(_) => Ok(json!({"accounts":[],"count":0})),
+            Self::EmptyLocal(_) => Ok(json!({"sources":[],"count":0})),
         }
     }
     async fn resolve(&self, selector: &str) -> Result<ResolvedAccount, HandError> {

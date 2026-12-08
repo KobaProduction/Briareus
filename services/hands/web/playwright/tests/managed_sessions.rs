@@ -31,8 +31,19 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Default)]
-struct Peer(Arc<AtomicUsize>);
+#[derive(Clone)]
+struct Peer(Arc<AtomicUsize>, Arc<tokio::sync::Mutex<(String, String)>>);
+impl Default for Peer {
+    fn default() -> Self {
+        Self(
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(tokio::sync::Mutex::new((
+                "Fixture".into(),
+                "https://fixture.example/".into(),
+            ))),
+        )
+    }
+}
 impl ServerHandler for Peer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -47,6 +58,10 @@ impl ServerHandler for Peer {
         Ok(ListToolsResult::with_all_items(vec![
             serde_json::from_value(json!({"name":"browser_tabs","inputSchema":{"type":"object"}}))
                 .unwrap(),
+            serde_json::from_value(
+                json!({"name":"browser_navigate","inputSchema":{"type":"object"}}),
+            )
+            .unwrap(),
         ]))
     }
     async fn call_tool(
@@ -54,11 +69,25 @@ impl ServerHandler for Peer {
         request: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if request.name != "browser_tabs" {
-            return Err(ErrorData::invalid_params("unknown test method", None));
-        }
+        let text = match request.name.as_ref() {
+            "browser_tabs" => {
+                let current = self.1.lock().await;
+                format!("### Result\n- 0: (current) [{}]({})", current.0, current.1)
+            }
+            "browser_navigate" => {
+                let url = request
+                    .arguments
+                    .as_ref()
+                    .and_then(|map| map.get("url"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ErrorData::invalid_params("missing URL", None))?;
+                *self.1.lock().await = ("Navigated".into(), url.into());
+                "### Result\nNavigation successful".into()
+            }
+            _ => return Err(ErrorData::invalid_params("unknown test method", None)),
+        };
         Ok(CallToolResponse::Complete(CallToolResult::success(vec![
-            ContentBlock::text("### Result\n- 0: (current) [Fixture](https://fixture.example/)"),
+            ContentBlock::text(text),
         ])))
     }
 }
@@ -247,6 +276,143 @@ async fn two_named_connections_have_isolated_inventory_and_mutable_rights() {
     );
     sessions.disconnect(&a.id).await.unwrap();
     assert_eq!(sessions.status(&b.id).await.unwrap()["browser_ready"], true);
+    upstream_task.abort();
+}
+
+#[tokio::test]
+async fn tab_rights_survive_owned_navigation_and_fail_closed_on_unverified_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_url = format!("http://{}/mcp", upstream_listener.local_addr().unwrap());
+    let peer = Peer::default();
+    let upstream = private_mcp_router(
+        peer.clone(),
+        ServiceIdentity::new("playwright", "Fixture", "web").unwrap(),
+        "test".into(),
+        PrivateMcpSettings::from_csv(None, None),
+    );
+    let upstream_task =
+        tokio::spawn(async move { axum::serve(upstream_listener, upstream).await.unwrap() });
+
+    let store = storage(&root.path().join("tab-policy.sqlite")).await;
+    let mut config = store.read().await.unwrap();
+    config.external_mcp_url = upstream_url;
+    store.replace(config).await.unwrap();
+    let sessions = Sessions::new(store.clone());
+    let session = sessions
+        .create("Restricted tab".into(), None)
+        .await
+        .unwrap();
+    sessions.connect(&session.id).await.unwrap();
+    ready(&sessions, &session.id).await;
+    let settings = settings(root.path());
+
+    let pages = sessions
+        .call(&session.id, "browser_pages", json!({}), &settings)
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let original = pages["pages"][0]["page_id"].as_str().unwrap().to_owned();
+
+    let mut config = store.read().await.unwrap();
+    config.sessions[0].tabs.push(TabRights {
+        page_id: original.clone(),
+        rights: Rights {
+            read: false,
+            ..Rights::default()
+        },
+    });
+    store.replace(config).await.unwrap();
+
+    // Navigation through the authorized page handle is allowed, but it
+    // must not exchange a restricted tab for a new, unrestricted handle.
+    let navigated = sessions
+        .call(
+            &session.id,
+            "browser_open",
+            json!({"page_id":original,"url":"https://owned.fixture.example/"}),
+            &settings,
+        )
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(navigated["page_id"], original);
+    assert_eq!(
+        sessions
+            .call(&session.id, "browser_pages", json!({}), &settings)
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap()["count"],
+        0,
+        "an owned navigation must not clear the per-tab Read revocation"
+    );
+
+    // A user/extension navigates the tab behind the agent's back. Upstream
+    // has no physical tab ID, so a newly observed handle cannot be trusted
+    // to inherit the missing override automatically.
+    *peer.1.lock().await = (
+        "Changed externally".into(),
+        "https://changed.externally.example/".into(),
+    );
+    assert!(matches!(
+        sessions
+            .call(&session.id, "browser_pages", json!({}), &settings)
+            .await,
+        Err(briareus_playwright::sessions::SessionError::TabIdentityChanged)
+    ));
+    assert!(matches!(
+        sessions
+            .call(
+                &session.id,
+                "browser_open",
+                json!({"url":"https://bypass.example/"}),
+                &settings,
+            )
+            .await,
+        Err(briareus_playwright::sessions::SessionError::TabIdentityChanged)
+    ));
+
+    // The administrative inventory is still readable so an authenticated
+    // operator can deliberately rebind the restriction to the new handle.
+    let inventory = sessions
+        .managed_pages(&session.id, &settings)
+        .await
+        .unwrap();
+    let replacement = inventory["pages"][0]["page_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(replacement, original);
+    let mut config = store.read().await.unwrap();
+    config.sessions[0].tabs[0].page_id = replacement.clone();
+    store.replace(config).await.unwrap();
+    assert_eq!(
+        sessions
+            .call(&session.id, "browser_pages", json!({}), &settings)
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap()["count"],
+        0,
+        "read remains revoked after the explicit administrative rebind"
+    );
+
+    // Removing the override restores the session's default permissions.
+    let mut config = store.read().await.unwrap();
+    config.sessions[0].tabs.clear();
+    store.replace(config).await.unwrap();
+    let recovered = sessions
+        .call(&session.id, "browser_pages", json!({}), &settings)
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(recovered["count"], 1);
+    assert_eq!(recovered["pages"][0]["page_id"], replacement);
+    sessions.disconnect(&session.id).await.unwrap();
     upstream_task.abort();
 }
 

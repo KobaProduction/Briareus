@@ -9,7 +9,7 @@ The native CDP transport does not require Google's Chrome DevTools MCP package. 
 Browser downloads share `SERVER_MOUNT_PATH/browser/downloads` with Server. Browser profile
 volumes remain unchanged. The unnamed external-browser runtime policy now belongs to
 `playwright_hand.configuration` in the same PostgreSQL used for managed sessions;
-Its URL is distinct from the existing endpoint configured for named sessions.
+its URL is distinct from the existing endpoint configured for named sessions.
 Neither connection fetches runtime authorization from Control Panel. Transfer the existing Panel policy using
 `migrations/0002_external_owner_policy.sql` before the cutover. The migration
 preserves sessions, rights, prompt, and the original encrypted launcher token;
@@ -73,6 +73,11 @@ on Hand startup. The table stores an optimistic revision, English MCP prompt,
 named session labels, External endpoint, administrator-set default grants, session rights and optional per-tab
 rights. Database reads happen at each named-session operation; a database
 outage denies managed operations rather than using stale permissions.
+The persisted record may also contain the typed `external_runtime_policy`
+compatibility object used by earlier administration. It is validated and
+preserved across Hand and Control Panel API reads/writes; it is **not** an
+additional source of named-session grants, nor an environment variable or
+separate database. Unknown configuration fields remain rejected.
 The Control Panel API uses a fixed, service-token-authenticated, private HTTP
 management contract at `/internal/playwright/administration`, and never reads
 or writes Playwright-owned tables directly. The Hand can run and serve managed
@@ -82,12 +87,25 @@ editing one endpoint never silently rewrites or disables the other.
 
 The default rights for newly created named sessions are Read, Navigate and
 Interact; Developer, Files and Unsafe Code are off. Tab-level restrictions are
-bounded by the parent session rights. Overrides bind to the opaque `ext_...`
-page handle in that session: the upstream extension does not expose a durable
-physical Chrome tab identifier. If an identity changes (e.g. navigation), the
-old override no longer addresses that tab; administrators must refresh and
-reapply the override. Use restrictive session-level defaults when access must
-survive tab navigation. `run_code_unsafe` requires Read, Interact, Developer and Unsafe Code to be
+bounded by the parent session rights. Overrides bind to the opaque `ext_...` page handle in that session. The
+upstream extension provides positional indices and title/URL, not a durable
+physical Chrome tab ID. When a managed agent navigates or interacts with a
+specified tab, the Hand preserves its page handle **only after verifying that
+the selected tab is uniquely addressable and every other tab is unchanged**;
+per-tab grants and revocations therefore survive verified Hand-owned navigation.
+Element references remain snapshot-scoped and must still be refreshed.
+
+If a user, the extension, or another client changes a restricted tab outside
+the managed session, the missing/stale handle **blocks all agent operations in
+that named session**, including page listing and new-tab creation; the broader
+session rights are never silently substituted. The authenticated operator can
+still use **List connected tabs** in Control Panel, remove the stale override,
+then apply the same restriction to the newly observed tab before saving.
+Explicitly removing an override restores its parent session grants. A closed
+restricted tab or a Hand restart can require the same rebind process. Since
+the upstream does not expose immutable tab identity, an indistinguishable tab
+replacement between two observations cannot be detected; use session-level
+restrictions for guarantees that must survive arbitrary external changes. `run_code_unsafe` requires Read, Interact, Developer and Unsafe Code to be
 explicitly enabled; normal JavaScript evaluation requires Read, Interact and
 Developer rights.
 
@@ -141,8 +159,10 @@ per call; connecting External never changes another caller's default.
 
 External page handles represent uniquely identifiable upstream tab titles and
 URLs, not raw positional indices. Unchanged unique tabs retain their page IDs
-across unrelated additions, removals, reordering and neighboring navigation;
-the changed tab gets a new handle. Read-only revalidation of the same
+across unrelated additions, removals, reordering and neighboring navigation.
+A changed tab receives a new handle if the change is observed out of band;
+verified navigation or interaction initiated by the Hand preserves the
+original selected-tab handle. Read-only revalidation of the same
 approved MCP session also preserves these page IDs while invalidating element
 references. A new upstream MCP session or explicit Disconnect invalidates all
 old page IDs. Element references are invalidated on inventory change and must

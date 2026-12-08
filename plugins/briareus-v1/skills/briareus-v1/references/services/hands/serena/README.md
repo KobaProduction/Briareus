@@ -7,12 +7,16 @@ Serena distribution or language-server installation. Its private Streamable
 HTTP endpoint uses the shared MCP runtime, discovery, audit and telemetry.
 Gateway retains the external OIDC boundary.
 
-The independently deployed [Serena Engine](../../../engines/serena/README.md)
-owns the pinned Python distribution and its stdio MCP children. The Hand
-opens an authenticated-by-UID Unix socket in the existing private Serena
-state volume. No TCP listener, engine MCP identity, or new shared secret is
-introduced. The Hand's workspace mount is read-only; the Engine is the
-writer of project files and private HOME directories. The Hand alone writes
+The independently built [`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp)
+provider owns the upstream Python distribution and its multi-project stdio
+children in a separate private container. The former Briareus-owned Engine source and image recipe have been retired.
+There is no Briareus-owned Engine application: the separate upstream provider
+is a prerequisite of this Hand, not one of V1's 18 core/Hand resources (see
+[ADR 0005](../../../docs/decisions/0005-external-native-providers.md)). The
+Hand opens an authenticated-by-UID Unix socket in the existing private Serena
+state volume. No TCP listener, extra public MCP identity, or new shared secret
+is introduced. The Hand's workspace mount is read-only; the upstream provider
+writes project files and private HOME directories. The Hand alone writes
 the registry. Both keep the existing UID 1000 and internal paths.
 
 Each registered project has a serialized stdio session with a bounded
@@ -21,8 +25,8 @@ committed edit to be replayed. A lost engine transport produces an explicit
 unknown-outcome error. A new independent request can start a fresh session
 only after the previous session's cleanup is confirmed. Stop and idle eviction
 close the socket and wait for engine-owned process group termination.
-An engine restart invalidates the cached catalog by its boot identity;
-Hand health requires the independent engine's health handshake.
+A provider restart invalidates the cached catalog by its boot identity;
+Hand health requires the external provider's health handshake.
 The registry retains the existing `projects.json` format and state volume,
 and project HOME directories retain their identities. Registration and
 unregistration use atomic replacement of the registry; neither deletes
@@ -55,24 +59,25 @@ call is never evicted; when a positive process limit has been reached,
 a new request will evict the least recently used idle session. Existing project registrations and code files persist.
 Failures closing one project are logged and do not disable the next sweep.
 
-The Engine container runs with `init: true` to reap orphaned descendants.
-The existing `SERENA_MEMORY_LIMIT` (3 GiB default) now limits the Engine and
-its LSP children. The independent Rust Hand uses
+The independently deployed Serena provider container runs with `init: true`
+to reap orphaned descendants.
+The existing `SERENA_MEMORY_LIMIT` (3 GiB default) limits the external
+provider and its LSP children. The independent Rust Hand uses
 `SERENA_HAND_MEMORY_LIMIT` (512 MiB default). Set both bounds according to
 measured usage. Project concurrency settings remain the Hand's operational
-policy; set the same `SERENA_MAX_PROCESSES` on both applications so the Engine
-also enforces the limit. The Engine is not rebuilt when the Hand changes.
+policy; set the same `SERENA_MAX_PROCESSES` on both applications so the provider
+also enforces the limit. The provider is not rebuilt when the Hand changes.
 
 Language runtimes belong to Server's shared `<SERVER_MOUNT_PATH>/toolchains`.
 Each Serena child prepends `toolchains/bin` from that mount to its PATH, using
 the same Node.js, Bun and Go entry points as Server. Install and update those
-toolchains through Server; they are not bundled again. Python for Serena
-itself remains in the Engine's frozen environment. Its pinned source and
-artifact recipe are owned by the independent Engine.
+toolchains through Server; they are not bundled again. Python for upstream Serena remains exclusively in the provider's frozen
+environment. Its source, Dockerfile, build recipe and CI are owned by the
+[`serena-mcp` fork](https://github.com/KobaProduction/serena-mcp).
 
 The Hand retains a read-only workspace view for canonical folder validation.
-The Engine validates the same path again, owns the private HOME and uses the
-operator-owned configuration below. The Engine is a private utility, not
+The external provider validates the same path again, owns the private HOME and
+uses the operator-owned configuration below. It is a private utility, not
 another public Hand.
 
 A monorepo must select its languages and workspace folders in

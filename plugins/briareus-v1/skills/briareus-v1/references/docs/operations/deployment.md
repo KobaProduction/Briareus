@@ -4,7 +4,13 @@
 
 ## Topology and isolation
 
-One V1 node contains Control Panel UI, Control Panel API, Gateway and Dependencies (PostgreSQL/Valkey/Chromium). Hands are independently deployed and share the selected node's private Coolify Destination/network. External OIDC, native Ghidra MCP, the independent radare2 engine and [Serena Engine](../../engines/serena/README.md) are managed outside these resources. Serena Engine has its own build and Watch Paths; it is not a public MCP application. Two V1 nodes have separate public origins, `BRIAREUS_NODE_ID` roles, Destinations, databases, workspaces, browser profiles and volumes.
+One V1 node contains Control Panel UI, Control Panel API, Gateway and Dependencies (PostgreSQL/Valkey/Chromium). Hands are independently deployed and share the selected node's private Coolify Destination/network. External OIDC, native Ghidra MCP, the independent radare2 engine and the private
+[`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp)
+provider are managed outside these resources. The fork owns its Python
+runtime, multi-project manager, image and Watch Paths; it is not a public
+MCP application or a Briareus-owned Engine resource. These upstream runtimes
+remain prerequisites for their Hands; do not remove their production containers
+or volumes when retiring a former Briareus Engine. Two V1 nodes have separate public origins, `BRIAREUS_NODE_ID` roles, Destinations, databases, workspaces, browser profiles and volumes.
 
 Gateway is the only public receiver. It proxies `/admin/*`, `/api/*` and each independently connected MCP path. Missing optional Hands do not block the core; an identity-provider outage and a Hand outage are different operational failures.
 
@@ -35,8 +41,7 @@ Watch Paths to unrelated owners or redeploy unchanged Dependencies.
 4. Generate or check the deployment catalog, restricted Docker contexts and Coolify entrypoints:
 
 ```sh
-uv run --frozen --no-env-file --group quality python scripts/briareus_catalog.py --check
-uv run --frozen --no-env-file --group quality python scripts/briareus_dockerfiles.py --check
+cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --catalog-check
 cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
 ```
 

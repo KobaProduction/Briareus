@@ -1,61 +1,53 @@
-# Briareus validation
+# Briareus V1 native validation
 
-Focused tests live beside their owning service under `services/<owner>/tests`.
-Cross-service contracts live in `tests/integration/contracts`, isolated external
-identity fixtures in `tests/fixtures`, and reusable harnesses in `tests/support`.
+The active test harnesses are implemented in Rust beside their owners under
+`services/*/tests`, `scripts/{compose-native,local-native,quality-native,brand-native}`
+and the respective Hand crates. Shared behavior and deployment isolation are
+exercised with native Rust tests and disposable in-memory/loopback fixtures.
 
-Run one suite from the repository root:
+Focused examples (repository root):
 
 ```sh
-python tests/run_briareus_contracts.py test_briareus_deployment_boundaries
+cargo test --locked --manifest-path scripts/compose-native/Cargo.toml
+cargo test --locked --manifest-path scripts/local-native/Cargo.toml
+cargo test --locked --manifest-path scripts/quality-native/Cargo.toml
+cargo test --locked --manifest-path services/gateway/Cargo.toml
 ```
 
-Native Compose rendering and Coolify deployment-model tests run with
-`cargo test --locked --manifest-path scripts/compose-native/Cargo.toml`.
-The full local quality gate requires Cargo; the optional Docker Python contract
-runner remains a separate check for Python-owned code.
+The `scripts/local-native` suite validates bootstrap, isolated owner Compose,
+retired credential rejection, build inputs, safe mounts and image packaging.
+The Compose crate owns Coolify topology, inventory, dependency closure and
+Watch Paths. Gateway/API cross-process acceptance is implemented in
+`services/gateway/tests/native_control_panel_runtime.rs`, and the aggregate
+builds actual native Gateway, API and GitLab executables before running it
+with the real isolated service processes and RSA/OIDC fixtures. Owner-focused
+Rust suites cover deployment boundaries, provenance, skill marketplace,
+quality receipts, identity and hand routing without Python glue.
 
-At the final review boundary, run the aggregate once:
+At the final review boundary run the one mandatory aggregate receipt:
 
 ```sh
-cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
+BRIAREUS_TEST_DATABASE_BACKEND=sqlite \
+  cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
 ```
 
-The quality-policy crate at `scripts/quality-native` has its own locked
-Cargo tests for Git state, fingerprints, backend-specific receipts and
-failed validation. The Git hooks only validate a matching native receipt;
-Python validators cannot issue it. The aggregate builds its Gateway, API and
-GitLab process fixtures before invoking the Python integration suite, and
-passes the actual Cargo-reported executable paths to it. Component-only native checks are not
-a substitute for the aggregate release receipt.
+The Quality Gate owns exact Git tree/index fingerprints and backend-specific
+receipts required by both native Git hooks. Native Rustfmt, strict Clippy and
+owner Cargo tests are necessary but do not by themselves authorize a commit.
+Briareus has no Python sources or root Python quality environment. The
+independent `KobaProduction/serena-mcp` fork owns the upstream Python runtime,
+its multi-project supervisor, language servers and admission tests. The Rust
+Hand's cross-process tests use that explicitly selected external source.
 
-The default contract runner uses the local frozen development environment
-without Docker on every platform. A separate frozen Linux contract image remains
-available with `python tests/run_briareus_contracts.py --docker` when Docker
-conformance is intentionally requested. A Docker run uses a read-only source
-snapshot excluding ignored state, credentials and frontend node_modules.
-Product deployments do not depend on either test mode.
-
-## Database acceptance
-
-SQLite is the default local test engine; PostgreSQL is opt-in. Neither requires
-Docker to run the normal suite:
+SQLite local acceptance does not prove PostgreSQL. To exercise PostgreSQL,
+provide the explicit disposable PostgreSQL binary toolchain and run:
 
 ```sh
-cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
 BRIAREUS_TEST_DATABASE_BACKEND=both BRIAREUS_TEST_POSTGRES_MODE=native \
   cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
 ```
 
-`sqlite`, `postgresql`, and `both` each earn a separate test receipt. Local
-commit and push hooks accept the receipt for the selected backend (SQLite by
-default). PostgreSQL-specific acceptance is retained in CI with native PostgreSQL
-when database components change. A SQLite receipt **does not** claim Postgres
-advisory-lock or transaction-rollback coverage. For native/external test-only
-PostgreSQL and backend configuration, see `services/control-panel/api/tests/README.md`.
-
-The former Python Gateway/API runtime integration suite and its issuer fixtures
-were retired in favor of `services/gateway/tests/native_control_panel_runtime.rs`.
-The aggregate runs this Rust contract against the actual built Gateway/API
-fixtures before the remaining Python suite; the dedicated Gateway workflow
-also invokes it after building the native binaries.
+Live Coolify deployment, real OIDC client permissions, PostgreSQL state and
+consumer MCP acceptance require independent production evidence; see
+[operations testing](../docs/operations/testing.md) and
+[database tests](../services/control-panel/api/tests/README.md).

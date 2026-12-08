@@ -34,7 +34,7 @@ SVG рядом с PNG предназначен для использования
 | Название | Description (English) | MCP Server URL (Tambov) | Картинка PNG |
 | --- | --- | --- | --- |
 | Briareus V1 / Playwright | Automate browser interactions, navigate pages, inspect content, and capture screenshots with Playwright. | `https://briareus.tmb.koba.nexus/web/playwright/mcp` | [playwright.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/playwright.png) |
-| Briareus V1 / Appium | Automate operator-approved Android and iOS mobile test devices through native Rust and Appium WebDriver. | `https://briareus.tmb.koba.nexus/mobile/appium/mcp` | [appium.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.png) |
+| Briareus V1 / Appium | Control approved Android emulators and iOS simulators (virtual devices) with Rust and Appium WebDriver: inspect UI, interact with elements, capture screenshots, and manage sessions. | `https://briareus.tmb.koba.nexus/mobile/appium/mcp` | [appium.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.png) |
 | Briareus V1 / Server | Work with workspace files, execute terminal commands, and manage background jobs. | `https://briareus.tmb.koba.nexus/infrastructure/server/mcp` | [server.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/server.png) |
 | Briareus V1 / GitHub | Work with GitHub repositories, branches, commits, issues, and pull requests. | `https://briareus.tmb.koba.nexus/svc/github/mcp` | [github.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/github.png) |
 | Briareus V1 / GitLab | Work with GitLab projects, repositories, merge requests, and pipelines. | `https://briareus.tmb.koba.nexus/svc/gitlab/mcp` | [gitlab.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/gitlab.png) |
@@ -52,6 +52,46 @@ SVG рядом с PNG предназначен для использования
 только HTTPS-origin, проверив адрес в разделе подключения Control Panel.
 Наличие строки в каталоге не гарантирует, что Hand развёрнут и доступен.
 Все подключения используют OAuth; для Tambov issuer — `https://auth.koba.nexus`.
+
+## Appium — эмуляторы Android и симуляторы iOS: подключение к ChatGPT
+
+| Поле | Значение для Tambov |
+| --- | --- |
+| Name | `Briareus V1 / Appium` |
+| Description (English; вставляйте без изменений) | Control approved Android emulators and iOS simulators (virtual devices) with Rust and Appium WebDriver: inspect UI, interact with elements, capture screenshots, and manage sessions. |
+| MCP Server URL | `https://briareus.tmb.koba.nexus/mobile/appium/mcp` |
+| Transport | Streamable HTTP |
+| Authentication | OAuth (через существующий доступ к ноде) |
+| OAuth issuer | `https://auth.koba.nexus` |
+| OAuth protected-resource metadata | `https://briareus.tmb.koba.nexus/.well-known/oauth-protected-resource/mobile/appium/mcp` |
+| PNG для поля Icon | [appium.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.png) (192×192, 9 543 байта) |
+| SVG для векторных интерфейсов | [appium.svg](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.svg) |
+
+PNG — официальный цветной знак Appium в рамке Briareus, SHA-256
+`f5611e704b733b73d5546b8433816e737253b49fce15859fe9f624ca6bf7fd36`.
+В ChatGPT загружается именно PNG, а не SVG. Не вставляйте служебные
+секреты или WebDriver URL в поля карточки подключения.
+
+**Что доступно (виртуальные устройства):** `list_mobile_profiles` перечисляет разрешённые оператором
+профили; `create_mobile_session` и `close_mobile_session` управляют жизненным
+циклом, `get_mobile_ui` читает UI XML, `get_mobile_screenshot` получает PNG,
+`find_mobile_element` и `tap_mobile_element` находят и нажимают элементы,
+`mobile_back` выполняет Back. Сервис не предоставляет произвольный запуск
+приложений, исполнение команд на хосте, установку драйверов или смену
+Appium Server URL из вызова агента. После создания сессии агент использует
+выданный Hand `lease_id`; аренда защищена OAuth-доступом к ноде, но **не**
+привязана к отдельному пользователю. Не передавайте аренду между операторами.
+
+**Проверка подключения:** пройдите OAuth, убедитесь, что клиент получил
+8 инструментов, затем выполните безопасный `list_mobile_profiles`.
+Появление формы OAuth или статус Healthy в Coolify ещё не доказывают
+авторизованный вызов из ChatGPT. По состоянию на 8 декабря 2026 года
+Rust Hand на Tambov и реальный Android AVD прошли приватную MCP-приёмку;
+проверка через авторизованное подключение ChatGPT и iOS Simulator пока
+не завершена. Рабочий macOS/Xcode/XCUITest-хост для iOS не подтверждён,
+а автоматический запуск Windows Appium после перезагрузки не принят.
+Текущие результаты и остающиеся критерии — [задача #558](https://github.com/KobaProduction/Briareus/issues/558)
+и [контракт Appium Hand](../services/hands/appium/README.md).
 
 В описаниях анализаторов используются однозначные технические термины:
 program analysis, machine instructions, C pseudocode, behavior contracts.

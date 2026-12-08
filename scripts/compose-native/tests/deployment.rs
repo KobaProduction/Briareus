@@ -52,10 +52,7 @@ fn every_owned_entrypoint_is_current_and_round_trips() {
     let root = root();
     let paths = owners();
     assert!(paths.len() >= 15);
-    assert_eq!(
-        materialize(&root, true).unwrap(),
-        paths.len() + owner_paths(&root.join("engines")).unwrap().len()
-    );
+    assert_eq!(materialize(&root, true).unwrap(), paths.len());
     for path in paths {
         let expected = render(&root, &path).unwrap();
         let generated = path.with_file_name("docker-compose.coolify.yaml");
@@ -518,9 +515,8 @@ fn portable_validation_covers_all_owned_and_fixture_models_without_docker() {
     use briareus_compose::{compose_paths, validate};
     let root = root();
     let paths = compose_paths(&root).unwrap();
-    let expected = 1
-        + (owners().len() + owner_paths(&root.join("engines")).unwrap().len()) * 2
-        + owner_paths(&root.join("tests/fixtures")).unwrap().len();
+    let expected =
+        1 + owners().len() * 2 + owner_paths(&root.join("tests/fixtures")).unwrap().len();
     assert_eq!(paths.len(), expected);
     assert_eq!(paths.iter().collect::<BTreeSet<_>>().len(), expected);
     assert!(paths.contains(&root.join("docker-compose.yaml")));
@@ -652,32 +648,23 @@ fn docker_mode_invokes_only_config_and_propagates_failure() {
 }
 
 #[test]
-fn serena_engine_is_private_and_shares_only_the_existing_volumes() {
+fn serena_hand_preserves_shared_private_state_without_owning_upstream_python() {
     let root = root();
-    let path = root.join("engines/serena/docker-compose.yaml");
-    let engine = read(&path.with_file_name("docker-compose.coolify.yaml")).unwrap();
-    assert_eq!(
-        fs::read_to_string(path.with_file_name("docker-compose.coolify.yaml")).unwrap(),
-        render(&root, &path).unwrap()
-    );
     let hand = read(&root.join("services/hands/serena/docker-compose.coolify.yaml")).unwrap();
-    assert_eq!(engine["volumes"], hand["volumes"]);
+    let adapter = &hand["services"]["serena-mcp-hand"];
+    assert_eq!(adapter["user"], "1000:1000");
+    assert_eq!(hand["volumes"]["serena-state"]["external"], true);
     assert_eq!(
-        engine["volumes"]["serena-state"]["name"],
+        hand["volumes"]["serena-state"]["name"],
         "${SERENA_STATE_VOLUME}"
     );
-    assert_eq!(engine["volumes"]["serena-state"]["external"], true);
-    let worker = &engine["services"]["serena-engine"];
-    let adapter = &hand["services"]["serena-mcp-hand"];
-    for field in ["ports", "secrets", "expose"] {
-        assert!(worker.get(field).is_none());
-    }
-    assert!(
-        worker["environment"]
-            .get("BRIAREUS_SERVICE_TOKEN")
-            .is_none()
-    );
-    assert_eq!(worker["user"], adapter["user"]);
     assert!(mounts(adapter).iter().any(|m| m.0 == "workspace" && m.3));
-    assert!(mounts(worker).iter().any(|m| m.0 == "workspace" && !m.3));
+    assert!(
+        mounts(adapter)
+            .iter()
+            .any(|m| m.0 == "serena-state" && !m.3)
+    );
+    let recipe = fs::read_to_string(root.join("services/hands/serena/Dockerfile")).unwrap();
+    assert!(recipe.contains("briareus-serena"));
+    assert!(recipe.contains("! command -v python"));
 }

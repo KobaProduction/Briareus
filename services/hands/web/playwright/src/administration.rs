@@ -45,6 +45,10 @@ impl From<SessionError> for Failure {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid Playwright configuration",
             ),
+            SessionError::TabIdentityChanged => Self(
+                StatusCode::CONFLICT,
+                "tab identity changed; administrator must rebind its permissions",
+            ),
             SessionError::Denied => Self(
                 StatusCode::FORBIDDEN,
                 "browser session rights deny this operation",
