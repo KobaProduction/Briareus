@@ -1,0 +1,47 @@
+/** Synthetic Playwright-managed session UI fixture; no real browser/admin calls. */
+import { createApp, h } from "vue"
+import "@/app/styles.css"
+import type { BrowserManagedConfiguration, BrowserManagedSession, BrowserManagedPages } from "@/shared/api/browser"
+
+if (location.hostname !== "127.0.0.1" && location.hostname !== "server-mcp-hand") throw new Error("Isolated fixture host only")
+window.__BRIAREUS_CONTROL_PANEL_UI_CONFIG__ = { preview: true, telemetry: { enabled: false }, events: { mode: "mock" } }
+const originalFetch = window.fetch
+window.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input), location.origin)
+  if (url.origin === location.origin && !url.pathname.startsWith("/api/")) return originalFetch(input, init)
+  throw new Error("Unexpected fixture HTTP request")
+}
+const { controlPanelApi } = await import("@/shared/api/control-panel")
+const { i18n } = await import("@/shared/i18n")
+const { default: ManagedSessions } = await import("@/pages/services/web/playwright/settings/ManagedSessions.vue")
+const { default: ConfirmationHost } = await import("@/shared/ui/ConfirmationHost.vue")
+const rights = { read: true, navigate: true, interact: true, developer: false, files: false, unsafe_code: false }
+const initialSession: BrowserManagedSession = { id: "bs_fixture", label: "Existing session", rights: { ...rights }, tabs: [] }
+let serverPolicy: BrowserManagedConfiguration = { revision: 1, prompt_english: "Use Internal unless the user requests External.", external_mcp_url: "http://example.test:8931/mcp", session_defaults: { ...rights }, sessions: [initialSession] }
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
+const fixture = {
+  loads: 0, saves: 0, creations: 0, deferSave: false, releaseSave: () => undefined,
+  setLocale: (locale: "en" | "ru") => { i18n.global.locale.value = locale },
+}
+Object.assign(window, { managedSessionsFixture: fixture })
+controlPanelApi.browserManagedConfiguration = async () => { fixture.loads++; return clone(serverPolicy) }
+controlPanelApi.saveBrowserManagedConfiguration = async value => {
+  fixture.saves++
+  if (fixture.deferSave) {
+    await new Promise<void>(resolve => { fixture.releaseSave = resolve })
+    fixture.releaseSave = () => undefined
+  }
+  serverPolicy = clone(value); serverPolicy.revision++
+  return clone(serverPolicy)
+}
+controlPanelApi.createBrowserManagedSession = async label => {
+  fixture.creations++
+  const session: BrowserManagedSession = { id: `bs_new_${fixture.creations}`, label, rights: clone(serverPolicy.session_defaults), tabs: [] }
+  serverPolicy.sessions.push(session)
+  serverPolicy.revision++
+  return clone(session)
+}
+controlPanelApi.browserManagedPages = async (): Promise<BrowserManagedPages> => ({ count: 0, pages: [] })
+i18n.global.locale.value = "en"
+const app = createApp({ render: () => h("main", { class: "max-w-screen-xl p-3" }, [h(ManagedSessions), h(ConfirmationHost)]) })
+app.use(i18n); app.mount("#app")
