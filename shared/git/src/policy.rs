@@ -134,6 +134,15 @@ impl RuntimePolicy {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn local_policy_never_contacts_control_panel_without_owner_authority() {
+        let local = PolicyClient::local_unavailable();
+        assert!(matches!(
+            local.current(Provider::GitLab, None).await,
+            Err(briareus_hand_core::HandError::Configuration)
+        ));
+    }
+
     #[test]
     fn all_eight_policy_combinations_per_provider() {
         for provider in [Provider::GitHub, Provider::GitLab] {
@@ -255,6 +264,15 @@ impl PolicyClient {
             owner: None,
         })
     }
+    /// An isolated loopback instance has no account authority or fallback
+    /// to the optional administration API; every policy request fails closed.
+    pub fn local_unavailable() -> Self {
+        Self {
+            http: None,
+            owner: None,
+        }
+    }
+
     pub fn from_owner(owner: OwnerStore) -> Self {
         Self {
             http: None,

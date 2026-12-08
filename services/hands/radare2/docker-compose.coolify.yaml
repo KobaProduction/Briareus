@@ -11,7 +11,6 @@ services:
     environment:
       BIND_HOST: 0.0.0.0
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
-      CONTROL_PANEL_URL: "http://control-panel-api:8000"
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"
       OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"

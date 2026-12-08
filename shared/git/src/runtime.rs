@@ -108,14 +108,6 @@ pub async fn run<P: SourceControlProvider + 'static>(provider: P, mode: Mode) ->
     let private = mode == Mode::Private;
     let bind: IpAddr = value("BIND_HOST", if private { "0.0.0.0" } else { "127.0.0.1" }).parse()?;
     let port: u16 = value("PORT", "8000").parse()?;
-    let url = value(
-        "CONTROL_PANEL_URL",
-        if private {
-            "http://control-panel-api:8000"
-        } else {
-            "http://127.0.0.1:8000"
-        },
-    );
     let discovery_enabled = boolean("RUST_MCP_DISCOVERY_ENABLED", private)?;
     let valkey_url = value(
         "VALKEY_URL",
@@ -136,10 +128,7 @@ pub async fn run<P: SourceControlProvider + 'static>(provider: P, mode: Mode) ->
         {
             return Err(HandError::Configuration.into());
         }
-    } else if !bind.is_loopback()
-        || !is_loopback_url(&url)
-        || (discovery_enabled && !is_loopback_url(&valkey_url))
-    {
+    } else if !bind.is_loopback() || (discovery_enabled && !is_loopback_url(&valkey_url)) {
         return Err(HandError::Invalid("local loopback validation only".into()).into());
     }
     let service_token = value("BRIAREUS_SERVICE_TOKEN", "");
@@ -159,7 +148,7 @@ pub async fn run<P: SourceControlProvider + 'static>(provider: P, mode: Mode) ->
     };
     let policy = match &directory {
         AccountSource::Owner(owner) => PolicyClient::from_owner(owner.clone()),
-        AccountSource::EmptyLocal(_) => PolicyClient::new(&url, &service_token)?,
+        AccountSource::EmptyLocal(_) => PolicyClient::local_unavailable(),
     };
     let identity = briareus_service_catalog::builtin_services()?
         .into_iter()

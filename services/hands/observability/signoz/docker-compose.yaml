@@ -26,7 +26,6 @@ services:
     environment:
       PORT: "8000"
       BIND_HOST: "0.0.0.0"
-      CONTROL_PANEL_URL: "http://control-panel-api:8000"
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
       BRIAREUS_ENCRYPTION_KEY: "${BRIAREUS_ENCRYPTION_KEY:?}"
       POSTGRES_HOST: "postgres"

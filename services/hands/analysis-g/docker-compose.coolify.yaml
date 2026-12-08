@@ -10,7 +10,6 @@ services:
       dockerfile: services/hands/analysis-g/Dockerfile
     environment:
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
-      CONTROL_PANEL_URL: "http://control-panel-api:8000"
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       GHIDRA_MCP_URL: "http://ghidra-mcp-hand:8000/mcp"
       OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"

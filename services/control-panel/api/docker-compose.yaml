@@ -10,7 +10,6 @@ services:
       TZ: ${TZ:-Europe/Moscow}
       VALKEY_URL: redis://valkey:6379/0
       VALKEY_NAMESPACE: briareus:v1
-      CONTROL_PANEL_URL: http://control-panel-api:8000
       BRIAREUS_SERVICE_TOKEN: ${BRIAREUS_SERVICE_TOKEN:?}
       OTEL_SERVICE_NAME: briareus-control-panel-api
       BRIAREUS_ENCRYPTION_KEY: ${BRIAREUS_ENCRYPTION_KEY:?}
