@@ -99,7 +99,9 @@ pub enum ExternalError {
         "a named Chrome session is configured; use browser_sessions and its session_id instead of creating a separate legacy group"
     )]
     ManagedSessionRequired,
-    #[error("External Playwright MCP is not connected; use browser_connect with mode=external")]
+    #[error(
+        "External Playwright MCP is not connected. Check browser_sessions and use an existing session_id when a named session exists; browser_connect(mode=external) is only for the legacy connector when no named session exists"
+    )]
     Disconnected,
     #[error("unknown external Playwright tool")]
     Unknown,
@@ -1109,6 +1111,14 @@ mod tests {
         let expected: Value =
             serde_json::from_str(include_str!("../tests/fixtures/external-disabled.json")).unwrap();
         assert_eq!(External::describe(&State::default(), &policy), expected);
+    }
+
+    #[test]
+    fn disconnected_legacy_error_points_to_named_session_without_reconnect_loop() {
+        let error = ExternalError::Disconnected.to_string();
+        assert!(error.contains("browser_sessions"));
+        assert!(error.contains("session_id"));
+        assert!(error.contains("no named session exists"));
     }
 
     #[test]

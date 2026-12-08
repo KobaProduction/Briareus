@@ -155,6 +155,13 @@ real two-agent/two-group acceptance before production rollout.
 
 ## Backend routing
 
+The `mode=external` examples below describe the **legacy unnamed connector only**.
+When any named session is configured, this legacy connector cannot create another
+Chrome group: call `browser_sessions`, select its `session_id`, and pass it to
+`browser_status`, `browser_pages`, `browser_connect`, and subsequent actions.
+Do not treat a disconnected legacy-browser error as an instruction to retry
+`browser_connect(mode=external)` when named sessions exist.
+
 The public MCP catalog has a fixed 29 tools (the original 27 plus two named-session operations). It does not append the upstream
 browser tool catalog or advertise duplicate `external_*` browser tools. Internal
 is the default. The shared MCP HTTP transport is stateless, so mode is explicit
