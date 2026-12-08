@@ -17,7 +17,11 @@ For named External sessions, see the [session, rights and English-prompt
 contract](../../services/hands/web/playwright/README.md#named-managed-sessions-and-english-agent-guidance).
 These sessions are selected explicitly by `session_id`, not by a global mode.
 The legacy unnamed External connector is retained for compatibility; it does
-not inherit managed-session permissions.
+not inherit managed-session permissions. Managed tab-specific grants keep their
+opaque page handles across verified Hand-owned navigation. If an external tab
+changes identity without proof of continuity, all agent operations in that
+named session fail closed until the administrator rebinds or removes the stale
+override. The upstream does not supply immutable physical Chrome tab IDs.
 
 ## Failure classification
 

@@ -73,12 +73,25 @@ still uses transitional Panel-owned settings and remains separate pending #594.
 
 The default rights for newly created named sessions are Read, Navigate and
 Interact; Developer, Files and Unsafe Code are off. Tab-level restrictions are
-bounded by the parent session rights. Overrides bind to the opaque `ext_...`
-page handle in that session: the upstream extension does not expose a durable
-physical Chrome tab identifier. If an identity changes (e.g. navigation), the
-old override no longer addresses that tab; administrators must refresh and
-reapply the override. Use restrictive session-level defaults when access must
-survive tab navigation. `run_code_unsafe` requires Read, Interact, Developer and Unsafe Code to be
+bounded by the parent session rights. Overrides bind to the opaque `ext_...` page handle in that session. The
+upstream extension provides positional indices and title/URL, not a durable
+physical Chrome tab ID. When a managed agent navigates or interacts with a
+specified tab, the Hand preserves its page handle **only after verifying that
+the selected tab is uniquely addressable and every other tab is unchanged**;
+per-tab grants and revocations therefore survive verified Hand-owned navigation.
+Element references remain snapshot-scoped and must still be refreshed.
+
+If a user, the extension, or another client changes a restricted tab outside
+the managed session, the missing/stale handle **blocks all agent operations in
+that named session**, including page listing and new-tab creation; the broader
+session rights are never silently substituted. The authenticated operator can
+still use **List connected tabs** in Control Panel, remove the stale override,
+then apply the same restriction to the newly observed tab before saving.
+Explicitly removing an override restores its parent session grants. A closed
+restricted tab or a Hand restart can require the same rebind process. Since
+the upstream does not expose immutable tab identity, an indistinguishable tab
+replacement between two observations cannot be detected; use session-level
+restrictions for guarantees that must survive arbitrary external changes. `run_code_unsafe` requires Read, Interact, Developer and Unsafe Code to be
 explicitly enabled; normal JavaScript evaluation requires Read, Interact and
 Developer rights.
 
@@ -132,8 +145,10 @@ per call; connecting External never changes another caller's default.
 
 External page handles represent uniquely identifiable upstream tab titles and
 URLs, not raw positional indices. Unchanged unique tabs retain their page IDs
-across unrelated additions, removals, reordering and neighboring navigation;
-the changed tab gets a new handle. Read-only revalidation of the same
+across unrelated additions, removals, reordering and neighboring navigation.
+A changed tab receives a new handle if the change is observed out of band;
+verified navigation or interaction initiated by the Hand preserves the
+original selected-tab handle. Read-only revalidation of the same
 approved MCP session also preserves these page IDs while invalidating element
 references. A new upstream MCP session or explicit Disconnect invalidates all
 old page IDs. Element references are invalidated on inventory change and must

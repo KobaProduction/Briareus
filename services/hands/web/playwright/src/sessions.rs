@@ -15,6 +15,9 @@ use tokio::sync::Mutex;
 pub struct Sessions {
     store: Store,
     connections: Arc<Mutex<HashMap<String, External>>>,
+    // Serialize the inventory/policy preflight with the corresponding action
+    // for all agents intentionally sharing a managed session.
+    operation_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
@@ -24,12 +27,15 @@ pub enum SessionError {
     Browser(#[from] ExternalError),
     #[error("browser action is not permitted by the current session or tab policy")]
     Denied,
+    #[error("tab identity changed; administrator must rebind or remove its permissions")]
+    TabIdentityChanged,
 }
 impl Sessions {
     pub fn new(store: Store) -> Self {
         Self {
             store,
             connections: Arc::new(Mutex::new(HashMap::new())),
+            operation_locks: Arc::new(Mutex::new(HashMap::new())),
         }
     }
     pub fn store(&self) -> &Store {
@@ -111,6 +117,14 @@ impl Sessions {
         args: Value,
         settings: &Settings,
     ) -> Result<CallToolResult, SessionError> {
+        let operation_lock = {
+            let mut locks = self.operation_locks.lock().await;
+            locks
+                .entry(id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _operation_guard = operation_lock.lock().await;
         let config = self.store.read().await?;
         let session = config.session(id)?;
         let page = args
@@ -122,6 +136,36 @@ impl Sessions {
             return Err(SessionError::Denied);
         }
         let external = self.connection(id).await?;
+
+        // The official Chrome extension exposes no durable tab ID. If an
+        // administrator's per-tab handle disappears (external navigation,
+        // tab replacement, restart or ambiguity), never silently apply the
+        // broader session grant to a newly discovered page. Freeze all
+        // agent operations in this named session until the administrator
+        // inspects the full inventory and rebinds/removes the stale override.
+        // This is checked even when an agent requests a different page or a
+        // new tab: either could otherwise be the formerly restricted tab.
+        let guarded_inventory = if session.tabs.is_empty() {
+            None
+        } else {
+            let inventory = external
+                .unified_call("browser_pages", json!({}), settings)
+                .await?;
+            let pages = inventory
+                .structured_content
+                .as_ref()
+                .and_then(|v| v["pages"].as_array())
+                .ok_or(ExternalError::InvalidReply)?;
+            if session.tabs.iter().any(|tab| {
+                !pages
+                    .iter()
+                    .any(|page| page["page_id"] == tab.page_id && page["addressable"] == true)
+            }) {
+                return Err(SessionError::TabIdentityChanged);
+            }
+            Some(inventory)
+        };
+
         let mut args = args;
         if name == "browser_open"
             && args
@@ -132,7 +176,15 @@ impl Sessions {
             // An explicit open within a named session may add a tab to that group's inventory.
             args["new_tab"] = json!(true);
         }
-        let reply = external.unified_call(name, args, settings).await?;
+        let reply = if name == "browser_pages" {
+            if let Some(inventory) = guarded_inventory {
+                inventory
+            } else {
+                external.unified_call(name, args, settings).await?
+            }
+        } else {
+            external.unified_call(name, args, settings).await?
+        };
         if name == "browser_pages" {
             let mut inventory = reply
                 .structured_content

@@ -2711,8 +2711,9 @@ mod unified {
         .await;
         assert_eq!(navigated["url"], "https://navigated.example/");
         let new_id = navigated["page_id"].as_str().unwrap().to_owned();
-        assert_ne!(new_id, id);
-        error(&a, "browser_snapshot", json!({"page_id":id})).await;
+        // Briareus-initiated navigation preserves the authorized page handle;
+        // element refs, not the tab's permissions, are invalidated.
+        assert_eq!(new_id, id);
         let snap = ok(&a, "browser_snapshot", json!({"page_id":new_id})).await;
         let ref_ = ref_for(&snap, "Apply");
         let cap = call(

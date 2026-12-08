@@ -150,6 +150,7 @@ onMounted(() => { void reload() })
           <Button size="sm" variant="outline" :disabled="working" @click="loadTabs(session)">{{ t("managedSessions.listTabs") }}</Button>
         </div>
         <div v-if="pages[session.id]" class="space-y-1">
+          <p v-if="session.tabs.some((tab) => !pages[session.id]?.pages.some((page) => page.page_id === tab.page_id))" role="alert" class="rounded-md border border-destructive/50 p-2 text-xs text-destructive">{{ t("managedSessions.tabIdentityChanged") }}</p>
           <p v-if="!pages[session.id].pages.length" role="status" class="text-xs text-muted-foreground">{{ t("managedSessions.noTabs") }}</p>
           <div v-for="page in pages[session.id].pages" :key="page.page_id" class="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 p-2 text-xs">
             <div class="min-w-0 flex-1"><b class="break-words">{{ page.title || page.url }}</b><p class="truncate text-muted-foreground">{{ page.url }}</p></div>
