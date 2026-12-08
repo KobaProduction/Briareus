@@ -14,7 +14,7 @@ use rmcp::{
         StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
     },
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, future::Future, pin::Pin, sync::Arc, time::Duration};
 use thiserror::Error;
@@ -29,7 +29,7 @@ type Session = RunningService<RoleClient, ()>;
 const POLICY_LIMIT: usize = 64 * 1024;
 const MAX_TOOLS: usize = 256;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalPolicy {
     pub external_enabled: bool,
@@ -41,7 +41,7 @@ pub struct ExternalPolicy {
     pub extension_token_configured: bool,
 }
 impl ExternalPolicy {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if !(1..=1800).contains(&self.call_timeout_seconds)
             || !(30..=86400).contains(&self.idle_timeout_seconds)
             || self.profile_dir_name.is_empty()

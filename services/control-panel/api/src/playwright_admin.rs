@@ -37,10 +37,23 @@ pub struct Session {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct ExternalRuntimePolicy {
+    pub external_enabled: bool,
+    pub external_mcp_url: String,
+    pub call_timeout_seconds: u64,
+    pub auto_disconnect_enabled: bool,
+    pub idle_timeout_seconds: u64,
+    pub profile_dir_name: String,
+    pub extension_token_configured: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Configuration {
     pub revision: i32,
     pub prompt_english: String,
     pub external_mcp_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_runtime_policy: Option<ExternalRuntimePolicy>,
     pub session_defaults: Rights,
     pub sessions: Vec<Session>,
 }
@@ -144,4 +157,37 @@ pub async fn pages(token: &ServiceToken, session_id: &str) -> Result<serde_json:
             None,
         )
         .await
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn panel_proxy_preserves_playwright_owned_external_runtime_metadata() {
+        let rights = json!({
+            "read": true, "navigate": true, "interact": true,
+            "developer": false, "files": false, "unsafe_code": false
+        });
+        let value = json!({
+            "revision": 6,
+            "prompt_english": "Use Internal by default.",
+            "external_mcp_url": "http://127.0.0.1:8931/mcp",
+            "session_defaults": rights,
+            "sessions": [],
+            "external_runtime_policy": {
+                "external_enabled": true,
+                "external_mcp_url": "http://127.0.0.1:8931/mcp",
+                "call_timeout_seconds": 300,
+                "auto_disconnect_enabled": false,
+                "idle_timeout_seconds": 300,
+                "profile_dir_name": "Default",
+                "extension_token_configured": false
+            }
+        });
+        let parsed: Configuration = serde_json::from_value(value.clone()).unwrap();
+        let serialized = serde_json::to_value(parsed).unwrap();
+        assert_eq!(serialized, value);
+    }
 }

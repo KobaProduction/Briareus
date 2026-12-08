@@ -1,5 +1,6 @@
 //! Playwright-owned browser session configuration. The panel is only an editor.
 //! Every external action reads current grants from this store, never from a panel cache.
+use crate::external::ExternalPolicy;
 use serde::{Deserialize, Serialize};
 use sqlx::{
     PgPool, SqlitePool,
@@ -102,6 +103,12 @@ pub struct Configuration {
     pub revision: i32,
     pub prompt_english: String,
     pub external_mcp_url: String,
+    // Forward-compatible, typed legacy runtime settings. The managed-session
+    // policy does not use this object to select or authorize browser groups.
+    // Preserve it across management reads/writes; older deployments may have
+    // persisted it alongside the named-session configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_runtime_policy: Option<ExternalPolicy>,
     #[serde(default)]
     pub session_defaults: Rights,
     pub sessions: Vec<Session>,
@@ -112,6 +119,7 @@ impl Default for Configuration {
             revision: 1,
             prompt_english: GUIDANCE.into(),
             external_mcp_url: String::new(),
+            external_runtime_policy: None,
             session_defaults: Rights::default(),
             sessions: vec![],
         }
@@ -135,6 +143,9 @@ impl Configuration {
                 > 1024 * 1024
         {
             return Err(StoreError::Invalid);
+        }
+        if let Some(policy) = &self.external_runtime_policy {
+            policy.validate().map_err(|_| StoreError::Invalid)?;
         }
         if !self.external_mcp_url.is_empty() {
             let url = url::Url::parse(&self.external_mcp_url).map_err(|_| StoreError::Invalid)?;
@@ -434,6 +445,56 @@ mod persistence_tests {
             .unwrap();
         let restored = Store::Sqlite(again).read().await.unwrap();
         assert_eq!(restored, state);
+    }
+
+    #[tokio::test]
+    async fn stored_external_runtime_metadata_survives_legacy_config_reads_and_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let filename = dir.path().join("forward-compatible.sqlite");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(filename)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut raw = serde_json::to_value(Configuration::default()).unwrap();
+        raw["external_runtime_policy"] = serde_json::json!({
+            "external_enabled": true,
+            "external_mcp_url": "http://192.168.1.11:8931/mcp",
+            "call_timeout_seconds": 300,
+            "auto_disconnect_enabled": false,
+            "idle_timeout_seconds": 300,
+            "profile_dir_name": "Default",
+            "extension_token_configured": false
+        });
+        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
+            .bind(raw.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let store = Store::Sqlite(pool);
+        let config = store.read().await.unwrap();
+        config.validate().unwrap();
+        assert_eq!(
+            serde_json::to_value(&config).unwrap()["external_runtime_policy"],
+            raw["external_runtime_policy"]
+        );
+        let updated = store.replace(config).await.unwrap();
+        assert_eq!(updated.revision, 2);
+        assert_eq!(
+            serde_json::to_value(store.read().await.unwrap()).unwrap()["external_runtime_policy"],
+            raw["external_runtime_policy"]
+        );
     }
 
     #[test]

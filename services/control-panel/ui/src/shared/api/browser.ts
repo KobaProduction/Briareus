@@ -93,6 +93,8 @@ export interface BrowserManagedConfiguration {
   revision: number
   prompt_english: string
   external_mcp_url: string
+  /** Preserved, typed compatibility metadata; managed-session rights do not use it. */
+  external_runtime_policy?: BrowserRuntimeSettings
   session_defaults: BrowserSessionRights
   sessions: BrowserManagedSession[]
 }

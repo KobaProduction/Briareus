@@ -65,6 +65,11 @@ on Hand startup. The table stores an optimistic revision, English MCP prompt,
 named session labels, External endpoint, administrator-set default grants, session rights and optional per-tab
 rights. Database reads happen at each named-session operation; a database
 outage denies managed operations rather than using stale permissions.
+The persisted record may also contain the typed `external_runtime_policy`
+compatibility object used by earlier administration. It is validated and
+preserved across Hand and Control Panel API reads/writes; it is **not** an
+additional source of named-session grants, nor an environment variable or
+separate database. Unknown configuration fields remain rejected.
 The Control Panel API uses a fixed, service-token-authenticated, private HTTP
 management contract at `/internal/playwright/administration`, and never reads
 or writes Playwright-owned tables directly. The Hand can run and serve managed
