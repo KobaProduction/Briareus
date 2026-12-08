@@ -222,6 +222,9 @@ async fn main() -> Result<()> {
 
     // The existing Panel Fernet key is reused for owner storage without
     // rotation; source and destination keys must never diverge at cutover.
+    // Phase 1 stages and checks ALL providers before activating any of them.
+    // This prevents a late staging failure from leaving earlier owners active.
+    let mut staged = Vec::with_capacity(batches.len());
     for (owner, rows, expected) in batches {
         OwnerStore::prepare_empty(&source, owner).await?;
         let owned = PgPoolOptions::new()
@@ -260,6 +263,27 @@ async fn main() -> Result<()> {
             "source account or secret changed during copy for {}",
             owner.provider()
         );
+        staged.push((owner, rows, expected, store, owned));
+    }
+
+    // Re-check the entire immutable source set before sealing ANY owner.
+    for (owner, rows, expected, _, _) in &staged {
+        let again = read_source(&source, *owner, &cipher).await?;
+        ensure!(
+            again.len() == rows.len()
+                && expected_digest(&again)?.as_str() == expected.as_str()
+                && again
+                    .iter()
+                    .zip(rows)
+                    .all(|((ap, ac), (bp, bc))| ap == bp && ac == bc),
+            "source account or secret changed before activation for {}",
+            owner.provider()
+        );
+    }
+
+    // Phase 2 activates only after every provider staged and matched.
+    // These are separate owner transactions, not one cross-owner transaction.
+    for (owner, rows, expected, store, owned) in staged {
         store.activate(rows.len(), &expected).await?;
         let imported = store.list().await?;
         ensure!(
