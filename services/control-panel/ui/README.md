@@ -67,7 +67,19 @@ The current UI Kit uses these provenances (the `components.json` shadcn-vue file
 | Dense data tables | TanStack Table + TanStack Virtual with repository-owned `DataTable`, `PaginatedTable`, `VirtualInfiniteTable` UI |
 | Inputs and forms | Native labelled HTML controls or existing Ant components, no separate generic form runtime |
 
-The centralized `shared/api`, `shared/services` and i18n catalogs still contain some domain-specific types and names. Those are existing cross-cutting infrastructure and migration debt, **not** evidence that the whole application has completed entity-layer ownership. FSD cleanup must preserve the Gateway identity and account/permission boundaries. Do not introduce TanStack Query solely to match a component checklist: evaluate server state, realtime and account-scoped invalidation separately.
+The centralized `shared/api`, `shared/services` and i18n catalogs still contain some domain-specific types and names. Those are existing cross-cutting infrastructure and migration debt, **not** evidence that the whole application has completed entity-layer ownership. FSD cleanup must preserve the Gateway identity and account/permission boundaries.
+
+### Server-state ownership and TanStack Query decision (#598)
+
+**Decision: do not introduce TanStack Query for the current V1 state model.** The current data has explicit owners and live reconciliation semantics rather than independent cacheable page fetches:
+
+- Gateway's authoritative HttpOnly browser session provides the CSRF request context; `shared/auth/identity.ts` aborts obsolete authenticated fetches on an account change, and no response may be replayed as a new user.
+- `entities/provider-account/model/account-store.ts` holds account records; `shared/settings/store.ts` holds revisioned settings. Both use Pinia with an API snapshot, owner-specific realtime deltas, per-request generations and reconciliation on transport loss or resubscription. A server-confirmed account upsert/delete invalidates an older in-flight list snapshot and schedules an authoritative refresh; a saved settings revision supersedes a previously started settings GET without exposing a stale value to its caller.
+- `features/call-history/model/call-store.ts` owns the shared Dashboard/Calls journal, server pagination, filtered scrolling and realtime insertion/deletion reconciliation. Its request generations and event epochs keep stale pages from overwriting newer events.
+- `shared/services/store.ts` holds discovery, not authorization. A `clear()` or authoritative `accept()` invalidates outstanding periodic `refresh()` work and resets its loading state. Late responses/errors from the previous account cannot restore the old catalog. Only sidebar disclosure preferences are persisted.
+- `shared/events/bus.ts` requires topic subscription acknowledgement before it considers a topic ready; WebSocket snapshots and reconnects drive reconciliation. A limited Calls SSE fallback does not establish synchronization for other domains.
+
+Adding a second TanStack Query cache on top of these owner stores would create competing freshness and account-scoped invalidation paths without evidence of a current net benefit. Reconsider Query only for a separately measured multi-screen read domain with explicit stable query keys, cancellation, invalidation and a single source of truth; migrate that domain's owning store rather than duplicating it. This is a source-level decision, **not** an authenticated production A↔B acceptance or an assertion that all app routes have been tested. `tests/service-catalog-session-isolation.test.ts` and `tests/server-state-mutation-races.test.ts` protect session reset, authoritative settings saves, local account mutations and out-of-order synthetic API responses. Neither fixture proves a real ZITADEL A→B/B→A login.
 
 ## Discovered MCP services
 

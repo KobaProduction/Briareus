@@ -20,6 +20,7 @@ let unsubscribe: undefined | (() => void)
 let stopStatus: WatchStopHandle | undefined
 let requestRun = 0
 let eventEpoch = 0
+let mutationEpoch = 0
 let reconcileTimer = 0
 
 const identity = (provider: string, id: string) => `${provider}:${id}`
@@ -37,6 +38,7 @@ function upsert(record: AccountRecord): void {
   const key = recordIdentity(record)
   const current = state.accounts.find(item => recordIdentity(item) === key)
   if (current && current.updated_at > record.updated_at) return
+  mutationEpoch += 1
   state.accounts = current
     ? state.accounts.map(item => recordIdentity(item) === key ? record : item)
     : [record, ...state.accounts]
@@ -44,6 +46,7 @@ function upsert(record: AccountRecord): void {
 
 function remove(provider: string, id: string): void {
   const key = identity(provider, id)
+  mutationEpoch += 1
   state.accounts = state.accounts.filter(item => recordIdentity(item) !== key)
 }
 
@@ -77,12 +80,14 @@ function handle(event: BusEvent): void {
 async function reconcile(notifyErrors = false): Promise<void> {
   const run = ++requestRun
   const startedAtEpoch = eventEpoch
+  const startedAtMutationEpoch = mutationEpoch
   state.loading = true
   state.error = ""
   try {
     const response = await accountsApi.accounts({ notifyErrors })
     if (run !== requestRun) return
-    if (startedAtEpoch !== eventEpoch) {
+    if (startedAtEpoch !== eventEpoch || startedAtMutationEpoch !== mutationEpoch) {
+      // A server-confirmed create/delete or realtime delta outranks an older snapshot.
       scheduleReconcile(0)
       return
     }
@@ -91,6 +96,10 @@ async function reconcile(notifyErrors = false): Promise<void> {
     setSynced(true)
   } catch (caught) {
     if (run !== requestRun) return
+    if (startedAtEpoch !== eventEpoch || startedAtMutationEpoch !== mutationEpoch) {
+      scheduleReconcile(0)
+      return
+    }
     state.error = caught instanceof Error ? caught.message : "Unable to load accounts"
     setSynced(false)
     throw caught
