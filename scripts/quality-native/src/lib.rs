@@ -379,6 +379,26 @@ fn native_runtime_contracts_with(
 
 fn native_runtime_contracts(root: &Path) -> Result<()> {
     native_runtime_contracts_with(root, build_runtime_fixture, |root, env| {
+        // Real Gateway/API cross-process acceptance is owned by native Rust.
+        // Run only after all three Cargo-reported fixture binaries exist.
+        run_with_env(
+            root,
+            "cargo",
+            &[
+                "test",
+                "--locked",
+                "--manifest-path",
+                "services/gateway/Cargo.toml",
+                "--test",
+                "native_control_panel_runtime",
+                "--",
+                "--ignored",
+                "--nocapture",
+            ],
+            env,
+        )?;
+        // Remaining independent Python deployment/tooling contracts are
+        // retained until their native owners replace them.
         python_with_env(root, &["tests/run_briareus_contracts.py", "--all"], env)
     })
 }

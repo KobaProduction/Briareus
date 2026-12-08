@@ -157,6 +157,14 @@ rejections, ES512 JWK policy, duplicate key IDs and live key rotation. This
 replaces the retired Python OIDC/ASGI signal-isolation fixtures; the dedicated
 Gateway CI requires Rustfmt, Clippy and the native executable test alongside
 the separately owned cross-service Python integration runner.
+`tests/native_control_panel_runtime.rs` verifies the actual Gateway and API binaries
+with a disposable SQLite database and synthetic external OIDC: independent
+Gateway/API restarts, persisted identity authority, browser Code + PKCE,
+one-use callback, refresh, CSRF, realtime WebSocket and logout. The test is
+explicitly invoked only after both native binaries are built by the aggregate
+quality gate and dedicated Gateway CI; ordinary owner Cargo tests do not
+implicitly assume another owner's executable. It replaces the cross-service
+Python Gateway runtime suite and its two dedicated Python issuer fixtures.
 `tests/native_introspection.rs` verifies RFC 7662 opaque bearer authorization
 through the running Gateway against a synthetic issuer and MCP Hand. It
 cryptographically verifies each short-lived RFC 7523 machine assertion,

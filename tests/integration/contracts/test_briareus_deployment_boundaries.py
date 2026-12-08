@@ -878,7 +878,7 @@ class DeploymentIsolationContracts(unittest.TestCase):
         self.assertTrue(expected)
         for paths in (
             ["uv.lock"],
-            ["tests/support/zitadel_test_support.py"],
+            ["tests/support/deployment_models.py"],
             [".github/workflows/ci.yaml"],
         ):
             with self.subTest(paths=paths):

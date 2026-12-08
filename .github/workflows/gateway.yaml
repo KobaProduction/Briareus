@@ -14,13 +14,10 @@ on:
       - 'services/hands/svc/gitlab/**'
       - 'services/hands/server/**'
       - 'shared/cache/**'
-      - 'tests/support/machine_assertion_fixture.py'
-      - 'tests/support/zitadel_test_support.py'
       - 'shared/contracts/grafana/**'
       - 'shared/contracts/skills/**'
       - 'services/control-panel/api/**'
       - 'services/control-panel/ui/**'
-      - 'tests/integration/contracts/test_briareus_gateway_runtime.py'
       - 'shared/services/catalog/**'
       - '.github/workflows/gateway.yaml'
   push:
@@ -36,13 +33,10 @@ on:
       - 'services/hands/svc/gitlab/**'
       - 'services/hands/server/**'
       - 'shared/cache/**'
-      - 'tests/support/machine_assertion_fixture.py'
-      - 'tests/support/zitadel_test_support.py'
       - 'shared/contracts/grafana/**'
       - 'shared/contracts/skills/**'
       - 'services/control-panel/api/**'
       - 'services/control-panel/ui/**'
-      - 'tests/integration/contracts/test_briareus_gateway_runtime.py'
       - 'shared/services/catalog/**'
       - '.github/workflows/gateway.yaml'
   workflow_dispatch:
@@ -63,13 +57,6 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.95.0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: '0.9.30'
-          enable-cache: true
       - name: Check Rust formatting
         run: |
           cargo fmt --check --manifest-path services/gateway/Cargo.toml
@@ -94,11 +81,8 @@ jobs:
       - name: Verify native Server/GitLab MCP relay and persistent Server jobs
         run: |
           cargo test --locked --manifest-path services/gateway/Cargo.toml --lib native_hands::real_server_and_gitlab_hands_preserve_native_tools_across_gateway_restart -- --ignored --nocapture
-      - name: Install frozen cross-service integration fixture dependencies (no Docker)
-        run: uv sync --frozen --python 3.13 --group web --group quality --no-install-project
-      - name: Verify native Gateway and Control Panel identity runtime
+      - name: Verify native Gateway/Control Panel cross-process identity and browser sessions
         run: |
           BRIAREUS_TEST_API_BINARY="$PWD/services/control-panel/api/target/debug/briareus-control-panel-api" \
-          BRIAREUS_TEST_GATEWAY_BINARY="$PWD/services/gateway/target/debug/briareus-gateway" \
-          BRIAREUS_TEST_GITLAB_BINARY="$PWD/services/hands/svc/gitlab/target/debug/briareus-gitlab" \
-          python tests/run_briareus_contracts.py test_briareus_gateway_runtime
+          cargo test --locked --manifest-path services/gateway/Cargo.toml \
+            --test native_control_panel_runtime -- --ignored --nocapture

@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.deployment_layout import owner_directories  # noqa: E402
 
 IMAGE = "briareus-v1-contracts:local"
-TARGETED = ("test_briareus_gateway_runtime", "test_briareus_deployment_boundaries")
+TARGETED = ("test_briareus_deployment_boundaries", "test_briareus_image_packaging")
 
 
 def source_roots() -> tuple[Path, ...]:
