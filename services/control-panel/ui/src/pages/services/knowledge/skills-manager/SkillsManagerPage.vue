@@ -179,7 +179,7 @@ function removePolicy(index: number): void {
           </div>
         </template>
       </div>
-      <AppDialog :open="createSourceOpen" :title="t('skills.addSource')" :close-label="t('common.close')" @close="createSourceOpen = false">
+      <AppDialog :open="createSourceOpen" :busy="m.busy" :title="t('skills.addSource')" :close-label="t('common.close')" @close="createSourceOpen = false">
     <form class="space-y-3" @submit.prevent="submitSource">
       <div class="grid gap-3 sm:grid-cols-2">
         <label class="space-y-1 text-sm"><span>{{ t('skills.sourceId') }}</span><input v-model.trim="sourceDraft.id" :class="inputClass" required maxlength="64" placeholder="agent-workflows" :disabled="!m.writable" /></label>
@@ -190,6 +190,7 @@ function removePolicy(index: number): void {
         </template>
       </div>
       <p class="text-xs text-muted-foreground">{{ t('skills.sourceHint') }}</p>
+      <p v-if="m.error" role="alert" class="break-words rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{{ m.error }}<span v-if="m.refreshRequired" class="mt-1 block">{{ t('skills.refreshRequired') }}</span></p>
       <div class="flex flex-wrap gap-2"><Button type="submit" size="sm" :disabled="!m.writable || !sourceValid">{{ t('skills.create') }}</Button><Button size="sm" variant="outline" :disabled="m.busy" @click="createSourceOpen = false">{{ t('skills.cancel') }}</Button></div>
     </form>
       </AppDialog>
@@ -234,7 +235,7 @@ function removePolicy(index: number): void {
             <Button v-if="m.source.source.kind === 'github'" size="sm" variant="outline" :disabled="!m.writable || !m.source.settings.enabled || !m.source.active" @click="m.syncSource()"><RefreshCw class="mr-1 size-4" :class="m.busy && 'animate-spin'" />{{ t('skills.updateLibrary') }}</Button>
             <Button size="sm" :disabled="!m.writable || !m.canDraft" @click="createSkillOpen = true; if (m.skill) skillDraft.package = m.skill.package"><Plus class="mr-1 size-4" />{{ t('skills.newSkill') }}</Button>
           </div>
-          <AppDialog :open="createSkillOpen" :title="t('skills.newSkill')" :close-label="t('common.close')" @close="createSkillOpen = false">
+          <AppDialog :open="createSkillOpen" :busy="m.busy" :title="t('skills.newSkill')" :close-label="t('common.close')" @close="createSkillOpen = false">
           <form class="space-y-3" @submit.prevent="submitSkill">
             <div class="grid gap-2 sm:grid-cols-2">
               <label class="space-y-1 text-sm"><span>{{ t('skills.package') }}</span><input v-model.trim="skillDraft.package" :class="inputClass" required maxlength="64" :disabled="!m.writable" /></label>
@@ -242,6 +243,7 @@ function removePolicy(index: number): void {
             </div>
             <label class="block space-y-1 text-sm"><span>{{ t('skills.description') }}</span><input v-model.trim="skillDraft.description" :class="inputClass" required maxlength="1024" :disabled="!m.writable" /></label>
             <label class="block space-y-1 text-sm"><span>{{ t('skills.instructions') }}</span><textarea v-model="skillDraft.body" :class="inputClass + ' min-h-32 font-mono'" rows="5" spellcheck="false" :disabled="!m.writable" /></label>
+            <p v-if="m.error" role="alert" class="break-words rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{{ m.error }}<span v-if="m.refreshRequired" class="mt-1 block">{{ t('skills.refreshRequired') }}</span></p>
             <div class="flex flex-wrap gap-2"><Button type="submit" size="sm" :disabled="!m.writable || !m.canDraft || !skillValid">{{ t('skills.createDraft') }}</Button><Button size="sm" variant="outline" :disabled="m.busy" @click="createSkillOpen = false">{{ t('skills.cancel') }}</Button></div>
           </form>
           </AppDialog>

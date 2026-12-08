@@ -7,7 +7,7 @@ import type { AccountPayload, AccountRecord } from "@/shared/api/accounts"
 import "ant-design-vue/dist/reset.css"
 import "@/app/styles.css"
 
-if (location.hostname !== "127.0.0.1") throw new Error("Isolated loopback fixture only")
+if (location.hostname !== "127.0.0.1" && location.hostname !== "server-mcp-hand") throw new Error("Isolated test host only")
 window.__BRIAREUS_CONTROL_PANEL_UI_CONFIG__ = { preview: true, telemetry: { enabled: false }, events: { mode: "mock" } }
 const originalFetch = window.fetch
 window.fetch = async (input, init) => {
@@ -18,7 +18,16 @@ window.fetch = async (input, init) => {
 const { accountsApi } = await import("@/shared/api/accounts")
 const { i18n } = await import("@/shared/i18n")
 const { ControlPanelApiError, providerVerificationMessage } = await import("@/shared/api/error")
-const fixture = { verificationFails: false, verified: 0, saved: 0, verifiedPEM: false, savedPEM: false, savedEnabled: true, lastAuth: "", savedIdentity: { name: "", email: "" }, savedCredentialBlank: false, savedAccount: "", setLocale: (locale: "en" | "ru") => { i18n.global.locale.value = locale } }
+const fixture = {
+  verificationFails: false,
+  saveFails: false,
+  deferSaves: false,
+  saveAttempts: 0,
+  releaseSave: () => undefined,
+  verified: 0, saved: 0, verifiedPEM: false, savedPEM: false, savedEnabled: true,
+  lastAuth: "", savedIdentity: { name: "", email: "" }, savedCredentialBlank: false, savedAccount: "",
+  setLocale: (locale: "en" | "ru") => { i18n.global.locale.value = locale },
+}
 Object.assign(window, { accountEditorFixture: fixture })
 const pem = "-----BEGIN RSA PRIVATE KEY-----\nZml4dHVyZQ==\n-----END RSA PRIVATE KEY-----"
 const records: AccountRecord[] = [{ id: "fixture-existing", alias: "existing-app", provider: "github", auth_type: "github_app", base_url: "https://api.github.com", external_id: "123", verify_tls: true, ca_cert_pem: null, enabled: true, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", commit_identity: { name: "", email: "" } }, { id: "fixture-gitlab", alias: "existing-gitlab", provider: "gitlab", auth_type: "private_token", base_url: "https://gitlab.example.test", external_id: null, verify_tls: true, ca_cert_pem: null, enabled: true, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", commit_identity: { name: "", email: "" } }]
@@ -43,8 +52,26 @@ function record(payload: AccountPayload, id: string): AccountRecord {
   fixture.savedIdentity = payload.commit_identity ?? { name: "", email: "" }; fixture.savedCredentialBlank = !payload.credential; fixture.savedAccount = payload.alias
   return { id, alias: payload.alias, provider: payload.provider, auth_type: payload.auth_type, base_url: payload.base_url || "https://api.github.com", external_id: payload.external_id || null, verify_tls: Boolean(payload.verify_tls), ca_cert_pem: null, enabled: Boolean(payload.enabled), created_at: "2026-01-01T00:00:00Z", updated_at: new Date().toISOString(), commit_identity: payload.commit_identity ?? { name: "", email: "" } }
 }
-accountsApi.createAccount = async payload => { const result = record(payload, "fixture-created"); records.push(result); return result }
-accountsApi.updateAccount = async (current, payload) => { const result = record(payload, current.id); records.splice(records.findIndex(item => item.id === current.id), 1, result); return result }
+async function beforeSave(): Promise<void> {
+  fixture.saveAttempts++
+  if (fixture.deferSaves) {
+    await new Promise<void>(resolve => { fixture.releaseSave = resolve })
+    fixture.releaseSave = () => undefined
+  }
+  if (fixture.saveFails) throw new Error("Synthetic save refusal — no provider write")
+}
+accountsApi.createAccount = async payload => {
+  await beforeSave()
+  const result = record(payload, "fixture-created")
+  records.push(result)
+  return result
+}
+accountsApi.updateAccount = async (current, payload) => {
+  await beforeSave()
+  const result = record(payload, current.id)
+  records.splice(records.findIndex(item => item.id === current.id), 1, result)
+  return result
+}
 accountsApi.deleteAccount = async () => { throw new Error("No fixture deletion") }
 const panel = defineAsyncComponent(() => import("@/features/accounts/AccountsPanel.vue"))
 i18n.global.locale.value = "en"

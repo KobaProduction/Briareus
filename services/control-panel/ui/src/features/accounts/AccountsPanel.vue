@@ -50,6 +50,7 @@ const displayError = computed(() => error.value || accountStore.state.error)
 const modalOpen = ref(false)
 const editing = ref<AccountRecord | null>(null)
 const saving = ref(false)
+const saveError = ref("")
 const credentialReading = ref(false)
 const credentialInvalid = ref(false)
 const modalVerified = ref(false)
@@ -130,6 +131,7 @@ function beginDraft(): void {
   credentialReading.value = false
   credentialInvalid.value = false
   accountConflict.value = ""
+  saveError.value = ""
   clearDraftVerification()
 }
 
@@ -228,6 +230,7 @@ function editAccount(record: AccountRecord): void {
 }
 
 function resetDraft(): void {
+  if (saving.value) return
   const baseline = draftBaseline.value
   if (!baseline) return
   draftHydrating = true
@@ -249,6 +252,7 @@ function closeEditor(): void {
 }
 
 function requestClose(): void {
+  if (saving.value) return
   if (dirty.value) {
     discardConfirmOpen.value = true
     return
@@ -257,6 +261,7 @@ function requestClose(): void {
 }
 
 function discardAndClose(): void {
+  if (saving.value) return
   discardConfirmOpen.value = false
   closeEditor()
 }
@@ -340,9 +345,10 @@ async function verifyCurrent(): Promise<void> {
 }
 
 async function save(): Promise<void> {
-  if (!dirty.value || !currentDraftVerified.value || credentialReading.value || inputError.value) return
+  if (!modalOpen.value || saving.value || !dirty.value || !currentDraftVerified.value || credentialReading.value || inputError.value) return
   saving.value = true
   accountConflict.value = ""
+  saveError.value = ""
   try {
     const saved = editing.value
       ? await accountsApi.updateAccount(editing.value, currentPayload())
@@ -354,7 +360,7 @@ async function save(): Promise<void> {
     if (caught instanceof ControlPanelApiError && caught.status === 409 && caught.code === "account_conflict") {
       accountConflict.value = String(t("accounts.accountConflict"))
     } else {
-      error.value = caught instanceof Error ? caught.message : "Unable to save account"
+      saveError.value = caught instanceof Error ? caught.message : "Unable to save account"
     }
   } finally {
     saving.value = false
@@ -462,16 +468,19 @@ onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown
 
     <AppDialog
       :open="modalOpen"
+      :busy="saving"
       :title="editing ? `${t('accounts.editTitle')}: ${editing.alias}` : t('accounts.addTitle')"
       width="700px"
       :close-label="String(t('common.close'))"
       @close="requestClose"
     >
+      <fieldset class="min-w-0" :disabled="saving">
       <AccountFields :form="form" :providers="providers" :editing="Boolean(editing)"
         :keep-existing-credential="!replacementRequired" :credential-session="draftSession"
         :default-identity="defaultIdentity" :identity-preview-state="identityPreviewState"
         @patch="Object.assign(form, $event)" @provider-change="defaults" @auth-change="changeAuth"
         @credential-busy="credentialReading = $event" @credential-invalid="credentialInvalid = $event" />
+      </fieldset>
 
       <div class="mt-3 min-h-5 text-sm" role="status">
         <span v-if="credentialReading" class="text-muted-foreground">{{ t('accounts.readingPrivateKey') }}</span>
@@ -481,13 +490,14 @@ onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown
         <span v-else-if="modalVerifyError" class="text-destructive">{{ t("accounts.connectionFailed") }}: {{ modalVerifyError }}</span>
         <span v-else-if="dirty && requiresDraftVerification" class="text-muted-foreground">{{ t("accounts.verifyDraftRequired") }}</span>
       </div>
+      <p v-if="saveError" role="alert" class="mt-3 break-words rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{{ saveError }}</p>
       <div v-if="accountConflict" class="mt-3 flex items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300" role="status">
         <span>{{ accountConflict }}</span>
         <Button size="sm" variant="outline" @click="reloadEditing">{{ t("accounts.reloadAccount") }}</Button>
       </div>
 
       <template #footer>
-        <Button v-if="dirty" variant="ghost" @click="resetDraft">{{ t("accounts.discardChanges") }}</Button>
+        <Button v-if="dirty" variant="ghost" :disabled="saving" @click="resetDraft">{{ t("accounts.discardChanges") }}</Button>
         <Button v-else variant="ghost" @click="closeEditor">{{ t("common.exit") }}</Button>
         <Button v-if="(dirty && requiresDraftVerification) || (form.commit_identity && !requiresDraftVerification && identityPreviewState === 'unavailable')" variant="outline" :disabled="modalVerifying || credentialReading || Boolean(inputError)" @click="verifyCurrent">
           <LoaderCircle v-if="modalVerifying" class="mr-2 size-4 animate-spin" />
