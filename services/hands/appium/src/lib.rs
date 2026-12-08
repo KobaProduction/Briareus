@@ -18,11 +18,11 @@ pub enum Error {
     InvalidOperation,
     #[error("Device profile is already reserved")]
     Busy,
-    #[error("No owned mobile session for this connection")]
+    #[error("The supplied lease does not own this mobile session")]
     NotOwned,
     #[error("Appium session outcome unknown; operator must verify remote cleanup before reuse")]
     Uncertain,
-    #[error("Upstream Appium MCP unavailable")]
+    #[error("Configured Appium WebDriver server is unreachable")]
     Unavailable,
     #[error("Upstream rejected the mobile operation")]
     Rejected,

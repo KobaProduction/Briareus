@@ -373,6 +373,73 @@ async fn refused_appium_connection_releases_preflight_reservation_without_a_sess
 }
 
 #[tokio::test]
+async fn offline_appium_server_returns_clear_mcp_error_and_releases_reservation() {
+    use briareus_appium::mcp::Mobile;
+    use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
+    use briareus_service_discovery_rs::ServiceIdentity;
+    use rmcp::{
+        ServiceExt,
+        model::CallToolRequestParams,
+        transport::{
+            StreamableHttpClientTransport,
+            streamable_http_client::StreamableHttpClientTransportConfig,
+        },
+    };
+
+    let ephemeral = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = ephemeral.local_addr().unwrap().port();
+    drop(ephemeral);
+    let profiles = Profiles::parse(
+        &json!([{
+            "id": "avd", "platform": "android",
+            "server_url": format!("http://127.0.0.1:{port}"),
+            "device_id": "emulator-5554", "device_name": "Android fixture",
+            "app_id": "org.example.fixture", "activity": ".Main"
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("reservations.json");
+    let sessions = Sessions::with_state_file(profiles, HttpFactory, state.clone()).unwrap();
+    let router = private_mcp_router(
+        Mobile::new(sessions),
+        ServiceIdentity::new("appium", "Appium", "mobile").unwrap(),
+        "test".into(),
+        PrivateMcpSettings::from_csv(None, None),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let transport = StreamableHttpClientTransport::with_client(
+        reqwest::Client::new(),
+        StreamableHttpClientTransportConfig::with_uri(endpoint),
+    );
+    let client = ().serve(transport).await.unwrap();
+    let reply = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("create_mobile_session")
+                .with_arguments(json!({"profile_id":"avd"}).as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.is_error, Some(true));
+    let payload = serde_json::to_value(&reply).unwrap();
+    assert_eq!(
+        payload["content"][0]["text"],
+        "Configured Appium WebDriver server is unreachable"
+    );
+    assert!(!payload.to_string().contains("lease_id"));
+    assert!(
+        std::fs::read_to_string(&state)
+            .unwrap()
+            .contains("\"reserved\":[]")
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn malformed_successful_new_session_response_is_not_replayed_or_freed() {
     use axum::{Json, Router, routing::post};
     use std::sync::{
