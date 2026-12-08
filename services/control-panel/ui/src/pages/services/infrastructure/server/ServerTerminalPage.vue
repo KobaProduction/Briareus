@@ -31,7 +31,11 @@ const state = ref<TerminalState | null>(null),
   jobFilter = ref("all"),
   maxExec = ref(21600),
   maxJob = ref(43200),
-  savingPolicy = ref(false)
+  savingPolicy = ref(false),
+  policyError = ref(""),
+  detailError = ref("")
+let policyGeneration = 0
+let detailGeneration = 0
 const policyDirty = computed(() => !!settings.value && (
   maxExec.value !== settings.value.terminal.max_exec_timeout_seconds ||
   maxJob.value !== settings.value.terminal.max_job_runtime_seconds ||
@@ -53,7 +57,7 @@ const running = computed(
         ["failed", "interrupted"].includes(String(item.state)),
       ).length,
   )
-const workspaceColumns = [
+const workspaceColumns = computed(() => [
   {
     title: t("terminal.workspace"),
     dataIndex: "workspace_id",
@@ -67,8 +71,8 @@ const workspaceColumns = [
   },
   { title: t("analysis.path"), dataIndex: "path", key: "path" },
   { title: t("common.actions"), key: "actions", width: 100 },
-]
-const jobColumns = [
+])
+const jobColumns = computed(() => [
   { title: t("terminal.job"), dataIndex: "job_id", key: "job_id", width: 150 },
   {
     title: t("terminal.workspace"),
@@ -85,9 +89,10 @@ const jobColumns = [
   },
   { title: t("terminal.command"), dataIndex: "command", key: "command" },
   { title: t("common.actions"), key: "actions", width: 190 },
-]
+])
 async function load() {
   if (loading.value) return
+  const generation = policyGeneration
   loading.value = true
   error.value = ""
   try {
@@ -96,37 +101,54 @@ async function load() {
       controlPanelApi.settings(),
     ])
     state.value = overview
-    if (!policyDirty.value) {
+    if (generation === policyGeneration && !policyDirty.value && !savingPolicy.value) {
       settings.value = current
       maxExec.value = current.terminal.max_exec_timeout_seconds
       maxJob.value = current.terminal.max_job_runtime_seconds
       maxProcesses.value = current.terminal.max_concurrent_processes ?? 16
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "Unable to load terminal"
+    error.value = e instanceof Error ? e.message : t("terminal.loadFailed")
   } finally {
     loading.value = false
   }
 }
 async function savePolicy() {
-  if (!settings.value) return
+  if (!settings.value || savingPolicy.value || !policyDirty.value) return
+  const revision = ++policyGeneration
   savingPolicy.value = true
+  policyError.value = ""
   try {
-    settings.value = await controlPanelApi.updateSettings(
+    const saved = await controlPanelApi.updateSettings(
       settingsUpdatePayload(settings.value, {
         terminal_max_concurrent_processes: maxProcesses.value,
         terminal_max_exec_timeout_seconds: maxExec.value,
         terminal_max_job_runtime_seconds: maxJob.value,
       }),
     )
+    if (revision !== policyGeneration) return
+    settings.value = saved
+    maxProcesses.value = saved.terminal.max_concurrent_processes ?? 16
+    maxExec.value = saved.terminal.max_exec_timeout_seconds
+    maxJob.value = saved.terminal.max_job_runtime_seconds
     notifications.success(String(t("notifications.saved")))
+  } catch (caught) {
+    policyError.value = caught instanceof Error ? caught.message : t("terminal.policySaveFailed")
   } finally {
     savingPolicy.value = false
   }
 }
 async function inspect(id: string) {
-  selected.value = await controlPanelApi.terminalJob(id)
+  const generation = ++detailGeneration
+  detailError.value = ""
+  try {
+    const result = await controlPanelApi.terminalJob(id)
+    if (generation === detailGeneration) selected.value = result
+  } catch (caught) {
+    if (generation === detailGeneration) detailError.value = caught instanceof Error ? caught.message : t("terminal.jobInspectFailed")
+  }
 }
+function closeJob(): void { ++detailGeneration; selected.value = null }
 async function cancel(id: string) {
   await confirmAction(t("confirmations.cancelJob", { id }), async () => {
     await controlPanelApi.cancelTerminalJob(id)
@@ -170,7 +192,8 @@ onBeforeUnmount(() => clearInterval(poll))
         ><Trash2 class="mr-2 size-4" />{{ t("terminal.cleanup") }}</Button
       ></PageHeader
     >
-    <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
+    <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
+    <p v-if="detailError" role="alert" class="text-sm text-destructive">{{ detailError }}</p>
     <div v-if="state" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <StatCard
         :label="t('terminal.workspaces')"
@@ -238,18 +261,20 @@ onBeforeUnmount(() => clearInterval(poll))
           ><Save class="mr-2 size-4" />{{ t("common.save") }}</Button
         >
       </div>
-      <label class="setting-row"><span><b>{{ t("terminal.maxProcesses") }}</b><small>{{ t("terminal.maxProcessesHint") }}</small></span><InputNumber v-model:value="maxProcesses" :min="1" :max="256" /></label>
+      <p v-if="policyError" role="alert" class="text-sm text-destructive">{{ policyError }}</p>
+      <fieldset :disabled="savingPolicy" :aria-busy="savingPolicy" class="min-w-0">
+      <label class="setting-row"><span><b>{{ t("terminal.maxProcesses") }}</b><small>{{ t("terminal.maxProcessesHint") }}</small></span><InputNumber v-model:value="maxProcesses" :min="1" :max="256" :disabled="savingPolicy" /></label>
       <label class="setting-row"
         ><span
           ><b>{{ t("terminal.maxExec") }}</b
           ><small>{{ t("common.seconds") }}</small></span
-        ><InputNumber v-model:value="maxExec" :min="1" :max="86400" /></label
+        ><InputNumber v-model:value="maxExec" :min="1" :max="86400" :disabled="savingPolicy" /></label
       ><label class="setting-row"
         ><span
           ><b>{{ t("terminal.maxRuntime") }}</b
           ><small>{{ t("common.seconds") }}</small></span
-        ><InputNumber v-model:value="maxJob" :min="1" :max="604800"
-      /></label>
+        ><InputNumber v-model:value="maxJob" :min="1" :max="604800" :disabled="savingPolicy"
+      /></label></fieldset>
     </section>
     <div class="space-y-3">
       <h2 class="text-sm font-semibold">{{ t("terminal.workspaces") }}</h2>
@@ -339,7 +364,7 @@ onBeforeUnmount(() => clearInterval(poll))
       :title="t('terminal.jobTitle')"
       :footer="null"
       width="900px"
-      @cancel="selected = null"
+      @cancel="closeJob"
       ><div v-if="selected" class="space-y-4 text-sm">
         <div class="grid gap-3 sm:grid-cols-3">
           <div>

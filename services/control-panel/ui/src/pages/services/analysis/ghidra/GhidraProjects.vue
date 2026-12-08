@@ -29,7 +29,13 @@ const state = ref<AnalysisState | null>(null),
   detailId = ref(""),
   coverage = ref<Record<string, unknown> | null>(null),
   idleTimeout = ref(900),
-  savingPolicy = ref(false)
+  savingPolicy = ref(false),
+  policyError = ref(""),
+  createError = ref(""),
+  creating = ref(false),
+  detailError = ref("")
+let policyGeneration = 0
+let detailGeneration = 0
 const workerActions = reactive<
   Record<number, "idle" | "clearing" | "recovering">
 >({})
@@ -43,7 +49,7 @@ const projects = computed(() =>
       ? (state.value!.overview.workers as Array<Record<string, unknown>>)
       : [],
   )
-const projectColumns = [
+const projectColumns = computed(() => [
   { title: t("analysis.name"), dataIndex: "name", key: "name" },
   { title: t("analysis.group"), dataIndex: "group", key: "group", width: 160 },
   {
@@ -60,8 +66,8 @@ const projectColumns = [
   },
   { title: t("analysis.path"), dataIndex: "path", key: "path" },
   { title: t("common.actions"), key: "actions", width: 270 },
-]
-const workerColumns = [
+])
+const workerColumns = computed(() => [
   {
     title: t("analysis.worker"),
     dataIndex: "worker_index",
@@ -88,10 +94,13 @@ const workerColumns = [
   },
   { title: t("common.project"), dataIndex: "project_id", key: "project_id" },
   { title: t("common.actions"), key: "actions", width: 180 },
-]
-function closeProject(): void { detail.value = null; coverage.value = null }
+])
+function closeProject(): void { ++detailGeneration; detail.value = null; coverage.value = null }
+function showCreate(): void { if (!creating.value) { createError.value = ""; createOpen.value = true } }
+function closeCreate(): void { if (!creating.value) { createOpen.value = false; createError.value = "" } }
 
 async function load() {
+  const generation = policyGeneration
   loading.value = true
   error.value = ""
   try {
@@ -100,37 +109,53 @@ async function load() {
       controlPanelApi.settings(),
     ])
     state.value = overview
-    settings.value = current
-    idleTimeout.value = Number(current.analysis.idle_timeout_seconds ?? 900)
+    if (generation === policyGeneration && !savingPolicy.value && (!settings.value || idleTimeout.value === Number(settings.value.analysis.idle_timeout_seconds ?? 900))) {
+      settings.value = current
+      idleTimeout.value = Number(current.analysis.idle_timeout_seconds ?? 900)
+    }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "Unable to load analysis"
+    error.value = e instanceof Error ? e.message : t("analysis.loadFailed")
   } finally {
     loading.value = false
   }
 }
 async function savePolicy() {
-  if (!settings.value) return
+  if (!settings.value || savingPolicy.value) return
+  const revision = ++policyGeneration
   savingPolicy.value = true
+  policyError.value = ""
   try {
-    settings.value = await controlPanelApi.updateSettings(
+    const saved = await controlPanelApi.updateSettings(
       settingsUpdatePayload(settings.value, {
         reverse_idle_timeout_seconds: idleTimeout.value,
       }),
     )
+    if (revision !== policyGeneration) return
+    settings.value = saved
+    idleTimeout.value = Number(saved.analysis.idle_timeout_seconds ?? 900)
     notifications.success(String(t("notifications.saved")))
+  } catch (caught) {
+    policyError.value = caught instanceof Error ? caught.message : t("analysis.policySaveFailed")
   } finally {
     savingPolicy.value = false
   }
 }
 async function createProject() {
-  await controlPanelApi.createAnalysisProject(
-    projectName.value,
-    parentDir.value,
-  )
-  createOpen.value = false
-  projectName.value = ""
-  parentDir.value = ""
-  notifications.success(String(t("notifications.saved")))
+  if (creating.value || !projectName.value.trim()) return
+  creating.value = true
+  createError.value = ""
+  try {
+    await controlPanelApi.createAnalysisProject(projectName.value.trim(), parentDir.value.trim())
+    createOpen.value = false
+    projectName.value = ""
+    parentDir.value = ""
+    notifications.success(String(t("notifications.saved")))
+  } catch (caught) {
+    createError.value = caught instanceof Error ? caught.message : t("analysis.createFailed")
+    return
+  } finally {
+    creating.value = false
+  }
   await load()
 }
 async function openProject(id: string) {
@@ -180,8 +205,17 @@ async function recoverWorker(index: number) {
   })
 }
 async function inspect(id: string) {
-  detailId.value = id
-  detail.value = await controlPanelApi.analysisProject(id)
+  const generation = ++detailGeneration
+  detailError.value = ""
+  try {
+    const result = await controlPanelApi.analysisProject(id)
+    if (generation !== detailGeneration) return
+    detailId.value = id
+    coverage.value = null
+    detail.value = result
+  } catch (caught) {
+    if (generation === detailGeneration) detailError.value = caught instanceof Error ? caught.message : t("analysis.inspectFailed")
+  }
 }
 async function loadCoverage(program: unknown, full: boolean) {
   if (!detailId.value || typeof program !== "string") return
@@ -200,11 +234,12 @@ onMounted(load)
       :description="t('analysis.description')"
       ><Button variant="outline" size="sm" @click="load"
         ><RefreshCw class="mr-2 size-4" />{{ t("common.refresh") }}</Button
-      ><Button size="sm" @click="createOpen = true"
+      ><Button size="sm" @click="showCreate"
         ><Plus class="mr-2 size-4" />{{ t("analysis.newProject") }}</Button
       ></PageHeader
     >
-    <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
+    <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
+    <p v-if="detailError" role="alert" class="text-sm text-destructive">{{ detailError }}</p>
     <section class="settings-card">
       <div class="flex items-center justify-between">
         <div>
@@ -217,11 +252,12 @@ onMounted(load)
           ><Save class="mr-2 size-4" />{{ t("common.save") }}</Button
         >
       </div>
+      <p v-if="policyError" role="alert" class="text-sm text-destructive">{{ policyError }}</p>
       <label class="setting-row"
         ><span
           ><b>{{ t("analysis.idleTimeout") }}</b
           ><small>{{ t("analysis.idleTimeoutHint") }}</small></span
-        ><InputNumber v-model:value="idleTimeout" :min="0" :max="86400"
+        ><InputNumber v-model:value="idleTimeout" :min="0" :max="86400" :disabled="savingPolicy"
       /></label>
     </section>
     <div class="space-y-3">
@@ -332,20 +368,28 @@ onMounted(load)
       >
     </div>
     <Modal
-      v-model:open="createOpen"
+      :open="createOpen"
       :title="t('analysis.createTitle')"
+      :confirm-loading="creating"
+      :closable="!creating"
+      :keyboard="!creating"
+      :mask-closable="!creating"
+      :ok-button-props="{ disabled: creating || !projectName.trim() }"
+      :cancel-button-props="{ disabled: creating }"
       @ok="createProject"
+      @cancel="closeCreate"
       ><div class="space-y-3 py-3">
         <label class="block space-y-1 text-sm"
           ><span>{{ t("analysis.name") }}</span
-          ><input v-model="projectName" class="field" /></label
+          ><input v-model="projectName" class="field" :disabled="creating" /></label
         ><label class="block space-y-1 text-sm"
           ><span>{{ t("analysis.parentDir") }}</span
           ><input
             v-model="parentDir"
             class="field"
+            :disabled="creating"
             :placeholder="t('analysis.optional')"
-        /></label></div
+        /></label><p v-if="createError" role="alert" class="break-words text-sm text-destructive">{{ createError }}</p></div
     ></Modal>
     <Modal
       :open="Boolean(detail)"
