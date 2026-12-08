@@ -1,4 +1,8 @@
 //! Typed provider accounts and credentials. Only the API owns this repository.
+use briareus_owner_accounts::{
+    AccountMutation as OwnerMutation, AccountPublic as OwnerPublic,
+    CommitIdentity as OwnerCommitIdentity,
+};
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -391,6 +395,100 @@ macro_rules! execute {
         }.map_err(db_error)
     }}
 }
+/// Normalize an account modification without writing any legacy Panel table.
+/// The final authoritative compare-and-swap is performed by the owning Hand.
+pub(crate) fn owner_mutation(
+    mut payload: AccountPayload,
+    previous: Option<&OwnerPublic>,
+) -> Result<OwnerMutation, AccountError> {
+    if let Some(old) = previous {
+        if serde_json::to_value(payload.provider)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            != Some(old.provider.clone())
+        {
+            return Err(AccountError::Invalid("provider cannot be changed"));
+        }
+        if payload.commit_identity.is_none() {
+            payload.commit_identity = old.commit_identity.as_ref().map(|ci| CommitIdentity {
+                name: ci.name.clone(),
+                email: ci.email.clone(),
+            });
+        }
+    }
+    let id = previous
+        .map(|p| p.id.clone())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let created_at = previous
+        .map(|p| {
+            DateTime::parse_from_rfc3339(&p.created_at)
+                .map(|t| t.naive_utc())
+                .map_err(|_| AccountError::Storage)
+        })
+        .transpose()?
+        .unwrap_or_else(now);
+    let old_updated = previous
+        .map(|p| {
+            DateTime::parse_from_rfc3339(&p.updated_at)
+                .map(|t| t.naive_utc())
+                .map_err(|_| AccountError::Storage)
+        })
+        .transpose()?;
+    let updated_at = old_updated.map_or_else(now, |old| {
+        now().max(old + chrono::Duration::microseconds(1))
+    });
+    let (a, secret) = Account::normalize(payload, id, created_at, updated_at)?;
+    let secret = secret.trim();
+    if previous.is_none() && secret.is_empty() {
+        return Err(AccountError::Invalid("credential is required"));
+    }
+    if let Some(old) = previous
+        && secret.is_empty()
+        && (a.auth_type.as_str() != old.auth_type
+            || a.base_url != old.base_url
+            || (!a.external_id.is_empty()
+                && Some(a.external_id.as_str()) != old.external_id.as_deref())
+            || a.verify_tls != old.verify_tls
+            || (!a.ca_cert_pem.is_empty()
+                && Some(a.ca_cert_pem.as_str()) != old.ca_cert_pem.as_deref()))
+    {
+        return Err(AccountError::Invalid(
+            "new credential required when authentication changes",
+        ));
+    }
+    let public = a.public();
+    let commit_identity = public.commit_identity.as_ref().and_then(|ci| {
+        (!ci.name.is_empty()).then(|| OwnerCommitIdentity {
+            name: ci.name.clone(),
+            email: ci.email.clone(),
+            account_id: Some(public.id.clone()),
+        })
+    });
+    Ok(OwnerMutation {
+        public: OwnerPublic {
+            id: public.id,
+            alias: public.alias,
+            provider: serde_json::to_value(public.provider)
+                .map_err(|_| AccountError::Storage)?
+                .as_str()
+                .ok_or(AccountError::Storage)?
+                .to_owned(),
+            auth_type: a.auth_type.as_str().to_owned(),
+            base_url: public.base_url,
+            external_id: public.external_id,
+            verify_tls: public.verify_tls,
+            ca_cert_pem: public.ca_cert_pem,
+            enabled: public.enabled,
+            created_at: previous.map_or(public.created_at.clone(), |p| p.created_at.clone()),
+            updated_at: public.updated_at,
+            commit_identity,
+            revision: previous.map_or(1, |p| p.revision + 1),
+        },
+        expected_revision: previous.map(|p| p.revision),
+        credential: (!secret.is_empty()).then(|| Zeroizing::new(secret.to_owned())),
+    })
+}
+
 #[derive(Clone)]
 pub struct Accounts {
     db: Database,
@@ -788,5 +886,80 @@ impl Accounts {
             return Err(AccountError::Conflict);
         }
         Ok(prior.account.id)
+    }
+}
+
+#[cfg(test)]
+mod owner_mutation_tests {
+    use super::*;
+
+    fn github(credential: &str) -> AccountPayload {
+        AccountPayload {
+            alias: "Fixture".into(),
+            provider: Provider::Github,
+            auth_type: AuthType::GithubToken,
+            base_url: String::new(),
+            external_id: String::new(),
+            verify_tls: true,
+            ca_cert_pem: String::new(),
+            enabled: true,
+            credential: Zeroizing::new(credential.into()),
+            commit_identity: None,
+        }
+    }
+
+    #[test]
+    fn owner_updates_preserve_immutable_identity_and_require_credential_on_auth_change() {
+        let created = owner_mutation(github("fixture-token"), None).unwrap();
+        assert_eq!(created.public.revision, 1);
+        assert!(created.expected_revision.is_none());
+        assert_eq!(created.public.base_url, "https://api.github.com");
+        assert_eq!(
+            created.credential.as_deref().map(String::as_str),
+            Some("fixture-token")
+        );
+
+        let existing = OwnerPublic {
+            updated_at: "2026-12-05T05:28:09.054428Z".into(),
+            created_at: "2026-12-05T05:26:33.617033Z".into(),
+            revision: 1,
+            commit_identity: Some(OwnerCommitIdentity {
+                name: "Fixture User".into(),
+                email: "fixture@example.test".into(),
+                account_id: Some(created.public.id.clone()),
+            }),
+            ..created.public
+        };
+
+        let unchanged = owner_mutation(github(""), Some(&existing)).unwrap();
+        assert_eq!(unchanged.expected_revision, Some(1));
+        assert_eq!(unchanged.public.revision, 2);
+        assert_eq!(unchanged.public.id, existing.id);
+        assert_eq!(unchanged.public.created_at, existing.created_at);
+        assert!(unchanged.credential.is_none());
+        assert_eq!(
+            unchanged
+                .public
+                .commit_identity
+                .as_ref()
+                .map(|x| x.name.as_str()),
+            Some("Fixture User")
+        );
+        assert_eq!(
+            unchanged
+                .public
+                .commit_identity
+                .as_ref()
+                .and_then(|x| x.account_id.as_deref()),
+            Some(existing.id.as_str())
+        );
+
+        let mut changed = github("");
+        changed.auth_type = AuthType::GithubApp;
+        changed.external_id = "123".into();
+        assert!(matches!(
+            owner_mutation(changed, Some(&existing)),
+            Err(AccountError::Invalid(_))
+        ));
     }
 }

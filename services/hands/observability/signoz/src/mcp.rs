@@ -727,13 +727,12 @@ pub async fn run() -> anyhow::Result<()> {
     let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
     let directory = OwnerStore::from_env(Owner::Signoz).await?;
     let owner_management = owner_accounts_router(directory.clone(), &token)?;
-    let panel_url = "http://control-panel-api:8000"; // SigNoz policy migration follows accounts.
     // Reuse provider HTTP connection pools only after every account lookup;
     // zero disables pooling. Bounded to avoid uncontrolled per-account memory.
     let configured_capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
     let cache_entries = configured_http_cache_capacity(configured_capacity.as_deref())?;
-    let api = SigNozApi::with_http_cache_capacity(directory, cache_entries)
-        .with_policy(panel_url, &token)?;
+    let api = SigNozApi::with_http_cache_capacity(directory.clone(), cache_entries)
+        .with_owner_policy(directory);
     let telemetry_config = TelemetryConfig {
         endpoint: env::var("OTEL_ENDPOINT").unwrap_or_default(),
         bearer_token: env::var("OTEL_BEARER_TOKEN").unwrap_or_default(),

@@ -1,8 +1,8 @@
 //! All operational reads use one owner-local PostgreSQL schema. This module
 //! deliberately has no Panel URL, cache, external admin DB access or fallback.
 use crate::model::{
-    AccountMutation, AccountPublic, CredentialCipher, ImportAccount, Owner, OwnerError,
-    RevisionedAccount,
+    AccountMutation, AccountPublic, CredentialCipher, GitRuntimePolicy, ImportAccount, Owner,
+    OwnerError, RevisionedAccount, SignozRuntimePolicy,
 };
 use briareus_hand_core::{AccountDirectory, HandError, ResolvedAccount};
 use sha2::{Digest, Sha256};
@@ -201,8 +201,153 @@ impl OwnerStore {
     }
 
     /// The closed provider identity required by the owner HTTP Host boundary.
-    pub(crate) fn owner(&self) -> Owner {
+    pub fn owner(&self) -> Owner {
         self.owner
+    }
+
+    /// Live GitHub/GitLab enforcement reads its own durable policy, not the
+    /// optional Control Panel. No policy row means fail closed, never defaults.
+    pub async fn git_policy(&self) -> Result<GitRuntimePolicy, OwnerError> {
+        if !matches!(self.owner, Owner::Github | Owner::Gitlab) {
+            return Err(OwnerError::Invalid);
+        }
+        self.require_active().await?;
+        let (revision, local_first_guidance, local_git_transport_enabled, remote_source_mutations_enabled): (i64, bool, bool, bool) =
+            sqlx::query_as("SELECT revision,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled FROM git_runtime_policy WHERE id=1")
+                .fetch_one(&self.pool)
+                .await?;
+        let value = GitRuntimePolicy {
+            revision,
+            local_first_guidance,
+            local_git_transport_enabled,
+            remote_source_mutations_enabled,
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
+    /// Administrative revision-checked policy mutation, serialized with the
+    /// owner's activation state. A stale write never replaces current policy.
+    pub async fn update_git_policy(
+        &self,
+        expected_revision: i64,
+        new: GitRuntimePolicy,
+    ) -> Result<GitRuntimePolicy, OwnerError> {
+        if !matches!(self.owner, Owner::Github | Owner::Gitlab)
+            || !(1..i64::MAX).contains(&expected_revision)
+            || new.revision != expected_revision + 1
+        {
+            return Err(OwnerError::Invalid);
+        }
+        new.validate()?;
+        let mut tx = self.pool.begin().await?;
+        let (active, _): (bool, i64) = sqlx::query_as(
+            "SELECT active,generation FROM account_ownership_state WHERE id=1 FOR UPDATE",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !active {
+            return Err(OwnerError::NotActive);
+        }
+        let updated = sqlx::query("UPDATE git_runtime_policy SET revision=$1,local_first_guidance=$2,local_git_transport_enabled=$3,remote_source_mutations_enabled=$4 WHERE id=1 AND revision=$5")
+            .bind(new.revision)
+            .bind(new.local_first_guidance)
+            .bind(new.local_git_transport_enabled)
+            .bind(new.remote_source_mutations_enabled)
+            .bind(expected_revision)
+            .execute(&mut *tx)
+            .await?;
+        if updated.rows_affected() != 1 {
+            return Err(OwnerError::Conflict);
+        }
+        tx.commit().await?;
+        Ok(new)
+    }
+
+    pub async fn signoz_policy(&self) -> Result<SignozRuntimePolicy, OwnerError> {
+        if self.owner != Owner::Signoz {
+            return Err(OwnerError::Invalid);
+        }
+        self.require_active().await?;
+        let (grants_json, revision): (String, i32) =
+            sqlx::query_as("SELECT grants_json,revision FROM signoz_alert_policy WHERE id=1")
+                .fetch_one(&self.pool)
+                .await?;
+        if grants_json.len() > 256 * 1024 {
+            return Err(OwnerError::Storage);
+        }
+        let policy = SignozRuntimePolicy {
+            grants: serde_json::from_str(&grants_json).map_err(|_| OwnerError::Storage)?,
+            revision,
+        };
+        policy.validate()?;
+        Ok(policy)
+    }
+
+    pub async fn update_signoz_policy(
+        &self,
+        expected_revision: i32,
+        new: SignozRuntimePolicy,
+    ) -> Result<SignozRuntimePolicy, OwnerError> {
+        if self.owner != Owner::Signoz
+            || expected_revision < 1
+            || new.revision != expected_revision + 1
+        {
+            return Err(OwnerError::Invalid);
+        }
+        new.validate()?;
+        let grants = serde_json::to_string(&new.grants).map_err(|_| OwnerError::Invalid)?;
+        if grants.len() > 256 * 1024 {
+            return Err(OwnerError::Invalid);
+        }
+        let mut tx = self.pool.begin().await?;
+        let (active, _): (bool, i64) = sqlx::query_as(
+            "SELECT active,generation FROM account_ownership_state WHERE id=1 FOR UPDATE",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !active {
+            return Err(OwnerError::NotActive);
+        }
+        let updated = sqlx::query(
+            "UPDATE signoz_alert_policy SET grants_json=$1,revision=$2 WHERE id=1 AND revision=$3",
+        )
+        .bind(grants)
+        .bind(new.revision)
+        .bind(expected_revision)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(OwnerError::Conflict);
+        }
+        tx.commit().await?;
+        Ok(new)
+    }
+
+    /// Execute grant validation against the owner-local policy and active,
+    /// unrevoked account metadata. A stale grant cannot authorize a mutation.
+    pub async fn signoz_grant(
+        &self,
+        account_id: &str,
+        account_revision: &str,
+    ) -> Result<(bool, bool), OwnerError> {
+        let policy = self.signoz_policy().await?;
+        let accounts = self.list().await?;
+        let account = accounts
+            .iter()
+            .find(|a| a.id == account_id && a.enabled)
+            .ok_or(OwnerError::Unavailable)?;
+        if account.updated_at != account_revision {
+            return Err(OwnerError::Conflict);
+        }
+        let grant = policy
+            .grants
+            .iter()
+            .find(|g| g.account_id == account_id && g.account_revision == account_revision);
+        Ok((
+            grant.is_some(),
+            grant.is_some_and(|g| g.test_notifications_enabled),
+        ))
     }
 
     /// Operator inspection only: this never infers activation from whether the
@@ -346,6 +491,14 @@ impl OwnerStore {
             .iter()
             .map(|r| r.public(self.owner))
             .collect()
+    }
+
+    pub async fn verify_account(&self, id: &str) -> Result<serde_json::Value, OwnerError> {
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Err(OwnerError::Invalid);
+        }
+        let resolved = self.resolve(id).await?;
+        crate::verify::verify(&resolved, self.owner).await
     }
 
     pub async fn resolve(&self, selector: &str) -> Result<RevisionedAccount, OwnerError> {

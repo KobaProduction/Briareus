@@ -93,6 +93,63 @@ impl From<sqlx::Error> for OwnerError {
     }
 }
 
+/// Durable local Git permissions. One row per Git provider owner schema,
+/// always revision-checked; absent storage is not an implicit allow policy.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitRuntimePolicy {
+    pub revision: i64,
+    pub local_first_guidance: bool,
+    pub local_git_transport_enabled: bool,
+    pub remote_source_mutations_enabled: bool,
+}
+impl GitRuntimePolicy {
+    pub fn validate(&self) -> Result<(), OwnerError> {
+        if !(1..i64::MAX).contains(&self.revision) {
+            return Err(OwnerError::Invalid);
+        }
+        Ok(())
+    }
+}
+
+/// Owner-local SigNoz grant, bound to the exact account metadata revision.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignozGrant {
+    pub account_id: String,
+    pub account_revision: String,
+    pub test_notifications_enabled: bool,
+}
+
+/// The authoritative SigNoz alert mutation grant policy. Missing/corrupt
+/// storage rejects all mutation attempts; there is no Panel fallback.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignozRuntimePolicy {
+    pub grants: Vec<SignozGrant>,
+    pub revision: i32,
+}
+impl SignozRuntimePolicy {
+    pub fn validate(&self) -> Result<(), OwnerError> {
+        if self.revision < 1 || self.revision == i32::MAX || self.grants.len() > 256 {
+            return Err(OwnerError::Invalid);
+        }
+        if self.grants.iter().any(|g| {
+            g.account_id.is_empty()
+                || g.account_id.len() > 256
+                || g.account_revision.is_empty()
+                || g.account_revision.len() > 128
+        }) {
+            return Err(OwnerError::Invalid);
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        if self.grants.iter().any(|g| !ids.insert(&g.account_id)) {
+            return Err(OwnerError::Invalid);
+        }
+        Ok(())
+    }
+}
+
 /// Public metadata. Does not contain a secret or a ciphertext; do not extend
 /// this type with an auth token. Stable ids and revisions survive migration.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -126,7 +183,8 @@ pub struct CommitIdentity {
 }
 
 /// Plaintext is accepted only at the authenticated private owner boundary,
-/// re-encrypted with that Hand's key and never serialized in API replies.
+/// re-encrypted with the approved node-shared Briareus Fernet key and never
+/// serialized in API replies.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportAccount {

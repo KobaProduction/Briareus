@@ -1,6 +1,6 @@
 use crate::{
     accounts::Accounts,
-    admin::{self, AdminState},
+    admin::{self, AdminState, OwnerClients},
     admin_hands,
     audit::Audit,
     crypto::CredentialCipher,
@@ -161,6 +161,11 @@ impl Runtime {
             snapshots,
             telemetry,
         );
+        let admin = if matches!(&db, Database::Postgres(_)) {
+            admin.with_owners(OwnerClients::new(&secret("BRIAREUS_SERVICE_TOKEN"))?)
+        } else {
+            admin
+        };
         Ok(Self {
             admin,
             db,

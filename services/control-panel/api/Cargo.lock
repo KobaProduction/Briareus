@@ -282,12 +282,13 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 name = "briareus-control-panel-api"
 version = "1.0.0"
 dependencies = [
- "briareus-grafana-policy",
  "anyhow",
  "async-stream",
  "axum",
  "base64 0.22.1",
+ "briareus-grafana-policy",
  "briareus-mcp-runtime",
+ "briareus-owner-accounts",
  "briareus-service-catalog",
  "briareus-service-discovery-rs",
  "briareus-skills-contracts",
@@ -305,7 +306,7 @@ dependencies = [
  "prost",
  "redis",
  "regex",
- "reqwest",
+ "reqwest 0.13.5",
  "rmcp",
  "rustix",
  "rustls",
@@ -333,6 +334,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "briareus-hand-core"
+version = "0.1.0"
+dependencies = [
+ "briareus-service-discovery-rs",
+ "briareus-telemetry",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "briareus-mcp-runtime"
 version = "0.1.0"
 dependencies = [
@@ -340,6 +357,29 @@ dependencies = [
  "briareus-service-discovery-rs",
  "rmcp",
  "serde_json",
+]
+
+[[package]]
+name = "briareus-owner-accounts"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "briareus-hand-core",
+ "chrono",
+ "fernet",
+ "jsonwebtoken",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -384,7 +424,7 @@ dependencies = [
  "base64 0.22.1",
  "briareus-skills-contracts",
  "flate2",
- "reqwest",
+ "reqwest 0.13.5",
  "schemars",
  "semver",
  "serde",
@@ -408,7 +448,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
- "reqwest",
+ "reqwest 0.13.5",
  "thiserror",
  "url",
 ]
@@ -1257,6 +1297,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -1737,9 +1778,9 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "nix"
-version = "0.32.0"
+version = "0.31.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
 dependencies = [
  "bitflags",
  "cfg-if",
@@ -1866,7 +1907,7 @@ dependencies = [
  "bytes",
  "http",
  "opentelemetry",
- "reqwest",
+ "reqwest 0.13.5",
 ]
 
 [[package]]
@@ -1882,7 +1923,7 @@ dependencies = [
  "opentelemetry-proto",
  "opentelemetry_sdk",
  "prost",
- "reqwest",
+ "reqwest 0.13.5",
  "thiserror",
 ]
 
@@ -2273,6 +2314,44 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "reqwest"
+version = "0.12.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures-core",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "js-sys",
+ "log",
+ "percent-encoding",
+ "pin-project-lite",
+ "quinn",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sync_wrapper",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tower-http",
+ "tower-service",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
@@ -2345,7 +2424,7 @@ dependencies = [
  "pastey",
  "pin-project-lite",
  "rand 0.10.4",
- "reqwest",
+ "reqwest 0.13.5",
  "schemars",
  "serde",
  "serde_json",

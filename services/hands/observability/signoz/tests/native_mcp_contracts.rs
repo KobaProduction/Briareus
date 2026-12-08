@@ -93,8 +93,6 @@ struct FixtureState {
     provider_url: String,
     requests: Vec<Request>,
     otlp: Vec<OtlpCapture>,
-    writes: bool,
-    delivery: bool,
     logical_failure: bool,
     create_status: u16,
 }
@@ -104,8 +102,6 @@ impl FixtureState {
             provider_url: String::new(),
             requests: Vec::new(),
             otlp: Vec::new(),
-            writes: false,
-            delivery: false,
             logical_failure: false,
             create_status: 201,
         }
@@ -113,7 +109,6 @@ impl FixtureState {
 }
 #[derive(Clone, Copy)]
 enum Role {
-    Panel,
     Provider,
     Collector,
 }
@@ -253,12 +248,6 @@ async fn handler(
         return StatusCode::OK.into_response();
     }
     let authorized = match role {
-        Role::Panel => {
-            headers
-                .get(header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                == Some("Bearer synthetic-panel-token")
-        }
         Role::Provider => headers.get("signoz-api-key").and_then(|v| v.to_str().ok()) == Some(KEY),
         Role::Collector => unreachable!(),
     };
@@ -277,22 +266,6 @@ async fn handler(
         payload: value.clone(),
     });
     match (role, method) {
-        (Role::Panel, Method::GET) => {
-            // The Panel is only the temporary policy authority. A credential
-            // lookup here is a migration regression and must receive 404.
-            match path {
-                "/internal/runtime-settings/signoz" => respond(
-                    StatusCode::OK,
-                    json!({
-                        "account_id":owner_pg::ACCOUNT_ID,
-                        "account_revision":"2026-12-07T01:00:00Z",
-                        "writes_enabled":state.writes,
-                        "test_notifications_enabled":state.delivery,
-                    }),
-                ),
-                _ => respond(StatusCode::NOT_FOUND, json!({})),
-            }
-        }
         (Role::Provider, Method::GET) => {
             if let Some(data) = alert_get(path) {
                 respond(StatusCode::OK, data)
@@ -301,9 +274,6 @@ async fn handler(
             } else {
                 respond(StatusCode::NOT_FOUND, json!({}))
             }
-        }
-        (Role::Panel, Method::POST) if path == "/internal/events/batch" => {
-            StatusCode::NO_CONTENT.into_response()
         }
         (Role::Provider, Method::POST)
             if ["/api/v5/query_range", "/api/v1/services"].contains(&path) =>
@@ -755,7 +725,11 @@ async fn check_audit_and_otel(
     }
 }
 
-async fn check_alert_permissions(client: &mut McpClient, shared: &Arc<Mutex<FixtureState>>) {
+async fn check_alert_permissions(
+    client: &mut McpClient,
+    shared: &Arc<Mutex<FixtureState>>,
+    owner: &owner_pg::PgTestFixture,
+) {
     let a = account_args(json!({}));
     let rules = tool(client, "signoz_list_alert_rules", a.clone(), true).await;
     assert_eq!(structured(&rules)["result"]["data"]["total"], 1);
@@ -809,7 +783,7 @@ async fn check_alert_permissions(client: &mut McpClient, shared: &Arc<Mutex<Fixt
         original_mutations
     );
 
-    shared.lock().unwrap().writes = true;
+    owner.set_signoz_grant(true, false).await;
     tool(
         client,
         "signoz_set_alert_enabled",
@@ -871,7 +845,7 @@ async fn check_alert_permissions(client: &mut McpClient, shared: &Arc<Mutex<Fixt
         provider_mutations(&shared.lock().unwrap()).len(),
         original_mutations + 3
     );
-    shared.lock().unwrap().delivery = true;
+    owner.set_signoz_grant(true, true).await;
     tool(
         client,
         "signoz_test_alert_notification",
@@ -897,11 +871,7 @@ async fn check_alert_permissions(client: &mut McpClient, shared: &Arc<Mutex<Fixt
         provider_mutations(&shared.lock().unwrap()).len(),
         original_mutations + 5
     );
-    {
-        let mut state = shared.lock().unwrap();
-        state.writes = false;
-        state.delivery = false;
-    }
+    owner.set_signoz_grant(false, false).await;
     tool(
         client,
         "signoz_set_alert_enabled",
@@ -918,12 +888,10 @@ async fn check_alert_permissions(client: &mut McpClient, shared: &Arc<Mutex<Fixt
 async fn check_mutation_failure_classification(
     client: &mut McpClient,
     shared: &Arc<Mutex<FixtureState>>,
+    owner: &owner_pg::PgTestFixture,
 ) {
-    {
-        let mut state = shared.lock().unwrap();
-        state.writes = true;
-        state.logical_failure = true;
-    }
+    shared.lock().unwrap().logical_failure = true;
+    owner.set_signoz_grant(true, false).await;
     for (name, args) in [
         (
             "signoz_create_alert",
@@ -979,7 +947,7 @@ async fn check_mutation_failure_classification(
     .await;
     assert!(invalid.to_string().contains("requires a channel"));
     assert_eq!(provider_mutations(&shared.lock().unwrap()).len(), before);
-    shared.lock().unwrap().writes = false;
+    owner.set_signoz_grant(false, false).await;
 
     // Real OTLP log envelopes must classify caller rejection as WARNING and
     // provider failures as ERROR, never relabel forbidden as infrastructure.
@@ -1027,7 +995,6 @@ async fn real_synthetic_mcp_provider_alert_audit_and_otel_contracts() {
     let shared = Arc::new(Mutex::new(FixtureState::new()));
     let provider = FixtureServer::start(Role::Provider, Arc::clone(&shared)).await;
     shared.lock().unwrap().provider_url = provider.url.clone();
-    let panel = FixtureServer::start(Role::Panel, Arc::clone(&shared)).await;
     let collector = FixtureServer::start(Role::Collector, Arc::clone(&shared)).await;
     let owner = owner_pg::PgTestFixture::start(
         Owner::Signoz,
@@ -1045,7 +1012,6 @@ async fn real_synthetic_mcp_provider_alert_audit_and_otel_contracts() {
             .env_clear()
             .envs(owner.envs())
             .env("BRIAREUS_SERVICE_TOKEN", PANEL_TOKEN)
-            .env("CONTROL_PANEL_URL", &panel.url)
             .env("PORT", port.to_string())
             .env("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*")
             .env("OTEL_ENDPOINT", &collector.url)
@@ -1088,8 +1054,8 @@ async fn real_synthetic_mcp_provider_alert_audit_and_otel_contracts() {
     let mut client = McpClient::connect(format!("{endpoint}/mcp")).await;
     check_catalog_and_wire(&mut client).await;
     check_audit_and_otel(&shared, &http, port).await;
-    check_alert_permissions(&mut client, &shared).await;
-    check_mutation_failure_classification(&mut client, &shared).await;
+    check_alert_permissions(&mut client, &shared, &owner).await;
+    check_mutation_failure_classification(&mut client, &shared, &owner).await;
     assert!(
         !shared
             .lock()

@@ -1,6 +1,8 @@
 # Briareus V1 Github
 
-Independent Github MCP hand. Accounts and authority come from the private Control Panel API; this service does not access the panel database directly.
+Independent GitHub MCP Hand. Feature-branch production mode resolves accounts
+and mutable Git policy from the `github_hand` PostgreSQL schema. It does not
+contact Control Panel API or access legacy Panel tables to authorize a call.
 
 Deploy this owner with `docker-compose.yaml` or the generated
 `docker-compose.coolify.yaml`. Use the common environment Destination/network.

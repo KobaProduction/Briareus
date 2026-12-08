@@ -5,7 +5,6 @@ use briareus_hand_core::{
     AccountDirectory, HandError, JsonHttp, ResolvedAccount, http::ApiSegment,
 };
 use reqwest::Method;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -237,15 +236,6 @@ fn current_revision(rule: &Value, expected: &str) -> Result<(), HandError> {
     }
     Ok(())
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Grant {
-    account_id: String,
-    account_revision: String,
-    writes_enabled: bool,
-    test_notifications_enabled: bool,
-}
-
 impl<D: AccountDirectory> SigNozApi<D> {
     async fn alert_client(
         &self,
@@ -259,27 +249,16 @@ impl<D: AccountDirectory> SigNozApi<D> {
         Ok((a, c))
     }
     async fn permit(&self, a: &ResolvedAccount, test: bool) -> Result<(), HandError> {
-        let p = self
-            .policy
+        let owner = self
+            .owner_policy
             .as_ref()
-            .ok_or_else(|| invalid("SigNoz writes disabled: policy unavailable"))?;
-        let body = p
-            .json(
-                Method::GET,
-                &["internal", "runtime-settings", "signoz"],
-                &[("account_id", &a.id), ("account_revision", &a.updated_at)],
-                None,
-            )
-            .await?;
-        let grant: Grant = serde_json::from_value(body).map_err(|_| HandError::InvalidResponse)?;
-        if grant.account_id != a.id
-            || grant.account_revision != a.updated_at
-            || !grant.writes_enabled
-            || (test && !grant.test_notifications_enabled)
-        {
-            return Err(invalid(
-                "SigNoz alert operation disabled by Control Panel policy",
-            ));
+            .ok_or_else(|| invalid("SigNoz owner policy unavailable"))?;
+        let (allowed, may_test) = owner
+            .signoz_grant(&a.id, &a.updated_at)
+            .await
+            .map_err(|_| invalid("SigNoz owner policy unavailable"))?;
+        if !allowed || (test && !may_test) {
+            return Err(invalid("SigNoz alert operation disabled by owner policy"));
         }
         Ok(())
     }

@@ -1,5 +1,6 @@
-//! Account/credential boundary shared by future Rust Hands.
-//! The Panel is the sole credential owner. No database access or local credential store.
+//! Account/credential boundary shared by Rust Hands.
+//! The Panel HTTP directory below is a retained legacy compatibility adapter
+//! for fixtures, not a production authority for owner-backed Hands.
 use std::future::Future;
 
 use reqwest::Method;

@@ -10,8 +10,8 @@ use reqwest::{
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
-    AccountMutation, AccountPublic, ImportAccount, Manifest, OWNER_ACCOUNTS_PATH, Owner,
-    OwnerError, OwnershipStatus,
+    AccountMutation, AccountPublic, GitRuntimePolicy, ImportAccount, Manifest, OWNER_ACCOUNTS_PATH,
+    Owner, OwnerError, OwnershipStatus, SignozRuntimePolicy,
 };
 
 const MAX_RESPONSE: usize = 256 * 1024;
@@ -37,6 +37,16 @@ struct MutationBody<'a> {
 #[derive(Serialize)]
 struct RevokeBody {
     expected_revision: i64,
+}
+#[derive(Serialize)]
+struct GitPolicyBody<'a> {
+    expected_revision: i64,
+    policy: &'a GitRuntimePolicy,
+}
+#[derive(Serialize)]
+struct SignozPolicyBody<'a> {
+    expected_revision: i32,
+    policy: &'a SignozRuntimePolicy,
 }
 
 impl OwnerAdminClient {
@@ -77,11 +87,21 @@ impl OwnerAdminClient {
         // accidentally passes a complete URL or a redirected relative path.
         let fixed = matches!(
             relative,
-            "state" | "manifest" | "stage" | "activate" | "accounts"
+            "state"
+                | "manifest"
+                | "stage"
+                | "activate"
+                | "accounts"
+                | "git-policy"
+                | "signoz-policy"
         );
         let account_route = relative.strip_prefix("accounts/").is_some_and(|tail| {
-            let id = tail.strip_suffix("/revoke").unwrap_or(tail);
-            uuid::Uuid::parse_str(id).is_ok() && (tail == id || tail.ends_with("/revoke"))
+            let id = tail
+                .strip_suffix("/revoke")
+                .or_else(|| tail.strip_suffix("/verify"))
+                .unwrap_or(tail);
+            uuid::Uuid::parse_str(id).is_ok()
+                && (tail == id || tail.ends_with("/revoke") || tail.ends_with("/verify"))
         });
         if !fixed && !account_route {
             return Err(OwnerError::Invalid);
@@ -174,6 +194,67 @@ impl OwnerAdminClient {
     pub async fn activate(&self, manifest: &Manifest) -> Result<(), OwnerError> {
         self.empty(Method::POST, "activate", manifest).await
     }
+    pub async fn git_policy(&self) -> Result<GitRuntimePolicy, OwnerError> {
+        let policy: GitRuntimePolicy = self.json(Method::GET, "git-policy", None::<&()>).await?;
+        policy.validate()?;
+        Ok(policy)
+    }
+    pub async fn update_git_policy(
+        &self,
+        expected_revision: i64,
+        policy: &GitRuntimePolicy,
+    ) -> Result<GitRuntimePolicy, OwnerError> {
+        policy.validate()?;
+        if policy.revision != expected_revision + 1 {
+            return Err(OwnerError::Invalid);
+        }
+        let changed: GitRuntimePolicy = self
+            .json(
+                Method::PUT,
+                "git-policy",
+                Some(&GitPolicyBody {
+                    expected_revision,
+                    policy,
+                }),
+            )
+            .await?;
+        changed.validate()?;
+        if &changed != policy {
+            return Err(OwnerError::Storage);
+        }
+        Ok(changed)
+    }
+    pub async fn signoz_policy(&self) -> Result<SignozRuntimePolicy, OwnerError> {
+        let policy: SignozRuntimePolicy =
+            self.json(Method::GET, "signoz-policy", None::<&()>).await?;
+        policy.validate()?;
+        Ok(policy)
+    }
+    pub async fn update_signoz_policy(
+        &self,
+        expected_revision: i32,
+        policy: &SignozRuntimePolicy,
+    ) -> Result<SignozRuntimePolicy, OwnerError> {
+        policy.validate()?;
+        if policy.revision != expected_revision + 1 {
+            return Err(OwnerError::Invalid);
+        }
+        let changed: SignozRuntimePolicy = self
+            .json(
+                Method::PUT,
+                "signoz-policy",
+                Some(&SignozPolicyBody {
+                    expected_revision,
+                    policy,
+                }),
+            )
+            .await?;
+        changed.validate()?;
+        if &changed != policy {
+            return Err(OwnerError::Storage);
+        }
+        Ok(changed)
+    }
     pub async fn list(&self) -> Result<Vec<AccountPublic>, OwnerError> {
         let rows: Vec<AccountPublic> = self.json(Method::GET, "accounts", None::<&()>).await?;
         for row in &rows {
@@ -202,6 +283,18 @@ impl OwnerAdminClient {
             return Err(OwnerError::Storage);
         }
         Ok(changed)
+    }
+    pub async fn verify_account(&self, id: &str) -> Result<serde_json::Value, OwnerError> {
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Err(OwnerError::Invalid);
+        }
+        let response: serde_json::Value = self
+            .json(Method::POST, &format!("accounts/{id}/verify"), None::<&()>)
+            .await?;
+        if response["ok"] != true || response["provider"] != self.owner.provider() {
+            return Err(OwnerError::Storage);
+        }
+        Ok(response)
     }
     pub async fn revoke(
         &self,
@@ -240,6 +333,17 @@ mod tests {
                 owner.private_host()
             );
             assert_eq!(client.destination("state").unwrap().as_str(), expected);
+            let id = uuid::Uuid::new_v4().to_string();
+            assert_eq!(
+                client
+                    .destination(&format!("accounts/{id}/verify"))
+                    .unwrap()
+                    .as_str(),
+                format!(
+                    "http://{}:8000/internal/owner-accounts/v1/accounts/{id}/verify",
+                    owner.private_host()
+                )
+            );
             for malicious in [
                 "https://outside.example.test/steal",
                 "../accounts",

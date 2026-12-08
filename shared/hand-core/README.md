@@ -5,7 +5,7 @@ This directory is a **reusable library**, not a new MCP service or a persistence
 The crate `briareus-hand-core` provides Rust contracts for:
 
 - `AccountDirectory`: asynchronous provider-scoped account listing and single-account resolution; clients depend on this interface rather than a Control Panel database.
-- `PanelAccountDirectory`: HTTP adapter for the private `/internal/accounts` routes owned by Control Panel API, including `BRIAREUS_SERVICE_TOKEN`.
+- `PanelAccountDirectory`: retained private HTTP compatibility fixture for the legacy `/internal/accounts` API; deployed owner-backed Git, Coolify, Grafana and SigNoz Hands use their own PostgreSQL account stores instead.
 - `ResolvedAccount`: typed provider account with a **safe public projection**. Credential fields never enter ordinary MCP responses.
 - `JsonHttp`: bounded HTTP/JSON requests with configurable TLS validation, CA trust, request deadlines, an 8 MiB response ceiling and **redirects disabled** (preventing API keys from following untrusted 3xx locations).
 - `HandError`: stable caller-facing error categories that do not interpolate upstream bodies or API credentials.

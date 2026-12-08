@@ -4,7 +4,9 @@
 
 use std::{net::TcpListener, path::PathBuf, process::Command};
 
-use briareus_owner_accounts::{AccountPublic, ImportAccount, Owner, OwnerStore};
+use briareus_owner_accounts::{
+    AccountPublic, ImportAccount, Owner, OwnerStore, SignozGrant, SignozRuntimePolicy,
+};
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -101,6 +103,18 @@ impl PgTestFixture {
             .await
             .expect("disposable PostgreSQL unavailable");
         OwnerStore::prepare_empty(&pool, owner).await.unwrap();
+        if matches!(owner, Owner::Github | Owner::Gitlab) {
+            sqlx::query("INSERT INTO git_runtime_policy(id,revision,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled) VALUES(1,1,TRUE,TRUE,FALSE)")
+                .execute(&pool).await.unwrap();
+        }
+        if owner == Owner::Signoz {
+            sqlx::query(
+                "INSERT INTO signoz_alert_policy(id,revision,grants_json) VALUES(1,1,'[]')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
         let key = Zeroizing::new(fernet::Fernet::generate_key());
         let store = OwnerStore::new(pool.clone(), owner, &key).await.unwrap();
         if let Some(account) = account {
@@ -143,6 +157,28 @@ impl PgTestFixture {
             _pool: pool,
             store,
         }
+    }
+
+    /// Change the disposable SigNoz policy through owner-local CAS, not a
+    /// simulated Control Panel HTTP service.
+    pub async fn set_signoz_grant(&self, writes: bool, test_notifications: bool) {
+        let current = self.store.signoz_policy().await.unwrap();
+        let policy = SignozRuntimePolicy {
+            revision: current.revision + 1,
+            grants: if writes {
+                vec![SignozGrant {
+                    account_id: ACCOUNT_ID.into(),
+                    account_revision: "2026-12-07T01:00:00Z".into(),
+                    test_notifications_enabled: test_notifications,
+                }]
+            } else {
+                Vec::new()
+            },
+        };
+        self.store
+            .update_signoz_policy(current.revision, policy)
+            .await
+            .unwrap();
     }
 
     /// The new executable has no Panel account dependency. Only this

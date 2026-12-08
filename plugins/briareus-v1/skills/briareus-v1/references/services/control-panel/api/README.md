@@ -1,8 +1,10 @@
 # Briareus V1 Control Panel API
 
-Native Rust API for account administration, encrypted provider credentials,
-runtime policies, invocation audit, cached snapshots and panel HTTP/realtime
-contracts. It owns PostgreSQL/SQLite persistence through SQLx and the versioned
+Native Rust API for account administration, policy management, invocation
+audit, cached snapshots and panel HTTP/realtime contracts. In the #594
+feature branch, PostgreSQL provider account and Git/SigNoz policy management
+is delegated to the five owner Hands through fixed private typed clients.
+SQLite local fixtures and historical legacy tables remain Panel-owned through SQLx and the versioned
 [native schema](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/migrations/README.md). No Python runtime is needed.
 
 The [Skills Manager Hand](../../hands/skills-manager/README.md) owns staged
@@ -25,6 +27,9 @@ provider token exchange or provisioning credential. It uses the authenticated
 private Gateway identity contract and checks node, role and expiry before
 protected operations. GitHub App authentication for selected integrations
 remains a separate provider-specific responsibility.
+Provider account verification in owner mode is performed by the selected Hand
+using its own stored credential; candidate verification uses only credentials
+submitted with that candidate. Neither path returns secrets to the Panel.
 Account candidate verification and persisted updates require a new credential
 when the auth type or GitHub App ID changes; an unchanged auth identity may
 retain its encrypted credential when the replacement field is blank.

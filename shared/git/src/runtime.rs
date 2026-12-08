@@ -128,7 +128,6 @@ pub async fn run<P: SourceControlProvider + 'static>(provider: P, mode: Mode) ->
     if private {
         if !bind.is_unspecified()
             || port != 8000
-            || url != "http://control-panel-api:8000"
             || valkey_url != "redis://valkey:6379/0"
             || !discovery_enabled
             || env::var("DEPLOYMENT_ENVIRONMENT")
@@ -158,7 +157,10 @@ pub async fn run<P: SourceControlProvider + 'static>(provider: P, mode: Mode) ->
         // Never allow this mode on the private production listener.
         (AccountSource::EmptyLocal(owner.provider()), None)
     };
-    let policy = PolicyClient::new(&url, &service_token)?;
+    let policy = match &directory {
+        AccountSource::Owner(owner) => PolicyClient::from_owner(owner.clone()),
+        AccountSource::EmptyLocal(_) => PolicyClient::new(&url, &service_token)?,
+    };
     let identity = briareus_service_catalog::builtin_services()?
         .into_iter()
         .find(|service| service.id == id)

@@ -16,7 +16,10 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use crate::{AccountMutation, AccountPublic, ImportAccount, OwnerError, OwnerStore};
+use crate::{
+    AccountMutation, AccountPublic, GitRuntimePolicy, ImportAccount, OwnerError, OwnerStore,
+    SignozRuntimePolicy,
+};
 
 /// Private, service-authenticated owner route family.
 pub const OWNER_ACCOUNTS_PATH: &str = "/internal/owner-accounts/v1";
@@ -32,6 +35,19 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub struct Revoke {
     pub expected_revision: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitPolicyUpdate {
+    expected_revision: i64,
+    policy: GitRuntimePolicy,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignozPolicyUpdate {
+    expected_revision: i32,
+    policy: SignozRuntimePolicy,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -63,12 +79,24 @@ pub fn owner_accounts_router(store: OwnerStore, service_token: &str) -> Result<R
         .route(&format!("{OWNER_ACCOUNTS_PATH}/activate"), post(activate))
         .route(&format!("{OWNER_ACCOUNTS_PATH}/accounts"), get(accounts))
         .route(
+            &format!("{OWNER_ACCOUNTS_PATH}/git-policy"),
+            get(git_policy).put(update_git_policy),
+        )
+        .route(
+            &format!("{OWNER_ACCOUNTS_PATH}/signoz-policy"),
+            get(signoz_policy).put(update_signoz_policy),
+        )
+        .route(
             &format!("{OWNER_ACCOUNTS_PATH}/accounts/{{id}}"),
             axum::routing::put(upsert),
         )
         .route(
             &format!("{OWNER_ACCOUNTS_PATH}/accounts/{{id}}/revoke"),
             post(revoke),
+        )
+        .route(
+            &format!("{OWNER_ACCOUNTS_PATH}/accounts/{{id}}/verify"),
+            post(verify_account),
         )
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(expected, authorize))
@@ -137,6 +165,34 @@ async fn manifest(State(store): State<OwnerStore>) -> Result<Json<Manifest>, Own
     let (count, digest) = store.manifest().await?;
     Ok(Json(Manifest { count, digest }))
 }
+async fn git_policy(State(store): State<OwnerStore>) -> Result<Json<GitRuntimePolicy>, OwnerError> {
+    Ok(Json(store.git_policy().await?))
+}
+async fn update_git_policy(
+    State(store): State<OwnerStore>,
+    Json(input): Json<GitPolicyUpdate>,
+) -> Result<Json<GitRuntimePolicy>, OwnerError> {
+    Ok(Json(
+        store
+            .update_git_policy(input.expected_revision, input.policy)
+            .await?,
+    ))
+}
+async fn signoz_policy(
+    State(store): State<OwnerStore>,
+) -> Result<Json<SignozRuntimePolicy>, OwnerError> {
+    Ok(Json(store.signoz_policy().await?))
+}
+async fn update_signoz_policy(
+    State(store): State<OwnerStore>,
+    Json(input): Json<SignozPolicyUpdate>,
+) -> Result<Json<SignozRuntimePolicy>, OwnerError> {
+    Ok(Json(
+        store
+            .update_signoz_policy(input.expected_revision, input.policy)
+            .await?,
+    ))
+}
 async fn stage(
     State(store): State<OwnerStore>,
     Json(input): Json<ImportAccount>,
@@ -163,6 +219,12 @@ async fn upsert(
         return Err(OwnerError::Invalid);
     }
     Ok(Json(store.upsert(input).await?))
+}
+async fn verify_account(
+    State(store): State<OwnerStore>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, OwnerError> {
+    Ok(Json(store.verify_account(&id).await?))
 }
 async fn revoke(
     State(store): State<OwnerStore>,

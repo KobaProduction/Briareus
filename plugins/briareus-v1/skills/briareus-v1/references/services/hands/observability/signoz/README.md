@@ -2,11 +2,12 @@
 
 The native SigNoz Hand provides 19 tools for telemetry and account-scoped alert management on
 `/observability/signoz/mcp` through Gateway. Its canonical private service is
-`signoz-mcp-hand`. The pending owner-storage migration resolves credentials
-from `signoz_hand.owner_accounts` in PostgreSQL, rather than via Panel API.
-Alert-mutation policies still require separate transfer from Panel, so #594 is
-not complete. Live deployment must retain its old binary until accounts,
-encryption key, database grants and owner policies are accepted.
+`signoz-mcp-hand`. In the #594 feature branch, credentials and alert grants
+are read from the owner-local `signoz_hand` schema rather than Panel API.
+Tambov's two accounts and current SigNoz grants were transferred to its
+owner tables without rotating credentials. Live SigNoz deployment and full
+cross-service acceptance remain pending; do not confuse source readiness
+with an accepted production cutover.
 
 ## Runtime contract
 
@@ -73,9 +74,9 @@ capabilities, and `SIGNOZ_MEMORY_LIMIT` (default 256 MiB). Healthcheck checks
 the private listener; verify discovery and a real authenticated MCP call too.
 
 The canonical deployment injects runtime-only `BRIAREUS_SERVICE_TOKEN` and
-`VALKEY_PASSWORD` from existing node Shared Variables. No separate OAuth
-configuration or provider account migration is required. `CONTROL_PANEL_URL`
-defaults to `http://control-panel-api:8000`. The binary defaults to a
+`VALKEY_PASSWORD` from existing node Shared Variables. No separate OAuth configuration is required. The feature-branch SigNoz
+binary does not use a Panel URL for account resolution or alert policy, even
+if the shared Compose template still carries a legacy variable. It defaults to a
 loopback listener (`127.0.0.1:18081`); only isolated private containers may
 bind all interfaces on port 8000. Scope private MCP Hosts and Origins to
 the service alias and loopback. Keep exactly one active service alias.

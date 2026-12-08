@@ -29,22 +29,25 @@ or signoz_hand. Grafana's existing tool-policy tables are not replaced.
 - AccountDirectory::sources returns public metadata only. Every resolve
   hits owner-local durable storage; disabled accounts and invalid keys
   fail closed. OwnerStore::revoke applies revision-checked soft revocation.
-- Database roles must be scoped to each Hand schema. There must be no
-  blanket permissions to public Panel tables or other owner schemas.
+- **Operator-approved Tambov configuration:** all five Hands reuse the existing
+  PostgreSQL principal `postgres`, without new user accounts or new server
+  containers. Fixed per-Hand `search_path` isolates application queries by
+  convention, **not PostgreSQL privileges**; compromise of this shared
+  principal would expose other schemas. This is an explicit trust trade-off.
 
 ## Current implementation boundary
 
-The owner-local private transfer routes are implemented and mounted by the
-five Hands in the unpublished-to-`v1` feature branch `feat/v1-owner-accounts-594`.
-Their production deployments still run the previously accepted Panel-backed
-revisions. Wiring the typed client into Panel API administration, actual lossless
-account transfer, scoped PostgreSQL grants, per-provider production cutover and
-remaining runtime-policy migration are not completed.
-PostgreSQL transaction and recovery acceptance uses an isolated Unix-socket
-CI cluster; that is not acceptance of production data.
-Do not select this store in a live Hand or turn off
-the Panel until each stage is verified. This library introduces no
-legacy fallback, process feature toggle or implicit production migration.
+The feature branch `feat/v1-owner-accounts-594` contains owner-local account
+lookup, revision-checked GitHub/GitLab policies, SigNoz alert grants and
+fixed-destination administrative clients. On **Tambov**, the operator migrated
+all nine accounts to the five active owner schemas and separately transferred
+three non-secret policy records. Grafana and Coolify Hands have completed
+individual owner-backed canary deployments. The other Hands, Control Panel
+administration and Morshansk are not yet accepted as a coordinated production
+rollout; `v1` is deliberately unchanged while Morshansk lacks required
+secrets. Historical Panel rows remain recoverable, not an authorized runtime
+fallback. Additional Server/Playwright policy decoupling and full cold-start
+runtime independence acceptance remain before closing #594.
 
 ## Private management HTTP contract (mounted in feature-branch Hands)
 
@@ -66,6 +69,9 @@ service never returns plaintext or encrypted credentials.
 | GET | `/accounts` | Active owner account public metadata; HTTP 503 before activation |
 | PUT | `/accounts/{id}` | Revision-checked update/create, exact path ID, no credential in response |
 | POST | `/accounts/{id}/revoke` | Revision-checked durable revocation, retains ID and history |
+| POST | `/accounts/{id}/verify` | Provider verification by the owning Hand, returning bounded safe status without credential or provider body |
+| GET/PUT | `/git-policy` | Owner-local Git mutation policy with revision CAS (GitHub/GitLab only) |
+| GET/PUT | `/signoz-policy` | Owner-local SigNoz alert grants with revision CAS (SigNoz only) |
 
 Provider URLs, keys, credentials and SQL errors are never copied into error
 bodies. Invalid changes fail 422, stale writes or aliases fail 409, absent
@@ -91,5 +97,7 @@ proxy. The service token is a sensitive HTTP header; requests have bounded
 connection/response deadlines and responses are size-limited and validated
 against the exact owner identity. It exposes typed state/manifest, public list,
 import, activation, CAS update and durable revocation, with no generic forward
-or raw secret response. The Panel API does **not** call this client yet; its
-management wiring and migration write fence must be implemented together.
+or raw secret response. The feature-branch Panel API delegates PostgreSQL account administration to
+this client and keeps the existing SQLite fixture path local. Live UI/API
+acceptance and all remaining runtime settings cutover must be completed before
+retiring the old Panel-owned tables.

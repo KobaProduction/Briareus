@@ -1,15 +1,17 @@
 # GitHub and GitLab Hands
 
-> **Pending #594 owner-account cutover (not deployed):** The migration branch
-> switches GitHub/GitLab credentials to encrypted `github_hand`/`gitlab_hand`
-> PostgreSQL schemas. Live Tambov accounts and keys have not been transferred.
-> Git runtime-policy administration remains separately dependent on Panel.
-> Do not deploy the pending branch until owner accounts, keys, grants and
-> private management contracts are accepted.
+> **Pending coordinated #594 release:** Tambov's GitHub/GitLab accounts and
+> policy records have been migrated to owner-local PostgreSQL tables, and the
+> feature branch resolves both directly. This source is not yet merged into
+> shared `v1` (which auto-deploys both Tambov and Morshansk). Keep legacy rows
+> until the owner Hands and admin clients are accepted on both nodes.
 
 **Catalog:** `github`, `gitlab`. **Sources:** [GitHub](../../services/hands/svc/github/README.md), [GitLab](../../services/hands/svc/gitlab/README.md).
 
-The source-control providers expose independent MCP surfaces at `/svc/github/mcp` and `/svc/gitlab/mcp`. Named accounts and encrypted credentials are owned by Control Panel API; Hands request only the explicitly selected account and enforce provider permissions at invocation time. A tool's presence or an account's declared capabilities does not grant permission.
+The source-control providers expose independent MCP surfaces at `/svc/github/mcp` and `/svc/gitlab/mcp`. In the feature branch, named accounts, credentials and durable Git operation
+policy are owned by each Hand's PostgreSQL schema. Control Panel API is an
+optional authenticated administrative client; Hands enforce provider
+permissions at invocation time without querying the Panel. A tool's presence or an account's declared capabilities does not grant permission.
 
 For substantial source work, use the existing canonical checkout with local Git and the authenticated provider credential helper, instead of creating a new clone per task. Other agents use linked worktrees with their own branches. Repository-specific protections and GitHub/GitLab authorization are authoritative; do not assume an ordinary local credential can bypass them.
 
