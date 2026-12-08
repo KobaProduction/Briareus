@@ -56,7 +56,6 @@
     },
     "appium": {
       "source": "sources/appium.svg",
-      "currentColor": true,
       "scale": 1.05
     },
     "playwright": {

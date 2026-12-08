@@ -24,6 +24,13 @@
     "sha256": "0b6df9fbb7dd046ce8c15ac7052e152ccc6bacb030e46c61c3139e929d746090",
     "file": "sources/coolify.svg"
   },
+  "appium.svg": {
+    "source_url": "https://raw.githubusercontent.com/openjs-foundation/artwork/main/projects/appium/appium-icon-color.svg",
+    "retrieved": "2026-12-08",
+    "sha256": "83076afdce8d42656d2acc86d010805872be044477faef8a2f7c45d48075c10c",
+    "file": "sources/appium.svg",
+    "build_adjustments": "Use the original OpenJS Foundation Appium color vector, without altering path or gradient geometry; center at scale 1.05 in the existing copper Briareus frame. For Appium identification only."
+  },
   "playwright.svg": {
     "source_url": "https://playwright.dev/img/playwright-logo.svg",
     "retrieved": "2026-11-08",
