@@ -113,6 +113,15 @@ impl Failure {
                 (stage, source.failure_category())
             }
             Self::Browser(error) => ("operation", error.failure_category()),
+            Self::External(crate::external::ExternalError::ManualRecoveryRequired) => {
+                ("external", "prior_group_exists")
+            }
+            Self::External(crate::external::ExternalError::ManagedSessionRequired) => {
+                ("external", "use_named_session")
+            }
+            Self::External(crate::external::ExternalError::StateUnavailable) => {
+                ("external", "valkey_unavailable")
+            }
             Self::External(_) => ("external", "upstream"),
             Self::Session(SessionError::Policy(StoreError::Unavailable)) => {
                 ("session_policy", "database_unavailable")
@@ -125,6 +134,10 @@ impl Failure {
             }
             Self::Session(SessionError::Policy(StoreError::StoredRevisionMismatch)) => {
                 ("session_policy", "stored_revision_mismatch")
+            }
+            Self::Session(SessionError::State(_)) => ("managed", "valkey_unavailable"),
+            Self::Session(SessionError::Policy(StoreError::ConnectionNotArmed)) => {
+                ("managed", "approval_not_armed")
             }
             Self::Session(_) => ("session", "policy"),
             Self::Invalid => ("arguments", "invalid"),
@@ -141,12 +154,15 @@ impl Failure {
                     SessionError::Denied
                         | SessionError::TabIdentityChanged
                         | SessionError::Policy(
-                            crate::session_policy::StoreError::NotFound
+                            crate::session_policy::StoreError::ConnectionNotArmed
+                                | crate::session_policy::StoreError::NotFound
                                 | crate::session_policy::StoreError::Invalid
                         )
                 )
                 | Self::External(
-                    ExternalError::Configuration
+                    ExternalError::ManualRecoveryRequired
+                        | ExternalError::ManagedSessionRequired
+                        | ExternalError::Configuration
                         | ExternalError::Disconnected
                         | ExternalError::Unknown
                         | ExternalError::Invalid
@@ -678,42 +694,55 @@ impl Hand {
         let name = request.name.to_string();
         let admitted = catalog().iter().any(|t| t.name.as_ref() == name)
             || CONTROL_PANEL_COMPAT.contains(&name.as_str());
-        // Only admitted, bounded catalog names become telemetry dimensions.
+        // Unknown or untrusted names never become an OTLP dimension.
         let safe = if admitted {
             name.as_str()
         } else {
             "unknown_tool"
         };
-        let result = if request.input_responses.is_some() || request.request_state.is_some() {
-            Err(Failure::Invalid)
-        } else if admitted {
-            self.route(&name, Value::Object(request.arguments.unwrap_or_default()))
-                .await
-        } else {
-            Err(Failure::Unknown)
-        };
-        let outcome = match &result {
-            Ok(reply) if reply.is_error == Some(true) => Err(HandError::Transport),
-            Ok(_) => Ok(()),
-            Err(error) if error.expected() => {
-                Err(HandError::Invalid("browser caller rejected".into()))
-            }
-            Err(_) => Err(HandError::Transport),
-        };
-        // Preserve the Gateway-owned audit boundary. Only bounded static
-        // failure categories enrich the existing single telemetry record.
-        let detail = result.as_ref().err().map(Failure::safe_diagnostics);
-        self.telemetry.record_outcome_with_safe_details(
-            "playwright",
-            safe,
-            started,
-            outcome.as_ref().map(|_| ()),
-            detail,
-        );
-        let mut reply = result
-            .unwrap_or_else(|e| CallToolResult::error(vec![ContentBlock::text(e.to_string())]));
-        reply.result_type = Some(ResultType::COMPLETE);
-        CallToolResponse::Complete(reply)
+        let context = crate::flow::Flow::from_request(self.telemetry.clone(), &request, safe);
+        crate::flow::scope(context, async {
+            crate::flow::step("request.received", "start", "mcp_tool_call");
+            let result = if request.input_responses.is_some() || request.request_state.is_some() {
+                Err(Failure::Invalid)
+            } else if admitted {
+                self.route(&name, Value::Object(request.arguments.unwrap_or_default()))
+                    .await
+            } else {
+                Err(Failure::Unknown)
+            };
+            let (outcome_stage, outcome_detail) = match &result {
+                Ok(reply) if reply.is_error == Some(true) => ("upstream_error", "provider_reply"),
+                Ok(_) => ("success", "tool_completed"),
+                Err(Failure::External(_)) => ("error", "external_backend"),
+                Err(Failure::Session(_)) => ("error", "managed_policy_or_transport"),
+                Err(Failure::Browser(_)) => ("error", "internal_browser"),
+                Err(_) => ("rejected", "invalid_or_unknown"),
+            };
+            crate::flow::step("request.completed", outcome_stage, outcome_detail);
+            let outcome = match &result {
+                Ok(reply) if reply.is_error == Some(true) => Err(HandError::Transport),
+                Ok(_) => Ok(()),
+                Err(error) if error.expected() => {
+                    Err(HandError::Invalid("browser caller rejected".into()))
+                }
+                Err(_) => Err(HandError::Transport),
+            };
+            // Preserve Gateway-owned audit and the existing classified error.
+            let detail = result.as_ref().err().map(Failure::safe_diagnostics);
+            self.telemetry.record_outcome_with_safe_details(
+                "playwright",
+                safe,
+                started,
+                outcome.as_ref().map(|_| ()),
+                detail,
+            );
+            let mut reply = result
+                .unwrap_or_else(|e| CallToolResult::error(vec![ContentBlock::text(e.to_string())]));
+            reply.result_type = Some(ResultType::COMPLETE);
+            CallToolResponse::Complete(reply)
+        })
+        .await
     }
 }
 
@@ -745,6 +774,17 @@ impl ServerHandler for Hand {
                     Some(format!("{base} Agent guidance (English): {guidance}").into());
             }
         }
+        self.telemetry.record_playwright_flow(
+            &uuid::Uuid::new_v4().simple().to_string(),
+            "catalog",
+            "",
+            "omitted",
+            "unspecified",
+            "tools/list",
+            "catalog.discover",
+            "success",
+            "catalog_published",
+        );
         Ok(ListToolsResult::with_all_items(tools))
     }
     async fn list_resources(

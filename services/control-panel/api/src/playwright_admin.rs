@@ -33,6 +33,8 @@ pub struct Session {
     pub id: String,
     pub label: String,
     pub rights: Rights,
+    #[serde(default)]
+    pub connection_armed: bool,
     pub tabs: Vec<TabRights>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]

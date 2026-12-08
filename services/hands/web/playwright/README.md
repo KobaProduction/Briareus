@@ -4,7 +4,7 @@ One browser provider with internal and external modes at `/mcp`. Internal browse
 and the Browser Operator attach to the independent Chromium dependency. External mode
 adapts an explicitly configured, user-managed official Playwright MCP to the same public tools.
 The provider owns Browser Operator `/operator/ws` and private `/cdp/page/{target_id}` routes.
-The native CDP transport does not require Google's Chrome DevTools MCP package. Internal `browser_screenshot` and `browser_snapshot` capture the selected authorized target through a short-lived, dedicated page CDP socket rather than the shared browser-wide control connection. Full-page screenshots retain explicit CSS document dimensions and the existing 100-million-pixel and 32-MiB publication bounds. Both browser operations retain their existing per-page serialization, policy and active-tab protection; failures never silently fall back, restart Chromium or replay an uncertain capture. All Playwright MCP failures preserve severity and attach fixed `mcp.failure.stage` and `mcp.failure.category` labels to the existing single OTLP error event and span; no page content, URL, selector or raw exception text is exported.
+The native CDP transport does not require Google's Chrome DevTools MCP package. Internal `browser_screenshot` and `browser_snapshot` capture the selected authorized target through a short-lived, dedicated page CDP socket rather than the shared browser-wide control connection. Full-page screenshots retain explicit CSS document dimensions and the existing 100-million-pixel and 32-MiB publication bounds. Both browser operations retain their existing per-page serialization, policy and active-tab protection; failures never silently fall back, restart Chromium or replay an uncertain capture. All Playwright MCP failures preserve severity and attach fixed `mcp.failure.stage` and `mcp.failure.category` labels to the existing single OTLP error event and span; no page content, URL, selector or raw exception text is exported. Each admitted MCP invocation also produces correlated INFO logs and stage spans in SigNoz (`body=Playwright MCP flow`, attributes `mcp.flow.id`, `mcp.flow.route`, `mcp.flow.session_id`, `mcp.tool`, `mcp.flow.stage`, `mcp.flow.outcome`, `mcp.flow.detail`). Traced stages include routing, Valkey history, one-shot admission, upstream MCP initialization, catalog lookup, tab inventory and actual upstream tool method/result. Only allowlisted route/stage data and bounded protocol identifiers are exported, never request bodies, authentication credentials, URLs, selectors or page content.
 
 Browser downloads share `SERVER_MOUNT_PATH/browser/downloads` with Server. Browser profile
 volumes and external browser policy retain their existing ownership and configuration.
@@ -35,10 +35,13 @@ user explicitly asks for an External browser, agents can follow this workflow:
    another client or disconnected gray groups.
 2. `browser_session_create({"label":"Agent review"})` creates durable metadata
    with administrator-defined default rights. An optional `rights` object
-   requests narrower rights but cannot exceed the administrator's defaults. It does not open a Chrome tab or initialize a connection.
-3. `browser_connect({"session_id":"bs_..."})` establishes/reuses a
-   **separate upstream MCP client** for that session. The official extension may
-   request approval. Briareus adds no separate access-confirmation prompt.
+   requests narrower rights but cannot exceed the administrator's defaults. It does not open a Chrome tab or initialize a connection. New sessions are **not armed** for an upstream connection until the administrator explicitly enables the one-shot approval in Control Panel.
+3. `browser_connect({"session_id":"bs_..."})` reuses a currently connected
+   **separate upstream MCP client** for that session. Starting a new client
+   requires one administrator-approved `connection_armed` grant; it is consumed
+   before contacting Chrome and its attempted initialization is recorded in
+   the existing node Valkey. The official extension may still require browser
+   approval. A restart is not itself approval to make a second group.
 4. Poll `browser_status({"session_id":"bs_..."})`, then inspect
    `browser_pages({"session_id":"bs_..."})`. Pass that session ID with later
    actions. Supplying an existing `page_id` acts on the existing tab; omitting
@@ -69,6 +72,21 @@ PostgreSQL connection is lazy and migration is retryable: an outage or an
 incompatible stored record must **not** prevent the independent Internal
 Chromium and legacy External connector from starting. Invalid stored policy
 is never replaced with permissive defaults.
+A `connection_armed` boolean on each named session is an **operator-controlled,
+one-shot grant**; newly created and migrated sessions default to false. It is
+consumed using PostgreSQL revision checks before any new Chrome connection
+attempt. The **existing Valkey**, via existing `VALKEY_URL`, `VALKEY_USERNAME`,
+`VALKEY_PASSWORD`, `VALKEY_NAMESPACE` and `DEPLOYMENT_ENVIRONMENT`, keeps a
+separate no-expiry marker recording that each named or legacy connection may
+have opened a Chrome group. The marker survives Playwright Hand restarts and
+prevents implicit duplicate approvals. This is connection *history*, not
+persistent authorization or an MCP transport session; Valkey alone cannot
+reattach the official extension to a disconnected Chrome group. The V1 Valkey
+is RAM-only, so a Valkey restart may lose the marker, but the consumed durable
+PostgreSQL arm remains false and still prevents automatic new groups.
+An unreachable Valkey blocks new group initialization; it cannot broaden rights.
+No extra service, database, or environment keys are required.
+
 The persisted record may also contain the typed `external_runtime_policy`
 compatibility object used by earlier administration. It is validated and
 preserved across Hand and Control Panel API reads/writes; it is **not** an
@@ -224,7 +242,10 @@ catalog/tab revalidation through Connect before resuming.
 
 When the upstream session is **actually closed**, Connect reports
 `manual_recovery_required` rather than silently opening a second Chrome
-tab group. The Control Panel's explicit Reset is a deliberate new-session
+tab group. A Valkey marker preserves this warning **across Playwright Hand
+redeploys** instead of losing it with process memory. To make a fresh named
+connection, the administrator must explicitly arm one new attempt; the
+existing transport, when alive, is reused without consuming another grant. The Control Panel's explicit Reset is a deliberate new-session
 request, **not a promise to restore tab ownership**. The official Playwright
 Extension retains disconnected tab groups as gray groups; where supported,
 choose the **existing gray group** on the upstream approval page rather than

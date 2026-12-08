@@ -138,6 +138,10 @@ onMounted(() => { void reload() })
           <input v-model="session.label" maxlength="120" class="w-full min-w-0 rounded-md border border-border bg-background px-3 py-2" @input="dirty = true" />
         </label>
         <code class="block break-all text-xs text-muted-foreground">{{ session.id }}</code>
+        <label class="flex items-start gap-2 rounded-md border border-border p-2 text-sm">
+          <input v-model="session.connection_armed" type="checkbox" class="mt-1" @change="dirty = true" />
+          <span>{{ t("managedSessions.connectionArmed") }} <small class="block text-muted-foreground">{{ t("managedSessions.connectionArmedHint") }}</small></span>
+        </label>
         <fieldset class="grid gap-2 sm:grid-cols-2">
           <legend class="mb-1 text-sm font-medium">{{ t("managedSessions.sessionPermissions") }}</legend>
           <label v-for="permission in permissions" :key="permission.key" class="flex items-start gap-2 text-sm" :title="permission.hint">

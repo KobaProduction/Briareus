@@ -92,6 +92,7 @@ impl TelemetryConfig {
 /// fields: collectors and existing alert filters may use the textual field.
 #[derive(Clone, Copy)]
 pub enum DiagnosticSeverity {
+    Info,
     Warning,
     Error,
 }
@@ -105,6 +106,7 @@ pub fn emit_diagnostic<const N: usize>(
     attributes: [(&'static str, impl Into<opentelemetry::logs::AnyValue>); N],
 ) {
     let (number, text) = match severity {
+        DiagnosticSeverity::Info => (Severity::Info, "INFO"),
         DiagnosticSeverity::Warning => (Severity::Warn, "WARNING"),
         DiagnosticSeverity::Error => (Severity::Error, "ERROR"),
     };

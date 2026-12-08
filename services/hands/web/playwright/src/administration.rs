@@ -35,6 +35,14 @@ impl IntoResponse for Failure {
 impl From<SessionError> for Failure {
     fn from(e: SessionError) -> Self {
         match e {
+            SessionError::Policy(StoreError::ConnectionNotArmed) => Self(
+                StatusCode::CONFLICT,
+                "Chrome approval not armed; administrator must enable one connection attempt for this named session",
+            ),
+            SessionError::State(_) => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Valkey connection history unavailable; new Chrome approval denied",
+            ),
             SessionError::Policy(StoreError::Conflict) => {
                 Self(StatusCode::CONFLICT, "Playwright configuration changed")
             }

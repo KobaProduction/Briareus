@@ -86,6 +86,8 @@ pub struct Session {
     pub label: String,
     pub rights: Rights,
     #[serde(default)]
+    pub connection_armed: bool,
+    #[serde(default)]
     pub tabs: Vec<TabRights>,
 }
 impl Session {
@@ -200,6 +202,10 @@ pub enum StoreError {
     Invalid,
     #[error("Playwright configuration revision changed")]
     Conflict,
+    #[error(
+        "another Chrome connection is not authorized; an administrator must arm one explicit approval attempt for this named session"
+    )]
+    ConnectionNotArmed,
     #[error("browser session not found")]
     NotFound,
     #[error(
@@ -372,6 +378,31 @@ impl Store {
         }
         Ok(current)
     }
+    pub async fn consume_connect_arm(&self, id: &str) -> Result<(), StoreError> {
+        // A one-shot operator grant is the only way to initialize a new
+        // Chrome Extension MCP transport. The persisted bool is false for
+        // pre-existing configurations and after the first attempt, so a
+        // process restart cannot silently create another Chrome group.
+        for _ in 0..8 {
+            let mut config = self.read().await?;
+            let session = config
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == id)
+                .ok_or(StoreError::NotFound)?;
+            if !session.connection_armed {
+                return Err(StoreError::ConnectionNotArmed);
+            }
+            session.connection_armed = false;
+            match self.replace(config).await {
+                Ok(_) => return Ok(()),
+                Err(StoreError::Conflict) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(StoreError::Conflict)
+    }
+
     pub async fn create_session(
         &self,
         label: String,
@@ -395,6 +426,7 @@ impl Store {
                 id: id.clone(),
                 label: label.clone(),
                 rights,
+                connection_armed: false,
                 tabs: vec![],
             };
             configuration.sessions.push(session.clone());
@@ -416,6 +448,7 @@ mod tests {
         let s = Session {
             id: "bs_123".into(),
             label: "One".into(),
+            connection_armed: false,
             rights: Rights {
                 developer: false,
                 ..Rights::default()
@@ -444,6 +477,7 @@ mod tests {
         c.sessions.push(Session {
             id: "bs_a".into(),
             label: "A".into(),
+            connection_armed: false,
             rights: Rights::default(),
             tabs: vec![],
         });

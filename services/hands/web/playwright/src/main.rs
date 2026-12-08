@@ -12,6 +12,7 @@ use briareus_playwright::{
     session_policy::Store,
     sessions::Sessions,
     settings::Settings,
+    valkey_state::ValkeyState,
 };
 use std::{env, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::watch;
@@ -42,9 +43,13 @@ async fn main() -> Result<()> {
     let panel = read("CONTROL_PANEL_URL", "http://control-panel-api:8000");
     let token = read("BRIAREUS_SERVICE_TOKEN", "");
     ensure!(!token.is_empty(), "BRIAREUS_SERVICE_TOKEN is required");
-    let external = External::new(PolicyClient::new(&panel, token.clone())?);
-    // Managed sessions use the existing PostgreSQL connection without a feature flag.
-    let sessions = Sessions::new(Store::from_env().await?);
+    let store = Store::from_env().await?;
+    // Existing node Valkey keeps approval-attempt history across Hand redeploys.
+    // PostgreSQL still owns the durable authority to arm a new connection.
+    let runtime = ValkeyState::from_env()?;
+    let external = External::new(PolicyClient::new(&panel, token.clone())?)
+        .guarded_legacy(runtime.clone(), store.clone());
+    let sessions = Sessions::new(store).with_runtime(runtime);
     let management = administration::router(sessions.clone(), browser.settings().clone(), &token)?;
     let config = TelemetryConfig {
         endpoint: read("OTEL_ENDPOINT", ""),

@@ -87,6 +87,7 @@ export interface BrowserManagedSession {
   id: string
   label: string
   rights: BrowserSessionRights
+  connection_armed: boolean
   tabs: BrowserTabRights[]
 }
 export interface BrowserManagedConfiguration {

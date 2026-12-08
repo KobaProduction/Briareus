@@ -1,6 +1,7 @@
 //! An explicitly connected external MCP session, separate from local CDP.
 //! Catalog discovery and status never initialize an external browser.
 use crate::mcp::adapter::{self, Adapter};
+use crate::{session_policy::Store, valkey_state::ValkeyState};
 use futures_util::StreamExt;
 use rmcp::{
     ServiceExt,
@@ -86,6 +87,18 @@ pub enum ExternalError {
     Configuration,
     #[error("external browser configuration is unavailable or disabled")]
     PolicyUnavailable,
+    #[error(
+        "Valkey Chrome connection history is unavailable; refusing to create an untracked group"
+    )]
+    StateUnavailable,
+    #[error(
+        "an earlier Chrome group may exist; automatic reconnection is denied after a restart; administrator must recover or explicitly approve a new session"
+    )]
+    ManualRecoveryRequired,
+    #[error(
+        "a named Chrome session is configured; use browser_sessions and its session_id instead of creating a separate legacy group"
+    )]
+    ManagedSessionRequired,
     #[error("External Playwright MCP is not connected; use browser_connect with mode=external")]
     Disconnected,
     #[error("unknown external Playwright tool")]
@@ -245,6 +258,7 @@ struct Inner {
     operation: Mutex<()>,
     transition: Mutex<()>,
     adapter: Mutex<Adapter>,
+    legacy_guard: Option<(ValkeyState, Store)>,
 }
 #[derive(Clone)]
 pub struct External(Arc<Inner>);
@@ -298,7 +312,14 @@ impl External {
             operation: Mutex::new(()),
             transition: Mutex::new(()),
             adapter: Mutex::new(Adapter::default()),
+            legacy_guard: None,
         }))
+    }
+    pub fn guarded_legacy(mut self, state: ValkeyState, store: Store) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("new External has one owner before it is cloned")
+            .legacy_guard = Some((state, store));
+        self
     }
     fn recovery_required(state: &State, policy: &ExternalPolicy) -> bool {
         state.attempted_connection
@@ -378,7 +399,33 @@ impl External {
     pub async fn status(&self) -> Result<Value> {
         let policy = self.0.policies.policy().await?;
         let state = self.0.state.lock().await;
-        Ok(Self::describe(&state, &policy))
+        let mut result = Self::describe(&state, &policy);
+        let disconnected = result["connected"] != true && result["connecting"] != true;
+        drop(state);
+        if disconnected && let Some((journal, store)) = &self.0.legacy_guard {
+            let attempted = journal
+                .attempted("legacy")
+                .await
+                .map_err(|_| ExternalError::StateUnavailable)?;
+            if attempted {
+                result["connection_state"] = json!("manual_recovery_required");
+                result["next_action"] = json!(
+                    "A previous Chrome group may remain. Do not initialize another legacy MCP transport; use the existing named session or request explicit administrative recovery."
+                );
+            } else {
+                let config = store
+                    .read()
+                    .await
+                    .map_err(|_| ExternalError::PolicyUnavailable)?;
+                if !config.sessions.is_empty() {
+                    result["connection_state"] = json!("managed_session_required");
+                    result["next_action"] = json!(
+                        "A named session already exists. Use browser_sessions and its session_id; legacy Connect must not create another group."
+                    );
+                }
+            }
+        }
+        Ok(result)
     }
     pub async fn tools(&self) -> Vec<Tool> {
         let state = self.0.state.lock().await;
@@ -393,6 +440,7 @@ impl External {
         }
     }
     pub async fn connect(&self) -> Result<Value> {
+        crate::flow::step("external.connect", "start", "check_current_transport");
         let _transition = self.0.transition.lock().await;
         let policy = self.0.policies.policy().await?;
         if !policy.external_enabled {
@@ -427,6 +475,7 @@ impl External {
             // A lost upstream session can leave an approved Chrome group behind.
             // Never silently initialize another session (and another group).
             if Self::recovery_required(&state, &policy) {
+                crate::flow::step("external.connect", "blocked", "prior_session_closed");
                 let mut result = Self::describe(&state, &policy);
                 result["ok"] = json!(false);
                 return Ok(result);
@@ -440,10 +489,50 @@ impl External {
                 && state.probe == "responded"
                 && state.session.as_ref().is_some_and(|s| !s.is_closed())
             {
+                crate::flow::step("external.connect", "reuse", "approved_transport_ready");
                 let mut result = Self::describe(&state, &policy);
                 result["ok"] = json!(true);
                 return Ok(result);
             }
+        }
+        // Legacy and managed callers must never initialize two independent
+        // upstream Chrome clients merely because one transport was restarted.
+        // Persist the attempt in existing Valkey BEFORE the extension is asked
+        // for approval. Even a failed handshake may have produced a group.
+        if let Some((journal, store)) = &self.0.legacy_guard {
+            if journal
+                .attempted("legacy")
+                .await
+                .map_err(|_| ExternalError::StateUnavailable)?
+            {
+                crate::flow::step("legacy.connect", "blocked", "previous_approval_in_valkey");
+                return Err(ExternalError::ManualRecoveryRequired);
+            }
+            let config = store
+                .read()
+                .await
+                .map_err(|_| ExternalError::PolicyUnavailable)?;
+            if !config.sessions.is_empty() {
+                crate::flow::step(
+                    "legacy.connect",
+                    "blocked",
+                    "managed_session_already_defined",
+                );
+                return Err(ExternalError::ManagedSessionRequired);
+            }
+            if !journal
+                .reserve_initial_attempt("legacy")
+                .await
+                .map_err(|_| ExternalError::StateUnavailable)?
+            {
+                crate::flow::step("legacy.connect", "blocked", "concurrent_approval_reserved");
+                return Err(ExternalError::ManualRecoveryRequired);
+            }
+            crate::flow::step(
+                "legacy.connect",
+                "success",
+                "valkey_attempt_reserved_atomically",
+            );
         }
         // State creation is independent of the upstream initialization.
         // Repeated Connect calls observe one pending approval task.
@@ -466,8 +555,14 @@ impl External {
         };
         let owner = self.clone();
         let selected = policy.clone();
+        let inherited_flow = crate::flow::capture();
+        crate::flow::step("external.connect", "started", "upstream_worker_spawned");
         tokio::spawn(async move {
-            owner.probe(selected, token).await;
+            if let Some(context) = inherited_flow {
+                crate::flow::scope(context, owner.probe(selected, token)).await;
+            } else {
+                owner.probe(selected, token).await;
+            }
         });
         let state = self.0.state.lock().await;
         let mut result = Self::describe(&state, &policy);
@@ -482,6 +577,7 @@ impl External {
         Ok(result)
     }
     async fn probe(&self, policy: ExternalPolicy, token: CancellationToken) {
+        crate::flow::step("upstream.probe", "start", "check_or_initialize_transport");
         let _operation = self.0.operation.lock().await;
         let mut session = {
             let mut state = self.0.state.lock().await;
@@ -515,6 +611,15 @@ impl External {
         // Rechecking a retained upstream session must not erase the handles
         // of tabs that still belong to that same approved Chrome group.
         let reused_session = session.is_some();
+        crate::flow::step(
+            "upstream.transport",
+            "decision",
+            if reused_session {
+                "reuse_existing_mcp_session"
+            } else {
+                "initialize_new_mcp_session"
+            },
+        );
         let deadline = policy.deadline();
         let mut stage = "mcp_initialize";
         let result = async {
@@ -523,6 +628,7 @@ impl External {
                 // completes. Treat even a failed first attempt as potentially
                 // owning a group, so another Connect cannot silently duplicate it.
                 self.0.state.lock().await.attempted_connection = true;
+                crate::flow::step("upstream.initialize", "start", "mcp_handshake");
                 let http = reqwest_mcp::Client::builder()
                     .no_proxy()
                     .redirect(reqwest_mcp::redirect::Policy::none())
@@ -541,9 +647,11 @@ impl External {
                         .map_err(|_| ExternalError::Transport)?,
                 );
                 self.0.state.lock().await.connect_count += 1;
+                crate::flow::step("upstream.initialize", "success", "mcp_session_created");
             }
             self.0.state.lock().await.connected = true;
             stage = "tools_list";
+            crate::flow::step("upstream.tools_list", "start", "read_catalog");
             self.0.state.lock().await.phase = stage;
             let client = session.as_ref().ok_or(ExternalError::Disconnected)?;
             let tools = timeout(deadline, client.peer().list_all_tools())
@@ -566,7 +674,9 @@ impl External {
                 return Err(ExternalError::Protocol);
             }
             self.0.state.lock().await.tool_count = Some(tools.len());
+            crate::flow::step("upstream.tools_list", "success", "catalog_validated");
             stage = "tabs_list";
+            crate::flow::step("upstream.tabs_list", "start", "read_approved_tabs");
             self.0.state.lock().await.phase = stage;
             let args = json!({"action":"list"}).as_object().cloned().unwrap();
             let tabs = timeout(
@@ -602,6 +712,7 @@ impl External {
         state.pending = None;
         match outcome {
             Some(Ok((tools, true))) => {
+                crate::flow::step("upstream.probe", "success", "tabs_list_responded");
                 state.catalog = tools;
                 state.probe = "responded";
                 state.probe_at = now();
@@ -613,6 +724,7 @@ impl External {
                 state.session = session.take();
             }
             Some(Ok((_, false))) => {
+                crate::flow::step("upstream.probe", "error", "upstream_tabs_rejected");
                 state.catalog.clear();
                 state.probe = "failed";
                 state.phase = "failed";
@@ -623,6 +735,7 @@ impl External {
                 state.session = session.take().filter(|s| !s.is_closed());
             }
             Some(Err(error)) => {
+                crate::flow::step("upstream.probe", "error", stage);
                 state.catalog.clear();
                 state.phase = "failed";
                 state.probe = if stage == "tabs_list" {
@@ -638,6 +751,7 @@ impl External {
                 state.session = session.take().filter(|s| !s.is_closed());
             }
             None => {
+                crate::flow::step("upstream.probe", "cancelled", "approval_cancelled");
                 *state = State::default();
             }
         }
@@ -699,6 +813,7 @@ impl External {
             .strip_prefix("external_")
             .ok_or(ExternalError::Unknown)?
             .to_owned();
+        crate::flow::step("upstream.tool", "start", &name);
         let session = state
             .session
             .take()
@@ -708,7 +823,7 @@ impl External {
         let result = timeout(
             policy.deadline(),
             session.peer().call_tool(
-                CallToolRequestParams::new(name)
+                CallToolRequestParams::new(name.clone())
                     .with_arguments(request.arguments.unwrap_or_default()),
             ),
         )
@@ -718,6 +833,15 @@ impl External {
         state.activity_at = now();
         match result {
             Ok(Ok(reply)) => {
+                crate::flow::step(
+                    "upstream.tool",
+                    if reply.is_error == Some(true) {
+                        "upstream_rejected"
+                    } else {
+                        "success"
+                    },
+                    &name,
+                );
                 state.session = Some(session);
                 Ok(reply)
             }
@@ -734,6 +858,7 @@ impl External {
                 } else {
                     ExternalError::Transport
                 };
+                crate::flow::step("upstream.tool", "transport_failed", &name);
                 state.error = Some(diagnostic("tool_call", &error));
                 if state.connected {
                     state.session = Some(session);
@@ -917,6 +1042,27 @@ impl External {
         Ok(result)
     }
     pub async fn reset(&self) -> Result<Value> {
+        // Do not tear down an approved group before discovering that the
+        // replacement would be denied. A legacy reset is not an implicit
+        // operator grant for a second group.
+        if let Some((journal, store)) = &self.0.legacy_guard {
+            if journal
+                .attempted("legacy")
+                .await
+                .map_err(|_| ExternalError::StateUnavailable)?
+            {
+                return Err(ExternalError::ManualRecoveryRequired);
+            }
+            if !store
+                .read()
+                .await
+                .map_err(|_| ExternalError::PolicyUnavailable)?
+                .sessions
+                .is_empty()
+            {
+                return Err(ExternalError::ManagedSessionRequired);
+            }
+        }
         self.disconnect().await?;
         self.connect().await
     }

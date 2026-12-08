@@ -27,7 +27,19 @@ The Hand initializes its existing PostgreSQL policy schema lazily when a
 named-session operation first needs it. Invalid persisted policy, unavailable
 database or failed schema migration blocks managed-session access with a
 specific error and fixed OTLP failure classification; it never broadens
-permissions. Internal Chromium and the legacy unnamed External connector
+permissions. The administrator's one-shot connection approval is durable in
+PostgreSQL and the attempted Chrome connection is recorded in existing node
+Valkey. A Hand restart cannot silently mint another Chrome group: disconnected
+managed sessions need a fresh operator arm and legacy External creation is
+blocked when named sessions exist. Valkey records group history but does not
+restore the upstream MCP transport. The V1 RAM-only Valkey can lose its markers
+on its own restart, but PostgreSQL grants remain consumed and default to deny.
+No additional environment variables are introduced.
+
+SigNoz records "Playwright MCP flow" events and stage spans with a per-call
+mcp.flow.id, route (internal, managed, legacy_external), bounded session ID,
+tool name, Valkey admission, upstream initialization, catalog/tab-list stages
+and final outcomes. No page content, URL, selector or credential is exported. Internal Chromium and the legacy unnamed External connector
 remain available independently of managed policy storage. This isolates
 policy failures from basic browser availability without a separate feature
 flag or new database.
