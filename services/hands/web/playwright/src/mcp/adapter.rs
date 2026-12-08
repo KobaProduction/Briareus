@@ -93,7 +93,7 @@ pub(crate) fn supports(tools: &[Tool], name: &str, args: &Value) -> bool {
         .any(|(key, needs)| *key == name && needs.iter().all(|n| names.contains(n)))
 }
 
-pub(super) fn capabilities(tools: &[Tool]) -> Value {
+pub(crate) fn capabilities(tools: &[Tool]) -> Value {
     let names: BTreeMap<_, _> = tools
         .iter()
         .filter_map(|t| t.name.strip_prefix("external_").map(|n| (n, t)))

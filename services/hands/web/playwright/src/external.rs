@@ -127,6 +127,7 @@ type Result<T> = std::result::Result<T, ExternalError>;
 
 #[derive(Clone)]
 pub struct PolicyClient {
+    managed: Option<crate::session_policy::Store>,
     http: reqwest::Client,
     url: Url,
     token: Arc<str>,
@@ -145,12 +146,36 @@ impl PolicyClient {
             .build()
             .map_err(|_| ExternalError::Configuration)?;
         Ok(Self {
+            managed: None,
             http,
             url,
             token: token.into(),
         })
     }
+    pub fn managed(store: crate::session_policy::Store) -> Self {
+        Self {
+            managed: Some(store),
+            http: reqwest::Client::new(),
+            url: Url::parse("http://localhost/").expect("valid fixed placeholder"),
+            token: Arc::from(""),
+        }
+    }
     async fn policy(&self) -> Result<ExternalPolicy> {
+        if let Some(store) = &self.managed {
+            let config = store
+                .read()
+                .await
+                .map_err(|_| ExternalError::PolicyUnavailable)?;
+            return Ok(ExternalPolicy {
+                external_enabled: !config.external_mcp_url.is_empty(),
+                external_mcp_url: config.external_mcp_url,
+                call_timeout_seconds: 300,
+                auto_disconnect_enabled: false,
+                idle_timeout_seconds: 300,
+                profile_dir_name: "Default".into(),
+                extension_token_configured: false,
+            });
+        }
         let response = self
             .http
             .get(self.url.clone())

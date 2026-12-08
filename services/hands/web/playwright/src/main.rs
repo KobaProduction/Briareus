@@ -4,10 +4,13 @@ use briareus_hand_core::{
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use briareus_playwright::{
+    administration,
     browser::Browser,
     external::{External, PolicyClient},
     mcp::Hand,
     operator,
+    session_policy::Store,
+    sessions::Sessions,
     settings::Settings,
 };
 use std::{env, net::SocketAddr, sync::Arc, time::Duration};
@@ -40,6 +43,19 @@ async fn main() -> Result<()> {
     let token = read("BRIAREUS_SERVICE_TOKEN", "");
     ensure!(!token.is_empty(), "BRIAREUS_SERVICE_TOKEN is required");
     let external = External::new(PolicyClient::new(&panel, token.clone())?);
+    // Managed sessions are an opt-in rollout. Existing Internal/legacy External
+    // must keep serving when the independent policy database is not configured.
+    let sessions = if flag("PLAYWRIGHT_MANAGED_SESSIONS_ENABLED", false)? {
+        Some(Sessions::new(Store::from_env().await?))
+    } else {
+        None
+    };
+    let management = sessions
+        .as_ref()
+        .map(|sessions| {
+            administration::router(sessions.clone(), browser.settings().clone(), &token)
+        })
+        .transpose()?;
     let config = TelemetryConfig {
         endpoint: read("OTEL_ENDPOINT", ""),
         bearer_token: read("OTEL_BEARER_TOKEN", ""),
@@ -76,6 +92,7 @@ async fn main() -> Result<()> {
         Hand {
             browser: browser.clone(),
             external: external.clone(),
+            sessions: sessions.clone(),
             telemetry: telemetry.clone(),
         },
         identity,
@@ -83,6 +100,11 @@ async fn main() -> Result<()> {
         settings,
     )
     .merge(operator::router(browser.clone(), token));
+    let app = if let Some(management) = management {
+        app.merge(management)
+    } else {
+        app
+    };
     let listen: SocketAddr = format!(
         "{}:{}",
         read("BIND_HOST", "127.0.0.1"),

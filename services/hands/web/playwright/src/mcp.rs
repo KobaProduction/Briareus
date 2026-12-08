@@ -6,6 +6,8 @@ use crate::{
     files::FileError,
     page::PageError,
     policy::{ColorScheme, PolicyError, TabPolicy},
+    session_policy::GUIDANCE,
+    sessions::{SessionError, Sessions},
     tabs::TabError,
 };
 use briareus_hand_core::{HandError, Telemetry};
@@ -16,12 +18,13 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::Value;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 pub struct Hand {
     pub browser: Browser,
     pub external: External,
+    pub sessions: Option<Sessions>,
     pub telemetry: Telemetry,
 }
 pub fn catalog() -> Vec<Tool> {
@@ -100,6 +103,8 @@ enum Failure {
     Browser(#[from] BrowserError),
     #[error(transparent)]
     External(#[from] ExternalError),
+    #[error(transparent)]
+    Session(#[from] SessionError),
 }
 impl Failure {
     /// Tool-scoped, allowlisted observability dimensions, never the source
@@ -111,6 +116,7 @@ impl Failure {
             }
             Self::Browser(error) => ("operation", error.failure_category()),
             Self::External(_) => ("external", "upstream"),
+            Self::Session(_) => ("session", "policy"),
             Self::Invalid => ("arguments", "invalid"),
             Self::Unknown => ("dispatch", "unknown"),
         }
@@ -121,6 +127,13 @@ impl Failure {
             self,
             Self::Invalid
                 | Self::Unknown
+                | Self::Session(
+                    SessionError::Denied
+                        | SessionError::Policy(
+                            crate::session_policy::StoreError::NotFound
+                                | crate::session_policy::StoreError::Invalid
+                        )
+                )
                 | Self::External(
                     ExternalError::Configuration
                         | ExternalError::Disconnected
@@ -298,6 +311,20 @@ struct Policy {
 }
 
 impl Hand {
+    async fn guidance(&self) -> String {
+        // Browser discovery and Internal Chromium must remain available when
+        // the managed-session policy store is unreachable. Guidance is not a
+        // grant: managed External operations still fail closed at policy read.
+        match &self.sessions {
+            Some(sessions) => {
+                match tokio::time::timeout(Duration::from_secs(2), sessions.configuration()).await {
+                    Ok(Ok(config)) => config.prompt_english,
+                    _ => GUIDANCE.to_owned(),
+                }
+            }
+            None => GUIDANCE.to_owned(),
+        }
+    }
     async fn dispatch(&self, name: &str, value: Value) -> Result<Value> {
         let b = &self.browser;
         Ok(match name {
@@ -510,6 +537,63 @@ impl Hand {
     }
 
     async fn route(&self, name: &str, mut value: Value) -> Result<CallToolResult> {
+        if matches!(name, "browser_sessions" | "browser_session_create") {
+            let sessions = self.sessions.as_ref().ok_or(Failure::Invalid)?;
+            return Ok(structured(match name {
+                "browser_sessions" => {
+                    let _: Empty = arguments(value)?;
+                    sessions.list().await?
+                }
+                "browser_session_create" => {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Create {
+                        label: String,
+                        #[serde(default)]
+                        rights: Option<crate::session_policy::Rights>,
+                    }
+                    let args: Create = arguments(value)?;
+                    serde_json::to_value(sessions.create(args.label, args.rights).await?)
+                        .map_err(|_| Failure::Invalid)?
+                }
+                _ => return Err(Failure::Unknown),
+            }));
+        }
+        // A named session selects its own upstream connection and target inventory.
+        // Unlike a global mode switch, selection is explicit on each call.
+        if let Some(session_id) = value
+            .as_object_mut()
+            .ok_or(Failure::Invalid)?
+            .remove("session_id")
+        {
+            let id = session_id
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .ok_or(Failure::Invalid)?;
+            if value
+                .as_object_mut()
+                .and_then(|v| v.remove("mode"))
+                .is_some_and(|v| v != "external")
+            {
+                return Err(Failure::Invalid);
+            }
+            let sessions = self.sessions.as_ref().ok_or(Failure::Invalid)?;
+            let result = if name == "browser_status" || name == "browser_diagnostics" {
+                let _: Empty = arguments(value)?;
+                return Ok(structured(sessions.status(id).await?));
+            } else if name == "browser_connect" {
+                let _: Empty = arguments(value)?;
+                return Ok(structured(sessions.connect(id).await?));
+            } else if name == "browser_disconnect" {
+                let _: Empty = arguments(value)?;
+                return Ok(structured(sessions.disconnect(id).await?));
+            } else {
+                sessions
+                    .call(id, name, value, self.browser.settings())
+                    .await?
+            };
+            return Ok(result);
+        }
         if CONTROL_PANEL_COMPAT.contains(&name) {
             return Ok(structured(self.dispatch(name, value).await?));
         }
@@ -638,7 +722,19 @@ impl ServerHandler for Hand {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(catalog()))
+        let mut tools = catalog();
+        let guidance = self.guidance().await;
+        for tool in &mut tools {
+            if matches!(
+                tool.name.as_ref(),
+                "browser_pages" | "browser_open" | "browser_sessions"
+            ) {
+                let base = tool.description.as_deref().unwrap_or("");
+                tool.description =
+                    Some(format!("{base} Agent guidance (English): {guidance}").into());
+            }
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
     async fn list_resources(
         &self,
@@ -667,11 +763,12 @@ impl ServerHandler for Hand {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<ListPromptsResult, ErrorData> {
-        self.external
-            .prompts()
-            .await
-            .map(ListPromptsResult::with_all_items)
-            .map_err(|e| ErrorData::internal_error(e.to_string(), None))
+        // The Briareus-owned prompt is always available, even when the
+        // legacy optional External endpoint or Control Panel is offline.
+        let mut prompts = self.external.prompts().await.unwrap_or_default();
+        prompts.push(serde_json::from_value(serde_json::json!({"name":"browser_workflow","title":"Briareus browser workflow","description":"English instructions for choosing Internal and named External sessions","arguments":[]}))
+            .expect("fixed browser prompt declaration"));
+        Ok(ListPromptsResult::with_all_items(prompts))
     }
     async fn read_resource(
         &self,
@@ -689,6 +786,20 @@ impl ServerHandler for Hand {
         request: GetPromptRequestParams,
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<GetPromptResponse, ErrorData> {
+        if request.name == "browser_workflow" {
+            if request.arguments.as_ref().is_some_and(|a| !a.is_empty()) {
+                return Err(ErrorData::invalid_params(
+                    "unexpected browser prompt arguments",
+                    None,
+                ));
+            }
+            let guidance = self.guidance().await;
+            return Ok(
+                GetPromptResult::new(vec![PromptMessage::new_text(Role::User, guidance)])
+                    .with_description("Briareus Internal-first browser instructions")
+                    .into(),
+            );
+        }
         self.external
             .get_prompt(request)
             .await
@@ -742,9 +853,9 @@ mod tests {
     #[test]
     fn captured_catalog_is_exact_and_unique() {
         let tools = catalog();
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 29);
         let names: std::collections::BTreeSet<_> = tools.iter().map(|t| t.name.as_ref()).collect();
-        assert_eq!(names.len(), 27);
+        assert_eq!(names.len(), 29);
         for name in [
             "browser_open",
             "browser_snapshot",

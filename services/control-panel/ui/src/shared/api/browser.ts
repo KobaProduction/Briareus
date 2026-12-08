@@ -72,3 +72,44 @@ export const browserApi = {
   browserExternalDisconnect: (): Promise<BrowserExternalStatus> => request("/api/browser/external/disconnect", { method: "POST", body: "{}" }),
   browserExternalReset: (): Promise<BrowserExternalStatus> => request("/api/browser/external/reset", { method: "POST", body: "{}" }),
 }
+
+/** Playwright-owned policy; Panel is only an authenticated editor. */
+export interface BrowserSessionRights {
+  read: boolean
+  navigate: boolean
+  interact: boolean
+  developer: boolean
+  files: boolean
+  unsafe_code: boolean
+}
+export interface BrowserTabRights { page_id: string; rights: BrowserSessionRights }
+export interface BrowserManagedSession {
+  id: string
+  label: string
+  rights: BrowserSessionRights
+  tabs: BrowserTabRights[]
+}
+export interface BrowserManagedConfiguration {
+  revision: number
+  prompt_english: string
+  external_mcp_url: string
+  session_defaults: BrowserSessionRights
+  sessions: BrowserManagedSession[]
+}
+export interface BrowserManagedPage {
+  page_id: string
+  title: string
+  url: string
+  addressable: boolean
+  current: boolean
+}
+export interface BrowserManagedPages { count: number; pages: BrowserManagedPage[] }
+export const browserManagementApi = {
+  browserManagedConfiguration: (): Promise<BrowserManagedConfiguration> => request("/api/browser/sessions"),
+  saveBrowserManagedConfiguration: (value: BrowserManagedConfiguration): Promise<BrowserManagedConfiguration> =>
+    request("/api/browser/sessions", { method: "PUT", body: jsonBody(value) }),
+  createBrowserManagedSession: (label: string): Promise<BrowserManagedSession> =>
+    request("/api/browser/sessions", { method: "POST", body: jsonBody({ label }) }),
+  browserManagedPages: (sessionId: string): Promise<BrowserManagedPages> =>
+    request(`/api/browser/sessions/${encodeURIComponent(sessionId)}/pages`),
+}

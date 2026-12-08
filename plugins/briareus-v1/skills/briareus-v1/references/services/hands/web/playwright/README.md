@@ -22,9 +22,92 @@ browser CDP WebSocket; no Python or Node.js driver is part of the production
 image. The existing external session owner is reused, without changing the
 upstream application, browser extension, authentication, or network settings.
 
+
+## Named managed sessions and English agent guidance
+
+A separate, opt-in **named External session** is selected with a `session_id`
+(`bs_...`) rather than a process-global External mode. Calling
+`browser_pages()` without a selector **always uses Internal Chromium**. When the
+user explicitly asks for an External browser, agents can follow this workflow:
+
+1. `browser_sessions()` lists the Briareus-owned named sessions and their
+   connection states. It does **not** enumerate arbitrary Chrome groups owned by
+   another client or disconnected gray groups.
+2. `browser_session_create({"label":"Agent review"})` creates durable metadata
+   with administrator-defined default rights. An optional `rights` object
+   requests narrower rights but cannot exceed the administrator's defaults. It does not open a Chrome tab or initialize a connection.
+3. `browser_connect({"session_id":"bs_..."})` establishes/reuses a
+   **separate upstream MCP client** for that session. The official extension may
+   request approval. Briareus adds no separate access-confirmation prompt.
+4. Poll `browser_status({"session_id":"bs_..."})`, then inspect
+   `browser_pages({"session_id":"bs_..."})`. Pass that session ID with later
+   actions. Supplying an existing `page_id` acts on the existing tab; omitting
+   `page_id` from an explicit `browser_open` opens a new tab **within that named
+   session**, without the legacy `new_tab` confirmation flag.
+5. `browser_disconnect({"session_id":"bs_..."})` affects only its named session. Multiple agents
+   may deliberately select the **same** session and accept upstream tab-selection
+   contention; distinct named sessions have separate clients, tab handles,
+   snapshot refs and operation locks.
+
+The full English (ASCII text) agent instruction is editable in Control Panel alongside
+session/tab permissions. It is returned from MCP `prompts/get` using the fixed
+name `browser_workflow`, and appended to important `tools/list` descriptions.
+MCP clients may cache tool descriptions or not fetch prompts automatically;
+refresh/reconnect the MCP catalog after editing guidance. Neither an available
+External connector nor knowledge of a session ID is an additional Briareus
+user-confirmation step: **Internal-first is guidance**, not a hard approval gate.
+
+### Owner-managed configuration and permissions
+
+The Playwright Hand owns its own `playwright_hand.configuration` row in the
+node's existing PostgreSQL database. The native schema is created and checked
+on Hand startup. The table stores an optimistic revision, English MCP prompt,
+named session labels, External endpoint, administrator-set default grants, session rights and optional per-tab
+rights. Database reads happen at each named-session operation; a database
+outage denies managed operations rather than using stale permissions.
+The Control Panel API uses a fixed, service-token-authenticated, private HTTP
+management contract at `/internal/playwright/administration`, and never reads
+or writes Playwright-owned tables directly. The Hand can run and serve managed
+sessions with both panel applications absent. The old unnamed External client
+still uses transitional Panel-owned settings and remains separate pending #594.
+
+The default rights for newly created named sessions are Read, Navigate and
+Interact; Developer, Files and Unsafe Code are off. Tab-level restrictions are
+bounded by the parent session rights. Overrides bind to the opaque `ext_...`
+page handle in that session: the upstream extension does not expose a durable
+physical Chrome tab identifier. If an identity changes (e.g. navigation), the
+old override no longer addresses that tab; administrators must refresh and
+reapply the override. Use restrictive session-level defaults when access must
+survive tab navigation. `run_code_unsafe` requires Read, Interact, Developer and Unsafe Code to be
+explicitly enabled; normal JavaScript evaluation requires Read, Interact and
+Developer rights.
+
+Managed sessions are disabled until `PLAYWRIGHT_MANAGED_SESSIONS_ENABLED=true`.
+Without this opt-in, Internal Chromium and the legacy External connector retain
+their prior startup behavior, while managed-session administration is not
+available. Enable managed sessions only after its database credentials are
+provisioned on the target node. When enabled, a database startup failure is
+reported explicitly rather than silently bypassing rights.
+
+For production, set `PLAYWRIGHT_DATABASE_BACKEND=postgresql` and the existing
+node `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DATABASE`, `POSTGRES_USERNAME`
+and `POSTGRES_PASSWORD`. `PLAYWRIGHT_DATABASE_BACKEND=sqlite` plus an explicit
+`PLAYWRIGHT_SQLITE_PATH` is reserved for isolated local fixtures. Session
+metadata survives Hand restarts, but **active MCP/extension transport ownership
+is process-local**; reconnecting may require manually selecting the correct
+group in the extension. Never auto-close orphaned Chrome tabs to hide this.
+
+The legacy shared External settings remain under the collapsed compatibility
+section of the Control Panel; the managed-session editor is primary.
+
+The upstream MCP and official Chrome extension must independently support
+multiple simultaneous client sessions. Source-level unit tests cannot prove
+browser-group isolation on a particular installed extension version; verify a
+real two-agent/two-group acceptance before production rollout.
+
 ## Backend routing
 
-The public MCP catalog has a fixed 27 tools. It does not append the upstream
+The public MCP catalog has a fixed 29 tools (the original 27 plus two named-session operations). It does not append the upstream
 browser tool catalog or advertise duplicate `external_*` browser tools. Internal
 is the default. The shared MCP HTTP transport is stateless, so mode is explicit
 per call; connecting External never changes another caller's default.

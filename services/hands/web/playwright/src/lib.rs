@@ -3,6 +3,7 @@
 pub mod cdp;
 pub mod control;
 
+pub mod administration;
 pub mod browser;
 pub mod download;
 pub mod external;
@@ -15,5 +16,7 @@ pub mod operator;
 pub mod page;
 pub mod policy;
 mod security;
+pub mod session_policy;
+pub mod sessions;
 pub mod settings;
 pub mod tabs;

@@ -8,10 +8,16 @@ The Hand is native Rust and connects directly to Chromium's private CDP transpor
 
 ## Unified browser contract
 
-The public catalog contains 27 tools regardless of external connection state. Internal
+The public catalog contains 29 tools regardless of external connection state. Internal
 is the default; External is an explicit routing choice, not a second catalog or a
 process-global switch. See the [tool contract and limitations](../../services/hands/web/playwright/README.md#backend-routing)
 for connection, page handles, capability discovery and backend-specific behavior.
+
+For named External sessions, see the [session, rights and English-prompt
+contract](../../services/hands/web/playwright/README.md#named-managed-sessions-and-english-agent-guidance).
+These sessions are selected explicitly by `session_id`, not by a global mode.
+The legacy unnamed External connector is retained for compatibility; it does
+not inherit managed-session permissions.
 
 ## Failure classification
 

@@ -14,6 +14,10 @@
             "external"
           ],
           "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
         }
       }
     },
@@ -46,6 +50,10 @@
             "external"
           ],
           "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
         }
       }
     },
@@ -146,6 +154,10 @@
             "external"
           ],
           "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
         }
       }
     },
@@ -190,6 +202,10 @@
             "external"
           ],
           "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
         }
       },
       "required": [
@@ -504,6 +520,10 @@
             "external"
           ],
           "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
         }
       },
       "required": [
@@ -545,6 +565,10 @@
             "external"
           ],
           "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
         }
       },
       "required": [
@@ -596,6 +620,10 @@
             "external"
           ],
           "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
         }
       },
       "required": [
@@ -644,6 +672,10 @@
             "external"
           ],
           "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
         }
       },
       "required": [
@@ -692,6 +724,10 @@
             "external"
           ],
           "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
         }
       },
       "required": [
@@ -845,6 +881,10 @@
             "external"
           ],
           "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
         }
       },
       "required": [
@@ -932,6 +972,10 @@
             "external"
           ],
           "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
         }
       },
       "required": [
@@ -1012,6 +1056,10 @@
             "external"
           ],
           "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
         }
       },
       "required": [
@@ -1036,7 +1084,7 @@
   },
   {
     "name": "browser_connect",
-    "description": "Connect or select a backend explicitly. Internal is managed; External starts or revalidates the same shared upstream session and may await Chrome approval. Repeated Connect while pending never creates another session. If the previous upstream session was actually lost, Connect returns manual_recovery_required instead of silently creating another Chrome tab group; only explicit Control Panel Reset starts a new session. Poll browser_status(mode=external); pass mode=external on later calls without page_id. No global selection or unknown-outcome replay.",
+    "description": "Connect or reuse a named External session when session_id is supplied. Connect or select a backend explicitly. Internal is managed; External starts or revalidates the same shared upstream session and may await Chrome approval. Repeated Connect while pending never creates another session. Without session_id, mode=external still selects the legacy shared connector. If the previous upstream session was actually lost, Connect returns manual_recovery_required instead of silently creating another Chrome tab group; only explicit Control Panel Reset starts a new session. Poll browser_status(mode=external); pass mode=external on later calls without page_id. No global selection or unknown-outcome replay.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1047,17 +1095,31 @@
             "external"
           ],
           "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "The managed External session selected from browser_sessions. When specified, mode=external is optional; the operation affects only this session."
         }
       },
-      "required": [
-        "mode"
-      ],
-      "additionalProperties": false
+      "required": [],
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "mode"
+          ]
+        },
+        {
+          "required": [
+            "session_id"
+          ]
+        }
+      ]
     }
   },
   {
     "name": "browser_disconnect",
-    "description": "Explicitly disconnect the Hand-owned shared External MCP session. This affects other External callers but never stops Internal Chromium. Internal is persistent and cannot be disconnected by this tool.",
+    "description": "Disconnect only the named External session when session_id is supplied. Explicitly disconnect the Hand-owned shared External MCP session. The legacy unnamed External connector affects other callers; named sessions only affect their own group. Neither stops Internal Chromium. Internal is persistent and cannot be disconnected by this tool.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1067,12 +1129,26 @@
             "external"
           ],
           "description": "Explicit shared External disconnect."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "The managed External session selected from browser_sessions. When specified, mode=external is optional; the operation affects only this session."
         }
       },
-      "required": [
-        "mode"
-      ],
-      "additionalProperties": false
+      "required": [],
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "mode"
+          ]
+        },
+        {
+          "required": [
+            "session_id"
+          ]
+        }
+      ]
     }
   },
   {
@@ -1116,6 +1192,10 @@
         "arguments": {
           "type": "object",
           "additionalProperties": true
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
         }
       },
       "required": [
@@ -1123,6 +1203,74 @@
         "operation"
       ],
       "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_sessions",
+    "description": "List named managed External sessions and their status. Internal remains the default. Do not select External unless the user requested it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser_session_create",
+    "description": "Create named External session metadata, optionally requesting rights bounded by administrator-managed session_defaults. Does not connect until browser_connect(session_id).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "rights": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "read": {
+              "type": "boolean"
+            },
+            "navigate": {
+              "type": "boolean"
+            },
+            "interact": {
+              "type": "boolean"
+            },
+            "developer": {
+              "type": "boolean"
+            },
+            "files": {
+              "type": "boolean"
+            },
+            "unsafe_code": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "read",
+            "navigate",
+            "interact",
+            "developer",
+            "files",
+            "unsafe_code"
+          ]
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "openWorldHint": true
     }
   }
 ]

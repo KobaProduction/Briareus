@@ -8,6 +8,7 @@ use thiserror::Error;
 pub struct SettingsError(pub &'static str);
 type Result<T> = std::result::Result<T, SettingsError>;
 
+#[derive(Clone)]
 pub struct Settings {
     pub cdp_url: String,
     pub endpoint: Endpoint,

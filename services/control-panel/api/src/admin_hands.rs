@@ -1,11 +1,13 @@
 //! Explicit administrative operations, not a generic user-controlled MCP proxy.
 use crate::{
     admin::{AdminState, ApiError},
+    playwright_admin,
     snapshots::{self, CoverageParameters, OVERVIEW},
 };
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
+    handler::Handler,
     routing::{get, post, put},
 };
 use serde::Deserialize;
@@ -75,6 +77,19 @@ pub fn routes() -> Router<AdminState> {
             post(external_disconnect),
         )
         .route("/admin/api/browser/external/reset", post(external_reset))
+        .route(
+            "/admin/api/browser/sessions",
+            get(managed_sessions)
+                .put(
+                    update_managed_sessions
+                        .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024)),
+                )
+                .post(create_managed_session),
+        )
+        .route(
+            "/admin/api/browser/sessions/{id}/pages",
+            get(managed_session_pages),
+        )
 }
 fn object(v: Value) -> Result<Value, ApiError> {
     if v.is_object() {
@@ -701,4 +716,28 @@ async fn external_reset(State(s): State<AdminState>) -> Result<Json<Value>, ApiE
         "external.reset",
     )
     .await
+}
+
+async fn managed_sessions(
+    State(s): State<AdminState>,
+) -> Result<Json<playwright_admin::Configuration>, ApiError> {
+    Ok(Json(playwright_admin::read(&s.core.token).await?))
+}
+async fn update_managed_sessions(
+    State(s): State<AdminState>,
+    crate::admin::Input(config): crate::admin::Input<playwright_admin::Configuration>,
+) -> Result<Json<playwright_admin::Configuration>, ApiError> {
+    Ok(Json(playwright_admin::update(&s.core.token, config).await?))
+}
+async fn create_managed_session(
+    State(s): State<AdminState>,
+    crate::admin::Input(args): crate::admin::Input<playwright_admin::Create>,
+) -> Result<Json<playwright_admin::Session>, ApiError> {
+    Ok(Json(playwright_admin::create(&s.core.token, args).await?))
+}
+async fn managed_session_pages(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(playwright_admin::pages(&s.core.token, &id).await?))
 }
