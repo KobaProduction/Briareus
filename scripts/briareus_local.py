@@ -96,7 +96,7 @@ def init() -> None:
             ("BRIAREUS_LOCAL_STATE_DIR", STATE.as_posix()),
             ("BRIAREUS_SERVICE_TOKEN", secrets.token_urlsafe(48)),
             (
-                "CONTROL_PANEL_ENCRYPTION_KEY",
+                "BRIAREUS_ENCRYPTION_KEY",
                 base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
             ),
             ("BROWSER_CONTROL_TOKEN", secrets.token_urlsafe(48)),

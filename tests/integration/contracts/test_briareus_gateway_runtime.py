@@ -366,7 +366,7 @@ class GatewayRuntimeContracts(unittest.TestCase):
             **self.common,
             "CONTROL_PANEL_DATABASE_BACKEND": "sqlite",
             "CONTROL_PANEL_SQLITE_PATH": str(self.root / "api.sqlite3"),
-            "CONTROL_PANEL_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+            "BRIAREUS_ENCRYPTION_KEY": Fernet.generate_key().decode(),
         }
         source = self.provider.settings
         self.gateway_env = {

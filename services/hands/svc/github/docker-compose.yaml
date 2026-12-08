@@ -10,7 +10,7 @@ services:
     init: true
     stop_grace_period: 35s
     environment:
-      OWNER_ACCOUNT_ENCRYPTION_KEY: ${OWNER_ACCOUNT_ENCRYPTION_KEY:?}
+      BRIAREUS_ENCRYPTION_KEY: ${BRIAREUS_ENCRYPTION_KEY:?}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DATABASE: ${POSTGRES_DATABASE:-briareus}

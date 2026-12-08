@@ -10,7 +10,7 @@ impl CredentialCipher {
     pub fn new(key: &str) -> Result<Self> {
         Fernet::new(key.trim())
             .map(Self)
-            .ok_or_else(|| anyhow!("CONTROL_PANEL_ENCRYPTION_KEY must be a Fernet key"))
+            .ok_or_else(|| anyhow!("BRIAREUS_ENCRYPTION_KEY must be a Fernet key"))
     }
 
     pub fn encrypt(&self, plaintext: &str) -> String {

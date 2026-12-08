@@ -87,7 +87,7 @@ impl OwnerStore {
                 .filter(|v| !v.is_empty())
                 .ok_or(OwnerError::Credential)
         };
-        let key = Zeroizing::new(required("OWNER_ACCOUNT_ENCRYPTION_KEY")?);
+        let key = Zeroizing::new(required("BRIAREUS_ENCRYPTION_KEY")?);
         let password = Zeroizing::new(required("POSTGRES_PASSWORD")?);
         let user = required("POSTGRES_USERNAME")?;
         let database = required("POSTGRES_DATABASE")?;

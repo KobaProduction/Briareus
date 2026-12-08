@@ -149,7 +149,7 @@ impl PgTestFixture {
     /// ephemeral localhost database and newly generated key are injected.
     pub fn envs(&self) -> [(String, String); 6] {
         [
-            ("OWNER_ACCOUNT_ENCRYPTION_KEY".into(), self.key.to_string()),
+            ("BRIAREUS_ENCRYPTION_KEY".into(), self.key.to_string()),
             ("POSTGRES_HOST".into(), "127.0.0.1".into()),
             ("POSTGRES_PORT".into(), self.port.to_string()),
             ("POSTGRES_DATABASE".into(), "postgres".into()),

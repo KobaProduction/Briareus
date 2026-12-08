@@ -9,8 +9,8 @@ services:
       context: "../../.."
       dockerfile: services/control-panel/api/Dockerfile
     environment:
+      BRIAREUS_ENCRYPTION_KEY: "${BRIAREUS_ENCRYPTION_KEY:?}"
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
-      CONTROL_PANEL_ENCRYPTION_KEY: "${CONTROL_PANEL_ENCRYPTION_KEY:?}"
       CONTROL_PANEL_URL: "http://control-panel-api:8000"
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"

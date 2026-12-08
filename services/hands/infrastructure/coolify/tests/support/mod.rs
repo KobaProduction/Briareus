@@ -270,7 +270,7 @@ impl Fixture {
             .envs([
                 // No Control Panel origin is supplied: owner metadata and
                 // credentials come only from the disposable PostgreSQL state.
-                ("OWNER_ACCOUNT_ENCRYPTION_KEY", owner_key.as_str()),
+                ("BRIAREUS_ENCRYPTION_KEY", owner_key.as_str()),
                 ("POSTGRES_HOST", "127.0.0.1"),
                 ("POSTGRES_PORT", &postgres.port.to_string()),
                 ("POSTGRES_DATABASE", "postgres"),

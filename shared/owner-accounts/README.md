@@ -10,14 +10,19 @@ or signoz_hand. Grafana's existing tool-policy tables are not replaced.
 - OwnerStore::prepare_empty is an explicit migration operation, never a
   startup fallback. Runtime uses OwnerStore::new with the exact owner
   search_path. A missing, inactive or corrupt schema cannot resolve accounts.
-- The Hand uses its own Fernet key; it does not read Panel encryption keys,
-  Panel-owned tables, Panel HTTP endpoints or Valkey authorization caches.
+- All five owner stores and the Control Panel API consume the same protected
+  `BRIAREUS_ENCRYPTION_KEY` Fernet key from the node's approved Shared secret
+  scope. This is a consciously shared cryptographic trust boundary, **not**
+  shared table access: Hands must not read Panel-owned tables, Panel HTTP
+  endpoints or Valkey authorization caches during account resolution.
 - Preserve a database and source-key backup before transfer. For the operator-approved
   static nine-account Tambov set, use direct, verified transfer without adding a
   permanent legacy write-fence mechanism. Recheck the source rows and decrypted
   credentials before activation; abort on drift. Import exact UUID, alias,
   timestamps, revision, TLS metadata and commit identity. Each owner immediately
-  encrypts the credential under its distinct key; plaintext is never returned.
+  encrypts the credential under the same existing `BRIAREUS_ENCRYPTION_KEY`
+  used to decrypt legacy Panel rows; no key rotation is performed, and
+  plaintext is never returned.
 - Stage retries of identical records succeed; conflicting retries fail.
   Sealing requires the exact account count and deterministic complete
   public-metadata digest. A partially imported set stays inactive.

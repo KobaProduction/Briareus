@@ -1,11 +1,12 @@
 //! One-off operator-invoked direct PostgreSQL account transfer (#594).
 //! Usage: `migrate_live --check SOURCE_ENV_FILE` (read-only) or
-//! `migrate_live --transfer SOURCE_ENV_FILE OWNER_KEYS_DIRECTORY`.
+//! `migrate_live --transfer SOURCE_ENV_FILE`.
 //! Source secrets must be in a private regular file (mode 0600), supplied by
 //! an authorized operator workflow; never print them or place them in Git.
-//! Each owner key must already exist as a private regular `OWNER.key` file
-//! in a 0700 directory, and must be provisioned to its Coolify runtime before
-//! switching Hands. This tool never creates, rotates or displays keys.
+//! The protected BRIAREUS_ENCRYPTION_KEY must be the EXISTING Panel Fernet key.
+//! It is reused without rotation to encrypt imported owner records, and must
+//! already be provisioned as a Shared secret before switching the Hands.
+//! This tool never creates, rotates or displays encryption keys.
 //! Remove the one-off binary from source after accepted production migration.
 use anyhow::{Context, Result, bail, ensure};
 use briareus_owner_accounts::{AccountPublic, CommitIdentity, ImportAccount, Owner, OwnerStore};
@@ -16,13 +17,7 @@ use sqlx::{
     PgPool, Row,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use std::{
-    collections::BTreeMap,
-    fs,
-    os::unix::fs::{MetadataExt, PermissionsExt},
-    path::Path,
-    time::Duration,
-};
+use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 use zeroize::Zeroizing;
 
 fn seed(source_env: &Path) -> Result<BTreeMap<String, Zeroizing<String>>> {
@@ -45,7 +40,7 @@ fn seed(source_env: &Path) -> Result<BTreeMap<String, Zeroizing<String>>> {
         }
     }
     for key in [
-        "CONTROL_PANEL_ENCRYPTION_KEY",
+        "BRIAREUS_ENCRYPTION_KEY",
         "POSTGRES_PASSWORD",
         "POSTGRES_USERNAME",
         "POSTGRES_DATABASE",
@@ -83,29 +78,6 @@ fn db_options(
         .password(setting(vars, "POSTGRES_PASSWORD", ""))
         .database(db)
         .options([("search_path", schema)]))
-}
-
-fn owner_key(owner: Owner, directory: &Path) -> Result<Zeroizing<String>> {
-    let dir = fs::symlink_metadata(directory).context("owner key directory not present")?;
-    ensure!(
-        dir.file_type().is_dir() && dir.permissions().mode() & 0o077 == 0,
-        "owner key directory must be private and not a symlink"
-    );
-    let path = directory.join(format!("{}.key", owner.provider()));
-    let file = fs::symlink_metadata(&path).context("provisioned owner key not present")?;
-    ensure!(
-        file.file_type().is_file()
-            && file.permissions().mode() & 0o077 == 0
-            && file.uid() == dir.uid(),
-        "owner key file must be private, regular and owned by directory owner"
-    );
-    let raw = Zeroizing::new(fs::read_to_string(path)?);
-    let value = Zeroizing::new(raw.trim().to_owned());
-    ensure!(
-        Fernet::new(&value).is_some(),
-        "invalid provisioned owner key"
-    );
-    Ok(value)
 }
 
 fn public_rows(owner: Owner) -> &'static str {
@@ -198,16 +170,14 @@ fn expected_digest(rows: &[(AccountPublic, Zeroizing<String>)]) -> Result<String
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let (apply, source_file, keys_directory) = match args.as_slice() {
-        [cmd, file] if cmd == "--check" => (false, Path::new(file), None),
-        [cmd, file, keys] if cmd == "--transfer" => (true, Path::new(file), Some(Path::new(keys))),
-        _ => bail!(
-            "expected --check SOURCE_ENV_FILE or --transfer SOURCE_ENV_FILE OWNER_KEYS_DIRECTORY"
-        ),
+    let (apply, source_file) = match args.as_slice() {
+        [cmd, file] if cmd == "--check" => (false, Path::new(file)),
+        [cmd, file] if cmd == "--transfer" => (true, Path::new(file)),
+        _ => bail!("expected --check SOURCE_ENV_FILE or --transfer SOURCE_ENV_FILE"),
     };
     let vars = seed(source_file)?;
-    let legacy_key = setting(&vars, "CONTROL_PANEL_ENCRYPTION_KEY", "");
-    let cipher = Fernet::new(legacy_key).context("invalid source Fernet key")?;
+    let shared_key = Zeroizing::new(setting(&vars, "BRIAREUS_ENCRYPTION_KEY", "").to_owned());
+    let cipher = Fernet::new(&shared_key).context("invalid shared Fernet encryption key")?;
     let source = PgPoolOptions::new()
         .max_connections(2)
         .acquire_timeout(Duration::from_secs(8))
@@ -241,29 +211,15 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Keys are provisioned out-of-band and retained before mutation, through
-    // the operator's secret manager. Never generate keys in temporary files.
-    let key_dir = keys_directory.context("missing owner key directory")?;
-    let mut keys = Vec::with_capacity(batches.len());
-    for (owner, _, _) in &batches {
-        keys.push(owner_key(*owner, key_dir)?);
-    }
-    for (index, key) in keys.iter().enumerate() {
-        ensure!(
-            keys.iter()
-                .skip(index + 1)
-                .all(|other| other.as_str() != key.as_str()),
-            "each owner must have a distinct encryption key"
-        );
-    }
-
-    for ((owner, rows, expected), key) in batches.into_iter().zip(keys.iter()) {
+    // The existing Panel Fernet key is reused for owner storage without
+    // rotation; source and destination keys must never diverge at cutover.
+    for (owner, rows, expected) in batches {
         OwnerStore::prepare_empty(&source, owner).await?;
         let owned = PgPoolOptions::new()
             .max_connections(2)
             .connect_with(db_options(&vars, owner.schema())?)
             .await?;
-        let store = OwnerStore::new(owned.clone(), owner, key.as_str()).await?;
+        let store = OwnerStore::new(owned.clone(), owner, shared_key.as_str()).await?;
         let (active, _) = store.ownership_state().await?;
         ensure!(
             !active,
@@ -329,44 +285,15 @@ async fn main() -> Result<()> {
 }
 
 #[cfg(test)]
-mod key_file_tests {
+mod source_env_tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
-
-    #[test]
-    fn provisioned_keys_require_private_regular_files_and_directory() {
-        let temp = tempfile::tempdir().unwrap();
-        let directory = temp.path().join("owner-keys");
-        fs::create_dir(&directory).unwrap();
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(owner_key(Owner::Github, &directory).is_err());
-
-        let key = Fernet::generate_key();
-        let path = directory.join("github.key");
-        fs::write(&path, &key).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(owner_key(Owner::Github, &directory).unwrap().as_str(), key);
-
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(owner_key(Owner::Github, &directory).is_err());
-
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(owner_key(Owner::Github, &directory).is_err());
-
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::remove_file(&path).unwrap();
-        let target = temp.path().join("key-target");
-        fs::write(&target, key).unwrap();
-        symlink(&target, &path).unwrap();
-        assert!(owner_key(Owner::Github, &directory).is_err());
-    }
 
     #[test]
     fn source_configuration_rejects_non_private_or_linked_files() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("source");
-        fs::write(&source, "CONTROL_PANEL_ENCRYPTION_KEY=test\n").unwrap();
+        fs::write(&source, "BRIAREUS_ENCRYPTION_KEY=test\n").unwrap();
         fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(seed(&source).is_err());
 

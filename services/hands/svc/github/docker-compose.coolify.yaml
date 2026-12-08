@@ -9,6 +9,7 @@ services:
       context: "../../../.."
       dockerfile: services/hands/svc/github/Dockerfile
     environment:
+      BRIAREUS_ENCRYPTION_KEY: "${BRIAREUS_ENCRYPTION_KEY:?}"
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
       CONTROL_PANEL_URL: "http://control-panel-api:8000"
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
@@ -22,7 +23,6 @@ services:
       OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"
       OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
       OTEL_SERVICE_NAME: briareus-github
-      OWNER_ACCOUNT_ENCRYPTION_KEY: "${OWNER_ACCOUNT_ENCRYPTION_KEY:?}"
       POSTGRES_DATABASE: "${POSTGRES_DATABASE:-briareus}"
       POSTGRES_HOST: postgres
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}"

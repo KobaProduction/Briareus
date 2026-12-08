@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # Public static-check values: never used to start an authenticated runtime.
-      CONTROL_PANEL_ENCRYPTION_KEY: ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY=
+      BRIAREUS_ENCRYPTION_KEY: ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY=
       BRIAREUS_SERVICE_TOKEN: ci-config-only-token
       SERVICE_URL_GATEWAY: https://mcp.example.test
     steps:
