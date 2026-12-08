@@ -252,6 +252,62 @@ fn identity_inputs_remain_owned_by_gateway() {
         assert!(!env.contains_key(k));
     }
 }
+
+#[test]
+fn appium_hand_has_no_control_panel_runtime_environment_or_dependency() {
+    let root = root();
+    let owner = root.join("services/hands/appium/docker-compose.yaml");
+    let generic = read(&owner).unwrap();
+    let expanded = resolve(&root, &owner).unwrap();
+    let deployed = read(&root.join("services/hands/appium/docker-compose.coolify.yaml")).unwrap();
+    assert_eq!(deployed, coolify_model(expanded.clone()).unwrap());
+
+    for (stage, model) in [
+        ("owner", generic),
+        ("resolved", expanded),
+        ("coolify", deployed),
+    ] {
+        let service = &model["services"]["appium-mcp-hand"];
+        let env = object(&service["environment"]).unwrap();
+        for forbidden in [
+            "CONTROL_PANEL_URL",
+            "CONTROL_PANEL_UI_URL",
+            "BRIAREUS_SERVICE_TOKEN",
+            "PANEL_API_URL",
+        ] {
+            assert!(
+                !env.contains_key(forbidden),
+                "{stage}: Appium must not receive {forbidden}"
+            );
+        }
+        assert!(
+            service.get("depends_on").is_none(),
+            "{stage}: independent startup"
+        );
+        assert!(
+            service.get("extends").is_none(),
+            "{stage}: no inherited panel inputs"
+        );
+        assert_eq!(
+            env.get("RUST_MCP_DISCOVERY_ENABLED"),
+            Some(&json!("true")),
+            "{stage}: keep independent service discovery"
+        );
+        assert_eq!(
+            env.get("VALKEY_URL"),
+            Some(&json!("redis://valkey:6379/0")),
+            "{stage}: retain private discovery"
+        );
+        assert_eq!(
+            service["restart"], "unless-stopped",
+            "{stage}: keep standalone lifecycle"
+        );
+        assert!(
+            service["healthcheck"]["test"].is_array(),
+            "{stage}: retain standalone healthcheck"
+        );
+    }
+}
 #[test]
 fn valkey_is_ram_only_and_retains_previous_disk_volume() {
     let root = root();

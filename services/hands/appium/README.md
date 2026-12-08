@@ -101,8 +101,15 @@ successful explicit close and does not permit automatic reuse.
 The image is built entirely in Rust using the owner-specific `Cargo.lock`.
 It runs as UID 10001, read-only root filesystem, a private persistent
 Appium state volume, non-root/no-capabilities, and a private MCP network
-without a published port. The operator must supply the profile file and
-ensure the node can reach the two *private* host endpoints. Coolify's
+without a published port. It has **no runtime dependency on Control Panel
+UI/API**: Appium's Compose does not inherit the generic template's
+`CONTROL_PANEL_URL` or `BRIAREUS_SERVICE_TOKEN`. Its own configuration
+covers only operator-approved device profiles, durable device reservations,
+private HTTP admission and optional Valkey discovery. Gateway remains the
+public OAuth and MCP audit boundary; removal of the panel is not removal of
+the Gateway or external identity provider. The operator must supply the
+profile file and ensure the node can reach the two *private* host endpoints.
+Coolify's
 Appium owner Watch Path is `services/hands/appium/**`; it must not trigger
 Playwright, Chromium, Gateway or other Hands.
 
@@ -146,6 +153,16 @@ Android/iOS capability separation, XML source, an inline MCP PNG block,
 element find/click/back, explicit delete, stale-lease denial, uncertain
 action fencing, durable crash state, and lock exclusion. It does **not**
 prove Appium itself or a physical/simulated Android/iOS device.
+
+The Appium CI also runs the **actual native Appium executable** behind the
+**actual native Gateway** with a disposable signed OIDC issuer and isolated W3C
+WebDriver fixture. Both Control Panel endpoints are deliberately unreachable;
+Appium starts with an empty environment apart from its own owned inputs. The
+contract checks OAuth allow/deny, tool discovery, session create/UI/PNG/find/tap/
+back/delete, and the Gateway-owned persisted invocation audit. It does not
+replace a production Valkey/discovery, real Android/iOS device or Coolify
+acceptance. This opt-in test requires `BRIAREUS_APPIUM_BIN` and is executed
+explicitly by the Appium workflow after building its binary.
 
 To accept a live host, call `list_mobile_profiles`, create a session,
 inspect XML, find and tap a fixture control, capture an actual PNG, close
