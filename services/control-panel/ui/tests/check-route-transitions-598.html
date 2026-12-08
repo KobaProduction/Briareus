@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>#598 Route history acceptance</title>
+<style>body{font:13px system-ui;margin:12px}pre{white-space:pre-wrap}iframe{display:block;width:390px;height:680px;border:1px solid #888}</style>
+<pre id="result" role="status">RUNNING</pre><iframe id="preview" title="Isolated Vue preview"></iframe>
+<script type="module">
+const frame=document.querySelector("#preview"),result=document.querySelector("#result");
+const pass=[],fail=[],sleep=ms=>new Promise(r=>setTimeout(r,ms)),doc=()=>frame.contentDocument,hash=()=>frame.contentWindow.location.hash;
+function check(v,m){if(!v)throw Error(m)}
+async function until(test,message){for(let i=0;i<80;i++){if(test())return;await sleep(50)}throw Error(message+" at "+hash())}
+async function run(name,fn){try{await fn();pass.push(name);result.textContent+="\nPASS "+name}catch(e){fail.push(name);result.textContent+="\nFAIL "+name+": "+e.message}}
+async function route(path){frame.contentWindow.location.hash=path;await until(()=>hash()==="#"+path,"Hash mismatch");await sleep(110)}
+function tabs(label){const list=[...doc().querySelectorAll('[role="tablist"]')].find(x=>x.getAttribute("aria-label")===label);check(list,"Missing "+label+" tablist");return [...list.querySelectorAll('[role="tab"]')]}
+async function tabHistory(from,label,next,to){
+ await route("dashboard");await until(()=>doc().querySelector(".app-main h1"),"Dashboard missing");
+ await route(from);await until(()=>tabs(label).some(x=>x.getAttribute("aria-selected")==="true"),"Initial tab missing");
+ const target=tabs(label)[1];check(target,"Second tab missing: "+label);
+ target.dispatchEvent(new frame.contentWindow.MouseEvent("mousedown",{button:0,bubbles:true,cancelable:true}));target.click();
+ await until(()=>hash()==="#"+to,"Tab did not update hash");
+ frame.contentWindow.history.back();await until(()=>hash()==="#"+from,"Back lost prior section");
+ await until(()=>tabs(label).some(x=>x.getAttribute("aria-selected")==="true"&&x!==target),"Back lost selected tab");
+ frame.contentWindow.history.forward();await until(()=>hash()==="#"+to,"Forward lost selected tab");
+}
+async function core(){
+ await route("dashboard");await until(()=>doc()?.querySelector(".app-main h1")?.textContent?.includes("Dashboard"),"Dashboard missing");
+ const shell=doc().querySelector(".app-shell");
+ await route("calls");await until(()=>doc()?.querySelector(".app-main h1")?.textContent?.includes("MCP Calls"),"Calls missing");
+ frame.contentWindow.history.back();await until(()=>hash()==="#dashboard","Back missing Dashboard");
+ frame.contentWindow.history.forward();await until(()=>hash()==="#calls","Forward missing Calls");
+ check(doc().querySelector(".app-shell")===shell,"Shell remounted");
+ await route("connections");await until(()=>doc().querySelector(".app-main [role='table']"),"Connections table missing")
+}
+async function providers(){
+ const routes=[["services/server/files","Server",true],["services/github/accounts","GitHub",true],["services/ghidra/projects","Ghidra",true],
+ ["services/playwright","Playwright",true],["services/skills-manager","Skills Manager",true],["services/signoz/accounts","SigNoz",true],
+ ["services/analysis-g","Analyzer-G",true],["services/analysis-r","Analyzer-R",true],["services/serena","Serena",true],["services/radare2","radare2",true],
+ ["services/gitlab/accounts","GitLab",false],["services/grafana/accounts","Grafana",false],["services/coolify/accounts","Coolify",false]];
+ for(const [path,name,available] of routes){
+  await route(path);await until(()=>doc().querySelector(".app-header")?.textContent.includes(name)||doc().querySelector(".app-main")?.textContent.includes(name),"Route lacks "+name);
+  if(!available)check(doc().querySelector('.app-main [role="status"]')?.textContent.includes(name),"Unavailable deep link lacks status: "+name);
+  if(name==="Analyzer-G"||name==="Analyzer-R")check(doc().querySelector(".app-main h1")?.textContent.includes(name),"Analyzer route lacks its own labelled page heading: "+name);
+  check(doc().documentElement.scrollWidth<=frame.contentWindow.innerWidth+1,"Viewport overflows on "+path)
+ }
+}
+async function shell(width){
+ frame.style.width=width+"px";frame.style.height="700px";
+ await until(()=>frame.contentWindow.innerWidth===width,"Viewport not updated");
+ await route("dashboard");const trigger=doc().querySelector(".app-header [aria-controls='app-navigation']");
+ check(trigger?.getAttribute("aria-expanded")==="false","Sidebar initial state wrong");
+ trigger.click();await until(()=>trigger.getAttribute("aria-expanded")==="true","Sidebar opening failed");
+ check(doc().querySelector(".app-main").inert,"Pinned sidebar did not disable main");
+ trigger.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));
+ await until(()=>trigger.getAttribute("aria-expanded")==="false","Sidebar Escape failed");
+ check(doc().documentElement.scrollWidth<=width+1,"Document overflows "+width+"px")
+}
+try{
+ localStorage.setItem("briareus:ui:v1",JSON.stringify({theme:"dark",locale:"en",density:"compact"}));
+ frame.src="/admin/#dashboard";await new Promise(r=>frame.addEventListener("load",r,{once:true}));
+ await until(()=>doc()?.querySelector(".app-shell"),"Preview not mounted");
+ check(frame.contentWindow.__BRIAREUS_CONTROL_PANEL_UI_CONFIG__?.preview===true,"Not isolated preview");
+ await run("Dashboard / Calls / Back / Forward / Connections",core);
+ await run("Settings section Back / Forward",()=>tabHistory("settings/interface","Settings","Telemetry","settings/telemetry"));
+ await run("Ghidra section Back / Forward",()=>tabHistory("services/ghidra/projects","Ghidra","Workers","services/ghidra/workers"));
+ await run("Preview has no authenticated account switch",async()=>{await route("dashboard");check(!doc().querySelector('[aria-label="Switch account"]'),"Preview offers live SSO redirect")});
+ await run("Available/unavailable provider deep links",providers);
+ for(const width of [320,390,768,1280])await run("Sidebar focus and horizontal fit "+width+"px",()=>shell(width));
+ await run("RU/light history for Settings and Ghidra on 320px",async()=>{
+  localStorage.setItem("briareus:ui:v1",JSON.stringify({theme:"light",locale:"ru",density:"compact"}));
+  frame.style.width="320px";
+  await new Promise(resolve=>{frame.addEventListener("load",resolve,{once:true});frame.contentWindow.location.reload()});
+  await until(()=>doc()?.querySelector(".app-shell"),"Russian preview did not boot");
+  check(!doc().documentElement.classList.contains("dark"),"Light theme not restored");
+  check(doc().documentElement.lang==="ru","Russian locale not restored");
+  await tabHistory("settings/interface","Настройки","Телеметрия","settings/telemetry");
+  await tabHistory("services/ghidra/projects","Ghidra","Рабочие процессы","services/ghidra/workers");
+ });
+ document.title=fail.length?"FAIL — Route history":"PASS — Route history";
+ result.textContent+="\nRESULT "+pass.length+" pass; "+fail.length+" fail";
+}catch(e){document.title="FAIL — Route history";result.textContent+="\nFAIL fixture: "+String(e)}
+</script></html>

@@ -77,7 +77,7 @@ function apply(value: SettingsState): void {
 }
 function select(value: string): void {
   if (!sections.value.some(item => item.id === value)) return
-  navigation.navigate(`settings/${value}`, true)
+  navigation.navigate(`settings/${value}`)
 }
 async function load(): Promise<void> {
   loading.value = true

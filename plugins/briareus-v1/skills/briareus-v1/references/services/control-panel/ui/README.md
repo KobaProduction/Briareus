@@ -102,6 +102,31 @@ are modes of the same Playwright MCP. Ghidra owns its projects and worker contro
 the Analysis MCP has its own independent connection. Frontend telemetry belongs
 to Interface settings and is not an MCP provider.
 
+### Route transitions and preview isolation (#598)
+
+Route-backed sections (Server Files/Terminal, Settings Interface/Telemetry/MCP,
+Ghidra Projects/Workers and provider Accounts/Parameters) add a browser history
+entry on an actual section change. Back/Forward restores both the hash and
+selected section; route transitions keep the main shell mounted. Playwright's
+internal/external modes and Skills Manager tasks remain explicitly local UI
+state, not URL-backed history. Previous Server and provider aliases are still
+accepted. Unavailable service routes keep their localized status without
+mounting privileged provider controls.
+
+Analyzer-G and Analyzer-R have no dedicated embedded administration view in
+the current panel. Both use the shared named service page and its Connections
+action instead of rendering inconsistent, almost-empty placeholders; their
+actual MCP operations remain in the independent Hands. The authenticated
+account-switch control and its handler are disabled in explicit frontend
+preview, because preview must never navigate to the live SSO endpoint.
+
+`tests/check-route-transitions-598.html` runs an isolated browser matrix for
+Dashboard → Calls → Back/Forward → Connections, section histories, connected
+and unavailable provider deep links, RU/light and EN/dark, and sidebar
+keyboard/responsive states at 320/390/768/1280px. It is a synthetic preview
+check; successful results do not prove authenticated production access,
+provider mutation workflows or real ZITADEL A→B/B→A switching.
+
 ## Interactive platform contracts
 
 The frontend is organized by domain slices under `src/pages/<domain>/` and reusable feature code under `src/features/`. Cross-cutting browser infrastructure lives under `src/shared/`.
