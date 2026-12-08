@@ -1,3 +1,0 @@
-git
-libstdc++6
-unzip

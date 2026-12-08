@@ -7,8 +7,10 @@ Serena distribution or language-server installation. Its private Streamable
 HTTP endpoint uses the shared MCP runtime, discovery, audit and telemetry.
 Gateway retains the external OIDC boundary.
 
-The independently deployed [Serena Engine](../../../engines/serena/README.md)
-owns the pinned Python distribution and its stdio MCP children. The Hand
+The independently built [`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp)
+provider owns the upstream Python distribution and its multi-project stdio
+children in a separate private container. The former Briareus-owned Engine
+source and image recipe have been retired. The Hand
 opens an authenticated-by-UID Unix socket in the existing private Serena
 state volume. No TCP listener, engine MCP identity, or new shared secret is
 introduced. The Hand's workspace mount is read-only; the Engine is the
@@ -55,7 +57,8 @@ call is never evicted; when a positive process limit has been reached,
 a new request will evict the least recently used idle session. Existing project registrations and code files persist.
 Failures closing one project are logged and do not disable the next sweep.
 
-The Engine container runs with `init: true` to reap orphaned descendants.
+The independently deployed Serena provider container runs with `init: true`
+to reap orphaned descendants.
 The existing `SERENA_MEMORY_LIMIT` (3 GiB default) now limits the Engine and
 its LSP children. The independent Rust Hand uses
 `SERENA_HAND_MEMORY_LIMIT` (512 MiB default). Set both bounds according to
@@ -66,13 +69,13 @@ also enforces the limit. The Engine is not rebuilt when the Hand changes.
 Language runtimes belong to Server's shared `<SERVER_MOUNT_PATH>/toolchains`.
 Each Serena child prepends `toolchains/bin` from that mount to its PATH, using
 the same Node.js, Bun and Go entry points as Server. Install and update those
-toolchains through Server; they are not bundled again. Python for Serena
-itself remains in the Engine's frozen environment. Its pinned source and
-artifact recipe are owned by the independent Engine.
+toolchains through Server; they are not bundled again. Python for upstream Serena remains exclusively in the provider's frozen
+environment. Its source, Dockerfile, build recipe and CI are owned by the
+[`serena-mcp` fork](https://github.com/KobaProduction/serena-mcp).
 
 The Hand retains a read-only workspace view for canonical folder validation.
-The Engine validates the same path again, owns the private HOME and uses the
-operator-owned configuration below. The Engine is a private utility, not
+The external provider validates the same path again, owns the private HOME and
+uses the operator-owned configuration below. It is a private utility, not
 another public Hand.
 
 A monorepo must select its languages and workspace folders in

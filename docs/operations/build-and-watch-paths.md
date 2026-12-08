@@ -1,20 +1,24 @@
 # Build inputs, Compose and Watch Paths — V1
 
-Each directory under `services/` containing a canonical `docker-compose.yaml` is an independently deployable owner. There is no central deployment registry or per-owner descriptor. Discovery reads the existing Compose service identity and the owner's actual image recipe/manifests. There are currently four core resources and thirteen optional Hands. Hand images may consume `deploy/templates/mcp-service.yaml` as a build input, not as a deployment owner. Independently managed upstream utilities are outside the public service catalog; [Serena Engine](../../engines/serena/README.md) owns its separate `engines/serena/` image and Compose inputs.
+Each directory under `services/` containing a canonical `docker-compose.yaml` is an independently deployable owner. There is no central deployment registry or per-owner descriptor. Discovery reads the existing Compose service identity and the owner's actual image recipe/manifests. There are currently four core resources and fourteen optional Hands. Hand images may consume `deploy/templates/mcp-service.yaml` as a build input, not as a deployment owner. Independently managed upstream utilities are outside the public service catalog; the
+[`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp)
+fork owns its private runtime image, multi-project manager, Compose and Watch
+Paths. Briareus owns only the Rust Serena Hand.
 
 ## Generating and validating inputs
 
 From the repository root:
 
 ```sh
-uv run --frozen --no-env-file --group quality python scripts/briareus_catalog.py --check
-uv run --frozen --no-env-file --group quality python scripts/briareus_dockerfiles.py --check
+cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --catalog-check
 cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
+cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --check-docs
+cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --validate-locks
 ```
 
 The native Compose renderer lives in `scripts/compose-native`. Run the same Cargo command with `--write` instead of `--check` to regenerate the owned Coolify entrypoints. Its integration contracts run with `cargo test --locked --manifest-path scripts/compose-native/Cargo.toml`. No Python generator or compatibility wrapper is used. The same Rust resolver validates the root, generic, generated and fixture Compose entrypoints with `--validate`; use `--validate-docker` for opt-in Docker Compose config conformance without interpolation or environment/path resolution.
 
-When changing actual imports or dependencies, regenerate the relevant owner Dockerfile/Coolify inputs with their corresponding scripts, review generated changes, then rerun `--check`. Validation of generated files does not update Coolify's saved Application variables or Watch Paths.
+When changing actual imports or dependencies, regenerate the relevant owner Dockerfile/Coolify inputs with the native Compose/catalog tooling, review generated changes, then rerun `--check`. Validation of generated files does not update Coolify's saved Application variables or Watch Paths.
 
 Each source owner owns its manifest, frozen dependency lock, Dockerfile and Compose entrypoints. The native Rust Gateway, API and Hands use their owner-specific `Cargo.lock`; the UI uses its own Bun lock. Python locks remain development/test inputs or explicit upstream dependency inputs, not a second production Hand implementation. Production installs the **service-owned lock**, not an arbitrary resolution from root development dependencies. Dependency images must not copy shared Briareus application source.
 
@@ -26,7 +30,7 @@ Configure each Coolify resource using its own directory:
 - Compose Location: `/docker-compose.coolify.yaml`.
 - Watch Paths: `services/hands/analysis-r/**` only.
 
-Do not watch other services, shared directories or the repository root. CI separately derives the actual dependency closure from Python imports, Cargo path dependencies and Compose template references. Shared library/template changes do not trigger directory-only Coolify watches: validate affected consumers, regenerate their owner inputs if necessary, and explicitly deploy only the consumers that need the change. Do not copy shared implementation into each service to trigger builds.
+Do not watch other services, shared directories or the repository root. CI separately derives the actual dependency closure from Cargo path dependencies and Compose template references. Shared library/template changes do not trigger directory-only Coolify watches: validate affected consumers, regenerate their owner inputs if necessary, and explicitly deploy only the consumers that need the change. Do not copy shared implementation into each service to trigger builds.
 
 ### Mandatory deployment isolation verification — operator decision 2026-12-07
 
@@ -98,7 +102,7 @@ Use the correct source Build/Base Directory and service-owned generated `docker-
 The operator may export a private Watch Path handout with:
 
 ```sh
-uv run --frozen --no-env-file --group quality python scripts/briareus_catalog.py --export .local/briareus-v1-coolify/watch-paths.txt
+cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --catalog-export .local/briareus-v1-coolify/watch-paths.txt
 ```
 
 That export is ignored local state and should be deleted after use; it is not a source of truth for automatically saved Coolify settings. Do not create extra project clones or persistent ad-hoc workspaces for handouts.

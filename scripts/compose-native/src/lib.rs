@@ -1,5 +1,6 @@
 //! Deterministic, restricted Compose rendering. No interpolation or Docker calls.
 pub mod audit;
+pub mod catalog;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 use std::{
@@ -413,12 +414,7 @@ pub fn owner_paths(directory: &Path) -> Result<Vec<PathBuf>> {
     Ok(result)
 }
 fn deployment_owner_paths(root: &Path) -> Result<Vec<PathBuf>> {
-    let mut paths = owner_paths(&root.join("services"))?;
-    let engines = root.join("engines");
-    if engines.is_dir() {
-        paths.extend(owner_paths(&engines)?);
-    }
-    Ok(paths)
+    owner_paths(&root.join("services"))
 }
 
 pub fn materialize(root: &Path, check: bool) -> Result<usize> {

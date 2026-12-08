@@ -49,7 +49,7 @@ fn plan_index(steps: &[Value]) -> usize {
 #[test]
 fn native_compose_validation_only_runs_after_source_discovery_and_ci_planning() {
     let steps = steps();
-    let discover = step_index(&steps, "Verify Briareus image inputs and Watch Paths");
+    let discover = step_index(&steps, "Verify native service catalog and Watch Paths");
     let planner = plan_index(&steps);
     let compose = step_index(&steps, "Validate Compose topology without Docker");
     assert!(
@@ -63,7 +63,7 @@ fn native_compose_validation_only_runs_after_source_discovery_and_ci_planning() 
 
     let discovery = steps[discover]["run"].as_str().expect("discovery command");
     assert!(
-        discovery.contains("--check"),
+        discovery.contains("--catalog-check"),
         "discovery must validate source ownership and generated inputs"
     );
     assert!(
@@ -77,7 +77,7 @@ fn native_compose_validation_only_runs_after_source_discovery_and_ci_planning() 
         "the CI planner must publish its computed outputs"
     );
     assert!(
-        planner_command.contains("scripts/ci_plan.py") || planner_command.contains("--ci-plan"),
+        planner_command.contains("--ci-plan"),
         "the planner must invoke the explicitly owned CI selection implementation"
     );
     let compose_command = steps[compose]["run"].as_str().expect("compose command");
@@ -85,9 +85,8 @@ fn native_compose_validation_only_runs_after_source_discovery_and_ci_planning() 
     assert!(compose_command.contains("scripts/compose-native/Cargo.toml -- --validate"));
     assert_eq!(steps[compose]["if"], "steps.plan.outputs.compose == 'true'");
 
-    // Until the last legacy Python is retired, frozen dependency setup must
-    // precede the early discovery that still invokes its Python CLI. After
-    // conversion to native Rust this setup is not a requirement of Compose.
+    // The remaining external Python linters serve Serena Engine only.
+    // Native source discovery itself never requires Python or uv.
     let setup_uv = steps.iter().position(|s| {
         s["uses"]
             .as_str()

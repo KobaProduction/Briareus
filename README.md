@@ -27,7 +27,9 @@ The independent [service directories](services/) currently contain **18 independ
 - **Dependencies** — private PostgreSQL, Valkey and persistent Chromium.
 - **Hands** — separately deployed file/terminal/jobs, Playwright, provider source control, program analysis, SigNoz/Grafana observation and authorized Coolify operations and optional semantic tools.
 
-There is **no independent Management container, local OAuth issuer, legacy root MCP Bridge, separate Files/Terminal/Curl MCP, or aggregate Web/Observability MCP**. System `curl` can still be used as a Server terminal command. Serena is an optional semantic code-navigation and refactoring Hand; verify its live availability through the [owner contract](docs/hands/semantic.md).
+There is **no independent Management container, local OAuth issuer, legacy root MCP Bridge, separate Files/Terminal/Curl MCP, or aggregate Web/Observability MCP**. System `curl` can still be used as a Server terminal command. Serena is an optional semantic code-navigation and refactoring Hand; verify its live availability through the [owner contract](docs/hands/semantic.md). Its upstream runtime is built and tested separately in
+[`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp),
+not in this repository.
 
 The binding [runtime independence contract](docs/core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) requires Gateway and Hands to operate with both Control Panel applications absent. Existing account/policy/audit coupling is transitional migration debt (#594); the current implementation is not yet certified against that requirement.
 

@@ -2,13 +2,17 @@
 
 Tests answer different questions; do not treat a single green check as production acceptance.
 
-1. **Source/static:** generated catalog/Dockerfile/Compose consistency, Ruff, strict mypy, Python and UI type/build checks.
-2. **Local contracts:** service-owner Python tests, cross-service integration and UI behavior; no Docker needed for the default local suite.
+1. **Source/static:** native service catalog/Dockerfile/Compose consistency, Rustfmt, Clippy, Rust tests, UI type/build checks and independent fork-owned upstream Serena runtime checks.
+2. **Local contracts:** service-owned native Rust tests, cross-service Gateway/API/Hand process integration and UI behavior; no Docker needed for the default local suite.
 3. **Database:** local tests use explicitly selected SQLite by default; PostgreSQL is separately tested (e.g. native PostgreSQL in CI). SQLite does **not** prove PostgreSQL advisory locks, concurrency or production migration safety.
 4. **Deployment:** Coolify saved configuration, real network aliases, persistence, secrets, Watch Paths, image revision and health on the target node.
 5. **Consumer acceptance:** authenticated MCP calls, OIDC renewal, browser operations, Git/GitLab account permissions and native analysis backend behavior.
 
 Compose generation, template resolution and portable validation share one native Rust implementation; its tests and generated-file checks are included in the aggregate gate. Install the supported Rust toolchain for the local gate.
+
+Native documentation and per-owner dependency-lock checks are provided by the
+existing Rust quality CLI (`--check-docs` and `--validate-locks`); no Python
+validator or compatibility launcher is needed.
 
 For the final source review, use the established quality gate:
 
@@ -28,21 +32,26 @@ cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --native
 ```
 
 This runs format, Clippy and tests without Python or uv. It does not issue
-an aggregate release receipt. The aggregate still runs actual Python
-lint/type/complexity checks and compatibility/integration contracts. It builds
-the required native Gateway, API and GitLab executables with their owner locks
-before the Python integration suite, using Cargo-reported artifact paths;
-a missing or failed fixture prevents a release receipt. The Control Panel API
+an aggregate release receipt. The aggregate is native Rust/TypeScript only; the upstream Python runtime,
+its private supervisor and its multi-project tests belong to
+`KobaProduction/serena-mcp` and are validated in the fork's separate CI.
+It builds the required native Gateway, API, GitLab and Server executables with their
+owner locks before running native Rust cross-process acceptance using the
+Cargo-reported artifact paths; a missing or failed fixture prevents a receipt. The Control Panel API
 and its database acceptance are native Rust checks, with an additional
-mandatory PostgreSQL test for the `postgresql` and `both` modes. Python validators are leaf checks,
-not receipt owners. The existing CI selection planner remains transitional.
+mandatory PostgreSQL test for the `postgresql` and `both` modes. The CI selection planner and local validation receipts are implemented in
+native Rust; no Python or uv toolchain is installed by Briareus's main CI.
 Do not skip the full suite merely because native checks succeed.
 
 See [test README](../../tests/README.md), [API database modes](../../services/control-panel/api/tests/README.md), [source workflows](../../.github/workflows/ci.yaml), and [deployment](deployment.md). Do not claim CI checks or a running container prove browser login or database contents.
 
 ## Native implementation language
 
-The binding [AGENTS.md language rule](../../AGENTS.md#implementation-language--mandatory-operator-decision-2026-12-07) prohibits new Briareus-owned Python tooling and test harnesses. The native Compose crate owns deployment auditing and its Rust contract tests. Remaining legacy Python validation is temporary migration debt under [#597](https://github.com/KobaProduction/Briareus/issues/597), not an approved path for new implementation. Retire it only with equivalent or stronger native validation and matching release receipts.
+The binding [AGENTS.md language rule](../../AGENTS.md#implementation-language--mandatory-operator-decision-2026-12-07) prohibits new Briareus-owned Python tooling and test harnesses. The native Compose crate owns deployment auditing and its Rust contract tests. The former Briareus-owned Serena Engine supervisor and Python sources were
+transferred to the external `KobaProduction/serena-mcp` fork as a separately
+versioned multi-project provider. Issue [#597](https://github.com/KobaProduction/Briareus/issues/597)
+requires preserved cross-process acceptance, native quality receipts and the
+external provider's live rollout evidence before closing.
 
 ### Runtime independence and deployment isolation
 

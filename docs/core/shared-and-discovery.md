@@ -19,6 +19,6 @@ Runtime variables and special policies belong to the capability that uses them; 
 
 ## Verification
 
-Source imports, build-context generation and directory ownership can be checked with `scripts/briareus_catalog.py --check` and `scripts/briareus_dockerfiles.py --check`. They cannot prove the **saved Coolify** Watch Path configuration, live Valkey leases, actual TLS/OIDC authorization or the provider's tool behavior.
+Source imports, build-context generation and directory ownership can be checked with `cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --catalog-check`. They cannot prove the **saved Coolify** Watch Path configuration, live Valkey leases, actual TLS/OIDC authorization or the provider's tool behavior.
 
 See [runtime](runtime.md), [service owners](../services/README.md), [Hands](../hands/README.md), and [build/Watch Paths](../operations/build-and-watch-paths.md).

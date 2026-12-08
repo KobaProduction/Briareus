@@ -23,7 +23,7 @@ Read any adjacent owner domain required by the change; never substitute a histor
 ## Implementation language — mandatory operator decision 2026-12-07
 
 - **Do not add Python code to Briareus V1.** New Briareus-owned backend, Hand, CLI, build/deployment tooling, generators, scripts, adapters, wrappers and native test harnesses must use Rust. UI remains TypeScript; declarative configuration and ordinary shell command orchestration are not a new implementation runtime. Do not introduce Python launchers for Rust tools.
-- Existing owned Python sources and CI/quality invocations are transitional migration debt, tracked by [#597](https://github.com/KobaProduction/Briareus/issues/597). Replace them with tested native equivalents and remove retired inputs; preserve the mandatory validation gates until equivalent coverage exists. Do not extend or recreate the legacy Python tooling.
+- The former Briareus-owned Python CLI, contract harness and Serena Engine have been moved to native Rust tooling or to the independently versioned [`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp) fork; migration acceptance remains tracked by [#597](https://github.com/KobaProduction/Briareus/issues/597). The native quality gate rejects reintroduced `.py` files. Preserve the mandatory validation gates and do not recreate Python tooling.
 - External upstream engines retain their required native runtime (for example upstream Serena); this exception does not authorize new Briareus-owned Python glue or Python in a Rust Hand. The general-purpose Server toolchain may still run users' Python projects.
 
 ## Serena semantic code analysis — mandatory for refactoring

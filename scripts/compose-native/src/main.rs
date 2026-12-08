@@ -17,6 +17,18 @@ fn main() -> Result<()> {
         [command, root, snapshot, base, head] if command == "audit" => {
             run_audit(root, snapshot, base, head, false)?;
         }
+        [command] if command == "--catalog-check" => {
+            briareus_compose::catalog::check(&std::env::current_dir()?)?;
+        }
+        [command, root] if command == "--catalog-check" => {
+            briareus_compose::catalog::check(Path::new(root))?;
+        }
+        [command, target] if command == "--catalog-export" => {
+            briareus_compose::catalog::export(&std::env::current_dir()?, Path::new(target))?;
+        }
+        [command, root, target] if command == "--catalog-export" => {
+            briareus_compose::catalog::export(Path::new(root), Path::new(target))?;
+        }
         [command, root, path] if command == "resolve" => {
             println!("{}", resolve(Path::new(root), Path::new(path))?)
         }
