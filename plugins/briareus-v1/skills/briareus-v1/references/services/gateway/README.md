@@ -134,9 +134,8 @@ cargo fmt --check --manifest-path services/gateway/Cargo.toml
 cargo test --locked --manifest-path services/gateway/Cargo.toml
 cargo clippy --locked --all-targets --manifest-path services/gateway/Cargo.toml -- -D warnings
 cargo build --locked --manifest-path services/gateway/Cargo.toml
-.venv/bin/ruff check services/gateway/tests
-.venv/bin/python services/gateway/tests/check_oidc_contracts.py -q
 cargo test --locked --manifest-path services/gateway/Cargo.toml --test native_mcp_sessions
+cargo test --locked --manifest-path services/gateway/Cargo.toml --test native_oidc_contracts
 cargo test --locked --manifest-path services/gateway/Cargo.toml --test native_websocket
 cargo build --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
 ```
@@ -150,6 +149,14 @@ Axum fixture.
 `tests/native_telemetry.rs` verifies the OTLP protobuf trace, metrics and logs
 against an isolated Rust HTTP collector, rejecting private caller/token leakage,
 checking distinct proxy failure categories and refusing collector redirects.
+`tests/native_oidc_contracts.rs` executes the real Gateway and synthetic, independently
+signed RS256/384/512, ES256/384/512 and EdDSA issuers. It checks private
+identity proof projection, internal service-token admission, protected-resource
+metadata and challenges, both node-role encodings, claim and signature
+rejections, ES512 JWK policy, duplicate key IDs and live key rotation. This
+replaces the retired Python OIDC/ASGI signal-isolation fixtures; the dedicated
+Gateway CI requires Rustfmt, Clippy and the native executable test alongside
+the separately owned cross-service Python integration runner.
 `tests/native_introspection.rs` verifies RFC 7662 opaque bearer authorization
 through the running Gateway against a synthetic issuer and MCP Hand. It
 cryptographically verifies each short-lived RFC 7523 machine assertion,
