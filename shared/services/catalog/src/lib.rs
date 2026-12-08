@@ -48,6 +48,20 @@ mod tests {
     }
 
     #[test]
+    fn appium_uses_virtualization_namespace_without_mobile_route() {
+        let services = builtin_services().unwrap();
+        let appium = services
+            .iter()
+            .find(|service| service.id == "appium")
+            .unwrap();
+        assert_eq!(appium.group, "virtualization");
+        assert_eq!(appium.name, "Appium");
+        assert_eq!(appium.mcp_path(), "/virtualization/appium/mcp");
+        assert_ne!(appium.mcp_path(), "/mobile/appium/mcp");
+        assert!(services.iter().all(|service| service.group != "mobile"));
+    }
+
+    #[test]
     fn malformed_catalog_fails_closed() {
         for input in [
             "[]",

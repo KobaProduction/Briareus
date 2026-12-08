@@ -92,10 +92,15 @@ Unknown connected providers get their own MCP connection URL without requiring a
 new hardcoded navigation entry.
 
 Provider pages follow the UI groups under `pages/services/`: Version control
-(`svc`), Web, Emulators and Simulators (`appium`), Development, Infrastructure,
+(`svc`), Web, Virtualization and Emulation (`appium`), Development, Infrastructure,
 Observability and Analysis. The
 presentation groups do not change discovery IDs, permissions or transport
 namespaces. Serena belongs to Development, and Server belongs to Infrastructure.
+The Virtualization and Emulation presentation group corresponds to the
+`virtualization` MCP namespace. The group is intended to collect independently
+owned emulator, simulator, VM and resource-intensive build/test environment
+Hands when those exist; Appium currently supports only approved Android/iOS
+WebDriver sessions and does not provide generic VM/build operations.
 The Server page has Files and Terminal sections under `services/server/files`
 and `services/server/terminal`; the previous `server/files`, `server/terminal`,
 `files` and `terminal` routes remain supported. Internal and external browsers

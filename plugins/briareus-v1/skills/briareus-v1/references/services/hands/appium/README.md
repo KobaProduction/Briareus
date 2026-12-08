@@ -1,13 +1,13 @@
-# Appium — native Rust mobile MCP Hand (#558)
+# Appium — Rust Hand for virtualized Android/iOS device testing (#558)
 
-An independent, private V1 MCP Hand at `/mobile/appium/mcp`. The Hand is
+An independent, private V1 MCP Hand at `/virtualization/appium/mcp`. The Hand is
 **Rust** and talks directly to operator-configured **W3C WebDriver/Appium
 servers** over HTTP(S). It does not run `appium-mcp`, a Node.js MCP
 intermediary, a JavaScript driver, a simulator, Android SDK, Xcode or a
 device farm inside the Briareus container. The standard Appium Server and
 UiAutomator2/XCUITest drivers remain on their respective device hosts.
 
-This is an **MCP service**, not a new mobile automation engine. For an Android
+This is a **device automation MCP Hand**, not a hypervisor, VM manager, or build orchestration engine. For an Android
 AVD use a Windows/Android SDK host; for an iOS Simulator use a macOS/Xcode host.
 Each needs an independently installed and running Appium server with a
 compatible driver. The Briareus Gateway owns external OAuth and node access;
@@ -116,8 +116,8 @@ Coolify's
 Appium owner Watch Path is `services/hands/appium/**`; it must not trigger
 Playwright, Chromium, Gateway or other Hands.
 
-The source-defined private service identity is `appium`, group `mobile`,
-public path `/mobile/appium/mcp`. It relies on the existing Gateway OIDC
+The source-defined private service identity is `appium`, group `virtualization`,
+public path `/virtualization/appium/mcp`. It relies on the existing Gateway OIDC
 and service discovery. **A source entry is not a deployed service**;
 the accepted release requires actual Coolify configuration, successful
 device-host provisioning, connectivity and authenticated MCP acceptance.

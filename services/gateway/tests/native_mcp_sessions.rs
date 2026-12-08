@@ -682,7 +682,7 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
     // process or API. OAuth verification and its audit are owned by Gateway.
     let gateway = Gateway::start_with_appium(&issuer, &github, &signoz, Some(&appium_origin)).await;
     let token = issuer.token();
-    let path = "/mobile/appium/mcp";
+    let path = "/virtualization/appium/mcp";
     let init = gateway
         .request(
             path,
@@ -711,6 +711,22 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
             .unwrap()
             .len(),
         8
+    );
+    // The operator selected a new namespace, not an alias. A valid bearer
+    // must not make the retired route resolve to this Hand.
+    assert_eq!(
+        gateway
+            .request(
+                "/mobile/appium/mcp",
+                Some(&token),
+                None,
+                12,
+                "initialize",
+                json!({"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"retired-route","version":"1"}})
+            )
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         gateway

@@ -212,7 +212,7 @@ async fn native_http_mcp_reuses_device_lease_across_independent_clients() {
     let handler = Mobile::new(Sessions::new(profiles(&android, &ios), HttpFactory));
     let app = private_mcp_router(
         handler,
-        ServiceIdentity::new("appium", "Appium", "mobile").unwrap(),
+        ServiceIdentity::new("appium", "Appium", "virtualization").unwrap(),
         "test".into(),
         PrivateMcpSettings::from_csv(None, None),
     );
@@ -404,7 +404,7 @@ async fn offline_appium_server_returns_clear_mcp_error_and_releases_reservation(
     let sessions = Sessions::with_state_file(profiles, HttpFactory, state.clone()).unwrap();
     let router = private_mcp_router(
         Mobile::new(sessions),
-        ServiceIdentity::new("appium", "Appium", "mobile").unwrap(),
+        ServiceIdentity::new("appium", "Appium", "virtualization").unwrap(),
         "test".into(),
         PrivateMcpSettings::from_csv(None, None),
     );

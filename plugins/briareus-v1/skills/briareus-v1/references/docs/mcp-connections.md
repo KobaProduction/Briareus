@@ -34,7 +34,7 @@ SVG рядом с PNG предназначен для использования
 | Название | Description (English) | MCP Server URL (Tambov) | Картинка PNG |
 | --- | --- | --- | --- |
 | Briareus V1 / Playwright | Automate browser interactions, navigate pages, inspect content, and capture screenshots with Playwright. | `https://briareus.tmb.koba.nexus/web/playwright/mcp` | [playwright.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/playwright.png) |
-| Briareus V1 / Appium | Control approved Android emulators and iOS simulators (virtual devices) with Rust and Appium WebDriver: inspect UI, interact with elements, capture screenshots, and manage sessions. | `https://briareus.tmb.koba.nexus/mobile/appium/mcp` | [appium.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.png) |
+| Briareus V1 / Appium | Control approved Android emulators and iOS simulators (virtual devices) with Rust and Appium WebDriver: inspect UI, interact with elements, capture screenshots, and manage sessions. | `https://briareus.tmb.koba.nexus/virtualization/appium/mcp` | [appium.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.png) |
 | Briareus V1 / Server | Work with workspace files, execute terminal commands, and manage background jobs. | `https://briareus.tmb.koba.nexus/infrastructure/server/mcp` | [server.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/server.png) |
 | Briareus V1 / GitHub | Work with GitHub repositories, branches, commits, issues, and pull requests. | `https://briareus.tmb.koba.nexus/svc/github/mcp` | [github.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/github.png) |
 | Briareus V1 / GitLab | Work with GitLab projects, repositories, merge requests, and pipelines. | `https://briareus.tmb.koba.nexus/svc/gitlab/mcp` | [gitlab.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/gitlab.png) |
@@ -53,17 +53,26 @@ SVG рядом с PNG предназначен для использования
 Наличие строки в каталоге не гарантирует, что Hand развёрнут и доступен.
 Все подключения используют OAuth; для Tambov issuer — `https://auth.koba.nexus`.
 
-## Appium — эмуляторы Android и симуляторы iOS: подключение к ChatGPT
+## Виртуализация и эмуляция — Appium в ChatGPT
+
+Категория «Виртуализация и эмуляция» предназначена для сред, в которых
+выполняются эмуляция устройств, виртуальные машины, тяжёлые сборки,
+тестирование и проверки. В ней могут находиться **разные самостоятельные MCP
+сервисы**, когда их возможности действительно реализованы и опубликованы.
+**Appium сейчас управляет только утверждёнными Android-эмуляторами и
+симуляторами iOS**. Он не создаёт виртуальные машины и не запускает сборки.
+Используйте технический путь `/virtualization/appium/mcp`; это один
+канонический маршрут Appium без параллельных алиасов.
 
 | Поле | Значение для Tambov |
 | --- | --- |
 | Name | `Briareus V1 / Appium` |
 | Description (English; вставляйте без изменений) | Control approved Android emulators and iOS simulators (virtual devices) with Rust and Appium WebDriver: inspect UI, interact with elements, capture screenshots, and manage sessions. |
-| MCP Server URL | `https://briareus.tmb.koba.nexus/mobile/appium/mcp` |
+| MCP Server URL | `https://briareus.tmb.koba.nexus/virtualization/appium/mcp` |
 | Transport | Streamable HTTP |
 | Authentication | OAuth (через существующий доступ к ноде) |
 | OAuth issuer | `https://auth.koba.nexus` |
-| OAuth protected-resource metadata | `https://briareus.tmb.koba.nexus/.well-known/oauth-protected-resource/mobile/appium/mcp` |
+| OAuth protected-resource metadata | `https://briareus.tmb.koba.nexus/.well-known/oauth-protected-resource/virtualization/appium/mcp` |
 | PNG для поля Icon | [appium.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.png) (192×192, 9 543 байта) |
 | SVG для векторных интерфейсов | [appium.svg](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.svg) |
 
