@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>#598 Server Files browser acceptance</title>
+<style>body{font:13px system-ui;margin:12px}pre{white-space:pre-wrap}iframe{display:block;width:390px;height:660px;border:1px solid #888}</style>
+<pre id="result" role="status">RUNNING</pre><iframe id="preview" title="Synthetic Server Files"></iframe>
+<script type="module">
+const frame=document.querySelector('#preview'),out=document.querySelector('#result');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms)),doc=()=>frame.contentDocument,win=()=>frame.contentWindow;
+const report=s=>out.textContent+='\n'+s,assert=(v,m)=>{if(!v)throw Error(m)};
+async function until(fn,message){for(let i=0;i<150;i++){if(fn())return;await sleep(50)}throw Error(message)}
+function visible(e){return !!e&&e.getBoundingClientRect().width>0&&getComputedStyle(e).visibility!=='hidden'}
+function button(name){const b=[...doc().querySelectorAll('button')].find(x=>visible(x)&&x.textContent.trim()===name);assert(b,'Missing visible button '+name);return b}
+function change(input,value){assert(input,'Missing editable field');input.value=value;input.dispatchEvent(new(win().Event)('input',{bubbles:true}))}
+function modal(){return [...doc().querySelectorAll('.ant-modal')].find(visible)}
+try{
+ frame.src='/tests/server-files-598.fixture.html';
+ await new Promise(resolve=>frame.addEventListener('load',resolve,{once:true}));
+ await until(()=>doc()?.body?.textContent?.includes('report.txt'),'Server Files fixture did not load');
+ const f=win().serverFilesFixture;assert(f&&f.loads.length===1,'Missing isolated Server API');
+ f.deferA=true;
+ button('a/').click();
+ await until(()=>f.loads.includes('a'),'First navigation not requested');
+ button('b/').click();
+ await until(()=>doc().body.textContent.includes('beta.txt'),'Second navigation did not complete');
+ f.deferA=false;f.releaseA();await sleep(150);
+ assert(doc().body.textContent.includes('beta.txt')&&!doc().body.textContent.includes('alpha.txt'),'Late listing moved back to stale folder');
+ report('PASS latest folder navigation wins over late prior response');
+ f.failMkdir=true;
+ button('New folder').click();
+ await until(()=>!!modal(),'New folder modal not opened');
+ const name=modal().querySelector('input.field');change(name,'retained-name');
+ await until(()=>!button('OK').disabled,'Folder name did not enable submit');
+ button('OK').click();
+ await until(()=>modal()?.querySelector('[role="alert"]')?.textContent.includes('Synthetic folder refusal'),'Folder error was not announced inside modal');
+ assert(name.value==='retained-name'&&f.folders===1,'Failed folder write lost draft or retried');
+ report('PASS rejected folder create stays in dialog with draft');
+ f.failMkdir=false;f.deferMkdir=true;
+ button('OK').click();
+ await until(()=>f.folders===2&&!!modal()?.querySelector('input:disabled'),'Pending folder mutation did not disable inputs');
+ button('OK').click();await sleep(90);assert(f.folders===2,'Pending folder was submitted twice');
+ f.deferMkdir=false;f.releaseMkdir();
+ await until(()=>!modal()&&doc().body.textContent.includes('retained-name'),'Successful folder retry did not close and refresh');
+ report('PASS pending folder write blocks duplicate and succeeds on retry');
+ f.failUpload=true;
+ button('Upload').click();await until(()=>!!modal(),'Upload modal not opened');
+ const picker=modal().querySelector('input[type="file"]');
+ Object.defineProperty(picker,'files',{configurable:true,value:[new(win().File)(['test'],'fixture.txt',{type:'text/plain'})]});
+ picker.dispatchEvent(new(win().Event)('change',{bubbles:true}));
+ await until(()=>!button('OK').disabled,'Upload file selection was ignored');
+ button('OK').click();
+ await until(()=>modal()?.querySelector('[role="alert"]')?.textContent.includes('Synthetic upload refusal'),'Upload failure not displayed');
+ assert(f.uploads===1&&f.lastUpload==='fixture.txt','Rejected upload lost selected file');
+ f.failUpload=false;
+ button('OK').click();
+ await until(()=>!modal()&&doc().body.textContent.includes('fixture.txt'),'Upload retry did not finish');
+ report('PASS upload errors preserve selection and successful retry refreshes listing');
+ f.setLocale('ru');
+ await until(()=>doc().body.textContent.includes('Рабочая область'),'Russian workspace label not reactive');
+ assert(doc().body.textContent.includes('Загрузить'),'Russian upload label missing');
+ report('PASS dynamic Russian labels');
+ for (const width of [320,390,768,1280]) {
+   frame.style.width=width+'px';
+   await until(()=>win().innerWidth===width,'Viewport resize failed at '+width);
+   assert(doc().documentElement.scrollWidth<=width+1,'Server Files page overflows '+width+'px viewport');
+ }
+ report('PASS responsive 320/390/768/1280px page layout');
+ document.title='PASS — Server Files';report('ALL CHECKS PASSED');
+}catch(e){document.title='FAIL — Server Files';report('FAIL: '+String(e.message||e))}
+</script></html>
