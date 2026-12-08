@@ -6,7 +6,7 @@ use crate::{
     files::FileError,
     page::PageError,
     policy::{ColorScheme, PolicyError, TabPolicy},
-    session_policy::GUIDANCE,
+    session_policy::{GUIDANCE, StoreError},
     sessions::{SessionError, Sessions},
     tabs::TabError,
 };
@@ -107,8 +107,6 @@ enum Failure {
     Session(#[from] SessionError),
 }
 impl Failure {
-    /// Tool-scoped, allowlisted observability dimensions, never the source
-    /// error's Display string (which may contain private provider/page text).
     fn safe_diagnostics(&self) -> (&'static str, &'static str) {
         match self {
             Self::Browser(BrowserError::Snapshot { stage, source }) => {
@@ -116,6 +114,18 @@ impl Failure {
             }
             Self::Browser(error) => ("operation", error.failure_category()),
             Self::External(_) => ("external", "upstream"),
+            Self::Session(SessionError::Policy(StoreError::Unavailable)) => {
+                ("session_policy", "database_unavailable")
+            }
+            Self::Session(SessionError::Policy(StoreError::StoredPayloadInvalid)) => {
+                ("session_policy", "stored_payload_invalid")
+            }
+            Self::Session(SessionError::Policy(StoreError::StoredPolicyInvalid)) => {
+                ("session_policy", "stored_policy_invalid")
+            }
+            Self::Session(SessionError::Policy(StoreError::StoredRevisionMismatch)) => {
+                ("session_policy", "stored_revision_mismatch")
+            }
             Self::Session(_) => ("session", "policy"),
             Self::Invalid => ("arguments", "invalid"),
             Self::Unknown => ("dispatch", "unknown"),
@@ -849,6 +859,27 @@ mod tests {
         let caller = Failure::Browser(BrowserError::Tab(TabError::Missing));
         assert!(caller.expected());
         assert_eq!(caller.safe_diagnostics().1, "target_state");
+    }
+
+    #[test]
+    fn stored_policy_failures_have_precise_safe_telemetry_categories() {
+        let cases = [
+            (StoreError::Unavailable, "database_unavailable"),
+            (StoreError::StoredPayloadInvalid, "stored_payload_invalid"),
+            (StoreError::StoredPolicyInvalid, "stored_policy_invalid"),
+            (
+                StoreError::StoredRevisionMismatch,
+                "stored_revision_mismatch",
+            ),
+        ];
+        for (error, category) in cases {
+            let failure = Failure::Session(SessionError::Policy(error));
+            assert_eq!(failure.safe_diagnostics(), ("session_policy", category));
+            assert!(
+                !failure.expected(),
+                "an infrastructure or durable-policy failure is not caller misuse"
+            );
+        }
     }
 
     #[test]

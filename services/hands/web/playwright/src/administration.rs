@@ -45,6 +45,22 @@ impl From<SessionError> for Failure {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid Playwright configuration",
             ),
+            SessionError::Policy(StoreError::StoredPayloadInvalid) => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Stored Playwright session policy JSON is invalid; administrator repair required",
+            ),
+            SessionError::Policy(StoreError::StoredPolicyInvalid) => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Stored Playwright session policy fails validation; administrator repair required",
+            ),
+            SessionError::Policy(StoreError::StoredRevisionMismatch) => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Playwright session policy revision mismatch; administrator repair required",
+            ),
+            SessionError::Policy(StoreError::Unavailable) => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Playwright session policy database is unavailable; verify PostgreSQL connectivity and schema",
+            ),
             SessionError::TabIdentityChanged => Self(
                 StatusCode::CONFLICT,
                 "tab identity changed; administrator must rebind its permissions",

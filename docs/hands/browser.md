@@ -23,6 +23,15 @@ changes identity without proof of continuity, all agent operations in that
 named session fail closed until the administrator rebinds or removes the stale
 override. The upstream does not supply immutable physical Chrome tab IDs.
 
+The Hand initializes its existing PostgreSQL policy schema lazily when a
+named-session operation first needs it. Invalid persisted policy, unavailable
+database or failed schema migration blocks managed-session access with a
+specific error and fixed OTLP failure classification; it never broadens
+permissions. Internal Chromium and the legacy unnamed External connector
+remain available independently of managed policy storage. This isolates
+policy failures from basic browser availability without a separate feature
+flag or new database.
+
 ## Failure classification
 
 A blocked click is a caller-action warning when another element intercepts pointer events; the Hand does not force-click through overlays. A disconnected/OOM Chromium, CDP handshake timeout, failed context or transport failure is a **real runtime error**; do not conceal it as caller misuse. Foreground and background reconnects share a single recovery task and bounded backoff; status polling does not initiate attachment. Check Chromium `memory.events` and actual cgroup state before changing timeouts or memory.

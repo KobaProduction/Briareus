@@ -60,11 +60,15 @@ user-confirmation step: **Internal-first is guidance**, not a hard approval gate
 ### Owner-managed configuration and permissions
 
 The Playwright Hand owns its own `playwright_hand.configuration` row in the
-node's existing PostgreSQL database. The native schema is created and checked
-on Hand startup. The table stores an optimistic revision, English MCP prompt,
+node's existing PostgreSQL database. The native schema is created on the first managed-policy operation, not on
+Internal Chromium startup. The table stores an optimistic revision, English MCP prompt,
 named session labels, External endpoint, administrator-set default grants, session rights and optional per-tab
 rights. Database reads happen at each named-session operation; a database
-outage denies managed operations rather than using stale permissions.
+outage denies managed operations rather than using stale permissions. The
+PostgreSQL connection is lazy and migration is retryable: an outage or an
+incompatible stored record must **not** prevent the independent Internal
+Chromium and legacy External connector from starting. Invalid stored policy
+is never replaced with permissive defaults.
 The persisted record may also contain the typed `external_runtime_policy`
 compatibility object used by earlier administration. It is validated and
 preserved across Hand and Control Panel API reads/writes; it is **not** an
@@ -107,8 +111,14 @@ node PostgreSQL by default, with the same standard `POSTGRES_HOST`,
 `POSTGRES_PASSWORD` settings as other V1 Hands. In Coolify, link the already
 existing environment-scoped Shared Variable `POSTGRES_PASSWORD` using
 `{{environment.POSTGRES_PASSWORD}}` on each Playwright resource. Do not copy
-the secret or create Playwright-specific credentials. Database or migration
-failure at startup is reported rather than silently bypassing stored rights.
+the secret or create Playwright-specific credentials. Managed operations
+report static, actionable errors for database outage, malformed stored JSON,
+failed policy validation or a revision mismatch. Their existing MCP error
+telemetry includes fixed `mcp.failure.stage=session_policy` and a specific
+`mcp.failure.category`, without publishing configuration contents or secrets.
+When the database is unreachable, initialization retries on the next managed
+request; neither Internal Chromium nor the previously configured unnamed
+External connector is disconnected.
 
 An explicitly selected `PLAYWRIGHT_DATABASE_BACKEND=sqlite` and
 `PLAYWRIGHT_SQLITE_PATH` are reserved for isolated local fixtures and are not

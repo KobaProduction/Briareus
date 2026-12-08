@@ -983,6 +983,105 @@ async fn native_input_and_file_operations() {
 }
 
 #[tokio::test]
+async fn malformed_managed_policy_reports_explicit_mcp_error_without_disabling_internal() {
+    use briareus_hand_core::{ServiceIdentity, Telemetry, TelemetryConfig};
+    use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
+    use briareus_playwright::{
+        external::{External, PolicyClient},
+        mcp::Hand,
+        session_policy::Store,
+        sessions::Sessions,
+    };
+    use rmcp::{
+        ServiceExt, model::CallToolRequestParams, transport::StreamableHttpClientTransport,
+    };
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    let fixture = Fixture::new().await;
+    let (root, browser) = browser_fixture(&fixture);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(root.path().join("corrupted-policy.sqlite"))
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
+        .bind("{not-json")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let telemetry = Telemetry::start(TelemetryConfig {
+        endpoint: String::new(),
+        bearer_token: String::new(),
+        environment: "test".into(),
+        service_name: "briareus-playwright".into(),
+        scope: "playwright".into(),
+        namespace: "test".into(),
+        metric_interval: Duration::from_secs(30),
+    })
+    .unwrap();
+    let app = private_mcp_router(
+        Hand {
+            browser: browser.clone(),
+            external: External::new(
+                PolicyClient::new(&fixture.address, "fixture-token".into()).unwrap(),
+            ),
+            sessions: Some(Sessions::new(Store::Sqlite(pool))),
+            telemetry,
+        },
+        ServiceIdentity::new("playwright", "Playwright", "web").unwrap(),
+        "test".into(),
+        PrivateMcpSettings::from_csv(None, None),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = ()
+        .serve(StreamableHttpClientTransport::from_uri(format!(
+            "http://{address}/mcp"
+        )))
+        .await
+        .unwrap();
+
+    // A corrupted managed policy must not prevent MCP discovery or Internal.
+    assert_eq!(client.peer().list_all_tools().await.unwrap().len(), 29);
+    let internal = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("browser_status"))
+        .await
+        .unwrap();
+    assert_ne!(internal.is_error, Some(true));
+
+    let managed = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("browser_sessions"))
+        .await
+        .unwrap();
+    assert_eq!(managed.is_error, Some(true));
+    let message = managed
+        .content
+        .iter()
+        .find_map(|part| part.as_text())
+        .unwrap()
+        .text
+        .as_str();
+    assert!(message.contains("stored Playwright session policy JSON is malformed"));
+    assert!(
+        !message.contains("{not-json"),
+        "stored data must not leak into MCP errors"
+    );
+
+    client.cancel().await.unwrap();
+    server.abort();
+    browser.shutdown().await;
+}
+
+#[tokio::test]
 async fn native_http_mcp_and_operator_contract() {
     use briareus_hand_core::{ServiceIdentity, Telemetry, TelemetryConfig};
     use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
