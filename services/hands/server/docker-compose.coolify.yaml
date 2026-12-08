@@ -19,6 +19,11 @@ services:
       OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
       OTEL_SERVICE_NAME: briareus-server
       PORT: "8000"
+      POSTGRES_DATABASE: "${POSTGRES_DATABASE:-briareus}"
+      POSTGRES_HOST: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}"
+      POSTGRES_PORT: "5432"
+      POSTGRES_USERNAME: "${POSTGRES_USERNAME:-postgres}"
       PRIVATE_MCP_ALLOWED_HOSTS: "server-mcp-hand:*,localhost:*,127.0.0.1:*"
       PRIVATE_MCP_ALLOWED_ORIGINS: "http://server-mcp-hand:*,http://localhost:*"
       RUST_MCP_DISCOVERY_ENABLED: "${RUST_MCP_DISCOVERY_ENABLED:-true}"

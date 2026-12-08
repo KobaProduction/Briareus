@@ -248,12 +248,25 @@ struct Gateway {
 }
 impl Gateway {
     async fn start(issuer: &Issuer, github: &Hand, signoz: &Hand) -> Self {
+        Self::start_with_appium(issuer, github, signoz, None).await
+    }
+
+    async fn start_with_appium(
+        issuer: &Issuer,
+        github: &Hand,
+        signoz: &Hand,
+        appium: Option<&str>,
+    ) -> Self {
         let port = unused_port();
         let home = std::env::temp_dir().join(format!(
             "briareus-mcp-sessions-{}-{port}",
             std::process::id()
         ));
         fs::create_dir_all(&home).unwrap();
+        let mut targets = json!({"github":github.origin,"signoz":signoz.origin});
+        if let Some(origin) = appium {
+            targets["appium"] = json!(origin);
+        }
         let vars = [
             ("GATEWAY_TEST_MODE", "true".to_owned()),
             ("BIND_HOST", "127.0.0.1".to_owned()),
@@ -269,10 +282,7 @@ impl Gateway {
             ("OIDC_TOKEN_VERIFICATION", "jwt".to_owned()),
             ("OIDC_ROLES_ORGANIZATION_ID", String::new()),
             ("OIDC_JWT_ALGORITHMS", "RS256".to_owned()),
-            (
-                "GATEWAY_TEST_TARGETS_JSON",
-                json!({"github":github.origin,"signoz":signoz.origin}).to_string(),
-            ),
+            ("GATEWAY_TEST_TARGETS_JSON", targets.to_string()),
         ];
         let process = Command::new(env!("CARGO_BIN_EXE_briareus-gateway"))
             .env_clear()
@@ -554,4 +564,279 @@ async fn authenticated_frontend_sessions_relay_real_mcp_tools_resources_prompts_
             .status(),
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+#[ignore = "requires BRIAREUS_APPIUM_BIN built from the Appium owner"]
+async fn authenticated_gateway_calls_real_appium_without_running_control_panel() {
+    struct OwnedChild(Child);
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let executable = std::env::var("BRIAREUS_APPIUM_BIN")
+        .expect("Set BRIAREUS_APPIUM_BIN to the validated native Appium Hand executable");
+    let webdriver_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let webdriver_origin = format!("http://{}", webdriver_listener.local_addr().unwrap());
+    let remote_calls = Arc::new(AtomicUsize::new(0));
+    let calls = remote_calls.clone();
+    let webdriver = Router::new().fallback(any(move |request: Request<Body>| {
+        let calls = calls.clone();
+        async move {
+            let method = request.method().clone();
+            let path = request.uri().path().to_owned();
+            let payload = to_bytes(request.into_body(), 8192).await.unwrap();
+            let body: Value = if payload.is_empty() {
+                json!({})
+            } else {
+                serde_json::from_slice(&payload).unwrap()
+            };
+            let value = match (method, path.as_str()) {
+                (Method::POST, "/session") => {
+                    let caps = &body["capabilities"]["alwaysMatch"];
+                    assert_eq!(caps["platformName"], "Android");
+                    assert_eq!(caps["appium:automationName"], "UiAutomator2");
+                    assert_eq!(caps["appium:udid"], "emulator-5554");
+                    assert!(caps.get("appium:app").is_none());
+                    json!({"sessionId":"fixture-1","capabilities":caps})
+                }
+                (Method::GET, "/session/fixture-1/source") => {
+                    json!("<hierarchy><button text=\"Open\"/></hierarchy>")
+                }
+                (Method::GET, "/session/fixture-1/screenshot") => {
+                    json!("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL+nAAAAABJRU5ErkJggg==")
+                }
+                (Method::POST, "/session/fixture-1/element") => {
+                    assert_eq!(body["using"], "accessibility id");
+                    assert_eq!(body["value"], "open");
+                    json!({"element-6066-11e4-a52e-4f735466cecf":"button-1"})
+                }
+                (Method::POST, "/session/fixture-1/element/button-1/click") |
+                (Method::POST, "/session/fixture-1/back") |
+                (Method::DELETE, "/session/fixture-1") => Value::Null,
+                (method, path) => panic!("unexpected fixture WebDriver operation: {method} {path}"),
+            };
+            calls.fetch_add(1, Ordering::SeqCst);
+            Json(json!({"value":value}))
+        }
+    }));
+    let webdriver_task =
+        tokio::spawn(async move { axum::serve(webdriver_listener, webdriver).await.unwrap() });
+
+    let home = tempfile::tempdir().unwrap();
+    let profiles = home.path().join("profiles.json");
+    let reservations = home.path().join("reservations.json");
+    fs::write(
+        &profiles,
+        json!([{
+            "id":"avd","platform":"android","server_url":webdriver_origin,
+            "device_id":"emulator-5554","device_name":"Android fixture",
+            "app_id":"org.example.fixture","activity":".Main"
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let appium_port = unused_port();
+    let appium_origin = format!("http://127.0.0.1:{appium_port}");
+    let mut child = OwnedChild(
+        Command::new(executable)
+            .env_clear()
+            .env("PORT", appium_port.to_string())
+            .env("BIND_HOST", "127.0.0.1")
+            .env("DEPLOYMENT_ENVIRONMENT", "test")
+            .env("RUST_MCP_DISCOVERY_ENABLED", "false")
+            .env("APPIUM_PROFILES_PATH", &profiles)
+            .env("APPIUM_STATE_PATH", &reservations)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("launch real Appium process with no Control Panel configuration"),
+    );
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "Appium exited before readiness"
+        );
+        if let Ok(response) = client.get(format!("{appium_origin}/health")).send().await
+            && response.status() == StatusCode::OK
+        {
+            break;
+        }
+        assert!(Instant::now() < until, "Appium readiness deadline");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    let issuer = Issuer::start().await;
+    let github = Hand::start("GitHub Synthetic").await;
+    let signoz = Hand::start("SigNoz Synthetic").await;
+    // The test Gateway has only unreachable Control Panel origins, no panel
+    // process or API. OAuth verification and its audit are owned by Gateway.
+    let gateway = Gateway::start_with_appium(&issuer, &github, &signoz, Some(&appium_origin)).await;
+    let token = issuer.token();
+    let path = "/mobile/appium/mcp";
+    let init = gateway
+        .request(
+            path,
+            Some(&token),
+            None,
+            1,
+            "initialize",
+            json!({
+                "protocolVersion":"2025-03-26","capabilities":{},
+                "clientInfo":{"name":"native-appium-no-panel","version":"1"}
+            }),
+        )
+        .await;
+    assert_eq!(init.status(), StatusCode::OK);
+    assert_eq!(
+        init.json::<Value>().await.unwrap()["result"]["serverInfo"]["name"],
+        "appium"
+    );
+    let list = gateway
+        .request(path, Some(&token), None, 2, "tools/list", json!({}))
+        .await;
+    assert_eq!(list.status(), StatusCode::OK);
+    assert_eq!(
+        list.json::<Value>().await.unwrap()["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+    assert_eq!(
+        gateway
+            .request(path, None, None, 3, "tools/list", json!({}))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let call = |id, name: &'static str, args: Value| {
+        gateway.request(
+            path,
+            Some(&token),
+            None,
+            id,
+            "tools/call",
+            json!({"name":name,"arguments":args}),
+        )
+    };
+    let profiles = call(4, "list_mobile_profiles", json!({})).await;
+    assert_eq!(profiles.status(), StatusCode::OK);
+    assert_eq!(
+        profiles.json::<Value>().await.unwrap()["result"]["structuredContent"]["profiles"][0]["profile_id"],
+        "avd"
+    );
+    let created = call(5, "create_mobile_session", json!({"profile_id":"avd"})).await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let response: Value = created.json().await.unwrap();
+    assert_eq!(response["result"]["structuredContent"]["created"], true);
+    let lease = response["result"]["structuredContent"]["lease_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let owned = json!({"profile_id":"avd","lease_id":lease});
+    let xml = call(6, "get_mobile_ui", owned.clone()).await;
+    assert_eq!(xml.status(), StatusCode::OK);
+    assert!(
+        xml.json::<Value>().await.unwrap()["result"]["structuredContent"]["xml"]
+            .as_str()
+            .unwrap()
+            .contains("<hierarchy>")
+    );
+    let image = call(7, "get_mobile_screenshot", owned.clone()).await;
+    assert_eq!(image.status(), StatusCode::OK);
+    assert_eq!(
+        image.json::<Value>().await.unwrap()["result"]["content"][0]["mimeType"],
+        "image/png"
+    );
+    let found = call(
+        8,
+        "find_mobile_element",
+        json!({
+            "profile_id":"avd","lease_id":lease,"strategy":"accessibility id","selector":"open"
+        }),
+    )
+    .await;
+    assert_eq!(found.status(), StatusCode::OK);
+    assert_eq!(
+        found.json::<Value>().await.unwrap()["result"]["structuredContent"]["elementId"],
+        "button-1"
+    );
+    assert_eq!(
+        call(
+            9,
+            "tap_mobile_element",
+            json!({
+                "profile_id":"avd","lease_id":lease,"element_id":"button-1"
+            })
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(10, "mobile_back", owned.clone()).await.status(),
+        StatusCode::OK
+    );
+    let closed = call(11, "close_mobile_session", owned).await;
+    assert_eq!(closed.status(), StatusCode::OK);
+    assert_eq!(
+        closed.json::<Value>().await.unwrap()["result"]["structuredContent"]["closed"],
+        true
+    );
+    assert_eq!(remote_calls.load(Ordering::SeqCst), 7);
+    let record_path = gateway
+        .home
+        .join(".local/state/briareus/gateway/audit")
+        .join(gateway.origin.rsplit(':').next().unwrap())
+        .join("events.ndjson");
+    // Gateway records completion asynchronously at response EOF; check for
+    // durable journal visibility with a bounded deadline, not immediately.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let audit = fs::read_to_string(&record_path).unwrap();
+        let records = audit
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let started_ids = records
+            .iter()
+            .filter(|entry| entry["event"] == "started" && entry["service"] == "appium")
+            .filter_map(|entry| entry["id"].as_u64())
+            .collect::<HashSet<_>>();
+        // Completion intentionally omits subject/service; the durable ID
+        // correlates its sanitized outcome with the authenticated admission.
+        let completed = records.iter().any(|entry| {
+            entry["event"] == "completed"
+                && entry["tool"] == "close_mobile_session"
+                && entry["mcp_outcome"] == "succeeded"
+                && entry["id"]
+                    .as_u64()
+                    .is_some_and(|id| started_ids.contains(&id))
+        });
+        if !started_ids.is_empty() && completed {
+            assert!(!audit.contains("fixture-1") && !audit.contains("button-1"));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Appium audit was not complete: {audit}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        fs::read_to_string(reservations)
+            .unwrap()
+            .contains("\"reserved\":[]")
+    );
+    webdriver_task.abort();
 }

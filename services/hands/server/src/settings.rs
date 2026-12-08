@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{env, path::PathBuf, time::Duration};
 
 #[derive(Clone, Debug)]
@@ -121,7 +121,7 @@ impl Settings {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub max_concurrent_processes: usize,

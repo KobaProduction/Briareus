@@ -72,7 +72,26 @@ fn git_projection(policy: GitRuntimePolicy) -> GitPolicy {
 
 async fn snapshot(s: &AdminState) -> Result<Settings, ApiError> {
     let p = &s.core.policies;
-    let (management, terminal, browser) = tokio::try_join!(p.audit(), p.terminal(), p.browser())?;
+    let management = p.audit().await?;
+    // Server is optional on a V1 node. An absent Server must not make all
+    // administrative settings unreadable; its legacy row is display-only.
+    let terminal = if s.owners.is_some() && s.hands.connected("server").await {
+        crate::server_admin::read(&s.core.token).await?.policy
+    } else {
+        p.terminal().await?
+    };
+    // In production the Panel reads the owner's durable browser policy.
+    // Its legacy database is retained only for old local/test fixtures and
+    // encrypted launcher migration, never as the runtime policy authority.
+    let browser = if s.owners.is_some() {
+        crate::playwright_admin::read(&s.core.token)
+            .await?
+            .external_runtime_policy
+            .ok_or_else(ApiError::unavailable)?
+            .normalized()?
+    } else {
+        p.browser().await?
+    };
     let (github, gitlab) = if let Some(owners) = &s.owners {
         let (github, gitlab) =
             tokio::try_join!(owners.github.git_policy(), owners.gitlab.git_policy())?;
@@ -227,7 +246,13 @@ async fn update(
         profile_dir_name: input
             .browser_profile_dir_name
             .unwrap_or_else(|| current.browser.profile_dir_name.clone()),
-        extension_token_configured: current.browser.extension_token_configured,
+        extension_token_configured: if input.browser_clear_extension_token {
+            false
+        } else if !input.browser_extension_token.trim().is_empty() {
+            true
+        } else {
+            current.browser.extension_token_configured
+        },
     }
     .normalized()?;
     management.validate()?;
@@ -271,15 +296,66 @@ async fn update(
     // Validate all local fields before issuing the independent provider mutation.
     let analysis = reverse(&s, Some(input.reverse_idle_timeout_seconds)).await?;
     let p = &s.core.policies;
-    let (management, terminal, browser) = tokio::try_join!(
-        p.set_audit(management),
-        s.core.events.terminal_policy(p, Some(terminal)),
+    let management = p.set_audit(management).await?;
+    let terminal = if s.owners.is_some() && s.hands.connected("server").await {
+        let old = crate::server_admin::read(&s.core.token).await?;
+        if old.policy == terminal {
+            old.policy
+        } else {
+            crate::server_admin::update(
+                &s.core.token,
+                crate::server_admin::Revisioned {
+                    revision: old.revision,
+                    policy: terminal,
+                },
+            )
+            .await?
+            .policy
+        }
+    } else if s.owners.is_some() {
+        // Do not write a legacy Panel policy while its owner is unavailable:
+        // that write would be invisible to the Hand on recovery.
+        if terminal != current.terminal {
+            return Err(ApiError::unavailable());
+        }
+        current.terminal.clone()
+    } else {
+        s.core.events.terminal_policy(p, Some(terminal)).await?
+    };
+    let browser = if s.owners.is_some() {
+        let mut config = crate::playwright_admin::read(&s.core.token).await?;
+        let policy = if config.external_runtime_policy.as_ref() == Some(&browser) {
+            browser
+        } else {
+            // Do not change the separate endpoint selected for named managed
+            // sessions while editing the unnamed External connector.
+            config.external_runtime_policy = Some(browser);
+            // Existing owner revision is enforced by Playwright's CAS update.
+            crate::playwright_admin::update(&s.core.token, config)
+                .await?
+                .external_runtime_policy
+                .ok_or_else(ApiError::unavailable)?
+        };
+        // The launcher token is administrative legacy state, never read by
+        // Playwright's runtime policy client. Keep its ciphertext intact while
+        // the launcher and secret migration are separately retired.
+        if !token.is_empty() || input.browser_clear_extension_token {
+            p.set_browser(
+                policy.clone(),
+                (!token.is_empty()).then_some(token),
+                input.browser_clear_extension_token,
+            )
+            .await?;
+        }
+        policy
+    } else {
         p.set_browser(
             browser,
             (!token.is_empty()).then_some(token),
-            input.browser_clear_extension_token
+            input.browser_clear_extension_token,
         )
-    )?;
+        .await?
+    };
     let (github, gitlab) = if let Some(owners) = &s.owners {
         if github.commit_identity != current.github.commit_identity
             || gitlab.commit_identity != current.gitlab.commit_identity

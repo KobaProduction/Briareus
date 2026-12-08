@@ -1016,6 +1016,7 @@ async fn native_http_mcp_and_operator_contract() {
         Hand {
             browser: browser.clone(),
             external,
+            sessions: None,
             telemetry,
         },
         ServiceIdentity::new("playwright", "Playwright", "web").unwrap(),
@@ -1033,7 +1034,7 @@ async fn native_http_mcp_and_operator_contract() {
         .await
         .unwrap();
     let tools = client.peer().list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 27);
+    assert_eq!(tools.len(), 29);
     let result = client
         .peer()
         .call_tool(CallToolRequestParams::new("browser_status"))
@@ -2360,6 +2361,7 @@ mod unified {
                 Hand {
                     browser: browser.clone(),
                     external: external.clone(),
+                    sessions: None,
                     telemetry,
                 },
                 ServiceIdentity::new("playwright", "Playwright", "web").unwrap(),
@@ -2454,7 +2456,7 @@ mod unified {
         let a = h.client().await;
         let b = h.client().await;
         let initial = a.peer().list_all_tools().await.unwrap();
-        assert_eq!(initial.len(), 27);
+        assert_eq!(initial.len(), 29);
         assert!(
             initial
                 .iter()
@@ -2474,7 +2476,7 @@ mod unified {
             serde_json::to_value(a.peer().list_all_tools().await.unwrap()).unwrap(),
             serde_json::to_value(initial).unwrap()
         );
-        assert_eq!(b.peer().list_all_tools().await.unwrap().len(), 27);
+        assert_eq!(b.peer().list_all_tools().await.unwrap().len(), 29);
         assert_eq!(ok(&b, "browser_pages", json!({})).await["count"], 1);
         assert_eq!(ok(&b, "browser_status", json!({})).await["running"], true);
         let inventory = ok(&a, "browser_pages", json!({"mode":"external"})).await;

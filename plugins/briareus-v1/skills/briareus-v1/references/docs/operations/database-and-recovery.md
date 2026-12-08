@@ -13,6 +13,35 @@ container is introduced.
 
 SQLite contract tests do not prove PostgreSQL advisory locking, concurrency or migration acceptance. Consult [API test backends](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/tests/README.md) and [validation](testing.md) for exact test modes.
 
+## Owner-local terminal and browser policy cutover (#594)
+
+Before deploying the new Server and Playwright binaries, back up the existing
+node PostgreSQL data and verify the snapshot. With the old Panel writer still
+running, apply the **two explicit source-owned SQL migrations** against the
+existing `briareus` database on each participating node:
+
+- `services/hands/server/migrations/0001_owner_terminal_policy.sql` — copies
+  `public.runtime_settings` terminal limits into `server_hand.terminal_policy`.
+- `services/hands/web/playwright/migrations/0002_external_owner_policy.sql`
+  — copies the unnamed external browser policy from `public.browser_runtime_settings`
+  into the existing revisioned `playwright_hand.configuration`, preserving
+  the independent managed-session upstream URL, rights, sessions and prompts.
+
+Both scripts verify the source/owner records in a transaction, can be rerun
+without duplicating state, and retain legacy data. After verifying the owner
+policy values and database connectivity, provide Server's existing node
+`POSTGRES_PASSWORD` as a runtime Resource ENV from the environment-scoped
+value (via the approved Coolify ENV utility; do not generate or rotate it).
+The Tambov resource was provisioned by copying the existing value into
+Server's application ENV; that is a value copy, not a Shared reference.
+Deploy the owner-backed Hands and administrative Panel client only after
+all target-node prerequisites are satisfied.
+Do not publish to the two-node `v1` Auto Deploy until prerequisites on *both*
+nodes are confirmed. During cutover, ensure the old Panel settings writer has
+not changed the source rows since migration. Cold-start and authenticated
+runtime acceptance must be performed without both Panel applications; keeping
+a warm Valkey cache or restarting only one Hand is insufficient proof.
+
 ## Schema updates and rollback
 
 The API validates and applies native schema migrations before serving. Schema changes must be reviewed and tested on fresh and existing data before deployment. An incompatible unversioned schema or failed revision must fail closed, not silently reset persistent tables. Never stamp an arbitrary database version merely to start a container.

@@ -25,12 +25,20 @@ replacement. Recursive copies reject nested symlinks; this deliberately
 closes the old recursive-copy escape path. Terminal commands are still
 ordinary authorized shell commands, not a filesystem sandbox.
 
-Terminal policy reads use the existing shared Valkey key and Control Panel
-fallback; the authenticated Valkey connection is reused, not the policy value.
-A failed or cancelled exchange discards the connection; existing deadlines and
-backoff still apply. The Panel remains responsible for policy writes and TTL. Audit
-uses bounded allowlisted metadata; command, stdin, file contents and signed
-attachment URLs are not copied into audit records.
+Terminal admission and job execution policy are owned by the Server in
+`server_hand.terminal_policy` on the existing node PostgreSQL. Before replacing
+the deployed Server, apply `migrations/0001_owner_terminal_policy.sql` against
+the same node database; the script copies the current Panel policy once,
+checks equality and leaves its legacy row intact. Production startup fails
+closed if the owner policy or PostgreSQL is unavailable. Each authorized
+terminal/job action reads the current durable policy; a failed policy lookup
+must never fall back to permissive defaults or an expired Valkey cache.
+Control Panel can edit this policy through the existing private Server listener
+at `/internal/server/terminal-policy`, using `BRIAREUS_SERVICE_TOKEN`, exact
+private Host admission and revision-checked writes. It is not a runtime
+dependency. Legacy Panel and cache clients remain only for isolated contract
+fixtures during migration. Audit uses bounded allowlisted metadata; command,
+stdin, file contents and signed attachment URLs are not copied into records.
 
 Finished browser files are in `browser/downloads`. Use file operations or shell
 commands to move/process them. The curl and git command-line utilities are installed by the service-owned

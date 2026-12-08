@@ -264,6 +264,139 @@ impl PanelServer {
         Self { url, task }
     }
 }
+/// Disposable localhost PostgreSQL for owner-backed Server wire acceptance.
+/// No production DSN, node password or existing data is ever used.
+struct TestPostgres {
+    root: tempfile::TempDir,
+    bin: PathBuf,
+    port: u16,
+    _pool: sqlx::PgPool,
+}
+impl TestPostgres {
+    async fn start() -> Self {
+        let bin = std::env::var("BRIAREUS_TEST_PG_BIN_DIR")
+            .map(PathBuf::from)
+            .or_else(|_| {
+                let output = Command::new("pg_config").arg("--bindir").output()?;
+                if !output.status.success() {
+                    return Err(std::io::Error::other("pg_config --bindir failed"));
+                }
+                Ok(PathBuf::from(
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                ))
+            })
+            .expect("disposable PostgreSQL binaries required (BRIAREUS_TEST_PG_BIN_DIR)");
+        assert!(
+            bin.is_absolute() && bin.join("initdb").is_file() && bin.join("pg_ctl").is_file(),
+            "a disposable PostgreSQL initdb/pg_ctl toolchain is required"
+        );
+        let root = tempfile::Builder::new()
+            .prefix("briareus-server-owner-wire-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let data = root.path().join("data");
+        let socket = root.path().join("socket");
+        fs::create_dir(&socket).unwrap();
+        let port = unused_port();
+        let init = Command::new(bin.join("initdb"))
+            .args([
+                "--no-instructions",
+                "--auth-local=trust",
+                "--auth-host=trust",
+                "-U",
+                "postgres",
+                "-D",
+            ])
+            .arg(&data)
+            .output()
+            .expect("cannot start disposable initdb");
+        assert!(
+            init.status.success(),
+            "disposable initdb failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        let start = Command::new(bin.join("pg_ctl"))
+            .arg("-D")
+            .arg(&data)
+            .arg("-o")
+            .arg(format!(
+                "-c listen_addresses=127.0.0.1 -c unix_socket_directories={} -p {port}",
+                socket.display()
+            ))
+            .arg("-l")
+            .arg(root.path().join("postgres.log"))
+            .args(["-w", "start"])
+            .output()
+            .expect("cannot launch disposable PostgreSQL");
+        assert!(
+            start.status.success(),
+            "disposable postgres failed: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                sqlx::postgres::PgConnectOptions::new_without_pgpass()
+                    .host("127.0.0.1")
+                    .port(port)
+                    .username("postgres")
+                    .password("synthetic-test-password")
+                    .database("postgres"),
+            )
+            .await
+            .expect("disposable PostgreSQL unavailable");
+        sqlx::query(
+            "CREATE TABLE public.runtime_settings (
+                id INTEGER PRIMARY KEY,
+                terminal_max_concurrent_processes INTEGER NOT NULL,
+                terminal_max_exec_timeout_seconds INTEGER NOT NULL,
+                terminal_max_job_runtime_seconds INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO public.runtime_settings VALUES (1,1,10,30)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/0001_owner_terminal_policy.sql"))
+            .execute(&pool)
+            .await
+            .expect("owner policy migration rejected fixture");
+        Self {
+            root,
+            bin,
+            port,
+            _pool: pool,
+        }
+    }
+
+    fn set_env(&self, command: &mut Command) {
+        command
+            .env("POSTGRES_HOST", "127.0.0.1")
+            .env("POSTGRES_PORT", self.port.to_string())
+            .env("POSTGRES_USERNAME", "postgres")
+            .env("POSTGRES_DATABASE", "postgres")
+            .env("POSTGRES_PASSWORD", "synthetic-test-password");
+    }
+}
+impl Drop for TestPostgres {
+    fn drop(&mut self) {
+        let stopped = Command::new(self.bin.join("pg_ctl"))
+            .arg("-D")
+            .arg(self.root.path().join("data"))
+            .args(["-m", "immediate", "-w", "stop"])
+            .output()
+            .is_ok_and(|r| r.status.success());
+        if !stopped {
+            let empty = tempfile::tempdir().unwrap();
+            let retained = std::mem::replace(&mut self.root, empty).keep();
+            eprintln!("Review disposable PostgreSQL process before cleaning {retained:?}");
+        }
+    }
+}
+
 struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
@@ -394,6 +527,7 @@ async fn inspect_catalog(client: &mut McpClient) -> BTreeSet<String> {
 async fn exercise_tools(
     client: &mut McpClient,
     shared: &Arc<Mutex<FixtureState>>,
+    origin: &str,
 ) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     macro_rules! call {
@@ -470,39 +604,71 @@ async fn exercise_tools(
     assert_eq!(exec["stdout"], "wire-ok");
     assert_eq!(exec["exit_code"], 0);
     assert_eq!(exec["timeout_seconds"].as_f64(), Some(10.0));
-    assert_eq!(
-        shared.lock().unwrap().policy_requests,
-        0,
-        "warm cache must avoid the API"
-    );
-    shared
-        .lock()
-        .unwrap()
-        .values
-        .insert(CACHE_KEY.into(), policy(7).to_string());
+    // The Panel is up as an unrelated OTLP fixture, but the Server must not
+    // fetch its execution policy or the old Valkey permission cache.
+    let admin = format!("{origin}/internal/server/terminal-policy");
+    let policy_http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let get = policy_http
+        .get(&admin)
+        .header(header::HOST, "server-mcp-hand:8000")
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get.status(), reqwest::StatusCode::OK);
+    let initial: Value = get.json().await.unwrap();
+    assert_eq!(initial["revision"], 1);
+    assert_eq!(initial["policy"]["max_exec_timeout_seconds"], 10);
+
+    // Every command observes latest owner-local PostgreSQL state.
+    let change = policy_http
+        .put(&admin)
+        .header(header::HOST, "server-mcp-hand:8000")
+        .bearer_auth(TOKEN)
+        .json(&json!({"revision":1,"policy":policy(7)}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(change.status(), reqwest::StatusCode::OK);
     let updated = call!(
         "terminal_exec",
         json!({"workspace_id":"fixture","command":"true"})
     );
     assert_eq!(updated["timeout_seconds"].as_f64(), Some(7.0));
-    shared.lock().unwrap().values.remove(CACHE_KEY);
-    let missed = call!(
-        "terminal_exec",
-        json!({"workspace_id":"fixture","command":"true"})
-    );
-    assert_eq!(missed["timeout_seconds"].as_f64(), Some(10.0));
-    assert_eq!(shared.lock().unwrap().policy_requests, 1);
-    shared
-        .lock()
-        .unwrap()
-        .values
-        .insert(CACHE_KEY.into(), "malformed JSON".into());
+    // A competing stale revision cannot silently override the owner.
+    let stale = policy_http
+        .put(&admin)
+        .header(header::HOST, "server-mcp-hand:8000")
+        .bearer_auth(TOKEN)
+        .json(&json!({"revision":1,"policy":policy(10)}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), reqwest::StatusCode::CONFLICT);
+    let restore = policy_http
+        .put(&admin)
+        .header(header::HOST, "server-mcp-hand:8000")
+        .bearer_auth(TOKEN)
+        .json(&json!({"revision":2,"policy":policy(10)}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(restore.status(), reqwest::StatusCode::OK);
     let recovered = call!(
         "terminal_exec",
         json!({"workspace_id":"fixture","command":"true"})
     );
     assert_eq!(recovered["timeout_seconds"].as_f64(), Some(10.0));
-    assert_eq!(shared.lock().unwrap().policy_requests, 2);
+    assert_eq!(shared.lock().unwrap().policy_requests, 0);
+    assert!(
+        !shared
+            .lock()
+            .unwrap()
+            .reads
+            .iter()
+            .any(|key| key == CACHE_KEY),
+        "Server must not request the retired terminal permission cache"
+    );
     let job = call!(
         "job_start",
         json!({
@@ -818,6 +984,7 @@ async fn full_server_mcp_wire_policy_jobs_skills_audit_and_otel() {
     let shared = Arc::new(Mutex::new(FixtureState::new()));
     let panel = PanelServer::start(Arc::clone(&shared)).await;
     let cache = ValkeyServer::start(Arc::clone(&shared)).await;
+    let postgres = TestPostgres::start().await;
     let isolated = tempfile::tempdir().unwrap();
     let port = unused_port();
     let workspace = isolated.path().join("workspace");
@@ -825,35 +992,33 @@ async fn full_server_mcp_wire_policy_jobs_skills_audit_and_otel() {
     let cache_root = isolated.path().join("cache");
     let log_file = isolated.path().join("server.log");
     let out = fs::File::create(&log_file).unwrap();
-    let mut process = Process(
-        Command::new(env!("CARGO_BIN_EXE_briareus-server"))
-            .env_clear()
-            .env(
-                "PATH",
-                std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()),
-            )
-            .env("SERVER_MOUNT_PATH", &workspace)
-            .env("TERMINAL_HOME", &home)
-            .env("TERMINAL_CACHE_ROOT", &cache_root)
-            .env("BRIAREUS_SERVICE_TOKEN", TOKEN)
-            .env("CONTROL_PANEL_URL", &panel.url)
-            .env("DEPLOYMENT_ENVIRONMENT", "fixture")
-            .env("BIND_HOST", "127.0.0.1")
-            .env("PORT", port.to_string())
-            .env("RUST_MCP_DISCOVERY_ENABLED", "true")
-            .env("VALKEY_URL", format!("redis://127.0.0.1:{}/0", cache.port))
-            .env("VALKEY_USERNAME", "default")
-            .env("VALKEY_PASSWORD", TOKEN)
-            .env("OTEL_ENDPOINT", &panel.url)
-            .env("OTEL_BEARER_TOKEN", OTEL_TOKEN)
-            .env("OTEL_METRIC_EXPORT_INTERVAL_MS", "1000")
-            .env("SOURCE_COMMIT", "A1B2C3D4E5F6A7B8")
-            .env("TERMINAL_AUTO_CLEANUP_ENABLED", "false")
-            .stdout(Stdio::from(out.try_clone().unwrap()))
-            .stderr(Stdio::from(out))
-            .spawn()
-            .unwrap(),
-    );
+    let mut command = Command::new(env!("CARGO_BIN_EXE_briareus-server"));
+    command
+        .env_clear()
+        .env(
+            "PATH",
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()),
+        )
+        .env("SERVER_MOUNT_PATH", &workspace)
+        .env("TERMINAL_HOME", &home)
+        .env("TERMINAL_CACHE_ROOT", &cache_root)
+        .env("BRIAREUS_SERVICE_TOKEN", TOKEN)
+        .env("DEPLOYMENT_ENVIRONMENT", "fixture")
+        .env("BIND_HOST", "127.0.0.1")
+        .env("PORT", port.to_string())
+        .env("RUST_MCP_DISCOVERY_ENABLED", "true")
+        .env("VALKEY_URL", format!("redis://127.0.0.1:{}/0", cache.port))
+        .env("VALKEY_USERNAME", "default")
+        .env("VALKEY_PASSWORD", TOKEN)
+        .env("OTEL_ENDPOINT", &panel.url)
+        .env("OTEL_BEARER_TOKEN", OTEL_TOKEN)
+        .env("OTEL_METRIC_EXPORT_INTERVAL_MS", "1000")
+        .env("SOURCE_COMMIT", "A1B2C3D4E5F6A7B8")
+        .env("TERMINAL_AUTO_CLEANUP_ENABLED", "false")
+        .stdout(Stdio::from(out.try_clone().unwrap()))
+        .stderr(Stdio::from(out));
+    postgres.set_env(&mut command);
+    let mut process = Process(command.spawn().unwrap());
     let url = format!("http://127.0.0.1:{port}");
     let http = reqwest::Client::builder()
         .no_proxy()
@@ -902,7 +1067,7 @@ async fn full_server_mcp_wire_policy_jobs_skills_audit_and_otel() {
     }
     let mut client = McpClient::connect(format!("{url}/mcp")).await;
     let catalog = inspect_catalog(&mut client).await;
-    let called = exercise_tools(&mut client, &shared).await;
+    let called = exercise_tools(&mut client, &shared, &url).await;
     assert_eq!(
         called, catalog,
         "every captured Server MCP tool must be invoked"
@@ -961,8 +1126,8 @@ async fn full_server_mcp_wire_policy_jobs_skills_audit_and_otel() {
     );
     {
         let state = shared.lock().unwrap();
-        assert_eq!(state.policy_requests, 2);
-        assert!(state.reads.iter().any(|key| key == CACHE_KEY));
+        assert_eq!(state.policy_requests, 0);
+        assert!(!state.reads.iter().any(|key| key == CACHE_KEY));
         assert!(
             !state
                 .values

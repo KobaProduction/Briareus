@@ -17,7 +17,6 @@ services:
       BROWSER_CONTROL_TOKEN: "${BROWSER_CONTROL_TOKEN:?}"
       BROWSER_CONTROL_URL: "http://chromium:9001/RPC2"
       BROWSER_PROFILE_PATH: /browser/profile
-      CONTROL_PANEL_URL: "http://control-panel-api:8000"
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"
       OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"
@@ -25,6 +24,11 @@ services:
       OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
       OTEL_SERVICE_NAME: briareus-playwright
       PORT: "8000"
+      POSTGRES_DATABASE: "${POSTGRES_DATABASE:-briareus}"
+      POSTGRES_HOST: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}"
+      POSTGRES_PORT: "5432"
+      POSTGRES_USERNAME: "${POSTGRES_USERNAME:-postgres}"
       PRIVATE_MCP_ALLOWED_HOSTS: "playwright-mcp-hand:*,localhost:*,127.0.0.1:*"
       PRIVATE_MCP_ALLOWED_ORIGINS: "http://playwright-mcp-hand:*,http://localhost:*"
       RUST_MCP_DISCOVERY_ENABLED: "${RUST_MCP_DISCOVERY_ENABLED:-true}"

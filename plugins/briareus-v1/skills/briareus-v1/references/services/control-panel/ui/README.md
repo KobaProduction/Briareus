@@ -142,6 +142,32 @@ Current frontend infrastructure includes:
 - `shared/settings/` — typed helpers for preserving full backend settings while domain pages edit only owned values;
 - `shared/ui/DataTable.vue` — TanStack Table sorting plus TanStack Virtual windowing with an accessible `table/rowgroup/row/columnheader/cell` structure, explicit row indexes, and an end-of-scroll signal. `PaginatedTable` exposes known server totals/row offsets; `VirtualInfiniteTable` uses an unknown accessible row total while more rows are available. Table labels come from their owning screens, not backend identifiers. Neither the generic table nor its wrappers own route navigation or server-side filters.
 
+### Modal form errors and in-flight writes (#598)
+
+`shared/ui/AppDialog` is the existing Reka UI dialog composition, with focus return
+to its originating action. Its optional `busy` state retains the controlled
+dialog, disables the close trigger, prevents Escape/outside dismissal, and
+announces `aria-busy` while a mutation is unresolved. The default dialog
+remains dismissible, without another UI framework or custom focus trap.
+
+Provider-account create/edit failures are shown **inside the active dialog**
+with a live error alert, never only in the covered account-table region. The
+draft, credentials and verified revision remain available for correction or
+retry. While a save is pending, the form inputs and dismiss/discard controls
+are disabled and duplicate submits are ignored. A failed operation does not
+claim a successful write; a successful retry closes the dialog and retains the
+existing notification contract. Account-conflict handling still offers the
+existing explicit reload action.
+
+Skills Manager's Add source and New skill forms likewise display their
+owner-reported error and mandatory refresh warning inside the open modal,
+and cannot be dismissed mid-mutation. These changes do not bypass the Skills
+Hand's revision, approval or permission checks. The browser-only
+`tests/check-modal-feedback-598.html` fixture tests synthetic provider save
+failure, pending write, retry, keyboard close, and 320px RU geometry. Its
+fixture API is mocked and blocks production HTTP; it is not evidence that
+real account credentials or ZITADEL sign-in were exercised.
+
 ### Dashboard snapshot and destructive-action contracts
 
 Dashboard workspace/Ghidra metrics require a successful snapshot timestamp.

@@ -4,10 +4,13 @@ use briareus_hand_core::{
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use briareus_playwright::{
+    administration,
     browser::Browser,
     external::{External, PolicyClient},
     mcp::Hand,
     operator,
+    session_policy::Store,
+    sessions::Sessions,
     settings::Settings,
 };
 use std::{env, net::SocketAddr, sync::Arc, time::Duration};
@@ -36,10 +39,14 @@ fn flag(key: &str, default: bool) -> Result<bool> {
 async fn main() -> Result<()> {
     let browser = Browser::new(Settings::from_env()?)?;
     let environment = read("DEPLOYMENT_ENVIRONMENT", "");
-    let panel = read("CONTROL_PANEL_URL", "http://control-panel-api:8000");
     let token = read("BRIAREUS_SERVICE_TOKEN", "");
     ensure!(!token.is_empty(), "BRIAREUS_SERVICE_TOKEN is required");
-    let external = External::new(PolicyClient::new(&panel, token.clone())?);
+    // Both external connection policy and named sessions are owned by this
+    // Hand's existing durable store; no Control Panel network dependency.
+    let store = Store::from_env().await?;
+    let external = External::new(PolicyClient::managed(store.clone()));
+    let sessions = Sessions::new(store);
+    let management = administration::router(sessions.clone(), browser.settings().clone(), &token)?;
     let config = TelemetryConfig {
         endpoint: read("OTEL_ENDPOINT", ""),
         bearer_token: read("OTEL_BEARER_TOKEN", ""),
@@ -76,13 +83,15 @@ async fn main() -> Result<()> {
         Hand {
             browser: browser.clone(),
             external: external.clone(),
+            sessions: Some(sessions.clone()),
             telemetry: telemetry.clone(),
         },
         identity,
         environment,
         settings,
     )
-    .merge(operator::router(browser.clone(), token));
+    .merge(operator::router(browser.clone(), token))
+    .merge(management);
     let listen: SocketAddr = format!(
         "{}:{}",
         read("BIND_HOST", "127.0.0.1"),

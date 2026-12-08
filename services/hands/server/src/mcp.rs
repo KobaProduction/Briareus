@@ -111,12 +111,12 @@ impl Hand {
                 .guidance
                 .annotate(
                     jobs.runtime()
-                        .exec(args.decode::<ExecRequest>()?, self.policy.current().await)
+                        .exec(args.decode::<ExecRequest>()?, self.policy.current().await?)
                         .await?,
                 )
                 .await),
             "job_start" => {
-                jobs.start(args.decode::<StartRequest>()?, self.policy.current().await)
+                jobs.start(args.decode::<StartRequest>()?, self.policy.current().await?)
                     .await
             }
             "job_read" => Ok(self

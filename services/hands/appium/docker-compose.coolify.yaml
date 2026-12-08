@@ -14,17 +14,11 @@ services:
       APPIUM_PROFILES_PATH: /etc/briareus-appium/profiles.json
       APPIUM_STATE_PATH: /var/lib/appium-hand/reservations.json
       BIND_HOST: 0.0.0.0
-      BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
-      CONTROL_PANEL_URL: "http://control-panel-api:8000"
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
-      OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"
-      OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"
-      OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
       PORT: "8000"
       PRIVATE_MCP_ALLOWED_HOSTS: "appium-mcp-hand:*,localhost:*,127.0.0.1:*"
       PRIVATE_MCP_ALLOWED_ORIGINS: "http://appium-mcp-hand:*,http://localhost:*"
       RUST_MCP_DISCOVERY_ENABLED: "true"
-      TZ: "${TZ:-Europe/Moscow}"
       VALKEY_NAMESPACE: "briareus:v1"
       VALKEY_PASSWORD: "${VALKEY_PASSWORD:?}"
       VALKEY_URL: "redis://valkey:6379/0"
@@ -45,7 +39,7 @@ services:
     image: "briareus-v1-appium:local"
     init: true
     networks:
-      default: {}
+      - default
     read_only: true
     restart: unless-stopped
     security_opt:
@@ -56,7 +50,7 @@ services:
     user: "10001:10001"
     volumes:
       - read_only: true
-        source: "${APPIUM_PROFILES_HOST_PATH:?}"
+        source: /etc/briareus/appium/profiles.json
         target: /etc/briareus-appium/profiles.json
         type: bind
       - source: appium-state

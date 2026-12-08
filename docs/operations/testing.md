@@ -16,6 +16,10 @@ For the final source review, use the established quality gate:
 BRIAREUS_TEST_DATABASE_BACKEND=sqlite cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
 ```
 
+The Server binary's native wire contract uses a **disposable real PostgreSQL**
+owner-policy fixture even when other services are tested with SQLite. Provide
+`BRIAREUS_TEST_PG_BIN_DIR` (directory containing `initdb` and `pg_ctl`) or
+an installed `pg_config` on PATH; no production DB credentials are used.
 The native gate owns source/index SHA-256 fingerprints, atomic receipts and
 both Git hooks. Receipts from the former Python gate are not accepted.
 The hooks require an exact full-suite receipt for the selected database

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>#598 modal error and pending-save acceptance</title>
+<style>body{font:13px system-ui;margin:12px}pre{white-space:pre-wrap}iframe{display:block;width:390px;height:690px;border:1px solid #888}</style>
+<pre id="result" role="status">RUNNING</pre><iframe id="preview" title="Isolated account editor synthetic test"></iframe>
+<script type="module">
+const frame=document.querySelector("#preview"),out=document.querySelector("#result");
+const sleep=ms=>new Promise(r=>setTimeout(r,ms)),doc=()=>frame.contentDocument,win=()=>frame.contentWindow;
+const report=s=>out.textContent+="\n"+s,assert=(v,m)=>{if(!v)throw Error(m)};
+async function until(fn,message){for(let i=0;i<100;i++){if(fn())return;await sleep(50)}throw Error(message)}
+const dialog=()=>doc().querySelector('[role="dialog"]');
+const submit=()=>[...dialog().querySelectorAll('button')].find(b=>b.textContent.trim()==="Save");
+function input(selector,value){
+ const e=dialog().querySelector(selector);assert(e,"Missing input "+selector);
+ e.value=value;e.dispatchEvent(new (win().Event)("input",{bubbles:true}));
+}
+try{
+ frame.src="/tests/account-editor.fixture.html";
+ await new Promise(resolve=>frame.addEventListener("load",resolve,{once:true}));
+ await until(()=>doc()?.querySelector('.ts-table-row button[aria-label="Edit"]'),"Synthetic account table did not mount");
+ assert(typeof win().accountEditorFixture==="object","Missing isolated account fixture");
+ win().accountEditorFixture.saveFails=true;
+ doc().querySelector('.ts-table-row button[aria-label="Edit"]').click();
+ await until(()=>dialog()?.querySelector('input[aria-label="Git commit name"]'),"Edit dialog missing");
+ input('input[aria-label="Git commit name"]',"Failure Fixture");
+ input('input[aria-label="Git commit email"]',"failure@example.test");
+ await until(()=>submit()&&!submit().disabled,"Valid identity change incorrectly disabled");
+ submit().click();
+ await until(()=>dialog()?.querySelector('[role="alert"]')?.textContent?.includes("Synthetic save refusal"),"Save failure is not announced inside active modal");
+ assert(dialog().querySelector('[role="alert"]').getClientRects().length>0,"Error alert is visually hidden");
+ assert(dialog().querySelector('input[aria-label="Git commit name"]').value==="Failure Fixture","Failed save lost draft");
+ assert(win().accountEditorFixture.saved===0,"Fixture mutation was applied despite failure");
+ report("PASS rejected provider save shown in active dialog, draft preserved");
+ win().accountEditorFixture.saveFails=false;
+ win().accountEditorFixture.deferSaves=true;
+ submit().click();
+ await until(()=>win().accountEditorFixture.saveAttempts===2&&dialog()?.getAttribute('aria-busy')==="true","Pending save was not marked busy");
+ const x=dialog().querySelector('button[aria-label="Close"]');
+ assert(x?.disabled===true,"Dialog close control not disabled during save");
+ assert(dialog().querySelector('input[aria-label="Git commit name"]').matches(":disabled"),"Pending mutation did not freeze form");
+ assert(submit().disabled===true,"Pending mutation allows a duplicate submit");
+ assert(dialog().querySelector('[role="alert"]')===null,"Stale failure remained while retrying");
+ submit().click();x.click();
+ dialog().dispatchEvent(new (win().KeyboardEvent)("keydown",{key:"Escape",bubbles:true,cancelable:true}));
+ await sleep(100);
+ assert(dialog()!==null&&win().accountEditorFixture.saveAttempts===2,"Pending save closed or dispatched twice");
+ report("PASS pending save blocks duplicate write, Escape and dialog dismiss; fields frozen");
+ win().accountEditorFixture.deferSaves=false;
+ win().accountEditorFixture.releaseSave();
+ await until(()=>!dialog()&&win().accountEditorFixture.saved===1,"Successful retry did not close or persist");
+ assert(win().accountEditorFixture.savedIdentity.name==="Failure Fixture","Wrong saved identity");
+ report("PASS recovery from failed request to one successful commit");
+ win().accountEditorFixture.setLocale("ru");
+ frame.style.width="320px";
+ await until(()=>win().innerWidth===320,"Viewport resize failed");
+ doc().querySelector('.ts-table-row .truncate.font-medium').click();
+ await until(()=>dialog()?.querySelector('input[aria-label]'),"Localized dialog missing");
+ const rect=dialog().getBoundingClientRect();
+ assert(rect.left>=-1&&rect.right<=320+1,"Modal clipped at 320px");
+ assert(doc().documentElement.scrollWidth<=321,"Document horizontally overflows at 320px");
+ report("PASS RU/mobile dialog geometry and accessible inputs at 320px");
+ document.title="PASS — modal feedback";report("ALL CHECKS PASSED");
+}catch(e){document.title="FAIL — modal feedback";report("FAIL: "+String(e.message||e))}
+</script></html>

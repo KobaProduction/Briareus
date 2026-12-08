@@ -204,7 +204,7 @@ impl<'a> Execution<'a> {
                     timeout_seconds: seconds,
                     max_output_bytes: Some(65536),
                 },
-                self.policy.current().await,
+                self.policy.current().await?,
             )
             .await
     }

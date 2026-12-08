@@ -4,14 +4,20 @@
 
 A single Playwright MCP supports the internal Chromium dependency and an explicitly configured external Playwright upstream. External mode is a **mode of the same Hand**, not a new top-level Web MCP. The Browser Operator shares the managed persistent browser with this Hand; it is not a separate DevTools MCP deployment.
 
-The Hand is native Rust and connects directly to Chromium's private CDP transport, without a Python/Node driver process. Browser downloads are placed in the shared Server workspace; browser profile and transient transfer volumes remain separate. Playwright holds session state and configurable connection/click deadlines; the independent Dependencies resource owns the running Chromium process and its cgroup limits. A Playwright redeploy need not restart Chromium.
+The Hand is native Rust and connects directly to Chromium's private CDP transport, without a Python/Node driver process. The Hand owns durable permissions for its unnamed external connection in `playwright_hand.configuration`, alongside but independent from the separate managed-session endpoint and named session grants. Neither external calls nor browser policy checks require Control Panel API. Migrate the existing Panel browser policy into that row before rolling out the owner-backed reader, and retain the legacy ciphertext for separately managed upstream launchers. Browser downloads are placed in the shared Server workspace; browser profile and transient transfer volumes remain separate. Playwright holds session state and configurable connection/click deadlines; the independent Dependencies resource owns the running Chromium process and its cgroup limits. A Playwright redeploy need not restart Chromium.
 
 ## Unified browser contract
 
-The public catalog contains 27 tools regardless of external connection state. Internal
+The public catalog contains 29 tools regardless of external connection state. Internal
 is the default; External is an explicit routing choice, not a second catalog or a
 process-global switch. See the [tool contract and limitations](../../services/hands/web/playwright/README.md#backend-routing)
 for connection, page handles, capability discovery and backend-specific behavior.
+
+For named External sessions, see the [session, rights and English-prompt
+contract](../../services/hands/web/playwright/README.md#named-managed-sessions-and-english-agent-guidance).
+These sessions are selected explicitly by `session_id`, not by a global mode.
+The legacy unnamed External connector is retained for compatibility; it does
+not inherit managed-session permissions.
 
 ## Failure classification
 
