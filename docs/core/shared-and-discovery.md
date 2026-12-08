@@ -1,10 +1,10 @@
 # Shared packages, discovery and dependency boundaries
 
-The `shared/` tree is a **library tree**, not a fourth runtime subsystem or a separate backend. Services import only the explicit packages they consume. Each image copies only its required owned build inputs; CI derives direct/transitive dependencies from imports and Cargo manifests. All shared library implementations are now native Rust; legacy Python package sources have been retired. Transitional Python test fixtures outside `shared/` remain under #597. Coolify watches only the owner directory; changes in shared packages require explicit deployment of their consumers.
+The `shared/` tree is a **library tree**, not a fourth runtime subsystem or a separate backend. Services import only the explicit packages they consume. Each image copies only its required owned build inputs; CI derives direct/transitive dependencies from imports and Cargo manifests. Shared libraries and backend tooling/test owners use native Rust; UI validation remains TypeScript/Bun. Issue #597 completed removal of the last Briareus-owned Python sources. Python belonging to an independently maintained upstream provider is outside this tree. Coolify watches only the owner directory; changes in shared packages require explicit deployment of their consumers.
 
 ## Service catalog and discovery
 
-- `shared/services/catalog` owns the single built-in provider catalog JSON and its validated Python/native consumers (identity, group and MCP path metadata).
+- `shared/services/catalog` owns the single built-in provider catalog JSON and its native Rust consumers (identity, group and MCP path metadata).
 - `shared/service-discovery` is the native Rust discovery/lease library consumed by **Control Panel API, Gateway and Hands** (directly or through shared crates); it is not a discovery container. The retired Python discovery implementation and its tests have been removed after native acceptance.
 - MCP Hands advertise bounded, environment-scoped leases in the existing Valkey.
 - Private readiness/identity metadata and node environment must agree before a provider is treated as connected.

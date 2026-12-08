@@ -20,7 +20,7 @@ The native Compose renderer lives in `scripts/compose-native`. Run the same Carg
 
 When changing actual imports or dependencies, regenerate the relevant owner Dockerfile/Coolify inputs with the native Compose/catalog tooling, review generated changes, then rerun `--check`. Validation of generated files does not update Coolify's saved Application variables or Watch Paths.
 
-Each source owner owns its manifest, frozen dependency lock, Dockerfile and Compose entrypoints. The native Rust Gateway, API and Hands use their owner-specific `Cargo.lock`; the UI uses its own Bun lock. Python locks remain development/test inputs or explicit upstream dependency inputs, not a second production Hand implementation. Production installs the **service-owned lock**, not an arbitrary resolution from root development dependencies. Dependency images must not copy shared Briareus application source.
+Each source owner owns its manifest, frozen dependency lock, Dockerfile and Compose entrypoints. The native Rust Gateway, API and Hands use their owner-specific `Cargo.lock`; the UI uses its own Bun lock. Briareus V1 has no Python source, root Python lock or Python quality environment. Independently maintained upstream providers keep their own toolchains and locks in their own repositories; their source may be selected as an isolated CI contract fixture but is not bundled into Briareus production Hand images. Production installs the **service-owned lock**, not an arbitrary resolution from root development dependencies. Dependency images must not copy shared Briareus application source.
 
 ## Watch Paths and isolation
 
@@ -39,15 +39,15 @@ enforcement and production acceptance. For every installed application on
 each V1 node, compare the actual saved repository, branch, Base Directory,
 Compose Location, Auto Deploy and Watch Paths with its independent owner
 contract. Discover owners from source and live resources; do not introduce
-a duplicate deployment registry. Independent engines have their own repository
-or directory contract.
+a duplicate deployment registry. Independently maintained external providers have their own repository
+or private runtime contract; they are not additional Briareus service owners.
 
 For each release compare the full pushed commit range and real changed paths
 (including merges, renames, deletions and generated inputs) with the expected
 affected owner/dependency closure and actual deploy triggers. A source
 filter check alone does not establish correct webhook behavior; correlate
 deployment revision, cause and affected resource. Check single-owner,
-docs-only, multi-owner, shared-library, and engine-only/Hand-only changes.
+docs-only, multi-owner, shared-library, and external-provider-only/Hand-only changes.
 Shared library changes may legitimately affect many consumers; deploy exactly
 those requiring the change, never use broad watches as a shortcut.
 
@@ -91,7 +91,7 @@ candidates are explicit review items rather than proof of a false trigger.
 Cargo metadata and the native Compose resolver supply current-source CI/build dependency candidates;
 historical dependency removal and actual runtime image inputs require separate
 review. Other repositories (for example independently maintained analysis
-engines) require their own owner contracts. The report distinguishes
+providers) require their own owner contracts. The report distinguishes
 configuration/trigger mismatches, actual release deployment observations and
 unverified evidence; exit 1 means a violation, exit 2 with
 `--require-complete` means incomplete evidence. No settings, deployments

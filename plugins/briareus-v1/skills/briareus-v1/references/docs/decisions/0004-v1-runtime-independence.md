@@ -9,8 +9,9 @@ Separate images and deployments do not guarantee runtime independence.
 Provider credentials, invocation policies and audit in V1 still rely on
 Control Panel API. API replacement can disrupt requests (#588). Skills
 Manager already demonstrates independently owned domain persistence and
-a panel acting as management client. Serena Engine separation (#589)
-demonstrates independent engine and Hand lifecycles.
+a panel acting as management client. The external Serena provider cutover (#589) demonstrates independent
+upstream-provider and native Hand lifecycles; V1 does not own an Engine service
+family (see [ADR 0005](0005-external-native-providers.md)).
 
 ## Decision
 

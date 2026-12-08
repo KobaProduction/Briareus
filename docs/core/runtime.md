@@ -11,7 +11,7 @@ Core services:
 - **Gateway** — public HTTPS edge, MCP resource metadata, bearer authorization, routing, and the target owner of public MCP invocation audit.
 - **Dependencies** — private PostgreSQL, Valkey and persistent Chromium containers.
 
-Hands implement MCP capabilities (source control, files/jobs, browser, analysis, telemetry and infrastructure). Their per-resource details are in [Hands](../hands/README.md); public URLs are defined by [the service catalog](../../shared/services/catalog/), and the panel exposes actual connected endpoints.
+Hands implement MCP capabilities (source control, files/jobs, browser, analysis, telemetry and infrastructure). Their per-resource details are in [Hands](../hands/README.md); public URLs are defined by [the service catalog](../../shared/services/catalog/), and the panel exposes actual connected endpoints. There is no Briareus-owned `engines/` directory, Engine service family, or public Engine identity. A native Hand may depend on an independently deployed upstream runtime (Serena, Java Ghidra, radare2); these separately managed upstream provider deployments are **outside** the 18 Briareus resources and must not be deleted merely because a former Briareus Engine was retired. See [ADR 0005](../decisions/0005-external-native-providers.md).
 
 ## Mandatory runtime independence — operator decision 2026-12-07
 

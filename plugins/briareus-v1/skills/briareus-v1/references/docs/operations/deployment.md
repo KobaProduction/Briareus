@@ -8,7 +8,9 @@ One V1 node contains Control Panel UI, Control Panel API, Gateway and Dependenci
 [`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp)
 provider are managed outside these resources. The fork owns its Python
 runtime, multi-project manager, image and Watch Paths; it is not a public
-MCP application. Two V1 nodes have separate public origins, `BRIAREUS_NODE_ID` roles, Destinations, databases, workspaces, browser profiles and volumes.
+MCP application or a Briareus-owned Engine resource. These upstream runtimes
+remain prerequisites for their Hands; do not remove their production containers
+or volumes when retiring a former Briareus Engine. Two V1 nodes have separate public origins, `BRIAREUS_NODE_ID` roles, Destinations, databases, workspaces, browser profiles and volumes.
 
 Gateway is the only public receiver. It proxies `/admin/*`, `/api/*` and each independently connected MCP path. Missing optional Hands do not block the core; an identity-provider outage and a Hand outage are different operational failures.
 

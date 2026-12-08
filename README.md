@@ -19,7 +19,7 @@ The active version is maintained on Git branch `v1`; **`v2` is a separate, futur
 
 ## What exists in V1
 
-The independent [service directories](services/) currently contain **18 independent resources**: 4 core services and 14 **optional** MCP Hands. Not every Hand is deployed on every node; a resource's source presence does not confirm live availability.
+The independent [service directories](services/) currently contain **18 independent resources**: 4 core services and 14 **optional** MCP Hands. There is **no Briareus-owned `engines/` layer or deployable Engine service**. Native upstream runtimes for Serena, Java Ghidra and radare2 are maintained and deployed outside this repository; they are prerequisites for their respective Hands, **not additional Briareus catalog entries**. Not every Hand or upstream prerequisite is installed on every node; source presence does not confirm live availability. See [ADR 0005](docs/decisions/0005-external-native-providers.md).
 
 - **Control Panel UI** — web frontend at `/admin/*`.
 - **Control Panel API** — node administration, encrypted account credentials, persistence and realtime at `/api/*`.

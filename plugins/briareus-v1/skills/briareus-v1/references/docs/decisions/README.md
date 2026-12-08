@@ -8,6 +8,7 @@ ADRs explain *why* decisions were made; they do not replace current service owne
 | [0002: Separate Terminal MVP](0002-terminal-workspaces.md) | **Superseded** | [Server Hand](../hands/server.md) |
 | [0003: Independent V1 core and Hands](0003-v1-service-ownership.md) | **Accepted; decision 3 superseded as target** | [Core runtime](../core/runtime.md) |
 | [0004: Runtime independence from Control Panel](0004-v1-runtime-independence.md) | **Accepted target; migration pending** | [Core runtime](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) |
+| [0005: External native providers, no V1 Engine owner](0005-external-native-providers.md) | **Accepted and deployed on Tambov** | [Serena Hand](../hands/semantic.md), [Analysis Hands](../hands/analysis.md) |
 
 The previous ADRs are retained **only for rationale and provenance**. Their old component names, database rules and routes must not be used for implementation or deployment.
 
