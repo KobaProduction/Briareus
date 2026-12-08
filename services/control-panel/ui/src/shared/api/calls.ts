@@ -49,3 +49,24 @@ export const callsApi = {
   deleteCall: (id: string): Promise<unknown> => request(`/api/calls/${id}`, { method: "DELETE" }),
   callsStreamUrl: "/api/calls/stream",
 }
+
+/** Gateway owns current MCP ingress audit; historical Panel rows are separate. */
+export interface GatewayInvocation {
+  id: number
+  service: string
+  occurred_at_ms: number
+  tool: string | null
+  http_status: number | null
+  mcp_outcome: "succeeded" | "tool_error" | "rpc_error" | "unknown" | null
+  duration_ms: number | null
+}
+export interface GatewayRecentPage {
+  version: 1
+  records: GatewayInvocation[]
+  limit: number
+  scan_limited: boolean
+}
+export const gatewayCallsApi = {
+  recent: (limit = 100, options: RequestOptions = {}): Promise<GatewayRecentPage> =>
+    request(`/api/calls/gateway/recent?limit=${Math.max(1, Math.min(100, Math.trunc(limit)))}`, {}, options),
+}

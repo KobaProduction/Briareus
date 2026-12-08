@@ -53,7 +53,7 @@ The UI has explicit source owners, not just folders with FSD names:
 
 - `app/` owns the authenticated shell, `SidebarNav`, `RealtimeStatus` and the login-only `AuthLocaleSwitch`; pages only provide route screens.
 - `widgets/provider-configuration` composes provider account settings and the independent VCS, Grafana and SigNoz policy features across five routes. Feature slices export their supported integration contracts through `index.ts`, not another slice's implementation paths.
-- `features/call-history` owns the session-bound Pinia MCP Calls journal, realtime reconciliation and Calls explorer operations; both Dashboard and Calls consume the same store. `entities/invocation` owns the neutral `CallStatus` presentation.
+- `features/call-history` owns the session-bound **legacy Control Panel MCP Calls archive**, realtime reconciliation and archive explorer operations. The Calls screen defaults to a separate, read-only Gateway recent-audit view, and Dashboard reads that same Gateway metric source independently. Neither current view treats legacy rows as authoritative new MCP traffic. `entities/invocation` owns the neutral `CallStatus` presentation.
 - `entities/provider-account` owns the shared account-record cache, session-scoped reconciliation and public read model. `features/accounts` owns account administration UI and commands; the app and Calls screen consume the entity store without importing that feature.
 - `shared/ui` owns generic controls, headless mechanics and design tokens, not the application sidebar or a provider-specific call status. The Bun `tests/fsd-boundaries.test.ts` guard scans Vue/TypeScript imports, sibling slices, public APIs and runtime cycles.
 
@@ -173,6 +173,28 @@ Hand's revision, approval or permission checks. The browser-only
 failure, pending write, retry, keyboard close, and 320px RU geometry. Its
 fixture API is mocked and blocks production HTTP; it is not evidence that
 real account credentials or ZITADEL sign-in were exercised.
+
+### Dashboard MCP activity and Workspace (#598)
+
+Dashboard calls the dedicated, backward-compatible `/api/dashboard/workspace`
+reader so unrelated Ghidra/account snapshots are not prerequisites for its
+Workspace tiles. The older aggregate `/api/dashboard` contract remains for
+rolling upgrades and other existing consumers.
+
+Dashboard is a compact four-card overview: recent Gateway MCP request count (a bounded
+sample of at most 100 requests, **not** a lifetime total), average completed-request
+latency, Workspace free space and Workspace size. Unknown completion or unavailable
+snapshots show explicit unavailable/unknown states, not fabricated zeroes. A failed
+Gateway read leaves a visible retry affordance and does not silently fall back to
+historical Control Panel rows. The Dashboard has no embedded MCP table, Ghidra project
+cards or integration/authorization cards; those remain in their owning routes.
+
+The MCP Calls page defaults to Gateway's authorized, read-only recent journal. Its
+historical Control Panel archive is a separate tab with its existing filters,
+pagination and deletion semantics; archive deletion never affects Gateway's
+append-only audit. The Gateway view never implies raw arguments/results or account
+identities exist in that journal. Its optional explicit Refresh performs one
+bounded read; it is not an implicit unbounded scan or background polling.
 
 ### Dashboard snapshot and destructive-action contracts
 

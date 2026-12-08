@@ -271,5 +271,12 @@ for MCP authorization, execution, storage or recovery. Historical Panel audit
 rows are retained for data continuity. Old deployed Hands are replaced only
 after Gateway journal acceptance; no legacy publisher remains in the final
 source or deployed runtime.
-The old MCP Calls UI is not yet a unified view of these owner-local records,
-and this display gap must be addressed in the administrative cutover.
+For a bounded current activity view, the same private service-token boundary also
+supports `GET /internal/audit/v1/recent?limit=<1..100>`. A reverse, capped
+(4 MiB) read joins only the newest started/completed pairs and returns the
+newest first with service, optional tool, outcome, status and elapsed time.
+Incomplete exchanges remain explicitly unknown; no subject, client ID, MCP
+arguments or response body leaves this endpoint. The original byte-cursor
+reader remains unchanged for archive/migration work. Control Panel renders this
+new projection separately from its historical Panel-owned rows; it does not
+perform destructive edits on Gateway's append-only journal.

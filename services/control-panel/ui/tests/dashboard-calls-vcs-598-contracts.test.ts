@@ -45,12 +45,16 @@ describe("#598 Dashboard / Calls / VCS policy contract", () => {
     expect(calls).toContain('@update:page-size="changePageSize"')
     expect(calls).toContain(':aria-label="String(t(\'common.delete\'))"')
   })
-  test("Dashboard recovers recent call failures and discards obsolete REST errors after realtime", () => {
-    expect(dashboard).toContain('callStore.state.recentError')
-    expect(dashboard).toContain('void callStore.refresh().catch(() => undefined)')
+  test("Dashboard reads Gateway rather than legacy call journal and only renders MCP + Workspace cards", () => {
+    expect(dashboard).toContain('gatewayCallsApi.recent(100, { notifyErrors: false })')
+    expect(dashboard).toContain('dashboardApi.workspace({ notifyErrors: false })')
+    expect(dashboard).not.toContain('dashboardApi.dashboard(')
     expect(dashboard).toContain('if (run === loadRun && startedAtEpoch === eventEpoch) error.value')
-    expect(dashboard).toContain('v-if="error" role="alert"')
+    expect(dashboard).toContain('v-if="gatewayError" role="alert"')
     expect(dashboard).toContain('role="status"')
+    expect(dashboard).not.toContain('dashboard.ghidraProjects')
+    expect(dashboard).not.toContain('dashboard.enabledIntegrations')
+    expect(dashboard).not.toContain('VirtualInfiniteTable')
   })
   test("Recent-call read errors are not silently dropped or leaked across sessions", () => {
     expect(callStore).toContain('recentError: ""')

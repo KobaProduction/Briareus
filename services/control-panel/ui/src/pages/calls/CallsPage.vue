@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import GatewayCallsPanel from "./GatewayCallsPanel.vue"
 import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { Trash2 } from "lucide-vue-next"
@@ -23,6 +24,7 @@ import { RelativeTime } from "@/shared/ui/relative-time"
 import { PaginatedTable, VirtualInfiniteTable, type DataTableColumn } from "@/shared/ui/table"
 
 const { t } = useI18n()
+const source = ref<"gateway" | "archive">("gateway")
 const rows = computed(() => [
   ...(callStore.state.mode === "pagination" ? callStore.state.pageRows : callStore.state.rows),
 ])
@@ -98,11 +100,13 @@ async function remove(item: InvocationRecord): Promise<void> {
 }
 
 
-onMounted(() => {
+function activateArchive(): void {
   callStore.setFollowingLive(true)
   if (!callStore.state.hydrated) void callStore.ensure().catch(() => undefined)
   if (callStore.state.mode === "pagination" && !callStore.state.pageRows.length) void callStore.setPage(1).catch(() => undefined)
-})
+}
+onMounted(() => { if (source.value === "archive") activateArchive() })
+watch(source, value => { if (value === "archive") activateArchive() })
 watch(() => callStore.state.filters.search, value => { searchDraft.value = value })
 watch(() => [callStore.state.hydrated, callStore.state.recentHydrated] as const, ([hydrated, recentHydrated]) => {
   // Account/session clear removes the old journal; do not retain its details.
@@ -114,11 +118,17 @@ onBeforeUnmount(() => { selected.value = null; callStore.leaveView() })
 <template>
   <div class="space-y-5">
     <PageHeader :title="t('nav.calls')" :description="t('calls.description')">
-      <RefreshAction :synced="callStore.state.synced" :loading="loading" @refresh="load" />
-      <Button v-if="callStore.state.mode === 'infinite' && pending.length" size="sm" @click="applyPending">{{ pending.length }} {{ t("calls.new") }}</Button>
-      <Button variant="destructive" size="sm" @click="clearAll"><Trash2 class="mr-2 size-4" />{{ t("calls.clear") }}</Button>
+      <RefreshAction v-if="source === 'archive'" :synced="callStore.state.synced" :loading="loading" @refresh="load" />
+      <Button v-if="source === 'archive' && callStore.state.mode === 'infinite' && pending.length" size="sm" @click="applyPending">{{ pending.length }} {{ t("calls.new") }}</Button>
+      <Button v-if="source === 'archive'" variant="destructive" size="sm" @click="clearAll"><Trash2 class="mr-2 size-4" />{{ t("calls.clear") }}</Button>
     </PageHeader>
 
+    <div class="flex flex-wrap gap-2" role="group" :aria-label="t('calls.sourceLabel')">
+      <Button size="sm" :variant="source === 'gateway' ? 'default' : 'outline'" :aria-pressed="source === 'gateway'" @click="source = 'gateway'">{{ t('calls.gatewayTab') }}</Button>
+      <Button size="sm" :variant="source === 'archive' ? 'default' : 'outline'" :aria-pressed="source === 'archive'" @click="source = 'archive'">{{ t('calls.archiveTab') }}</Button>
+    </div>
+    <GatewayCallsPanel v-if="source === 'gateway'" />
+    <template v-else>
     <div class="flex flex-wrap items-center gap-2 rounded-xl border border-border/70 bg-card p-3">
       <label class="sr-only" for="calls-view-mode">{{ t("calls.viewMode") }}</label>
       <Select id="calls-view-mode" :aria-label="t('calls.viewMode')" :value="callStore.state.mode" :options="modeOptions" class="w-44" @change="changeMode(String($event))" />
@@ -199,6 +209,7 @@ onBeforeUnmount(() => { selected.value = null; callStore.leaveView() })
       </template>
     </VirtualInfiniteTable>
 
+    </template>
     <AppDialog :open="Boolean(selected)" :title="selected ? `${t('calls.callTitle')} · ${selected.request_id || selected.id}` : t('calls.callTitle')" width="880px" :close-label="String(t('common.close'))" @close="selected = null">
       <div v-if="selected" class="space-y-5 text-sm">
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

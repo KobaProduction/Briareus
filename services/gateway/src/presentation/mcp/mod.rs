@@ -206,6 +206,10 @@ impl McpGateway {
             .map(|surface| surface.boundary.clone())
     }
 
+    pub async fn audit_recent(&self, limit: usize) -> Result<serde_json::Value, ()> {
+        self.audit_journal.recent(limit).await.map_err(|_| ())
+    }
+
     pub async fn audit_page(&self, cursor: u64, limit: usize) -> Result<serde_json::Value, ()> {
         self.audit_journal.page(cursor, limit).await.map_err(|_| ())
     }

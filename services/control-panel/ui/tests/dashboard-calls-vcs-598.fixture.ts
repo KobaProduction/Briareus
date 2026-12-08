@@ -17,7 +17,7 @@ window.fetch = async (input, init) => {
 }
 const { settingsApi } = await import("@/shared/api/settings")
 const { settingsStore } = await import("@/shared/settings/store")
-const { callsApi } = await import("@/shared/api/calls")
+const { callsApi, gatewayCallsApi } = await import("@/shared/api/calls")
 const { dashboardApi } = await import("@/shared/api/dashboard")
 const { callStore } = await import("@/features/call-history")
 const { i18n } = await import("@/shared/i18n")
@@ -41,11 +41,12 @@ const fixture = {
   saves: 0, settingsLoads: 0, calls: 0, lastSaved: {} as Record<string, unknown>,
   failSave: false, deferSave: false, releaseSave: () => undefined,
   failSettings: false, deferSettings: false, releaseSettings: () => undefined,
-  failCalls: false,
+  failCalls: false, failGateway: false,
   setProvider: (value: "github" | "gitlab") => { provider.value = value },
   setLocale: (locale: "en" | "ru") => { i18n.global.locale.value = locale },
   policy: () => deepCopy(policy),
   setFailCalls: (value: boolean) => { fixture.failCalls = value },
+  setFailGateway: (value: boolean) => { fixture.failGateway = value },
   endSession: () => { callStore.setSessionActive(false) },
   startSession: () => { callStore.setSessionActive(true) },
 }
@@ -77,13 +78,18 @@ callsApi.calls = async (query) => {
   const events = matches && matchesStatus ? [deepCopy(sample)] : []
   return { events, count: events.length, total: events.length, limit: options.limit ?? 100, offset: options.offset ?? 0, next_cursor: "", has_more: false }
 }
+gatewayCallsApi.recent = async () => {
+  if (fixture.failGateway) throw new Error("Synthetic Gateway journal unavailable")
+  return { version: 1, limit: 100, scan_limited: false, records: [{ id: 100, service: "server", tool: "terminal_exec", occurred_at_ms: Date.parse(sample.occurred_at), mcp_outcome: "succeeded", http_status: 200, duration_ms: 123 }] }
+}
 callsApi.clearCalls = async () => { throw new Error("Synthetic fixture does not delete calls") }
 callsApi.deleteCall = async () => { throw new Error("Synthetic fixture does not delete a call") }
+dashboardApi.workspace = async () => ({ workspace: { size_bytes: 4096, free_bytes: 2048, files: 1 }, workspace_meta: { status: "fresh", updated_at: "2026-01-01T00:00:00Z" } })
 dashboardApi.dashboard = async () => ({ accounts: { total: 0, enabled: 0, by_provider: {} }, calls: { total: 1, errors: 0, error_rate: 0, average_duration_ms: 123 }, workspace: { size_bytes: 4096, free_bytes: 2048, files: 1 }, workspace_meta: { status: "fresh", updated_at: "2026-01-01T00:00:00Z" }, analysis: { projects: 0, active_sessions: 0, workers: 0, running_workers: 0 }, analysis_meta: { status: "fresh", updated_at: "2026-01-01T00:00:00Z" } })
 i18n.global.locale.value = "en"
 const view = new URLSearchParams(location.search).get("view")
 if (view !== "vcs" && view !== "dashboard" && view !== "calls") throw new Error("Select explicit synthetic view")
-if (view === "dashboard") fixture.failCalls = true
+if (view === "dashboard") fixture.failGateway = true
 if (view === "dashboard" || view === "calls") callStore.setSessionActive(true)
 const child = view === "vcs" ? () => h(VcsPolicyPanel, { provider: provider.value }) : view === "dashboard" ? () => h(DashboardPage) : () => h(CallsPage)
 const app = createApp({ render: () => h(ConfigProvider, null, { default: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => [h("main", { class: "p-3" }, child()), h(ConfirmationHost)] }) }) })

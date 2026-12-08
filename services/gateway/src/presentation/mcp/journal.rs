@@ -255,6 +255,84 @@ impl AuditJournal {
         .map_err(|_| JournalError)?
     }
 
+    /// Recent public MCP exchanges, newest first. Work is bounded independently
+    /// of the lifetime journal size and never exports caller identities or payloads.
+    pub(super) async fn recent(&self, limit: usize) -> Result<Value, JournalError> {
+        if !(1..=100).contains(&limit) {
+            return Err(JournalError);
+        }
+        let journal = self.clone();
+        tokio::task::spawn_blocking(move || {
+            use std::{collections::HashMap, io::Read};
+            let inner = journal.0.lock().map_err(|_| JournalError)?;
+            if inner.poisoned { return Err(JournalError); }
+            let mut file = inner.file.try_clone().map_err(|_| JournalError)?;
+            let floor = inner.bytes.saturating_sub(4 * 1024 * 1024);
+            let mut position = inner.bytes;
+            let mut line = Vec::new();
+            let mut completed: HashMap<u64, Value> = HashMap::new();
+            let mut records = Vec::new();
+            while position > floor && records.len() < limit {
+                let size = (position - floor).min(8192) as usize;
+                position -= size as u64;
+                file.seek(SeekFrom::Start(position)).map_err(|_| JournalError)?;
+                let mut chunk = vec![0; size];
+                file.read_exact(&mut chunk).map_err(|_| JournalError)?;
+                for byte in chunk.into_iter().rev() {
+                    if byte == b'\n' {
+                        if line.is_empty() { continue; }
+                        line.reverse();
+                        let entry: Value = serde_json::from_slice(&line).map_err(|_| JournalError)?;
+                        line.clear();
+                        match entry.get("event").and_then(Value::as_str) {
+                            Some("completed") => {
+                                if let Some(id) = entry.get("id").and_then(Value::as_u64) {
+                                    completed.entry(id).or_insert(entry);
+                                }
+                            }
+                            Some("started") => {
+                                let id = entry.get("id").and_then(Value::as_u64).ok_or(JournalError)?;
+                                let done = completed.remove(&id);
+                                records.push(json!({
+                                    "id": id,
+                                    "service": entry.get("service").and_then(Value::as_str).unwrap_or(""),
+                                    "occurred_at_ms": entry.get("at_ms").and_then(Value::as_u64).unwrap_or(0),
+                                    "tool": done.as_ref().and_then(|v| v.get("tool")).cloned().unwrap_or(Value::Null),
+                                    "http_status": done.as_ref().and_then(|v| v.get("http_status")).cloned().unwrap_or(Value::Null),
+                                    "mcp_outcome": done.as_ref().and_then(|v| v.get("mcp_outcome")).cloned().unwrap_or(Value::Null),
+                                    "duration_ms": done.as_ref().and_then(|v| v.get("duration_ms")).cloned().unwrap_or(Value::Null),
+                                }));
+                            }
+                            _ => return Err(JournalError),
+                        }
+                        if records.len() == limit { break; }
+                    } else {
+                        line.push(byte);
+                        if line.len() > MAX_RECORD_BYTES { return Err(JournalError); }
+                    }
+                }
+            }
+            // The first journal line has no preceding newline.
+            if position == 0 && !line.is_empty() && records.len() < limit {
+                line.reverse();
+                let entry: Value = serde_json::from_slice(&line).map_err(|_| JournalError)?;
+                if entry.get("event").and_then(Value::as_str) == Some("started") {
+                    let id = entry.get("id").and_then(Value::as_u64).ok_or(JournalError)?;
+                    let done = completed.remove(&id);
+                    records.push(json!({
+                        "id":id, "service":entry.get("service").and_then(Value::as_str).unwrap_or(""),
+                        "occurred_at_ms":entry.get("at_ms").and_then(Value::as_u64).unwrap_or(0),
+                        "tool":done.as_ref().and_then(|v|v.get("tool")).cloned().unwrap_or(Value::Null),
+                        "http_status":done.as_ref().and_then(|v|v.get("http_status")).cloned().unwrap_or(Value::Null),
+                        "mcp_outcome":done.as_ref().and_then(|v|v.get("mcp_outcome")).cloned().unwrap_or(Value::Null),
+                        "duration_ms":done.as_ref().and_then(|v|v.get("duration_ms")).cloned().unwrap_or(Value::Null)
+                    }));
+                }
+            }
+            Ok(json!({"version":1,"records":records,"limit":limit,"scan_limited":position==floor && floor>0 && records.len()<limit}))
+        }).await.map_err(|_| JournalError)?
+    }
+
     /// Test-only bulk reader; production readers use bounded pages.
     #[cfg(test)]
     fn read_all(&self) -> Result<Vec<Value>, JournalError> {
@@ -358,6 +436,59 @@ mod tests {
         let reopened = AuditJournal::open(&path, MAX_BYTES).unwrap();
         assert_eq!(reopened.read_all().unwrap(), rows);
         drop(reopened);
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn recent_calls_pair_outcomes_and_hide_principals() {
+        let path = temp();
+        let journal = AuditJournal::open(&path, MAX_BYTES).unwrap();
+        journal
+            .begin("server", &principal(), &Method::POST)
+            .await
+            .unwrap()
+            .complete(
+                200,
+                Some(ToolObservation {
+                    tool: "terminal_exec".into(),
+                    outcome: super::super::audit::ResultKind::Succeeded,
+                }),
+            )
+            .await
+            .unwrap();
+        journal
+            .begin("ghidra", &principal(), &Method::POST)
+            .await
+            .unwrap()
+            .complete(500, None)
+            .await
+            .unwrap();
+        let running = journal
+            .begin("playwright", &principal(), &Method::POST)
+            .await
+            .unwrap();
+        let recent = journal.recent(3).await.unwrap();
+        let rows = recent["records"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["service"], "playwright");
+        assert!(rows[0]["duration_ms"].is_null());
+        assert_eq!(rows[1]["service"], "ghidra");
+        assert_eq!(rows[1]["http_status"], 500);
+        assert_eq!(rows[2]["service"], "server");
+        assert_eq!(rows[2]["tool"], "terminal_exec");
+        assert_eq!(rows[2]["mcp_outcome"], "succeeded");
+        assert!(recent.to_string().find("fixture-user").is_none());
+        assert!(recent.to_string().find("fixture-client").is_none());
+        assert_eq!(
+            journal.recent(1).await.unwrap()["records"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(journal.recent(0).await.is_err());
+        drop(running);
+        drop(journal);
         fs::remove_dir_all(path).unwrap();
     }
 

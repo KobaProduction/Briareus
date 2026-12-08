@@ -890,6 +890,12 @@ async fn admin_accounts_settings_audit_and_identity() {
         .await;
     assert_eq!(next["count"], 1);
     assert_eq!(f.get("/dashboard").await["calls"]["total"], 3);
+    let focused = f.get("/dashboard/workspace").await;
+    assert!(focused.get("workspace").is_some());
+    assert!(focused.get("workspace_meta").is_some());
+    assert!(focused.get("accounts").is_none());
+    assert!(focused.get("analysis").is_none());
+    assert!(focused.get("calls").is_none());
     let stream = f.req(get.clone(), "/calls/stream").send().await.unwrap();
     assert!(
         stream.headers()["content-type"]
