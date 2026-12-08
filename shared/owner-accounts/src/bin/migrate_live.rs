@@ -1,8 +1,7 @@
 //! One-off operator-invoked direct PostgreSQL account transfer (#594).
-//! Usage: `migrate_live --check SOURCE_ENV_FILE` (read-only) or
-//! `migrate_live --transfer SOURCE_ENV_FILE`.
-//! Source secrets must be in a private regular file (mode 0600), supplied by
-//! an authorized operator workflow; never print them or place them in Git.
+//! Usage: `migrate_live --check` (read-only) or `migrate_live --transfer`.
+//! Source settings are piped on stdin from an authorized operator-only local
+//! Coolify process; they are never written to a migration ENV file or logs.
 //! The protected BRIAREUS_ENCRYPTION_KEY must be the EXISTING Panel Fernet key.
 //! It is reused without rotation to encrypt imported owner records, and must
 //! already be provisioned as a Shared secret before switching the Hands.
@@ -17,27 +16,27 @@ use sqlx::{
     PgPool, Row,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io::{self, IsTerminal, Read},
+    time::Duration,
+};
 use zeroize::Zeroizing;
 
-fn seed(source_env: &Path) -> Result<BTreeMap<String, Zeroizing<String>>> {
-    let meta =
-        fs::symlink_metadata(source_env).context("protected environment file not present")?;
-    ensure!(
-        meta.file_type().is_file() && meta.permissions().mode() & 0o077 == 0,
-        "source environment file must be a private regular file"
-    );
-    ensure!(
-        meta.len() <= 16 * 1024,
-        "source environment file exceeds 16 KiB"
-    );
-    let raw = Zeroizing::new(fs::read_to_string(source_env)?);
+fn seed(raw: &str) -> Result<BTreeMap<String, Zeroizing<String>>> {
+    ensure!(raw.len() <= 16 * 1024, "source settings exceed 16 KiB");
     let mut vars = BTreeMap::new();
     for line in raw.lines() {
         let (key, value) = line.split_once('=').context("bad source variable")?;
-        if !key.is_empty() && !value.is_empty() {
-            vars.insert(key.to_string(), Zeroizing::new(value.to_owned()));
-        }
+        ensure!(
+            !key.is_empty() && !value.is_empty(),
+            "empty source variable"
+        );
+        ensure!(
+            vars.insert(key.to_string(), Zeroizing::new(value.to_owned()))
+                .is_none(),
+            "duplicate source variable"
+        );
     }
     for key in [
         "BRIAREUS_ENCRYPTION_KEY",
@@ -48,6 +47,16 @@ fn seed(source_env: &Path) -> Result<BTreeMap<String, Zeroizing<String>>> {
         ensure!(vars.contains_key(key), "source environment missing {key}");
     }
     Ok(vars)
+}
+
+fn stdin_settings() -> Result<BTreeMap<String, Zeroizing<String>>> {
+    ensure!(
+        !io::stdin().is_terminal(),
+        "pipe protected source settings on stdin"
+    );
+    let mut raw = Zeroizing::new(String::new());
+    io::stdin().take(16 * 1024 + 1).read_to_string(&mut raw)?;
+    seed(&raw)
 }
 
 fn setting<'a>(
@@ -170,12 +179,12 @@ fn expected_digest(rows: &[(AccountPublic, Zeroizing<String>)]) -> Result<String
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let (apply, source_file) = match args.as_slice() {
-        [cmd, file] if cmd == "--check" => (false, Path::new(file)),
-        [cmd, file] if cmd == "--transfer" => (true, Path::new(file)),
-        _ => bail!("expected --check SOURCE_ENV_FILE or --transfer SOURCE_ENV_FILE"),
+    let apply = match args.as_slice() {
+        [cmd] if cmd == "--check" => false,
+        [cmd] if cmd == "--transfer" => true,
+        _ => bail!("expected --check or --transfer (protected config via stdin)"),
     };
-    let vars = seed(source_file)?;
+    let vars = stdin_settings()?;
     let shared_key = Zeroizing::new(setting(&vars, "BRIAREUS_ENCRYPTION_KEY", "").to_owned());
     let cipher = Fernet::new(&shared_key).context("invalid shared Fernet encryption key")?;
     let source = PgPoolOptions::new()
@@ -287,21 +296,15 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod source_env_tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
-    fn source_configuration_rejects_non_private_or_linked_files() {
-        let temp = tempfile::tempdir().unwrap();
-        let source = temp.path().join("source");
-        fs::write(&source, "BRIAREUS_ENCRYPTION_KEY=test\n").unwrap();
-        fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(seed(&source).is_err());
-
-        fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(seed(&source).is_err());
-        fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
-        let link = temp.path().join("linked");
-        symlink(&source, &link).unwrap();
-        assert!(seed(&link).is_err());
+    fn piped_source_requires_complete_unique_bounded_settings() {
+        let valid = "BRIAREUS_ENCRYPTION_KEY=fixture-fernet\nPOSTGRES_PASSWORD=fixture-password\nPOSTGRES_USERNAME=postgres\nPOSTGRES_DATABASE=briareus\nPOSTGRES_HOST=127.0.0.1\nPOSTGRES_PORT=5432\n";
+        let values = seed(valid).unwrap();
+        assert_eq!(setting(&values, "POSTGRES_HOST", ""), "127.0.0.1");
+        assert!(seed("BRIAREUS_ENCRYPTION_KEY=fixture\n").is_err());
+        assert!(seed(&(valid.to_owned() + "POSTGRES_PASSWORD=duplicate\n")).is_err());
+        assert!(seed(&(valid.to_owned() + "EMPTY=\n")).is_err());
+        assert!(seed(&"A".repeat(16 * 1024 + 1)).is_err());
     }
 }
