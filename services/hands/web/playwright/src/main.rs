@@ -43,19 +43,9 @@ async fn main() -> Result<()> {
     let token = read("BRIAREUS_SERVICE_TOKEN", "");
     ensure!(!token.is_empty(), "BRIAREUS_SERVICE_TOKEN is required");
     let external = External::new(PolicyClient::new(&panel, token.clone())?);
-    // Managed sessions are an opt-in rollout. Existing Internal/legacy External
-    // must keep serving when the independent policy database is not configured.
-    let sessions = if flag("PLAYWRIGHT_MANAGED_SESSIONS_ENABLED", false)? {
-        Some(Sessions::new(Store::from_env().await?))
-    } else {
-        None
-    };
-    let management = sessions
-        .as_ref()
-        .map(|sessions| {
-            administration::router(sessions.clone(), browser.settings().clone(), &token)
-        })
-        .transpose()?;
+    // Managed sessions use the existing PostgreSQL connection without a feature flag.
+    let sessions = Sessions::new(Store::from_env().await?);
+    let management = administration::router(sessions.clone(), browser.settings().clone(), &token)?;
     let config = TelemetryConfig {
         endpoint: read("OTEL_ENDPOINT", ""),
         bearer_token: read("OTEL_BEARER_TOKEN", ""),
@@ -92,19 +82,15 @@ async fn main() -> Result<()> {
         Hand {
             browser: browser.clone(),
             external: external.clone(),
-            sessions: sessions.clone(),
+            sessions: Some(sessions.clone()),
             telemetry: telemetry.clone(),
         },
         identity,
         environment,
         settings,
     )
-    .merge(operator::router(browser.clone(), token));
-    let app = if let Some(management) = management {
-        app.merge(management)
-    } else {
-        app
-    };
+    .merge(operator::router(browser.clone(), token))
+    .merge(management);
     let listen: SocketAddr = format!(
         "{}:{}",
         read("BIND_HOST", "127.0.0.1"),

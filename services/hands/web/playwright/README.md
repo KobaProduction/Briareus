@@ -82,17 +82,19 @@ survive tab navigation. `run_code_unsafe` requires Read, Interact, Developer and
 explicitly enabled; normal JavaScript evaluation requires Read, Interact and
 Developer rights.
 
-Managed sessions are disabled until `PLAYWRIGHT_MANAGED_SESSIONS_ENABLED=true`.
-Without this opt-in, Internal Chromium and the legacy External connector retain
-their prior startup behavior, while managed-session administration is not
-available. Enable managed sessions only after its database credentials are
-provisioned on the target node. When enabled, a database startup failure is
-reported explicitly rather than silently bypassing rights.
+Managed sessions are a built-in part of the Playwright Hand; there is no
+separate enable flag or additional database service. The Hand uses the existing
+node PostgreSQL by default, with the same standard `POSTGRES_HOST`,
+`POSTGRES_PORT`, `POSTGRES_DATABASE`, `POSTGRES_USERNAME`, and
+`POSTGRES_PASSWORD` settings as other V1 Hands. In Coolify, link the already
+existing environment-scoped Shared Variable `POSTGRES_PASSWORD` using
+`{{environment.POSTGRES_PASSWORD}}` on each Playwright resource. Do not copy
+the secret or create Playwright-specific credentials. Database or migration
+failure at startup is reported rather than silently bypassing stored rights.
 
-For production, set `PLAYWRIGHT_DATABASE_BACKEND=postgresql` and the existing
-node `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DATABASE`, `POSTGRES_USERNAME`
-and `POSTGRES_PASSWORD`. `PLAYWRIGHT_DATABASE_BACKEND=sqlite` plus an explicit
-`PLAYWRIGHT_SQLITE_PATH` is reserved for isolated local fixtures. Session
+An explicitly selected `PLAYWRIGHT_DATABASE_BACKEND=sqlite` and
+`PLAYWRIGHT_SQLITE_PATH` are reserved for isolated local fixtures and are not
+configured in production Compose. Session
 metadata survives Hand restarts, but **active MCP/extension transport ownership
 is process-local**; reconnecting may require manually selecting the correct
 group in the extension. Never auto-close orphaned Chrome tabs to hide this.
