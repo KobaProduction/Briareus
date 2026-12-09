@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue"
+import { InputNumber } from "ant-design-vue"
 import { useI18n } from "vue-i18n"
-import { controlPanelApi, type BrowserManagedConfiguration, type BrowserManagedSession, type BrowserManagedPages, type BrowserSessionRights } from "@/shared/api/control-panel"
+import { controlPanelApi, type BrowserManagedConfiguration, type BrowserManagedSession, type BrowserManagedPages, type BrowserSessionRights, type BrowserLeasePolicy, type BrowserManagedRuntime } from "@/shared/api/control-panel"
 import Button from "@/shared/ui/Button.vue"
 import AppDialog from "@/shared/ui/AppDialog.vue"
 import LoadingSkeleton from "@/shared/ui/LoadingSkeleton.vue"
+import Switch from "@/shared/ui/Switch.vue"
 import { eventBus } from "@/shared/events/bus"
 import { confirmAction, requestConfirmation } from "@/shared/ui/confirmation"
 
 const { t } = useI18n()
 const policy = ref<BrowserManagedConfiguration | null>(null)
+const runtime = ref<Record<string, BrowserManagedRuntime["sessions"][number]["status"]>>({})
 const pages = ref<Record<string, BrowserManagedPages>>({})
 const error = ref("")
 const message = ref("")
@@ -21,13 +24,18 @@ const draft = ref<BrowserManagedSession | null>(null)
 const draftDirty = ref(false)
 const draftSaving = ref(false)
 const draftError = ref("")
+const leaseDraft = ref<BrowserLeasePolicy | null>(null)
+const leaseSaving = ref(false)
 const now = ref(Date.now())
 let stopEvents: (() => void) | null = null
 let expiryTimer = 0
 let disposed = false
 let syncing = false
 let pendingSync = false
-const working = computed(() => saving.value || Boolean(busySession.value) || draftSaving.value)
+const working = computed(() => saving.value || Boolean(busySession.value) || draftSaving.value || leaseSaving.value)
+const leaseDirty = computed(() => leaseDraft.value && policy.value &&
+  (leaseDraft.value.idle_close_enabled !== policy.value.lease_policy?.idle_close_enabled ||
+    leaseDraft.value.idle_timeout_seconds !== policy.value.lease_policy?.idle_timeout_seconds))
 const promptInvalid = computed(() => !policy.value?.prompt_english.trim() || /[^\x09\x0A\x20-\x7E]/.test(policy.value?.prompt_english ?? ""))
 const windowOpen = computed(() => Boolean(policy.value?.creation_window_until && policy.value.creation_window_until * 1000 > now.value))
 const windowEnds = computed(() => policy.value?.creation_window_until ? new Date(policy.value.creation_window_until * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : "")
@@ -61,10 +69,13 @@ async function reconcile(): Promise<void> {
   pendingSync = false
   try {
     const received = await controlPanelApi.browserManagedConfiguration()
+    const live = await controlPanelApi.browserManagedRuntime().catch(() => null)
     if (disposed) return
     // Preserve user edits and modal identity; a concurrent edit is never overwritten.
     if (dirty.value || draftDirty.value || working.value) { pendingSync = true; return }
+    if (!leaseDirty.value) leaseDraft.value = received.lease_policy ? { ...received.lease_policy } : null
     policy.value = received
+    if (live) runtime.value = Object.fromEntries(live.sessions.map(session => [session.session_id, session.status]))
     if (selectedId.value) {
       const target = received.sessions.find(session => session.id === selectedId.value)
       if (target) draft.value = JSON.parse(JSON.stringify(target)) as BrowserManagedSession
@@ -111,6 +122,25 @@ async function setWindow(enabled: boolean): Promise<void> {
     message.value = "managedSessions.saved"
   } catch (caught) { error.value = caught instanceof Error ? caught.message : t("managedSessions.saveFailed") }
   finally { saving.value = false; reconcileWhenReady() }
+}
+function updateLeaseTimeout(value: unknown): void {
+  if (!leaseDraft.value) return
+  // Same range and integer input behavior as Internal Chromium tab cleanup.
+  if (typeof value === "number" && Number.isFinite(value)) {
+    leaseDraft.value.idle_timeout_seconds = Math.max(30, Math.min(86400, Math.floor(value)))
+  }
+}
+async function saveLeasePolicy(): Promise<void> {
+  if (!policy.value || !leaseDraft.value || !leaseDirty.value || working.value || dirty.value) return
+  leaseSaving.value = true
+  error.value = ""
+  try {
+    policy.value = await controlPanelApi.saveBrowserLeasePolicy(policy.value.revision, { ...leaseDraft.value })
+    leaseDraft.value = policy.value.lease_policy ? { ...policy.value.lease_policy } : null
+    message.value = "managedSessions.saved"
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : t("managedSessions.saveFailed")
+  } finally { leaseSaving.value = false; reconcileWhenReady() }
 }
 async function openSession(id: string): Promise<void> {
   if (working.value || dirty.value || selectedId.value) return
@@ -242,25 +272,46 @@ onBeforeUnmount(() => { disposed = true; stopEvents?.(); clearTimeout(expiryTime
         </div>
         <p class="text-xs text-muted-foreground">{{ t("managedSessions.chatConsentHint") }}</p>
       </fieldset>
+      <fieldset v-if="leaseDraft" class="space-y-3 border-t border-border pt-4" :disabled="working || dirty || Boolean(selectedId)">
+        <legend class="text-sm font-semibold">{{ t("managedSessions.leasePolicy") }}</legend>
+        <label class="flex items-center justify-between gap-3 text-sm">
+          <span>{{ t("managedSessions.leaseAutoClose") }}</span>
+          <Switch v-model="leaseDraft.idle_close_enabled" :disabled="working" />
+        </label>
+        <label v-if="leaseDraft.idle_close_enabled" class="flex items-center justify-between gap-3 text-sm">
+          <span>{{ t("managedSessions.leaseTimeout") }}</span>
+          <InputNumber :value="leaseDraft.idle_timeout_seconds" :min="30" :max="86400" :precision="0" :disabled="working"
+            class="w-28" size="small" @update:value="updateLeaseTimeout" />
+        </label>
+        <p class="text-xs text-muted-foreground">{{ t("managedSessions.leaseHint") }}</p>
+        <div class="flex justify-end"><Button size="sm" variant="outline" :disabled="!leaseDirty || working || dirty" @click="saveLeasePolicy">{{ t(leaseSaving ? "managedSessions.saving" : "managedSessions.save") }}</Button></div>
+      </fieldset>
       <div class="border-t border-border pt-4">
         <h4 class="mb-3 text-sm font-semibold">{{ t("managedSessions.sessionList") }}</h4>
         <div class="overflow-x-auto rounded-lg border border-border">
-          <table class="w-full min-w-[560px] text-left text-sm" :aria-label="t('managedSessions.sessionList')">
+          <table class="w-full min-w-[680px] text-left text-sm" :aria-label="t('managedSessions.sessionList')">
             <thead class="bg-muted/40 text-muted-foreground"><tr>
               <th scope="col" class="p-3">{{ t("managedSessions.sessionLabel") }}</th>
               <th scope="col" class="p-3">{{ t("managedSessions.sessionId") }}</th>
+              <th scope="col" class="p-3">{{ t("managedSessions.runtime") }}</th>
               <th scope="col" class="p-3 text-right">{{ t("managedSessions.actions") }}</th>
             </tr></thead>
             <tbody>
               <tr v-for="session in policy.sessions" :key="session.id" class="border-t border-border">
                 <td class="p-3 font-medium">{{ session.label }}</td>
                 <td class="p-3"><code class="break-all text-xs text-muted-foreground">{{ session.id }}</code></td>
+                <td class="p-3 text-xs">
+                  <span v-if="runtime[session.id]?.group_release_pending">{{ t("managedSessions.releasePending") }}</span>
+                  <span v-else-if="runtime[session.id]?.connected">{{ t("managedSessions.connected") }}</span>
+                  <span v-else-if="runtime[session.id]?.connected === false">{{ t("managedSessions.notConnected") }}</span>
+                  <span v-else>{{ t("managedSessions.runtimeUnavailable") }}</span>
+                </td>
                 <td class="p-3"><div class="flex justify-end gap-2">
                   <Button size="sm" variant="outline" :disabled="working || dirty || Boolean(selectedId)" @click="openSession(session.id)">{{ t("managedSessions.edit") }}</Button>
                   <Button size="sm" variant="outline" :disabled="working || dirty || Boolean(selectedId)" @click="deleteSession(session)">{{ t("managedSessions.delete") }}</Button>
                 </div></td>
               </tr>
-              <tr v-if="!policy.sessions.length"><td colspan="3" class="p-4 text-muted-foreground">{{ t("managedSessions.noSessions") }}</td></tr>
+              <tr v-if="!policy.sessions.length"><td colspan="4" class="p-4 text-muted-foreground">{{ t("managedSessions.noSessions") }}</td></tr>
             </tbody>
           </table>
         </div>

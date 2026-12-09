@@ -206,8 +206,10 @@ impl PolicyClient {
                     external_enabled: !config.external_mcp_url.is_empty(),
                     external_mcp_url: config.external_mcp_url,
                     call_timeout_seconds: 300,
+                    // The named-session idle deadline is enforced by Sessions,
+                    // not the old low-level External::reap disconnect logic.
                     auto_disconnect_enabled: false,
-                    idle_timeout_seconds: 300,
+                    idle_timeout_seconds: config.lease_policy.idle_timeout_seconds,
                     profile_dir_name: "Default".into(),
                     extension_token_configured: false,
                 },
@@ -1065,6 +1067,36 @@ impl External {
         })
         .await
     }
+    /// Optional upstream capability: release only this MCP client's Chrome
+    /// tab group without closing any tab. Current official Playwright MCP does
+    /// not expose it; do not treat ordinary MCP disconnect as group release.
+    pub async fn release_owned_group(&self) -> Result<bool> {
+        let _operation = self.0.operation.lock().await;
+        let supported = self
+            .0
+            .state
+            .lock()
+            .await
+            .catalog
+            .iter()
+            .any(|tool| tool.name == "external_browser_release_group");
+        if !supported {
+            return Ok(false);
+        }
+        let reply = self
+            .call_locked(CallToolRequestParams::new("external_browser_release_group"))
+            .await?;
+        if reply.is_error == Some(true)
+            || reply
+                .structured_content
+                .as_ref()
+                .is_none_or(|value| value["released"] != true || value["preserved_tabs"] != true)
+        {
+            return Err(ExternalError::InvalidReply);
+        }
+        Ok(true)
+    }
+
     pub async fn disconnect(&self) -> Result<Value> {
         let _transition = self.0.transition.lock().await;
         {

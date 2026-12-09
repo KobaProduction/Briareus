@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -118,6 +118,14 @@ pub fn router(sessions: Sessions, settings: Settings, token: &str) -> anyhow::Re
             axum::routing::put(creation_policy),
         )
         .route(
+            "/internal/playwright/administration/runtime-sessions",
+            get(runtime_sessions),
+        )
+        .route(
+            "/internal/playwright/administration/lease-policy",
+            axum::routing::put(lease_policy),
+        )
+        .route(
             "/internal/playwright/administration/creation-window",
             axum::routing::post(creation_window),
         )
@@ -133,14 +141,47 @@ pub fn router(sessions: Sessions, settings: Settings, token: &str) -> anyhow::Re
         .layer(middleware::from_fn_with_state(auth, authorize))
         .with_state(Admin { sessions, settings }))
 }
-async fn read(State(admin): State<Admin>) -> Result<Json<Configuration>, Failure> {
-    Ok(Json(admin.sessions.configuration().await?))
+/// Keep legacy Control Panel API clients functional during independently
+/// triggered Hand/API rollouts. New clients opt in to the extended payload.
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct ReadOptions {
+    include_lease_policy: bool,
+}
+fn versioned_configuration(
+    config: Configuration,
+    options: ReadOptions,
+) -> Result<Json<Value>, Failure> {
+    let mut value = serde_json::to_value(config)
+        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "serialization failed"))?;
+    if !options.include_lease_policy {
+        value.as_object_mut().unwrap().remove("lease_policy");
+    }
+    Ok(Json(value))
+}
+async fn read(
+    State(admin): State<Admin>,
+    Query(options): Query<ReadOptions>,
+) -> Result<Json<Value>, Failure> {
+    versioned_configuration(admin.sessions.configuration().await?, options)
 }
 async fn update(
     State(admin): State<Admin>,
-    Json(next): Json<Configuration>,
-) -> Result<Json<Configuration>, Failure> {
-    Ok(Json(admin.sessions.replace_configuration(next).await?))
+    Query(options): Query<ReadOptions>,
+    Json(payload): Json<Value>,
+) -> Result<Json<Value>, Failure> {
+    let has_lease = payload.get("lease_policy").is_some();
+    let mut next: Configuration = serde_json::from_value(payload).map_err(|_| {
+        Failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid Playwright configuration",
+        )
+    })?;
+    if !has_lease {
+        // Old clients never owned the new policy and must not overwrite it.
+        next.lease_policy = admin.sessions.configuration().await?.lease_policy;
+    }
+    versioned_configuration(admin.sessions.replace_configuration(next).await?, options)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -150,14 +191,16 @@ struct CreationPolicy {
 }
 async fn creation_policy(
     State(admin): State<Admin>,
+    Query(options): Query<ReadOptions>,
     Json(input): Json<CreationPolicy>,
-) -> Result<Json<Configuration>, Failure> {
-    Ok(Json(
+) -> Result<Json<Value>, Failure> {
+    versioned_configuration(
         admin
             .sessions
             .set_creation_enabled(input.revision, input.enabled)
             .await?,
-    ))
+        options,
+    )
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -167,12 +210,34 @@ struct CreationWindow {
 }
 async fn creation_window(
     State(admin): State<Admin>,
+    Query(options): Query<ReadOptions>,
     Json(input): Json<CreationWindow>,
+) -> Result<Json<Value>, Failure> {
+    versioned_configuration(
+        admin
+            .sessions
+            .set_creation_window(input.revision, input.enabled)
+            .await?,
+        options,
+    )
+}
+async fn runtime_sessions(State(admin): State<Admin>) -> Result<Json<Value>, Failure> {
+    Ok(Json(admin.sessions.list().await?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateLeasePolicy {
+    revision: i32,
+    policy: crate::session_policy::BrowserLeasePolicy,
+}
+async fn lease_policy(
+    State(admin): State<Admin>,
+    Json(input): Json<UpdateLeasePolicy>,
 ) -> Result<Json<Configuration>, Failure> {
     Ok(Json(
         admin
             .sessions
-            .set_creation_window(input.revision, input.enabled)
+            .set_lease_policy(input.revision, input.policy)
             .await?,
     ))
 }
@@ -220,4 +285,36 @@ async fn pages(State(admin): State<Admin>, Path(id): Path<String>) -> Result<Jso
     Ok(Json(
         admin.sessions.managed_pages(&id, &admin.settings).await?,
     ))
+}
+
+#[cfg(test)]
+mod lease_versioning_tests {
+    use super::*;
+    use crate::session_policy::BrowserLeasePolicy;
+
+    #[test]
+    fn old_panel_api_never_receives_unknown_lease_policy_fields() {
+        let config = Configuration {
+            lease_policy: BrowserLeasePolicy {
+                idle_close_enabled: true,
+                idle_timeout_seconds: 7299,
+            },
+            ..Configuration::default()
+        };
+        let old_json = versioned_configuration(config.clone(), ReadOptions::default())
+            .unwrap()
+            .0;
+        assert!(old_json.get("lease_policy").is_none());
+        let new_json = versioned_configuration(
+            config,
+            ReadOptions {
+                include_lease_policy: true,
+            },
+        )
+        .unwrap()
+        .0;
+        assert_eq!(new_json["lease_policy"]["idle_timeout_seconds"], 7299);
+        let invalid = serde_json::from_value::<ReadOptions>(json!({"unexpected":true}));
+        assert!(invalid.is_err(), "unknown query options remain fail closed");
+    }
 }

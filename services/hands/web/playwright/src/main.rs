@@ -112,10 +112,25 @@ async fn main() -> Result<()> {
             }
         }
     });
+    // External managed leases share the existing browser cleanup tick, but
+    // use their own PostgreSQL-owned duration and browser-side group release.
+    let lease_reaper = tokio::spawn({
+        let sessions = sessions.clone();
+        let interval = browser.settings().idle_cleanup_interval;
+        async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                if sessions.reap_idle().await.is_err() {
+                    eprintln!("Playwright managed-session idle check failed");
+                }
+            }
+        }
+    });
     let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
     let result = server.await;
     reaper.abort();
-    let _ = reaper.await;
+    lease_reaper.abort();
+    let _ = tokio::join!(reaper, lease_reaper);
     browser.shutdown().await;
     let _ = stop.send(true);
     if let Some(registration) = registration {

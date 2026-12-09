@@ -33,7 +33,24 @@ persist an upstream MCP transport. The extension's own browser approval is
 independent: automatic approval requires the separately launched
 `playwright-mcp --extension` upstream and supported
 `PLAYWRIGHT_MCP_EXTENSION_TOKEN` configuration; gray-group resumption may
-require `--resume-session --session-name` and a compatible extension.
+require `--resume-session --session-name` and a compatible extension after
+an unexpected disconnect, but is not the normal lease lifecycle.
+
+**Accepted lifecycle (2026-12-09; partially implemented, not yet accepted in Chrome):** agent work,
+Hand-owned `bs_...` browser sessions, long-lived per-session upstream MCP
+connections, and browser-visible Chrome groups are distinct identities.
+Multiple authorized agents may reuse one managed session without tearing down
+its transport; several such upstream clients may share one running local
+NPX server. After configurable inactivity and with no operation in flight,
+the Hand must safely release **only its own group** while keeping the user's
+tabs and the local NPX/Chrome processes running. Simply disconnecting MCP is
+insufficient: the extension may retain a gray group. The Hand now stores the configurable external idle policy in a separate
+owner table, checks it on the existing idle tick, and reports
+`group_release_pending` without closing the upstream connection if Chrome
+cannot acknowledge a non-destructive release. An acknowledged scoped
+ungroup capability is still missing, so automatic group dissolution must not
+be reported as working yet. The [Playwright owner contract](../../services/hands/web/playwright/README.md#browser-lease-versus-agent-work--operator-decision-2026-12-09)
+defines the boundary and acceptance cases.
 
 The old unnamed External client and Control Panel lifecycle routes are retired.
 Old serialized compatibility fields remain readable without becoming active

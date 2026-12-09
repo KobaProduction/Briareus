@@ -50,6 +50,10 @@ export interface BrowserManagedSession {
   auto_connect: boolean
   tabs: BrowserTabRights[]
 }
+export interface BrowserLeasePolicy {
+  idle_close_enabled: boolean
+  idle_timeout_seconds: number
+}
 export interface BrowserManagedConfiguration {
   revision: number
   prompt_english: string
@@ -59,7 +63,18 @@ export interface BrowserManagedConfiguration {
   session_defaults: BrowserSessionRights
   agent_session_creation_enabled: boolean
   creation_window_until: number | null
+  lease_policy?: BrowserLeasePolicy
   sessions: BrowserManagedSession[]
+}
+export interface BrowserManagedRuntime {
+  sessions: Array<{
+    session_id: string
+    status: {
+      connected: boolean
+      connection_state: string
+      group_release_pending: boolean
+    }
+  }>
 }
 export interface BrowserManagedPage {
   page_id: string
@@ -71,12 +86,15 @@ export interface BrowserManagedPage {
 export interface BrowserManagedPages { count: number; pages: BrowserManagedPage[] }
 export const browserManagementApi = {
   browserManagedConfiguration: (): Promise<BrowserManagedConfiguration> => request("/api/browser/sessions"),
+  browserManagedRuntime: (): Promise<BrowserManagedRuntime> => request("/api/browser/sessions/runtime"),
   saveBrowserManagedConfiguration: (value: BrowserManagedConfiguration): Promise<BrowserManagedConfiguration> =>
     request("/api/browser/sessions", { method: "PUT", body: jsonBody(value) }),
   saveBrowserCreationPolicy: (revision: number, enabled: boolean): Promise<BrowserManagedConfiguration> =>
     request("/api/browser/sessions/creation-policy", { method: "PUT", body: jsonBody({ revision, enabled }) }),
   setBrowserCreationWindow: (revision: number, enabled: boolean): Promise<BrowserManagedConfiguration> =>
     request("/api/browser/sessions/creation-window", { method: "POST", body: jsonBody({ revision, enabled }) }),
+  saveBrowserLeasePolicy: (revision: number, policy: BrowserLeasePolicy): Promise<BrowserManagedConfiguration> =>
+    request("/api/browser/sessions/lease-policy", { method: "PUT", body: jsonBody({ revision, policy }) }),
   browserManagedSession: (sessionId: string): Promise<BrowserManagedSession> =>
     request(`/api/browser/sessions/${encodeURIComponent(sessionId)}`),
   saveBrowserManagedSession: (sessionId: string, revision: number, session: BrowserManagedSession): Promise<BrowserManagedSession> =>

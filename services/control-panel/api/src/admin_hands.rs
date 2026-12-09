@@ -100,6 +100,14 @@ pub fn routes() -> Router<AdminState> {
             put(update_creation_policy),
         )
         .route(
+            "/admin/api/browser/sessions/runtime",
+            get(managed_sessions_runtime),
+        )
+        .route(
+            "/admin/api/browser/sessions/lease-policy",
+            put(update_browser_lease_policy),
+        )
+        .route(
             "/admin/api/browser/sessions/creation-window",
             post(update_creation_window),
         )
@@ -727,6 +735,11 @@ async fn managed_sessions(
 ) -> Result<Json<playwright_admin::Configuration>, ApiError> {
     Ok(Json(playwright_admin::read(&s.core.token).await?))
 }
+async fn managed_sessions_runtime(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(
+        playwright_admin::runtime_sessions(&s.core.token).await?,
+    ))
+}
 async fn update_managed_sessions(
     State(s): State<AdminState>,
     crate::admin::Input(config): crate::admin::Input<playwright_admin::Configuration>,
@@ -745,6 +758,20 @@ async fn update_creation_policy(
 ) -> Result<Json<playwright_admin::Configuration>, ApiError> {
     Ok(Json(
         playwright_admin::creation_policy(&s.core.token, input.revision, input.enabled).await?,
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserLeasePolicyChange {
+    revision: i32,
+    policy: playwright_admin::BrowserLeasePolicy,
+}
+async fn update_browser_lease_policy(
+    State(s): State<AdminState>,
+    crate::admin::Input(input): crate::admin::Input<BrowserLeasePolicyChange>,
+) -> Result<Json<playwright_admin::Configuration>, ApiError> {
+    Ok(Json(
+        playwright_admin::lease_policy(&s.core.token, input.revision, input.policy).await?,
     ))
 }
 async fn update_creation_window(

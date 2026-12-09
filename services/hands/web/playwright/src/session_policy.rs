@@ -109,6 +109,32 @@ impl Session {
             )
     }
 }
+/// Stored alongside managed sessions; edited by the operator like Internal tab policy.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct BrowserLeasePolicy {
+    pub idle_close_enabled: bool,
+    pub idle_timeout_seconds: u64,
+}
+impl Default for BrowserLeasePolicy {
+    fn default() -> Self {
+        let internal = crate::policy::TabPolicy::default();
+        Self {
+            idle_close_enabled: internal.idle_close_enabled,
+            idle_timeout_seconds: internal.idle_timeout_seconds,
+        }
+    }
+}
+impl BrowserLeasePolicy {
+    pub fn validate(&self) -> Result<(), StoreError> {
+        crate::policy::TabPolicy {
+            idle_timeout_seconds: self.idle_timeout_seconds,
+            ..crate::policy::TabPolicy::default()
+        }
+        .validate()
+        .map_err(|_| StoreError::Invalid)
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Configuration {
@@ -128,6 +154,8 @@ pub struct Configuration {
     /// Server-generated Unix deadline for temporary five-minute creation admission.
     #[serde(default)]
     pub creation_window_until: Option<i64>,
+    #[serde(default)]
+    pub lease_policy: BrowserLeasePolicy,
     pub sessions: Vec<Session>,
 }
 impl Default for Configuration {
@@ -140,6 +168,7 @@ impl Default for Configuration {
             session_defaults: Rights::default(),
             agent_session_creation_enabled: false,
             creation_window_until: None,
+            lease_policy: BrowserLeasePolicy::default(),
             sessions: vec![],
         }
     }
@@ -151,6 +180,7 @@ impl Configuration {
         if let Some(policy) = &self.external_runtime_policy {
             policy.validate().map_err(|_| StoreError::Invalid)?;
         }
+        self.lease_policy.validate()?;
         if self.revision < 1
             || !self.prompt_english.is_ascii()
             || self.prompt_english.trim().is_empty()
@@ -312,7 +342,15 @@ impl Store {
     }
     async fn ensure_schema(&self) -> Result<(), StoreError> {
         let Self::Postgres { pool, initialized } = self else {
-            // SQLite fixtures create their table in from_env or test setup.
+            // SQLite fixtures create the base table themselves. Initialize
+            // the isolated lease owner record here for test compatibility.
+            if let Self::Sqlite(pool) = self {
+                sqlx::raw_sql("CREATE TABLE IF NOT EXISTS playwright_lease_configuration (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
+                    .execute(pool).await.map_err(|_| StoreError::Unavailable)?;
+                sqlx::query("INSERT INTO playwright_lease_configuration(id,payload) VALUES(1,?1) ON CONFLICT(id) DO NOTHING")
+                    .bind(serde_json::to_string(&BrowserLeasePolicy::default()).map_err(|_| StoreError::Invalid)?)
+                    .execute(pool).await.map_err(|_| StoreError::Unavailable)?;
+            }
             return Ok(());
         };
         let mut ready = initialized.lock().await;
@@ -328,13 +366,18 @@ impl Store {
             .await
             .map_err(|_| StoreError::Unavailable)?;
         sqlx::raw_sql(
-            "CREATE SCHEMA IF NOT EXISTS playwright_hand; CREATE TABLE IF NOT EXISTS playwright_hand.configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)",
+            "CREATE SCHEMA IF NOT EXISTS playwright_hand; CREATE TABLE IF NOT EXISTS playwright_hand.configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS playwright_hand.lease_configuration (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)",
         )
         .execute(&mut *tx)
         .await
         .map_err(|_| StoreError::Unavailable)?;
         sqlx::query("INSERT INTO playwright_hand.configuration(id,revision,payload) VALUES(1,1,$1) ON CONFLICT(id) DO NOTHING")
             .bind(serde_json::to_string(&Configuration::default()).map_err(|_| StoreError::Invalid)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| StoreError::Unavailable)?;
+        sqlx::query("INSERT INTO playwright_hand.lease_configuration(id,payload) VALUES(1,$1) ON CONFLICT(id) DO NOTHING")
+            .bind(serde_json::to_string(&BrowserLeasePolicy::default()).map_err(|_| StoreError::Invalid)?)
             .execute(&mut *tx)
             .await
             .map_err(|_| StoreError::Unavailable)?;
@@ -366,8 +409,25 @@ impl Store {
         // Never log, return or export the raw policy payload. Report
         // a fixed, actionable stage and deny managed operations if it cannot
         // be decoded or validated; Internal Chromium remains independent.
-        let policy: Configuration =
+        let mut policy: Configuration =
             serde_json::from_str(&payload).map_err(|_| StoreError::StoredPayloadInvalid)?;
+        let lease_payload: String = match self {
+            Self::Postgres { pool, .. } => {
+                sqlx::query_scalar(
+                    "SELECT payload FROM playwright_hand.lease_configuration WHERE id=1",
+                )
+                .fetch_one(pool)
+                .await
+            }
+            Self::Sqlite(pool) => {
+                sqlx::query_scalar("SELECT payload FROM playwright_lease_configuration WHERE id=1")
+                    .fetch_one(pool)
+                    .await
+            }
+        }
+        .map_err(|_| StoreError::Unavailable)?;
+        policy.lease_policy =
+            serde_json::from_str(&lease_payload).map_err(|_| StoreError::StoredPayloadInvalid)?;
         policy
             .validate()
             .map_err(|_| StoreError::StoredPolicyInvalid)?;
@@ -402,30 +462,66 @@ impl Store {
         }
         current.validate()?;
         current.revision = current.revision.checked_add(1).ok_or(StoreError::Invalid)?;
-        let json = serde_json::to_string(&current).map_err(|_| StoreError::Invalid)?;
-        let affected = match self {
-            Self::Postgres { pool, .. } => sqlx::query(
-                "UPDATE playwright_hand.configuration SET revision=$1,payload=$2 WHERE id=1 AND revision=$3",
-            )
-            .bind(current.revision)
-            .bind(&json)
-            .bind(old_rev)
-            .execute(pool)
-            .await
-            .map(|result| result.rows_affected()),
-            Self::Sqlite(pool) => sqlx::query(
-                "UPDATE playwright_configuration SET revision=?1,payload=?2 WHERE id=1 AND revision=?3",
-            )
-            .bind(current.revision)
-            .bind(&json)
-            .bind(old_rev)
-            .execute(pool)
-            .await
-            .map(|result| result.rows_affected()),
-        }
-        .map_err(|_| StoreError::Unavailable)?;
-        if affected != 1 {
-            return Err(StoreError::Conflict);
+        // Preserve the original strict V1 configuration JSON for safe rollback.
+        // Old Hand images reject unknown top-level fields, so the new lease
+        // policy lives in its own Hand-owned table, updated in the same SQL
+        // transaction as the existing revision-checked configuration.
+        let mut value = serde_json::to_value(&current).map_err(|_| StoreError::Invalid)?;
+        value
+            .as_object_mut()
+            .ok_or(StoreError::Invalid)?
+            .remove("lease_policy");
+        let json = serde_json::to_string(&value).map_err(|_| StoreError::Invalid)?;
+        let lease_json =
+            serde_json::to_string(&current.lease_policy).map_err(|_| StoreError::Invalid)?;
+        match self {
+            Self::Postgres { pool, .. } => {
+                let mut tx = pool.begin().await.map_err(|_| StoreError::Unavailable)?;
+                let updated = sqlx::query(
+                    "UPDATE playwright_hand.configuration SET revision=$1,payload=$2 WHERE id=1 AND revision=$3",
+                )
+                .bind(current.revision)
+                .bind(&json)
+                .bind(old_rev)
+                .execute(&mut *tx).await.map_err(|_| StoreError::Unavailable)?;
+                if updated.rows_affected() != 1 {
+                    return Err(StoreError::Conflict);
+                }
+                let lease_updated = sqlx::query(
+                    "UPDATE playwright_hand.lease_configuration SET payload=$1 WHERE id=1",
+                )
+                .bind(&lease_json)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| StoreError::Unavailable)?;
+                if lease_updated.rows_affected() != 1 {
+                    return Err(StoreError::Unavailable);
+                }
+                tx.commit().await.map_err(|_| StoreError::Unavailable)?;
+            }
+            Self::Sqlite(pool) => {
+                let mut tx = pool.begin().await.map_err(|_| StoreError::Unavailable)?;
+                let updated = sqlx::query(
+                    "UPDATE playwright_configuration SET revision=?1,payload=?2 WHERE id=1 AND revision=?3",
+                )
+                .bind(current.revision)
+                .bind(&json)
+                .bind(old_rev)
+                .execute(&mut *tx).await.map_err(|_| StoreError::Unavailable)?;
+                if updated.rows_affected() != 1 {
+                    return Err(StoreError::Conflict);
+                }
+                let lease_updated =
+                    sqlx::query("UPDATE playwright_lease_configuration SET payload=?1 WHERE id=1")
+                        .bind(&lease_json)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|_| StoreError::Unavailable)?;
+                if lease_updated.rows_affected() != 1 {
+                    return Err(StoreError::Unavailable);
+                }
+                tx.commit().await.map_err(|_| StoreError::Unavailable)?;
+            }
         }
         Ok(current)
     }
@@ -453,6 +549,21 @@ impl Store {
             }
         }
         Err(StoreError::Conflict)
+    }
+
+    /// Revision-checked, owner-managed external browser idle policy.
+    pub async fn set_lease_policy(
+        &self,
+        revision: i32,
+        lease_policy: BrowserLeasePolicy,
+    ) -> Result<Configuration, StoreError> {
+        lease_policy.validate()?;
+        let mut current = self.read().await?;
+        if current.revision != revision {
+            return Err(StoreError::Conflict);
+        }
+        current.lease_policy = lease_policy;
+        self.replace(current).await
     }
 
     /// A named session creation grant is a server-owned global policy, not a per-session toggle.
@@ -614,6 +725,20 @@ mod tests {
         );
     }
     #[test]
+    fn external_lease_defaults_and_validation_follow_internal_browser_tab_policy() {
+        let internal = crate::policy::TabPolicy::default();
+        let lease = BrowserLeasePolicy::default();
+        assert_eq!(lease.idle_close_enabled, internal.idle_close_enabled);
+        assert_eq!(lease.idle_timeout_seconds, internal.idle_timeout_seconds);
+        assert!(lease.validate().is_ok());
+        let invalid = BrowserLeasePolicy {
+            idle_timeout_seconds: 29,
+            ..lease
+        };
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
     fn invalid_config_and_duplicate_targets_rejected() {
         let mut c = Configuration::default();
         assert!(c.validate().is_ok());
@@ -692,6 +817,85 @@ mod persistence_tests {
             .unwrap();
         let restored = Store::Sqlite(again).read().await.unwrap();
         assert_eq!(restored, state);
+    }
+
+    #[tokio::test]
+    async fn lease_policy_is_revision_checked_persistent_and_independent() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
+            .execute(&pool).await.unwrap();
+        // Simulate an existing strict V1 payload without a lease_policy key.
+        let mut legacy = serde_json::to_value(Configuration::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("lease_policy");
+        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
+            .bind(serde_json::to_string(&legacy).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let store = Store::Sqlite(pool);
+        let before = store.read().await.unwrap();
+        let revised = store
+            .set_lease_policy(
+                before.revision,
+                BrowserLeasePolicy {
+                    idle_close_enabled: true,
+                    idle_timeout_seconds: 7200,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(revised.lease_policy.idle_timeout_seconds, 7200);
+        assert_eq!(revised.revision, before.revision + 1);
+        assert!(matches!(
+            store
+                .set_lease_policy(before.revision, BrowserLeasePolicy::default())
+                .await,
+            Err(StoreError::Conflict)
+        ));
+        assert!(matches!(
+            store
+                .set_lease_policy(
+                    revised.revision,
+                    BrowserLeasePolicy {
+                        idle_close_enabled: true,
+                        idle_timeout_seconds: 1
+                    }
+                )
+                .await,
+            Err(StoreError::Invalid)
+        ));
+        let reread = store.read().await.unwrap();
+        assert_eq!(reread.lease_policy, revised.lease_policy);
+        if let Store::Sqlite(pool) = &store {
+            let legacy_payload: String =
+                sqlx::query_scalar("SELECT payload FROM playwright_configuration WHERE id=1")
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            assert!(
+                !legacy_payload.contains("lease_policy"),
+                "rollback to the previous strict Hand parser must remain possible"
+            );
+            let saved_lease: String =
+                sqlx::query_scalar("SELECT payload FROM playwright_lease_configuration WHERE id=1")
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                serde_json::from_str::<BrowserLeasePolicy>(&saved_lease).unwrap(),
+                revised.lease_policy
+            );
+        }
+        assert_eq!(reread.prompt_english, before.prompt_english);
+        assert_eq!(
+            reread.agent_session_creation_enabled,
+            before.agent_session_creation_enabled
+        );
+        assert_eq!(reread.sessions, before.sessions);
     }
 
     #[tokio::test]

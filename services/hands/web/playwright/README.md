@@ -168,6 +168,99 @@ Validate two agents/two groups, global creation policy, five-minute expiry,
 MCP user elicitation (when the client supports it), restart/resume, and browser-side approval separately against a real Chrome
 Extension before claiming that end-to-end acceptance is complete.
 
+### Browser lease versus agent work — operator decision 2026-12-09
+
+**Accepted contract; partial implementation, not yet production-accepted.**
+An agent's request, conversation or MCP caller connection is not a browser session.
+The Hand must separate four identities and lifetimes:
+
+1. **Agent work/caller:** short-lived authenticated MCP invocations or tasks.
+   Several authorized agents may explicitly select the same `bs_...` browser
+   session; an agent may use more than one session. A supplied session ID alone
+   never grants access. Ending a request, losing a caller connection, or an
+   agent pausing to think must not disconnect Chrome.
+2. **Hand-owned managed browser session (`bs_...`):** durable identity and
+   permission record in PostgreSQL, plus a separate *runtime lease* for the
+   period of browser use. The Hand arbitrates shared actions and owns the idle
+   deadline and lifecycle. The persisted record may outlive a closed lease.
+3. **Upstream MCP transport:** one live client connection per active managed
+   browser lease, retained and reused across agent calls. Multiple such clients
+   may connect to the **same** long-running local `npx @playwright/mcp` HTTP
+   server. Starting one local NPX process per group is not a requirement, and
+   closing a lease must never stop that operator-owned server or Chrome.
+4. **Chrome Extension tab group:** browser-visible set of tabs owned by the
+   particular upstream client. A group is not an agent session and not the
+   local server process. Only this owned group may be released.
+
+**Normal lifecycle:** establish the runtime lease on first authorized use;
+keep its upstream MCP connection alive while agents are active or temporarily
+idle; refresh a per-lease activity deadline on admitted browser operations,
+not on caller heartbeats, ordinary chat messages, passive status or panel
+refreshes. Protect pending operations and concurrent agents sharing the
+lease. The default comes from the existing Internal Chromium tab policy;
+the operator can independently change the external session idle timeout within
+the same validated input range (30–86400 seconds) in Control Panel. When no operation is in flight
+and the deadline expires, atomically mark the lease draining and prevent
+new actions from racing cleanup. Release debugger/tab ownership and **ungroup
+only that lease's tabs**, preserving the actual tabs, windows, cookies and
+navigation state. Verify the group release with the browser-side owner;
+only then close that lease's upstream MCP transport, mark the runtime lease
+closed and publish the existing session-change event. Reuse is permitted
+before expiry, and an authorized subsequent use may create a fresh lease
+without resurrecting the retired group.
+
+**Critical upstream gap:** in the current installed upstream/extension flow,
+disconnecting an MCP client may leave a *gray Chrome group* and does not
+acknowledge the requested tab ungrouping. The public Playwright MCP tool
+catalog has no scoped `ungroup_owned_tabs` operation. `--close-tabs-on-disconnect`
+is not an acceptable substitute because it closes user tabs. A browser-side
+capability (or separately reviewed device-local extension integration) must
+provide narrowly scoped release and positive acknowledgement before automatic
+idle cleanup can claim success. If unavailable, report `cleanup_pending`,
+retain durable ownership evidence and do **not** create another group
+implicitly. Never ungroup unrelated user groups or treat a guessed title
+or URL as group identity. Token-based automatic extension approval is a
+separate requirement from agent-creation consent.
+
+**Abnormal failures:** if the Hand, NPX process, Chrome relay or transport
+crashes, a preserved TCP/MCP session cannot be assumed. Detect the failure,
+invalidate stale references and reconcile group ownership before any new
+attempt; report unreconciled groups explicitly. `resume-session` may be an
+optional recovery mechanism after an unexpected loss but is **not part of
+normal idle management** and is not required merely because an agent stopped
+speaking. Manual recovery must never silently seize a group owned by another
+client. PostgreSQL owns rights, not Chrome's live connection; Valkey attempt
+history cannot prove release or ownership.
+
+**Implemented in Hand / API / Panel:** `Sessions::connection` retains one
+upstream client per `bs_...`, while `Sessions::call` serializes operations
+across agents. The external lease policy is stored in the separate
+`playwright_hand.lease_configuration` PostgreSQL table (SQLite equivalent
+in tests); this does not add fields to the strict legacy configuration JSON,
+so rollback remains possible. It is revision-checked, editable through the
+same numeric/switch controls as Internal tab idle policy, and is read on each
+existing cleanup tick without requiring a service restart. Authorized browser
+operations renew a lease; agent chat, status, and administrator tab reads do
+not. A draining lease holds its per-session action lock; active operations
+cannot be interrupted. Session events expose `group_release_pending`
+through the existing authorized API and WebSocket invalidation.
+
+**Remaining external capability:** the owner may advertise a private
+`browser_release_group` MCP tool returning
+`{"released":true,"preserved_tabs":true}` for **only the invoking MCP client's
+group**. The Hand requires this positive acknowledgement before closing that
+client. Official `@playwright/mcp@0.0.86` and Playwright Extension 0.7.0 do
+not currently advertise such a tool. On that provider the Hand reports
+`group_release_pending` and retains the transport rather than leaving a
+new gray orphan. A concrete provider-side extension implementation and live
+Chrome acceptance are still necessary for automatic group dissolution.
+`browser_disconnect` and session deletion retain their separately documented
+existing semantics; they are not proofs of safe group ungrouping.
+Do not describe full lifecycle cleanup as deployed until real-extension tests
+verify exact-group release without tab closure, failures, unexpected upstream
+loss, and independent recovery.
+
+
 ## Backend routing
 
 The 29 public MCP tools use Internal by default and explicitly selected named

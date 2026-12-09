@@ -8,6 +8,8 @@ function source(path: string): string {
   return readFileSync(fileURLToPath(new URL("../src/" + path, import.meta.url)), "utf8")
 }
 const editor = source("pages/services/web/playwright/settings/ManagedSessions.vue")
+const managementApi = source("shared/api/browser.ts")
+
 const page = source("pages/services/web/playwright/PlaywrightPage.vue")
 const api = source("shared/api/browser.ts")
 
@@ -60,4 +62,21 @@ describe("agent-created Playwright sessions are live-managed, not user-created",
     expect(editor).toContain('draftError.value = caught instanceof Error')
     expect(editor).toContain('v-if="draftError" role="alert"')
   })
+
+  test("operator-configured external retention follows Internal tab settings and exposes pending group release", () => {
+    expect(editor).toContain('InputNumber')
+    expect(editor).toContain('Switch')
+    expect(editor).toContain('leaseDraft.idle_timeout_seconds')
+    expect(editor).toContain(':min="30"')
+    expect(editor).toContain(':max="86400"')
+    expect(editor).toContain('saveBrowserLeasePolicy')
+    expect(editor).toContain('browserManagedRuntime')
+    expect(editor).toContain('group_release_pending')
+    expect(editor).not.toContain('setInterval(')
+    expect(managementApi).toContain('"/api/browser/sessions/lease-policy"')
+    expect(managementApi).toContain('"/api/browser/sessions/runtime"')
+    expect(en.managedSessions.leaseTimeout).toBeTruthy()
+    expect(ru.managedSessions.leaseTimeout).toBeTruthy()
+  })
+
 })

@@ -47,6 +47,12 @@ pub struct Session {
 pub type ExternalRuntimePolicy = crate::policies::BrowserPolicy;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct BrowserLeasePolicy {
+    pub idle_close_enabled: bool,
+    pub idle_timeout_seconds: u64,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Configuration {
     pub revision: i32,
     pub prompt_english: String,
@@ -58,6 +64,8 @@ pub struct Configuration {
     pub agent_session_creation_enabled: bool,
     #[serde(default)]
     pub creation_window_until: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_policy: Option<BrowserLeasePolicy>,
     pub sessions: Vec<Session>,
 }
 
@@ -125,12 +133,20 @@ impl ClientConfig {
 }
 pub async fn read(token: &ServiceToken) -> Result<Configuration, ApiError> {
     ClientConfig::new(token)?
-        .request::<_, ()>(Method::GET, PATH, None)
+        .request::<_, ()>(
+            Method::GET,
+            &format!("{PATH}?include_lease_policy=true"),
+            None,
+        )
         .await
 }
 pub async fn update(token: &ServiceToken, input: Configuration) -> Result<Configuration, ApiError> {
     ClientConfig::new(token)?
-        .request(Method::PUT, PATH, Some(&input))
+        .request(
+            Method::PUT,
+            &format!("{PATH}?include_lease_policy=true"),
+            Some(&input),
+        )
         .await
 }
 pub async fn creation_policy(
@@ -141,8 +157,26 @@ pub async fn creation_policy(
     ClientConfig::new(token)?
         .request(
             Method::PUT,
-            &format!("{PATH}/creation-policy"),
+            &format!("{PATH}/creation-policy?include_lease_policy=true"),
             Some(&serde_json::json!({"revision":revision,"enabled":enabled})),
+        )
+        .await
+}
+pub async fn runtime_sessions(token: &ServiceToken) -> Result<serde_json::Value, ApiError> {
+    ClientConfig::new(token)?
+        .request::<_, ()>(Method::GET, &format!("{PATH}/runtime-sessions"), None)
+        .await
+}
+pub async fn lease_policy(
+    token: &ServiceToken,
+    revision: i32,
+    policy: BrowserLeasePolicy,
+) -> Result<Configuration, ApiError> {
+    ClientConfig::new(token)?
+        .request(
+            Method::PUT,
+            &format!("{PATH}/lease-policy"),
+            Some(&serde_json::json!({"revision":revision,"policy":policy})),
         )
         .await
 }
@@ -154,7 +188,7 @@ pub async fn creation_window(
     ClientConfig::new(token)?
         .request(
             Method::POST,
-            &format!("{PATH}/creation-window"),
+            &format!("{PATH}/creation-window?include_lease_policy=true"),
             Some(&serde_json::json!({"revision":revision,"enabled":enabled})),
         )
         .await

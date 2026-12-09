@@ -3,13 +3,17 @@
 use crate::{
     external::{External, ExternalError, PolicyClient},
     mcp::adapter,
-    session_policy::{Configuration, Rights, Session, Store, StoreError},
+    session_policy::{BrowserLeasePolicy, Configuration, Rights, Session, Store, StoreError},
     settings::Settings,
     valkey_state::{StateError, ValkeyState},
 };
 use rmcp::model::CallToolResult;
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::Mutex;
 
 #[derive(Clone)]
@@ -20,6 +24,8 @@ pub struct Sessions {
     // for all agents intentionally sharing a managed session.
     operation_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     runtime: Option<ValkeyState>,
+    lease_activity: Arc<Mutex<HashMap<String, Instant>>>,
+    release_pending: Arc<Mutex<HashSet<String>>>,
 }
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
@@ -41,6 +47,8 @@ impl Sessions {
             connections: Arc::new(Mutex::new(HashMap::new())),
             operation_locks: Arc::new(Mutex::new(HashMap::new())),
             runtime: None,
+            lease_activity: Arc::new(Mutex::new(HashMap::new())),
+            release_pending: Arc::new(Mutex::new(HashSet::new())),
         }
     }
     pub fn with_runtime(mut self, runtime: ValkeyState) -> Self {
@@ -80,6 +88,7 @@ impl Sessions {
         // creation admission or create/delete sessions outside its owner methods.
         if next.agent_session_creation_enabled != current.agent_session_creation_enabled
             || next.creation_window_until != current.creation_window_until
+            || next.lease_policy != current.lease_policy
             || next.sessions != current.sessions
         {
             return Err(StoreError::Invalid.into());
@@ -109,6 +118,16 @@ impl Sessions {
             .set_creation_window(revision, enabled, chrono::Utc::now().timestamp())
             .await?;
         self.notify("admission", None, Some(saved.revision)).await;
+        Ok(saved)
+    }
+
+    pub async fn set_lease_policy(
+        &self,
+        revision: i32,
+        policy: BrowserLeasePolicy,
+    ) -> Result<Configuration, SessionError> {
+        let saved = self.store.set_lease_policy(revision, policy).await?;
+        self.notify("policy", None, Some(saved.revision)).await;
         Ok(saved)
     }
 
@@ -161,7 +180,14 @@ impl Sessions {
         result["mode"] = json!("external");
         result["connection_armed"] = json!(session.connection_armed);
         result["auto_connect"] = json!(session.auto_connect);
-        if result["connected"] != true
+        result["managed_lease_policy"] = json!(config.lease_policy);
+        result["group_release_pending"] = json!(self.release_pending.lock().await.contains(id));
+        if result["group_release_pending"] == true && result["connected"] != true {
+            result["connection_state"] = json!("group_release_pending");
+            result["next_action"] = json!(
+                "The old Chrome group may remain after transport loss. Restore or explicitly release its ownership before starting a replacement connection."
+            );
+        } else if result["connected"] != true
             && result["connecting"] != true
             && let Some(runtime) = &self.runtime
         {
@@ -206,6 +232,14 @@ impl Sessions {
         let _guard = operation_lock.lock().await;
         let external = self.connection(id).await?;
         let status = external.status().await?;
+        // Never start a replacement Chrome group after idle cleanup
+        // detected a lost transport with unverified browser-side ownership.
+        if self.release_pending.lock().await.contains(id)
+            && status["connected"] != true
+            && status["connecting"] != true
+        {
+            return Err(SessionError::Browser(ExternalError::ManualRecoveryRequired));
+        }
         if status["connected"] != true
             && status["connecting"] != true
             && self.runtime.is_some()
@@ -246,14 +280,28 @@ impl Sessions {
             }
         }
         let mut result = external.connect().await?;
+        self.lease_activity
+            .lock()
+            .await
+            .insert(id.to_owned(), Instant::now());
+        self.release_pending.lock().await.remove(id);
         result["session_id"] = json!(id);
         self.notify("connection", Some(id), None).await;
         crate::flow::step("managed.connect", "complete", "upstream_status_returned");
         Ok(result)
     }
     pub async fn disconnect(&self, id: &str) -> Result<Value, SessionError> {
+        let operation_lock = {
+            let mut locks = self.operation_locks.lock().await;
+            locks
+                .entry(id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _guard = operation_lock.lock().await;
         let external = self.connection(id).await?;
         let mut result = external.disconnect().await?;
+        self.lease_activity.lock().await.remove(id);
         result["session_id"] = json!(id);
         self.notify("connection", Some(id), None).await;
         Ok(result)
@@ -269,6 +317,8 @@ impl Sessions {
         let _guard = operation_lock.lock().await;
         self.store.delete_session(id, revision).await?;
         self.notify("deleted", Some(id), None).await;
+        self.lease_activity.lock().await.remove(id);
+        self.release_pending.lock().await.remove(id);
         let existing = self.connections.lock().await.remove(id);
         if let Some(connection) = existing {
             // Deletion is durable even if an upstream disconnect fails.
@@ -300,9 +350,13 @@ impl Sessions {
                     "connection_available"
                 });
             }
+            status["group_release_pending"] =
+                json!(self.release_pending.lock().await.contains(&session.id));
             sessions.push(json!({"session_id":session.id,"label":session.label,"rights":session.rights,"connection_armed":session.connection_armed,"auto_connect":session.auto_connect,"status":status}));
         }
-        Ok(json!({"sessions":sessions,"count":sessions.len(),"default_backend":"internal"}))
+        Ok(
+            json!({"sessions":sessions,"count":sessions.len(),"default_backend":"internal","managed_lease_policy":config.lease_policy}),
+        )
     }
     pub async fn call(
         &self,
@@ -330,6 +384,19 @@ impl Sessions {
             return Err(SessionError::Denied);
         }
         let external = self.connection(id).await?;
+        // Never allow a failed direct tool call to clear the unresolved-group
+        // barrier and turn a later Connect into a replacement Chrome group.
+        // Status is passive and does not initialize a new upstream transport.
+        let transport = external.status().await?;
+        if transport["connected"] != true || transport["browser_ready"] != true {
+            return Err(SessionError::Browser(
+                if self.release_pending.lock().await.contains(id) {
+                    ExternalError::ManualRecoveryRequired
+                } else {
+                    ExternalError::Disconnected
+                },
+            ));
+        }
 
         // The official Chrome extension exposes no durable tab ID. If an
         // administrator's per-tab handle disappears (external navigation,
@@ -370,15 +437,26 @@ impl Sessions {
             // An explicit open within a named session may add a tab to that group's inventory.
             args["new_tab"] = json!(true);
         }
-        let reply = if name == "browser_pages" {
+        // Only a fully admitted browser operation refreshes retention.
+        self.lease_activity
+            .lock()
+            .await
+            .insert(id.to_owned(), Instant::now());
+        self.release_pending.lock().await.remove(id);
+        let result = if name == "browser_pages" {
             if let Some(inventory) = guarded_inventory {
-                inventory
+                Ok(inventory)
             } else {
-                external.unified_call(name, args, settings).await?
+                external.unified_call(name, args, settings).await
             }
         } else {
-            external.unified_call(name, args, settings).await?
+            external.unified_call(name, args, settings).await
         };
+        self.lease_activity
+            .lock()
+            .await
+            .insert(id.to_owned(), Instant::now());
+        let reply = result?;
         if name == "browser_pages" {
             let mut inventory = reply
                 .structured_content
@@ -397,6 +475,86 @@ impl Sessions {
         }
         Ok(reply)
     }
+    /// Reconcile external browser leases using the operator's current stored
+    /// duration. One tick does not assume the provider can ungroup Chrome tabs:
+    /// without an acknowledged release, the transport is deliberately retained.
+    pub async fn reap_idle(&self) -> Result<(), SessionError> {
+        self.reap_idle_at(Instant::now()).await
+    }
+
+    async fn reap_idle_at(&self, current: Instant) -> Result<(), SessionError> {
+        let config = self.store.read().await?;
+        if !config.lease_policy.idle_close_enabled {
+            self.release_pending.lock().await.clear();
+            return Ok(());
+        }
+        let timeout = Duration::from_secs(config.lease_policy.idle_timeout_seconds);
+        let connections = self.connections.lock().await.clone();
+        let known_ids: HashSet<_> = config.sessions.iter().map(|s| s.id.clone()).collect();
+        for (id, external) in connections {
+            if !known_ids.contains(&id) {
+                continue;
+            }
+            let lock = {
+                let mut locks = self.operation_locks.lock().await;
+                locks
+                    .entry(id.clone())
+                    .or_insert_with(|| Arc::new(Mutex::new(())))
+                    .clone()
+            };
+            let Ok(_active) = lock.try_lock() else {
+                continue; // An agent is using the group; never interrupt it.
+            };
+            let expired = self
+                .lease_activity
+                .lock()
+                .await
+                .get(&id)
+                .is_some_and(|last| {
+                    current
+                        .checked_duration_since(*last)
+                        .is_some_and(|age| age >= timeout)
+                });
+            if !expired {
+                self.release_pending.lock().await.remove(&id);
+                continue;
+            }
+            if self.release_pending.lock().await.contains(&id) {
+                continue;
+            }
+            let status = external.status().await?;
+            if status["connecting"] == true {
+                continue;
+            }
+            // The upstream transport and browser group are separate. A regular
+            // disconnect leaves a gray Chrome group; it is NOT cleanup.
+            if status["connected"] == true {
+                match external.release_owned_group().await {
+                    Ok(true) => {
+                        external.disconnect().await?;
+                        self.lease_activity.lock().await.remove(&id);
+                        self.release_pending.lock().await.remove(&id);
+                        self.notify("connection", Some(&id), None).await;
+                    }
+                    Ok(false) | Err(_) => {
+                        let inserted = self.release_pending.lock().await.insert(id.clone());
+                        if inserted {
+                            self.notify("connection", Some(&id), None).await;
+                        }
+                    }
+                }
+            } else {
+                // Transport loss does not prove a disconnected Chrome group
+                // was released; retain an explicit unresolved state.
+                let inserted = self.release_pending.lock().await.insert(id.clone());
+                if inserted {
+                    self.notify("connection", Some(&id), None).await;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn managed_pages(
         &self,
         id: &str,
@@ -411,5 +569,289 @@ impl Sessions {
         Ok(result
             .structured_content
             .unwrap_or_else(|| json!({"count":0,"pages":[]})))
+    }
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+    use axum::Router;
+    use briareus_hand_core::ServiceIdentity;
+    use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
+    use rmcp::{
+        ErrorData, ServerHandler,
+        model::*,
+        service::{RequestContext, RoleServer},
+    };
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone)]
+    struct Upstream {
+        supports_release: bool,
+        releases: Arc<AtomicUsize>,
+    }
+    impl ServerHandler for Upstream {
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+                .with_server_info(Implementation::new("lease-fixture", "1"))
+        }
+        async fn list_tools(
+            &self,
+            _: Option<PaginatedRequestParams>,
+            _: RequestContext<RoleServer>,
+        ) -> std::result::Result<ListToolsResult, ErrorData> {
+            let mut tools = vec![
+                serde_json::from_value(
+                    json!({"name":"browser_tabs","inputSchema":{"type":"object"}}),
+                )
+                .unwrap(),
+            ];
+            if self.supports_release {
+                tools.push(serde_json::from_value(json!({
+                    "name":"browser_release_group","inputSchema":{"type":"object","additionalProperties":false}
+                })).unwrap());
+            }
+            Ok(ListToolsResult::with_all_items(tools))
+        }
+        async fn call_tool(
+            &self,
+            request: CallToolRequestParams,
+            _: RequestContext<RoleServer>,
+        ) -> std::result::Result<CallToolResponse, ErrorData> {
+            let reply = match request.name.as_ref() {
+                "browser_tabs" => CallToolResult::success(vec![ContentBlock::text(
+                    "### Result\n- 0: (current) [Lease](https://lease.fixture/)".to_owned(),
+                )]),
+                "browser_release_group" if self.supports_release => {
+                    self.releases.fetch_add(1, Ordering::SeqCst);
+                    CallToolResult::structured(json!({"released":true,"preserved_tabs":true}))
+                }
+                _ => return Err(ErrorData::invalid_params("unsupported", None)),
+            };
+            Ok(CallToolResponse::Complete(reply))
+        }
+    }
+
+    async fn fixture(supports_release: bool) -> (Sessions, Upstream, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let provider = Upstream {
+            supports_release,
+            releases: Arc::new(AtomicUsize::new(0)),
+        };
+        let router: Router = private_mcp_router(
+            provider.clone(),
+            ServiceIdentity::new("playwright", "Lease Fixture", "web").unwrap(),
+            "fixture".into(),
+            PrivateMcpSettings::from_csv(None, None),
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(":memory:"))
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
+            .execute(&pool).await.unwrap();
+        let config = Configuration {
+            agent_session_creation_enabled: true,
+            external_mcp_url: uri,
+            ..Configuration::default()
+        };
+        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
+            .bind(serde_json::to_string(&config).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        (Sessions::new(Store::Sqlite(pool)), provider, task)
+    }
+
+    fn dummy_settings(root: &std::path::Path) -> Settings {
+        Settings {
+            cdp_url: "http://127.0.0.1:9222".into(),
+            endpoint: crate::cdp::Endpoint::parse("http://127.0.0.1:9222").unwrap(),
+            control_url: "http://127.0.0.1:9001/RPC2".into(),
+            control_token: "fixture".into(),
+            workspace: root.into(),
+            profile_dir: root.join("profile"),
+            transfer_dir: root.join("transfers"),
+            executable_path: "/usr/bin/chromium".into(),
+            timezone: "UTC".into(),
+            timeout: Duration::from_secs(3),
+            click_timeout: Duration::from_secs(3),
+            deadlines: crate::lifecycle::Deadlines {
+                connect: Duration::from_secs(3),
+                startup: Duration::from_secs(4),
+                reconnect_backoff: Duration::from_secs(10),
+            },
+            developer_sync_timeout: Duration::from_secs(2),
+            idle_cleanup_interval: Duration::from_secs(10),
+            max_snapshot_text_chars: 4000,
+            max_snapshot_elements: 50,
+        }
+    }
+
+    async fn connected(sessions: &Sessions, id: &str) {
+        sessions.connect(id).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let state = sessions.status(id).await.unwrap();
+                if state["connecting"] == false {
+                    assert_eq!(state["browser_ready"], true, "{state}");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_without_confirmed_ungroup_retains_live_mcp_transport() {
+        let (sessions, provider, task) = fixture(false).await;
+        let session = sessions.create("agent work".into(), None).await.unwrap();
+        connected(&sessions, &session.id).await;
+        assert_eq!(
+            sessions.status(&session.id).await.unwrap()["session_connect_count"],
+            1
+        );
+        sessions.lease_activity.lock().await.insert(
+            session.id.clone(),
+            Instant::now() - Duration::from_secs(3600),
+        );
+        sessions.reap_idle_at(Instant::now()).await.unwrap();
+        let status = sessions.status(&session.id).await.unwrap();
+        assert_eq!(
+            status["connected"], true,
+            "never leave a gray group by guessing"
+        );
+        assert_eq!(status["group_release_pending"], true);
+        assert_eq!(provider.releases.load(Ordering::SeqCst), 0);
+        // Updating the operator policy to a longer duration cancels the pending
+        // release without reconnecting or replacing the existing group.
+        let current = sessions.configuration().await.unwrap();
+        sessions
+            .set_lease_policy(
+                current.revision,
+                BrowserLeasePolicy {
+                    idle_timeout_seconds: 7200,
+                    ..current.lease_policy
+                },
+            )
+            .await
+            .unwrap();
+        sessions.reap_idle_at(Instant::now()).await.unwrap();
+        assert_eq!(
+            sessions.status(&session.id).await.unwrap()["group_release_pending"],
+            false
+        );
+        assert_eq!(
+            sessions.status(&session.id).await.unwrap()["session_connect_count"],
+            1
+        );
+        assert_eq!(
+            sessions.status(&session.id).await.unwrap()["managed_lease_policy"]["idle_timeout_seconds"],
+            7200
+        );
+        // A second agent's Connect reuses the already-owned transport.
+        sessions.connect(&session.id).await.unwrap();
+        assert_eq!(
+            sessions.status(&session.id).await.unwrap()["session_connect_count"],
+            1
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn lost_transport_with_unreleased_group_rejects_replacement_connection() {
+        let (sessions, _, task) = fixture(false).await;
+        let session = sessions.create("agent".into(), None).await.unwrap();
+        connected(&sessions, &session.id).await;
+        sessions
+            .connection(&session.id)
+            .await
+            .unwrap()
+            .disconnect()
+            .await
+            .unwrap();
+        sessions.lease_activity.lock().await.insert(
+            session.id.clone(),
+            Instant::now() - Duration::from_secs(3600),
+        );
+        sessions.reap_idle_at(Instant::now()).await.unwrap();
+        let status = sessions.status(&session.id).await.unwrap();
+        assert_eq!(status["group_release_pending"], true);
+        assert_eq!(status["connection_state"], "group_release_pending");
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            matches!(
+                sessions
+                    .call(
+                        &session.id,
+                        "browser_pages",
+                        json!({}),
+                        &dummy_settings(dir.path())
+                    )
+                    .await,
+                Err(SessionError::Browser(ExternalError::ManualRecoveryRequired))
+            ),
+            "a stale direct browser call cannot clear the unresolved group barrier"
+        );
+        assert_eq!(
+            sessions.status(&session.id).await.unwrap()["group_release_pending"],
+            true
+        );
+        assert!(
+            matches!(
+                sessions.connect(&session.id).await,
+                Err(SessionError::Browser(ExternalError::ManualRecoveryRequired))
+            ),
+            "never create a second Chrome group while the previous group is unaccounted for"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn idle_release_requires_acknowledged_group_ungroup_and_preserved_tabs() {
+        let (sessions, provider, task) = fixture(true).await;
+        let session = sessions.create("other agent".into(), None).await.unwrap();
+        connected(&sessions, &session.id).await;
+        sessions.lease_activity.lock().await.insert(
+            session.id.clone(),
+            Instant::now() - Duration::from_secs(3600),
+        );
+        let lock = {
+            let mut locks = sessions.operation_locks.lock().await;
+            locks
+                .entry(session.id.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let busy = lock.lock().await;
+        sessions.reap_idle_at(Instant::now()).await.unwrap();
+        assert_eq!(
+            provider.releases.load(Ordering::SeqCst),
+            0,
+            "a live agent operation must prevent cleanup"
+        );
+        drop(busy);
+        sessions.reap_idle_at(Instant::now()).await.unwrap();
+        assert_eq!(provider.releases.load(Ordering::SeqCst), 1);
+        let status = sessions.status(&session.id).await.unwrap();
+        assert_eq!(status["connected"], false);
+        assert_eq!(status["group_release_pending"], false);
+        assert!(
+            sessions
+                .configuration()
+                .await
+                .unwrap()
+                .session(&session.id)
+                .is_ok(),
+            "browser lease closure preserves the managed session metadata"
+        );
+        task.abort();
     }
 }
