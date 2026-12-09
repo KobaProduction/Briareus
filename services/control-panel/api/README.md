@@ -113,6 +113,23 @@ and local ZIP exports to the Hand. Only the export route accepts a bounded
 32 MiB binary response with ZIP media type and signature; other management
 responses retain their JSON limits. Export responses are non-cacheable.
 
+## Server-owned SSD cache administration (#598)
+
+Authenticated `GET /admin/api/terminal/build-cache` reads the Server native
+managed Cargo ownership inventory; `GET /admin/api/terminal/build-cache/prune`
+performs only a safe dry-run. A separately authorized and confirmed
+`POST /admin/api/terminal/build-cache/prune` applies one bounded native
+orphan-only cleanup pass through explicit Server MCP operations. There is no
+arbitrary shell input, no deletion of active project builds or package stores,
+and no Panel-owned cache inventory. A disconnected Server fails closed.
+
+## Focused Dashboard workspace reader (#598)
+
+`GET /admin/api/dashboard/workspace` returns only the cached Server Workspace
+statistics and their freshness metadata. It avoids account, legacy audit and
+Ghidra snapshot dependencies, while preserving the previous aggregate
+`/admin/api/dashboard` response unchanged for compatible rolling deployments.
+
 ## Transitional Gateway-owned MCP audit reader (#594)
 
 The API exposes authenticated, read-only
@@ -122,7 +139,12 @@ It delegates to Gateway's existing private service-token connection at
 returns it with the same admin identity and `no-store` protections as the
 other `/admin/api/*` routes. This is a separate view of Gateway-owned
 append-only records; the API does not write into Gateway's audit store or
-make Gateway execution depend on this read. The legacy `/admin/api/calls`
-view and persisted history are unchanged until an explicit, deduplicated
-UI/storage migration. Read cursor refers to whole NDJSON lines, not event
+make Gateway execution depend on this read. An additional authenticated read-only endpoint,
+`GET /admin/api/calls/gateway/recent?limit=<1..100>&before=<optional-start-offset>`,
+forwards Gateway's bounded cursor-paginated retained history plus cumulative
+`total_calls`, without exposing client IDs, subjects, request arguments or
+response bodies. This endpoint requires the corresponding Gateway
+revision before the current-calls UI is rolled out. The legacy `/admin/api/calls`
+view and persisted history remain separate; deletion of archived Panel rows does
+not delete the Gateway journal. Read cursor refers to whole NDJSON lines, not event
 counts; interruption preserves unmatched `started` events as unknown.

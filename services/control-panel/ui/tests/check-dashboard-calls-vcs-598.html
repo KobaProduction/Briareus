@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>#598 Dashboard Calls VCS browser acceptance</title>
+<style>body{font:13px system-ui;margin:12px}pre{white-space:pre-wrap}iframe{display:block;width:390px;height:720px;border:1px solid #888}</style>
+<pre id="result" role="status">RUNNING</pre><iframe id="preview" title="Synthetic Dashboard Calls VCS"></iframe>
+<script type="module">
+const frame=document.querySelector('#preview'),out=document.querySelector('#result');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms)),doc=()=>frame.contentDocument,win=()=>frame.contentWindow;
+const report=s=>out.textContent+='\n'+s,assert=(v,m)=>{if(!v)throw Error(m)};
+async function until(fn,message){for(let i=0;i<140;i++){if(fn())return;await sleep(50)}throw Error(message)}
+function visible(e){return !!e&&e.getBoundingClientRect().width>0&&getComputedStyle(e).visibility!=='hidden'}
+function button(name){const b=[...doc().querySelectorAll('button')].find(x=>visible(x)&&x.textContent.trim()===name);assert(b,'Missing visible button '+name);return b}
+function dialog(){return [...doc().querySelectorAll('[role="alertdialog"]')].find(visible)}
+function switches(){return [...doc().querySelectorAll('main [role="switch"]')].filter(visible)}
+function clicked(el){assert(el,'Missing click target');el.click()}
+async function open(view){frame.src='/tests/dashboard-calls-vcs-598.fixture.html?view='+view;await new Promise(resolve=>frame.addEventListener('load',resolve,{once:true}));await until(()=>win()?.dashboardCallsVcsFixture&&doc()?.querySelector('main'),'Fixture failed to mount '+view);return win().dashboardCallsVcsFixture}
+try{
+ let f=await open('vcs'); await until(()=>switches().length===3,'Missing VCS policy switches');
+ assert(switches()[0].getAttribute('aria-checked')==='true','Initial GitHub policy incorrect');
+ clicked(switches()[0]);await until(()=>switches()[0].getAttribute('aria-checked')==='false','Policy draft toggle did not apply');
+ button('Refresh').click();await until(()=>!!dialog(),'Dirty VCS refresh did not request consent');
+ assert(f.settingsLoads===0,'Dirty VCS refresh ran before consent');
+ clicked([...dialog().querySelectorAll('button')].find(b=>b.textContent.trim()==='Cancel'));
+ await until(()=>!dialog(),'Cancel did not dismiss confirmation');
+ assert(switches()[0].getAttribute('aria-checked')==='false'&&f.settingsLoads===0,'Refresh Cancel discarded draft or queried API');
+ report('PASS VCS dirty refresh Cancel preserves draft and sends no HTTP request');
+ button('Refresh').click();await until(()=>!!dialog(),'Second dirty refresh missing confirm');
+ clicked([...dialog().querySelectorAll('button')].find(b=>b.textContent.trim()==='Confirm'));
+ await until(()=>f.settingsLoads===1&&switches()[0].getAttribute('aria-checked')==='true','Confirmed refresh did not reload authoritative GitHub policy');
+ report('PASS VCS confirmed refresh discards only with consent');
+ clicked(switches()[2]);await until(()=>switches()[2].getAttribute('aria-checked')==='true','VCS write draft missing');
+ f.deferSave=true;button('Save').click();await until(()=>f.saves===1&&switches().every(s=>s.disabled),'VCS in-flight write did not disable switches');
+ button('Save').click();await sleep(85);assert(f.saves===1,'VCS pending save dispatched duplicate request');
+ f.setProvider('gitlab');await until(()=>doc().body.textContent.includes('GitLab'),'Provider did not switch');
+ assert(switches()[0].getAttribute('aria-checked')==='false','New GitLab draft unexpectedly has GitHub policy');
+ assert(switches().every(s=>s.disabled),'New provider must not edit while previous settings write is unresolved');
+ f.deferSave=false;f.releaseSave();
+ await until(()=>switches().every(s=>!s.disabled),'Old provider save did not settle on new route');
+ assert(switches()[0].getAttribute('aria-checked')==='false'&&switches()[1].getAttribute('aria-checked')==='false','Old provider reply corrupted current GitLab policy');
+ clicked(switches()[1]);await until(()=>switches()[1].getAttribute('aria-checked')==='true','New provider edit failed after prior save settled');
+ assert(switches()[1].getAttribute('aria-checked')==='true','Old GitHub save overwrote new GitLab edit');
+ assert(f.policy().github.remote_source_mutations_enabled===true,'Old GitHub save was not applied to owning provider');
+ f.failSave=true;button('Save').click();
+ await until(()=>doc().querySelector('main [role="alert"]')?.textContent.includes('Synthetic policy write refused'),'VCS policy failure not announced');
+ assert(switches()[1].getAttribute('aria-checked')==='true'&&f.saves===2,'Rejected GitLab save lost draft or retried');
+ f.failSave=false;button('Save').click();
+ await until(()=>f.saves===3 && !doc().querySelector('main [role="alert"]'),'GitLab save retry failed');
+ report('PASS VCS rejected write announces error and retry retains draft');
+ report('PASS pending GitHub write never overwrites newer GitLab draft');
+ f.setLocale('ru');await until(()=>doc().body.textContent.includes('GitLab')&&doc().body.textContent.includes('Параметры'),'RU VCS language switch failed');
+ report('PASS VCS controls localize reactively');
+ f=await open('dashboard');
+ await until(()=>doc().querySelector('main [role="alert"]')?.textContent.includes('Synthetic Gateway journal unavailable'),'Dashboard Gateway error not visible');
+ f.failGateway=false;
+ clicked(button('Refresh'));
+ await until(()=>!doc().querySelector('main [role="alert"]')&&doc().body.textContent.includes('MCP requests'),'Dashboard retry did not recover Gateway metrics');
+ assert(!doc().body.textContent.includes('Ghidra projects')&&!doc().body.textContent.includes('Enabled integrations'),'Dashboard still renders removed cards');
+ report('PASS Dashboard Gateway error and four-card metric recovery');
+ assert(doc().body.textContent.includes('147')&&doc().body.textContent.includes('325'),'Cumulative Gateway count is not displayed');
+ assert(doc().body.textContent.includes('Server SSD build caches'),'Connected Server SSD controls missing');
+ assert(doc().body.textContent.includes('Recent MCP requests')&&doc().body.textContent.includes('terminal_exec'),'MCP Calls table missing from Dashboard');
+ assert(doc().body.textContent.includes('01/01/2026'),'Absolute call timestamps missing');
+ assert(f.cacheClears===0,'Reading cache status unexpectedly triggered cleanup');
+ for (const width of [320,390,768,1280,1920]) {
+   frame.style.width=width+'px';
+   await until(()=>win().innerWidth===width,'Dashboard viewport resize failed '+width);
+   const grid=doc().querySelector('[aria-labelledby="dashboard-overview"] .grid');
+   assert(grid,'Dashboard metric grid missing');
+   const columns=getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length;
+   const expected=width>=1536?4:width>=640?2:1;
+   assert(columns===expected,'Dashboard '+width+'px should have '+expected+' columns, got '+columns);
+   assert(doc().documentElement.scrollWidth<=width+1,'Dashboard overflows '+width+'px viewport');
+   report('PASS Dashboard responsive '+width+'px: '+columns+' columns, no document overflow');
+ }
+ frame.style.width='390px';
+ button('Safely prune').click();await until(()=>!!dialog(),'Cache prune must ask for confirmation');
+ assert(f.cacheClears===0,'Cache prune executed before confirmation');
+ clicked([...dialog().querySelectorAll('button')].find(b=>b.textContent.trim()==='Cancel'));
+ await until(()=>!dialog(),'Cache prune cancel did not dismiss');
+ assert(f.cacheClears===0,'Cache prune cancel dispatched mutation');
+ report('PASS Server cache preview is read only and cancellation cannot prune');
+ f=await open('calls');await until(()=>doc().body.textContent.includes('terminal_exec'),'Gateway recent calls did not render');
+ assert(doc().body.textContent.includes('Recent MCP requests'),'Gateway current journal not the default view');
+ report('PASS current Gateway calls load without legacy writes');
+ const priorCalls=f.gatewayReads;
+ button('Load older calls').click();
+ await until(()=>f.gatewayReads>priorCalls,'Gateway older-history cursor was not fetched');
+ report('PASS MCP Calls loads older history beyond initial 100 without truncating');
+ button('Control Panel archive').click();
+ await until(()=>doc().body.textContent.includes('terminal_exec'),'Historical calls journal did not render');
+ const callRow=[...doc().querySelectorAll('[role="row"]')].find(row=>row.textContent.includes('terminal_exec'));
+ assert(callRow,'Calls journal row missing');clicked(callRow);
+ await until(()=>!!doc().querySelector('[role="dialog"]'),'Call details did not open');
+ f.endSession();await until(()=>!doc().querySelector('[role="dialog"]'),'Call details survived session reset');
+ report('PASS call details close when journal session authority resets');
+ f.startSession();await until(()=>doc().body.textContent.includes('terminal_exec'),'Call journal did not reload after session reset');
+ const search=doc().querySelector('main input[placeholder]');assert(search,'Calls search field absent');
+ f.failCalls=true;
+ const setter=Object.getOwnPropertyDescriptor(win().HTMLInputElement.prototype,'value').set; setter.call(search,'synthetic');search.dispatchEvent(new(win().Event)('input',{bubbles:true}));search.dispatchEvent(new(win().KeyboardEvent)('keyup',{key:'Enter',bubbles:true}));
+ await until(()=>doc().querySelector('main [role="alert"]')?.textContent.includes('Synthetic calls journal unavailable'),'Calls search failure not announced');
+ report('PASS Calls filter failure is visible without unhandled rejection');
+ for (const width of [320,390,768,1280]) {
+   frame.style.width=width+'px'; await until(()=>win().innerWidth===width,'Calls viewport resize failed '+width);
+   assert(doc().documentElement.scrollWidth<=width+1,'Calls page overflows '+width+'px viewport');
+ }
+ report('PASS Calls responsive 320/390/768/1280px');
+ document.title='PASS — Dashboard Calls VCS';report('ALL CHECKS PASSED');
+}catch(e){document.title='FAIL — Dashboard Calls VCS';report('FAIL: '+String(e.message||e))}
+</script></html>

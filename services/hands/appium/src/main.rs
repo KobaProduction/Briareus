@@ -41,7 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bind_host = read("BIND_HOST", "127.0.0.1");
     let listener = tokio::net::TcpListener::bind((bind_host.as_str(), port)).await?;
     let environment = read("DEPLOYMENT_ENVIRONMENT", "local");
-    let identity = ServiceIdentity::new("appium", "Appium", "mobile")?;
+    let identity = ServiceIdentity::new("appium", "Appium", "virtualization")?;
     let discovery = DiscoveryRegistry::new(
         DiscoveryConfig {
             enabled: flag("RUST_MCP_DISCOVERY_ENABLED", false)?,

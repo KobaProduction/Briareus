@@ -175,6 +175,68 @@ impl Telemetry {
             .await
     }
 
+/// Correlated, bounded audit of every Playwright MCP route and upstream stage.
+    /// A fixed call identifier ties short stage spans/logs together even when
+    /// an upstream approval continues in a spawned task. The values contain
+    /// no URL, page content, selector, request body, provider token or secret.
+    pub fn record_playwright_flow(
+        &self,
+        call_id: &str,
+        route: &'static str,
+        session_id: &str,
+        page_target: &'static str,
+        new_tab: &'static str,
+        tool: &str,
+        stage: &'static str,
+        outcome: &'static str,
+        detail: &str,
+    ) {
+        let safe_text = |text: &str, max: usize| {
+            !text.is_empty()
+                && text.len() <= max
+                && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        };
+        // Apply the boundary at the exporter too, not only at the Playwright
+        // caller. No future dynamic URL, selector or provider payload can
+        // accidentally become a high-cardinality or sensitive OTLP attribute.
+        if call_id.len() != 32
+            || !call_id.bytes().all(|b| b.is_ascii_hexdigit())
+            || !matches!(route, "internal" | "legacy_external" | "managed" | "managed_catalog" | "catalog")
+            || (session_id != "" && (!session_id.starts_with("bs_") || !safe_text(session_id, 64)))
+            || (tool != "tools/list" && !safe_text(tool, 100))
+            || !safe_text(stage, 64)
+            || !safe_text(outcome, 40)
+            || !safe_text(detail, 100)
+        {
+            return;
+        }
+        let Some(inner) = &self.inner else { return };
+        let attrs = [
+            ("mcp.flow.id", call_id.to_owned()),
+            ("mcp.flow.route", route.to_owned()),
+            ("mcp.flow.session_id", session_id.to_owned()),
+            ("mcp.flow.page_target", page_target.to_owned()),
+            ("mcp.flow.new_tab", new_tab.to_owned()),
+            ("mcp.tool", tool.to_owned()),
+            ("mcp.flow.stage", stage.to_owned()),
+            ("mcp.flow.outcome", outcome.to_owned()),
+            ("mcp.flow.detail", detail.to_owned()),
+        ];
+        let span_attrs = attrs.iter().map(|(key, value)| KeyValue::new(*key, value.clone())).collect::<Vec<_>>();
+        let mut span = inner.tracer
+            .span_builder("mcp.playwright.flow")
+            .with_kind(SpanKind::Internal)
+            .with_attributes(span_attrs)
+            .start(&inner.tracer);
+        span.end();
+        emit_diagnostic(
+            &inner.logger,
+            DiagnosticSeverity::Info,
+            "Playwright MCP flow",
+            attrs,
+        );
+    }
+
     pub fn record_outcome(
         &self,
         scope: &'static str,

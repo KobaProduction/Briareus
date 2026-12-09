@@ -4,7 +4,7 @@ One browser provider with internal and external modes at `/mcp`. Internal browse
 and the Browser Operator attach to the independent Chromium dependency. External mode
 adapts an explicitly configured, user-managed official Playwright MCP to the same public tools.
 The provider owns Browser Operator `/operator/ws` and private `/cdp/page/{target_id}` routes.
-The native CDP transport does not require Google's Chrome DevTools MCP package. Internal `browser_screenshot` and `browser_snapshot` capture the selected authorized target through a short-lived, dedicated page CDP socket rather than the shared browser-wide control connection. Full-page screenshots retain explicit CSS document dimensions and the existing 100-million-pixel and 32-MiB publication bounds. Both browser operations retain their existing per-page serialization, policy and active-tab protection; failures never silently fall back, restart Chromium or replay an uncertain capture. All Playwright MCP failures preserve severity and attach fixed `mcp.failure.stage` and `mcp.failure.category` labels to the existing single OTLP error event and span; no page content, URL, selector or raw exception text is exported.
+The native CDP transport does not require Google's Chrome DevTools MCP package. Internal `browser_screenshot` and `browser_snapshot` capture the selected authorized target through a short-lived, dedicated page CDP socket rather than the shared browser-wide control connection. Full-page screenshots retain explicit CSS document dimensions and the existing 100-million-pixel and 32-MiB publication bounds. Both browser operations retain their existing per-page serialization, policy and active-tab protection; failures never silently fall back, restart Chromium or replay an uncertain capture. All Playwright MCP failures preserve severity and attach fixed `mcp.failure.stage` and `mcp.failure.category` labels to the existing single OTLP error event and span; no page content, URL, selector or raw exception text is exported. Each admitted MCP invocation also produces correlated INFO logs and stage spans in SigNoz (`body=Playwright MCP flow`, attributes `mcp.flow.id`, `mcp.flow.route`, `mcp.flow.session_id`, `mcp.tool`, `mcp.flow.stage`, `mcp.flow.outcome`, `mcp.flow.detail`). Traced stages include routing, Valkey history, one-shot admission, upstream MCP initialization, catalog lookup, tab inventory and actual upstream tool method/result. Only allowlisted route/stage data and bounded protocol identifiers are exported, never request bodies, authentication credentials, URLs, selectors or page content.
 
 Browser downloads share `SERVER_MOUNT_PATH/browser/downloads` with Server. Browser profile
 volumes remain unchanged. The unnamed external-browser runtime policy now belongs to
@@ -33,215 +33,165 @@ upstream application, browser extension, authentication, or network settings.
 
 ## Named managed sessions and English agent guidance
 
-A separate, opt-in **named External session** is selected with a `session_id`
-(`bs_...`) rather than a process-global External mode. Calling
-`browser_pages()` without a selector **always uses Internal Chromium**. When the
-user explicitly asks for an External browser, agents can follow this workflow:
+A named External session uses a stable Briareus `session_id` (`bs_...`) and its own
+upstream MCP client, page handles, snapshot references, and operation lock.
+The default for every browser tool **without** `session_id` is the independent
+Internal Chromium. The agent's English guidance is editable in Control Panel
+and available via MCP `prompts/get(browser_workflow)` and relevant tool descriptions:
+only use External when the user explicitly asks for or mentions an external
+browser session. This is guidance, not an extra operator authorization gate.
 
-1. `browser_sessions()` lists the Briareus-owned named sessions and their
-   connection states. It does **not** enumerate arbitrary Chrome groups owned by
-   another client or disconnected gray groups.
-2. `browser_session_create({"label":"Agent review"})` creates durable metadata
-   with administrator-defined default rights. An optional `rights` object
-   requests narrower rights but cannot exceed the administrator's defaults. It does not open a Chrome tab or initialize a connection.
-3. `browser_connect({"session_id":"bs_..."})` establishes/reuses a
-   **separate upstream MCP client** for that session. The official extension may
-   request approval. Briareus adds no separate access-confirmation prompt.
-4. Poll `browser_status({"session_id":"bs_..."})`, then inspect
-   `browser_pages({"session_id":"bs_..."})`. Pass that session ID with later
-   actions. Supplying an existing `page_id` acts on the existing tab; omitting
-   `page_id` from an explicit `browser_open` opens a new tab **within that named
-   session**, without the legacy `new_tab` confirmation flag.
-5. `browser_disconnect({"session_id":"bs_..."})` affects only its named session. Multiple agents
-   may deliberately select the **same** session and accept upstream tab-selection
-   contention; distinct named sessions have separate clients, tab handles,
-   snapshot refs and operation locks.
-
-The full English (ASCII text) agent instruction is editable in Control Panel alongside
-session/tab permissions. It is returned from MCP `prompts/get` using the fixed
-name `browser_workflow`, and appended to important `tools/list` descriptions.
-MCP clients may cache tool descriptions or not fetch prompts automatically;
-refresh/reconnect the MCP catalog after editing guidance. Neither an available
-External connector nor knowledge of a session ID is an additional Briareus
-user-confirmation step: **Internal-first is guidance**, not a hard approval gate.
+1. `browser_sessions()` lists named sessions and connection state; it cannot enumerate
+   arbitrary physical groups owned by other Chrome Extension clients.
+2. `browser_session_create({})` creates a named session with an automatically generated
+   label, **all six technical rights enabled**, and `auto_connect=true`.
+   Optional `label` and `rights` may customize the new session. Creation only
+   saves metadata; it does not contact Chrome or open tabs.
+3. `browser_connect({"session_id":"bs_..."})` reuses an existing connected
+   upstream client or creates one on demand. With `auto_connect=true`, no
+   Briareus administrator approval is required for repeated attempts.
+   With auto-connect disabled, the session administrator can grant exactly
+   one new connection attempt via `connection_armed=true`. The PostgreSQL
+   revision-checked grant is consumed *before* contacting Chrome.
+4. Poll `browser_status({"session_id":"bs_..."})` and list tabs using
+   `browser_pages({"session_id":"bs_..."})`. Pass the same session ID
+   to every later operation. `browser_open` with a page ID navigates that tab;
+   without a page ID it deliberately creates a tab in the selected session.
+5. `browser_disconnect({"session_id":"bs_..."})` affects this connection only.
+   Multiple agents can deliberately select the same session and accept tab
+   contention; separate sessions do not share their MCP clients or refs.
 
 ### Owner-managed configuration and permissions
 
-The Playwright Hand owns its own `playwright_hand.configuration` row in the
-node's existing PostgreSQL database. The native schema is created and checked
-on Hand startup. The table stores an optimistic revision, English MCP prompt,
-named session labels, External endpoint, administrator-set default grants, session rights and optional per-tab
-rights. Database reads happen at each named-session operation; a database
-outage denies managed operations rather than using stale permissions.
-The persisted record may also contain the typed `external_runtime_policy`
-compatibility object used by earlier administration. It is validated and
-preserved across Hand and Control Panel API reads/writes; it is **not** an
-additional source of named-session grants, nor an environment variable or
-separate database. Unknown configuration fields remain rejected.
-The Control Panel API uses a fixed, service-token-authenticated, private HTTP
-management contract at `/internal/playwright/administration`, and never reads
-or writes Playwright-owned tables directly. The Hand can run and serve managed
-sessions with both panel applications absent. The unnamed External connection
-reads the owner-local policy separately from the named sessions endpoint;
-editing one endpoint never silently rewrites or disables the other.
+The Playwright Hand owns its `playwright_hand.configuration` record in the
+existing node PostgreSQL. It contains revisioned English instructions, endpoint,
+session labels, per-session rights, optional tab overrides, and connection mode.
+The schema is initialized lazily when the first managed operation needs it.
+Control Panel API is an authenticated management client of the Hand's private
+`/internal/playwright/administration` endpoints; it does not own this data.
+The Hand works with both Control Panel applications offline. Failed policy
+reads or corrupt payloads block managed operations, but not Internal Chromium.
 
-The default rights for newly created named sessions are Read, Navigate and
-Interact; Developer, Files and Unsafe Code are off. Tab-level restrictions are
-bounded by the parent session rights. Overrides bind to the opaque `ext_...` page handle in that session. The
-upstream extension provides positional indices and title/URL, not a durable
-physical Chrome tab ID. When a managed agent navigates or interacts with a
-specified tab, the Hand preserves its page handle **only after verifying that
-the selected tab is uniquely addressable and every other tab is unchanged**;
-per-tab grants and revocations therefore survive verified Hand-owned navigation.
-Element references remain snapshot-scoped and must still be refreshed.
+The stored `external_runtime_policy` object is retained, validated and preserved
+across legacy administration writes for data compatibility. This does **not**
+reinstate the retired unnamed External connector or grant rights to named
+sessions. Missing or unknown policy fields never authorize an External caller.
 
-If a user, the extension, or another client changes a restricted tab outside
-the managed session, the missing/stale handle **blocks all agent operations in
-that named session**, including page listing and new-tab creation; the broader
-session rights are never silently substituted. The authenticated operator can
-still use **List connected tabs** in Control Panel, remove the stale override,
-then apply the same restriction to the newly observed tab before saving.
-Explicitly removing an override restores its parent session grants. A closed
-restricted tab or a Hand restart can require the same rebind process. Since
-the upstream does not expose immutable tab identity, an indistinguishable tab
-replacement between two observations cannot be detected; use session-level
-restrictions for guarantees that must survive arbitrary external changes. `run_code_unsafe` requires Read, Interact, Developer and Unsafe Code to be
-explicitly enabled; normal JavaScript evaluation requires Read, Interact and
-Developer rights.
+New sessions use **Read, Navigate, Interact, Developer, Files and Unsafe Code,
+all enabled**. A previously saved restrictive global `session_defaults`
+record is retained for data compatibility but does not silently restrict new
+sessions. Already stored rights of existing sessions are **not broadened** by
+creating or editing another session. Individual session/tab rights can be
+disabled, and tab rights are bounded by their parent session grants.
+Unsafe code still requires Read, Interact, Developer and Unsafe Code on the
+target; ordinary JS evaluation requires Read, Interact and Developer.
 
-Managed sessions are a built-in part of the Playwright Hand; there is no
-separate enable flag or additional database service. The Hand uses the existing
-node PostgreSQL by default, with the same standard `POSTGRES_HOST`,
-`POSTGRES_PORT`, `POSTGRES_DATABASE`, `POSTGRES_USERNAME`, and
-`POSTGRES_PASSWORD` settings as other V1 Hands. In Coolify, link the already
-existing environment-scoped Shared Variable `POSTGRES_PASSWORD` using
-`{{environment.POSTGRES_PASSWORD}}` on each Playwright resource. Do not copy
-the secret or create Playwright-specific credentials. Database or migration
-failure at startup is reported rather than silently bypassing stored rights.
+The Control Panel session list is a table with View/Edit and confirmed Delete.
+Editing opens one session's details: display label, automatic connection mode,
+conditional one-time authorization for manual mode, session rights, available
+tabs and their overrides. GET/PUT/DELETE for a specific session check the
+PostgreSQL revision and return conflicts rather than replacing concurrent
+edits. Deletion removes its metadata and disconnects only its upstream MCP
+client; **it never closes or deletes actual Chrome user tabs**.
 
-An explicitly selected `PLAYWRIGHT_DATABASE_BACKEND=sqlite` and
-`PLAYWRIGHT_SQLITE_PATH` are reserved for isolated local fixtures and are not
-configured in production Compose. Session
-metadata survives Hand restarts, but **active MCP/extension transport ownership
-is process-local**; reconnecting may require manually selecting the correct
-group in the extension. Never auto-close orphaned Chrome tabs to hide this.
+Per-tab overrides follow the opaque `ext_...` handle in the named session.
+Hand-owned navigation preserves a handle only when identity is verified.
+When an externally modified tab loses verified identity, the session's
+agent operations fail closed until the administrator rebinds/removes its
+stale override; neither session-level rights nor newly created tabs can bypass
+that restriction. The official extension exposes positional indices and
+URLs/titles, not immutable physical tab IDs.
 
-The legacy shared External settings remain under the collapsed compatibility
-section of the Control Panel; the managed-session editor is primary.
+The existing Valkey, configured by the standard node `VALKEY_*` settings,
+records that a connection may have created a Chrome group before upstream
+initialization starts. It is history/observability, **not an authorization
+source or a persisted MCP transport**. When auto-connect is enabled, this
+history does not block a requested new connection. Valkey availability still
+fails closed for new attempts; on manual sessions PostgreSQL consumes the
+one-shot grant even if the upstream attempt subsequently fails. The V1 Valkey
+is RAM-only and its history may be lost on a Valkey restart. PostgreSQL
+remains the durable source of session rights and connection mode.
 
-The upstream MCP and official Chrome extension must independently support
-multiple simultaneous client sessions. Source-level unit tests cannot prove
-browser-group isolation on a particular installed extension version; verify a
-real two-agent/two-group acceptance before production rollout.
+The Hand uses the shared `POSTGRES_HOST`, `POSTGRES_PORT`,
+`POSTGRES_DATABASE`, `POSTGRES_USERNAME`, and `POSTGRES_PASSWORD`.
+Existing Coolify Shared Variables supply passwords. No new database,
+service, feature flag or Playwright-only secret is introduced.
+`PLAYWRIGHT_DATABASE_BACKEND=sqlite` and `PLAYWRIGHT_SQLITE_PATH`
+are limited to isolated test fixtures. The historical typed
+`external_runtime_policy` data can remain in existing records for lossless
+migration, but no unnamed External client or Legacy Control Panel operation
+can be reached in the current runtime.
+
+### Chrome Extension approval is independent of Briareus session policy
+
+`auto_connect=true` removes the *Briareus administrative one-shot grant*.
+It **does not** bypass permissions enforced by Chrome or its official
+extension. Automatic browser-side approval requires configuring the separately
+launched upstream `playwright-mcp --extension` process with its supported
+`PLAYWRIGHT_MCP_EXTENSION_TOKEN` and compatible extension version.
+Briareus does not automatically pass a Control Panel token to that independent
+process or take control of unrelated existing tabs. Where supported, upstream
+`--resume-session --session-name` can reclaim a compatible, free gray group
+with appropriate token/version/profile conditions. Otherwise a new group or
+browser confirmation may still be necessary. Never delete or close user tabs
+to hide old groups. A fresh named MCP connection after Hand restart cannot
+be called a seamless continuation of the old transport.
+
+Local unit tests cannot prove the installed extension version's behavior.
+Validate two agents/two groups, auto-create, manual one-shot mode,
+restart/resume, and browser-side approval separately against a real Chrome
+Extension before claiming that end-to-end acceptance is complete.
 
 ## Backend routing
 
-The public MCP catalog has a fixed 29 tools (the original 27 plus two named-session operations). It does not append the upstream
-browser tool catalog or advertise duplicate `external_*` browser tools. Internal
-is the default. The shared MCP HTTP transport is stateless, so mode is explicit
-per call; connecting External never changes another caller's default.
+The 29 public MCP tools use Internal by default and explicitly selected named
+External sessions via `session_id`. `mode=external` without a session ID,
+including knowledge of an `ext_...` page ID by itself, is rejected with
+an actionable `browser_sessions` instruction. There is no process-global
+External selector, unnamed connection, Legacy Control Panel Connect/Reset,
+or implicit fallback from External failures to Internal.
 
-- `browser_connect({"mode":"external"})` starts/reuses the configured upstream
-  connection. The owner may need to approve access in the existing browser.
-  Poll `browser_status({"mode":"external"})` to observe readiness and capabilities.
-- `browser_pages({"mode":"external"})` and
-  `browser_open({"mode":"external","url":"https://example.com"})` explicitly
-  choose External when no page handle is supplied.
-- Use the returned `page_id` for `browser_snapshot`, `browser_click`, `browser_fill`,
-  `browser_press`, `browser_select_option`, navigation, or close. Opaque External
-  handles imply External; a contradictory explicit mode is rejected. Calls without
-  mode or an External handle use Internal. Status without mode preserves the
-  existing Control Panel response contract; explicit mode adds routing capabilities.
-- `browser_disconnect({"mode":"external"})` explicitly disconnects the shared
-  upstream session, affecting other External callers. It does not stop Chromium.
-  The four old Control Panel lifecycle RPC names remain unadvertised compatibility
-  entry points for independently deployed existing consumers.
+Page selection, verification and an upstream action are serialized for each
+named session. An External handle belongs to its session; ambiguous title/URL
+pairs cannot be targeted. Unchanged unique tabs preserve handles across
+unrelated inventory changes; verified Hand-owned navigation preserves the
+selected handle. Element references are snapshot-scoped and invalidated on
+inventory changes. Never replay a mutation with an unknown outcome.
 
-External page handles represent uniquely identifiable upstream tab titles and
-URLs, not raw positional indices. Unchanged unique tabs retain their page IDs
-across unrelated additions, removals, reordering and neighboring navigation.
-A changed tab receives a new handle if the change is observed out of band;
-verified navigation or interaction initiated by the Hand preserves the
-original selected-tab handle. Read-only revalidation of the same
-approved MCP session also preserves these page IDs while invalidating element
-references. A new upstream MCP session or explicit Disconnect invalidates all
-old page IDs. Element references are invalidated on inventory change and must
-be refreshed through a snapshot. Equal title/URL
-pairs are ambiguous and cannot be acted on. The official extension does not
-expose stable physical Chrome tab IDs through Playwright MCP, so a deleted tab
-replaced by an indistinguishable tab between inventories cannot be detected.
+Named External sessions advertise the common operations and provider-specific
+capabilities supported by their currently connected upstream. The
+`browser_capability` operation uses only advertised upstream operations;
+its output is the provider's actual result. Opaque element refs or explicit
+`selector:` prefixes target elements. The provider's unsafe code operation
+is not silently substituted for ordinary DOM actions. Unsupported native CDP
+operations (process controls, workspace upload/download, native viewport,
+load-state wait) must return explicit errors, not browser-side fallbacks.
+Inline PNG screenshot bytes are required for publishing in the shared Server
+workspace; a remote screenshot path remains an upstream remote path.
 
-**Agent workflow:** start with `browser_status(mode=external)` and
-`browser_pages(mode=external)`. Reuse the returned `page_id` for
-`browser_open(url,page_id)` when navigating an existing tab. Calling
-`browser_open(url)` with no page ID is **rejected in External mode whenever
-an approved tab already exists**, preventing accidental duplicates. Set
-`new_tab=true` to explicitly add another Chrome tab; if the approved group
-is empty, the first tab may be created without it. It is not a way to select
-an already open Chrome group. Calls without `mode=external`
-and without an external page handle route to Internal Chromium regardless of
-the previous Connect result. Page selection, verification and an action are
-serialized through the existing upstream connection owner. References belong to
-the latest External snapshot and exact page; refresh after actions or another
-snapshot. This cannot make independent physical browser changes atomic. Stale
-or ambiguous identities are rejected; an uncertain outcome is not automatically
-replayed, and an External failure never falls back to Internal.
+The extension grants selected Chrome tabs/groups to a specific upstream MCP
+client, not a global list. It exposes no reliable `list_groups`,
+`reattach_group`, `ungroup_orphan` or stable physical tab ID through
+its public tab inventory. Independent clients cannot automatically commandeer
+one another's active groups. The source-owned Valkey attempt marker is for
+history, not for granting or reconstructing such ownership.
 
-Status reports the supported common operations and explicitly available
-provider-specific capabilities. `browser_capability` invokes a named advanced
-operation on an External page using the advertised argument schema; its reply is
-the actual provider result. Target arguments use opaque snapshot references or an
-explicit `selector:` prefix. Remote paths are not shared-workspace files. Native
-workspace upload/download, native load-state wait, native viewport override,
-managed process controls and other native-only operations are not silently
-emulated. Shared-workspace screenshots require actual inline PNG data; when the
-provider returns only a remote file path, use the explicitly remote screenshot
-capability instead. The provider's unsafe code capability is never used to
-implement normal browser actions. Whole external browser shutdown is not mapped
-to managed Chromium's close-all operation. External resources, resource templates
-and prompts retain their namespace and existing connection lifecycle.
+### External connection continuity
 
-The user owns deployment, availability and access configuration of the external
-MCP. Briareus only connects to it and operates within the configured session.
-The official Chrome Extension grants a particular selected group or set of
-tabs, not all Chrome windows: the upstream `browser_tabs` API has no
-`list_groups`, `reattach_group`, or `ungroup_orphan` operation. Briareus cannot
-truthfully list or clean groups it has never been granted. The official
-Extension 0.6.0 intentionally colors orphan groups gray when its relay channel
-closes; it does not destroy them. Closing actual user tabs just to hide a
-gray group is not an acceptable replacement for group-only cleanup.
+Repeated named `browser_connect(session_id)` calls reuse the same
+in-process connection while it is active/initializing. A transient tool error
+never blindly replays an unknown mutation or reinitializes the upstream
+without a deliberate new call. When the transport is genuinely disconnected,
+the `auto_connect` setting controls whether a fresh client attempt is
+admitted. Disabled auto-connect requires an administrator's consumed one-shot
+grant; enabled auto-connect permits new attempts without extra operator action.
+The official Chrome Extension may keep disconnected groups gray; connection
+history is observable but cannot restore its transport. Browser-side resume
+requires the separate upstream token/session-name configuration described
+above. If a browser debugger detaches or an extension relay fails, diagnose
+the upstream rather than silently replacing the user's selected tab.
 
-### External extension connection continuity
 
-Briareus maintains one shared external MCP client for all callers of this Hand.
-Repeated `browser_connect(mode=external)` while a connection is active or
-already initializing reuses the same session and approval task. If a browser
-operation times out, the Hand never replays its unknown outcome or replaces
-the MCP transport merely because the tool call failed. Instead, it retains an
-open upstream session, disables further operations, and requires a read-only
-catalog/tab revalidation through Connect before resuming.
-
-When the upstream session is **actually closed**, Connect reports
-`manual_recovery_required` rather than silently opening a second Chrome
-tab group. The Control Panel's explicit Reset is a deliberate new-session
-request, **not a promise to restore tab ownership**. The official Playwright
-Extension retains disconnected tab groups as gray groups; where supported,
-choose the **existing gray group** on the upstream approval page rather than
-a new blank tab. A Chrome debugger detach, restricted-frame navigation or
-extension-relay failure is owned by the upstream extension and requires
-upstream diagnosis; a Briareus MCP transport repair cannot force Chrome to
-regrant an abandoned debugger attachment.
-
-The separately launched upstream `playwright-mcp --extension` process owns
-`PLAYWRIGHT_MCP_EXTENSION_TOKEN`, profile selection, session name and any
-upstream resume behavior. A token saved in the current Control Panel is a
-**future managed-launcher setting**, not automatically supplied to that
-independent process. Upstream `--resume-session --session-name` requires
-a compatible extension version, a configured token and a unique matching free
-gray group; without those prerequisites it can create a **new blank group**.
-Verify the actual installed extension rather than assuming this feature is
-available. Never close or clean user tab groups automatically to conceal a
-failed connection.
 
 Foreground operations and idle cleanup share one owned CDP connection, bounded
 startup deadlines and a reconnect cooldown. Dropping an MCP request cannot

@@ -139,6 +139,17 @@ pub fn scope(provider: Provider, public: bool) -> &'static str {
         (Provider::GitLab, false) => "project-dependent",
     }
 }
+// Legacy Panel-backed directories return `sources`; the owner-local account
+// store introduced during #594 currently returns `accounts`. Accept either
+// exact schema, but never silently choose when both are supplied.
+fn directory_rows(value: &Value) -> Result<&Vec<Value>, HandError> {
+    let object = value.as_object().ok_or(HandError::InvalidResponse)?;
+    match (object.get("sources"), object.get("accounts")) {
+        (Some(Value::Array(rows)), None) | (None, Some(Value::Array(rows))) => Ok(rows),
+        _ => Err(HandError::InvalidResponse),
+    }
+}
+
 pub async fn list<D: AccountDirectory>(
     directory: &D,
     provider: Provider,
@@ -146,9 +157,7 @@ pub async fn list<D: AccountDirectory>(
     anonymous: bool,
 ) -> Result<Value, HandError> {
     let sources = directory.sources().await?;
-    let rows = sources["sources"]
-        .as_array()
-        .ok_or(HandError::InvalidResponse)?;
+    let rows = directory_rows(&sources)?;
     let mut accounts = Vec::new();
     for row in rows {
         let auth = row["auth_type"]
@@ -211,4 +220,72 @@ pub async fn list<D: AccountDirectory>(
     }
     accounts.push(public);
     Ok(json!({"count":accounts.len(),"accounts":accounts}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use briareus_hand_core::ResolvedAccount;
+
+    struct Directory(Value);
+    impl AccountDirectory for Directory {
+        fn provider(&self) -> &str {
+            "github"
+        }
+        async fn sources(&self) -> Result<Value, HandError> {
+            Ok(self.0.clone())
+        }
+        async fn resolve(&self, _: &str) -> Result<ResolvedAccount, HandError> {
+            Err(HandError::AccountUnavailable)
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_and_owner_local_directory_shapes_have_equal_safe_public_output() {
+        let owner = json!({
+            "id":"example-id", "alias":"example", "provider":"github", "auth_type":"github_app",
+            "base_url":"https://api.github.com", "enabled":true,
+            "credential":"must-not-leak", "encrypted":"must-not-leak"
+        });
+        let original = list(
+            &Directory(json!({"sources":[owner.clone()],"count":1})),
+            Provider::GitHub,
+            "",
+            true,
+        )
+        .await
+        .unwrap();
+        let migrated = list(
+            &Directory(json!({"accounts":[owner],"count":1})),
+            Provider::GitHub,
+            "",
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(original, migrated);
+        assert_eq!(migrated["count"], 2); // selected App + explicit public reader
+        assert_eq!(migrated["accounts"][0]["preferred_selector"], "example");
+        assert_eq!(migrated["accounts"][0]["auth_type"], "github_app");
+        assert_eq!(migrated["accounts"][1]["id"], "public");
+        assert!(!migrated.to_string().contains("must-not-leak"));
+    }
+
+    #[tokio::test]
+    async fn ambiguous_or_malformed_directory_schema_fails_closed() {
+        for payload in [
+            json!({}),
+            json!({"sources":null}),
+            json!({"accounts":{}}),
+            json!({"sources":[],"accounts":[]}),
+            json!({"sources":[],"accounts":null}),
+            json!({"sources":[{"auth_type":"github_app"}]}),
+            json!({"accounts":[{"alias":"example"}]}),
+        ] {
+            assert!(matches!(
+                list(&Directory(payload), Provider::GitHub, "", true).await,
+                Err(HandError::InvalidResponse)
+            ));
+        }
+    }
 }

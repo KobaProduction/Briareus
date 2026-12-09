@@ -53,7 +53,7 @@ The UI has explicit source owners, not just folders with FSD names:
 
 - `app/` owns the authenticated shell, `SidebarNav`, `RealtimeStatus` and the login-only `AuthLocaleSwitch`; pages only provide route screens.
 - `widgets/provider-configuration` composes provider account settings and the independent VCS, Grafana and SigNoz policy features across five routes. Feature slices export their supported integration contracts through `index.ts`, not another slice's implementation paths.
-- `features/call-history` owns the session-bound Pinia MCP Calls journal, realtime reconciliation and Calls explorer operations; both Dashboard and Calls consume the same store. `entities/invocation` owns the neutral `CallStatus` presentation.
+- `features/call-history` owns the session-bound **legacy Control Panel MCP Calls archive**, realtime reconciliation and archive explorer operations. The Calls screen defaults to a separate, read-only Gateway recent-audit view, and Dashboard reads that same Gateway metric source independently. Neither current view treats legacy rows as authoritative new MCP traffic. `entities/invocation` owns the neutral `CallStatus` presentation.
 - `entities/provider-account` owns the shared account-record cache, session-scoped reconciliation and public read model. `features/accounts` owns account administration UI and commands; the app and Calls screen consume the entity store without importing that feature.
 - `shared/ui` owns generic controls, headless mechanics and design tokens, not the application sidebar or a provider-specific call status. The Bun `tests/fsd-boundaries.test.ts` guard scans Vue/TypeScript imports, sibling slices, public APIs and runtime cycles.
 
@@ -92,10 +92,15 @@ Unknown connected providers get their own MCP connection URL without requiring a
 new hardcoded navigation entry.
 
 Provider pages follow the UI groups under `pages/services/`: Version control
-(`svc`), Web, Emulators and Simulators (`appium`), Development, Infrastructure,
+(`svc`), Web, Virtualization and Emulation (`appium`), Development, Infrastructure,
 Observability and Analysis. The
 presentation groups do not change discovery IDs, permissions or transport
 namespaces. Serena belongs to Development, and Server belongs to Infrastructure.
+The Virtualization and Emulation presentation group corresponds to the
+`virtualization` MCP namespace. The group is intended to collect independently
+owned emulator, simulator, VM and resource-intensive build/test environment
+Hands when those exist; Appium currently supports only approved Android/iOS
+WebDriver sessions and does not provide generic VM/build operations.
 The Server page has Files and Terminal sections under `services/server/files`
 and `services/server/terminal`; the previous `server/files`, `server/terminal`,
 `files` and `terminal` routes remain supported. Internal and external browsers
@@ -168,6 +173,45 @@ Hand's revision, approval or permission checks. The browser-only
 failure, pending write, retry, keyboard close, and 320px RU geometry. Its
 fixture API is mocked and blocks production HTTP; it is not evidence that
 real account credentials or ZITADEL sign-in were exercised.
+
+### Dashboard MCP activity and Workspace (#598)
+
+Dashboard calls the dedicated, backward-compatible `/api/dashboard/workspace`
+reader so unrelated Ghidra/account snapshots are not prerequisites for its
+Workspace tiles. The older aggregate `/api/dashboard` contract remains for
+rolling upgrades and other existing consumers.
+
+Dashboard uses four overview cards: **cumulative Gateway MCP admissions** since
+this persistent journal began (not the last-100 row count), average latency over
+an operator-selectable window of 20, 50 or 100 recent completed calls, Workspace
+free space and Workspace size. The count is reconstructed from all journal
+records on Gateway restart and increments only after an admitted record is
+synchronized. An unknown outcome has no fabricated latency. REST refresh and
+realtime metric snapshots reconcile the count without duplicating an account
+cache; request errors stay visible. The full-width MCP Calls table is restored
+under the metrics with **absolute timestamps** and a link to the complete
+paginated Gateway history. Ghidra project and integration/authentication cards
+stay in their own pages. The shared table lives under the
+`widgets/gateway-call-history` owner rather than importing another page.
+
+MCP Calls pages through all *retained* Gateway entries using explicit byte-offset
+start IDs; batches are bounded to 100, but the history and cumulative count
+are **not truncated to 100**. The historical Control Panel archive remains a
+separate tab with its existing filters and deletion operations; those never
+modify Gateway's protected append-only journal. This is not infinite storage:
+Gateway's existing 256 MiB budget remains fail-closed until an independently
+approved archiving/retention design is implemented. No caller identities,
+arguments or results are revealed in the Gateway projection.
+
+When `server` is connected, Dashboard additionally shows Server-owned managed
+Cargo SSD cache size, SSD free space and safe prune eligibility. The read-only
+preview and confirmed POST use explicit `build_cache_status` /
+`build_cache_prune` Server MCP tools and `/api/terminal/build-cache[/prune]`
+administration endpoints; there is no generic user-supplied shell command. Only
+old, registered orphan Cargo intermediate directories that pass native lock,
+lease, filesystem identity and process-reference checks can be removed.
+Active worktrees, package stores, toolchains and existing projects are never
+implicitly cleaned. Unavailable cache evidence is not displayed as zero.
 
 ### Dashboard snapshot and destructive-action contracts
 

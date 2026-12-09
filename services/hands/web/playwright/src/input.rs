@@ -2,7 +2,7 @@
 //! passed as JSON data; no arbitrary evaluation surface is exposed to MCP.
 use crate::page::{PageError, PageSession};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 use tokio::time::{Instant, sleep, timeout_at};
 type Result<T> = std::result::Result<T, PageError>;
 
@@ -46,6 +46,34 @@ fn point(value: &Value) -> Result<(f64, f64)> {
     Ok((x, y))
 }
 
+/// Chromium may acknowledge CDP input without dispatching DOM events to a
+/// background renderer. Emulate focus only while dispatching trusted input;
+/// never bring the physical tab to the foreground or replay the action.
+async fn with_input_focus<T>(
+    page: &PageSession,
+    operation: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    page.call(
+        "Emulation.setFocusEmulationEnabled",
+        json!({"enabled": true}),
+    )
+    .await?;
+    let outcome = operation.await;
+    // Always attempt to release the emulated focus, including failed input.
+    let restore = page
+        .call(
+            "Emulation.setFocusEmulationEnabled",
+            json!({"enabled": false}),
+        )
+        .await;
+    match outcome {
+        Ok(value) => {
+            restore?;
+            Ok(value)
+        }
+        Err(error) => Err(error),
+    }
+}
 impl PageSession {
     pub async fn click(&self, reference: &str, deadline: Duration) -> Result<()> {
         let until = Instant::now() + deadline;
@@ -86,51 +114,57 @@ impl PageSession {
             }
             sleep(Duration::from_millis(50)).await;
         };
-        // Dispatch once; never replay a click after a possibly committed write.
-        self.call(
-            "Input.dispatchMouseEvent",
-            json!({"type":"mouseMoved","x":x,"y":y,"button":"none","buttons":0}),
-        )
-        .await?;
-        // Mouse movement can expose a tooltip or another overlay.
-        let confirm = element(self, reference, "click", "").await?;
-        ready(&confirm)?;
-        let current = point(&confirm)?;
-        if (current.0 - x).abs() >= 0.5 || (current.1 - y).abs() >= 0.5 {
-            return Err(PageError::StaleRef);
-        }
-        self.call(
-            "Input.dispatchMouseEvent",
-            json!({"type":"mousePressed","x":x,"y":y,"button":"left","buttons":1,"clickCount":1}),
-        )
-        .await?;
-        self.call(
-            "Input.dispatchMouseEvent",
-            json!({"type":"mouseReleased","x":x,"y":y,"button":"left","buttons":0,"clickCount":1}),
-        )
-        .await?;
-        Ok(())
+        with_input_focus(self, async {
+            // Dispatch once; never replay a click after a possibly committed write.
+            self.call(
+                "Input.dispatchMouseEvent",
+                json!({"type":"mouseMoved","x":x,"y":y,"button":"none","buttons":0}),
+            )
+            .await?;
+            // Mouse movement can expose a tooltip or another overlay.
+            let confirm = element(self, reference, "click", "").await?;
+            ready(&confirm)?;
+            let current = point(&confirm)?;
+            if (current.0 - x).abs() >= 0.5 || (current.1 - y).abs() >= 0.5 {
+                return Err(PageError::StaleRef);
+            }
+            self.call(
+                "Input.dispatchMouseEvent",
+                json!({"type":"mousePressed","x":x,"y":y,"button":"left","buttons":1,"clickCount":1}),
+            )
+            .await?;
+            self.call(
+                "Input.dispatchMouseEvent",
+                json!({"type":"mouseReleased","x":x,"y":y,"button":"left","buttons":0,"clickCount":1}),
+            )
+            .await?;
+            Ok(())
+        })
+        .await
     }
     pub async fn fill(&self, reference: &str, value: &str, press_enter: bool) -> Result<()> {
         if value.len() > 1024 * 1024 {
             return Err(PageError::Input);
         }
         ready(&element(self, reference, "fill", "").await?)?;
-        if value.is_empty() {
-            self.key("Backspace").await?;
-        } else {
-            self.call("Input.insertText", json!({"text":value})).await?;
-        }
-        if press_enter {
-            self.key("Enter").await?;
-        }
-        Ok(())
+        with_input_focus(self, async {
+            if value.is_empty() {
+                self.key("Backspace").await?;
+            } else {
+                self.call("Input.insertText", json!({"text":value})).await?;
+            }
+            if press_enter {
+                self.key("Enter").await?;
+            }
+            Ok(())
+        })
+        .await
     }
     pub async fn press(&self, reference: &str, key: &str) -> Result<()> {
         // Validate before touching the page.
         Key::parse(key)?;
         ready(&element(self, reference, "focus", "").await?)?;
-        self.key(key).await
+        with_input_focus(self, self.key(key)).await
     }
     pub async fn select_option(&self, reference: &str, value: &str) -> Result<Value> {
         if value.len() > 65536 {

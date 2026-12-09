@@ -35,6 +35,14 @@ impl IntoResponse for Failure {
 impl From<SessionError> for Failure {
     fn from(e: SessionError) -> Self {
         match e {
+            SessionError::Policy(StoreError::ConnectionNotArmed) => Self(
+                StatusCode::CONFLICT,
+                "Automatic Chrome connection attempts are disabled; enable automatic connections or permit one attempt in session settings",
+            ),
+            SessionError::State(_) => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Valkey connection history unavailable; new Chrome approval denied",
+            ),
             SessionError::Policy(StoreError::Conflict) => {
                 Self(StatusCode::CONFLICT, "Playwright configuration changed")
             }
@@ -44,6 +52,22 @@ impl From<SessionError> for Failure {
             SessionError::Policy(StoreError::Invalid) => Self(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid Playwright configuration",
+            ),
+            SessionError::Policy(StoreError::StoredPayloadInvalid) => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Stored Playwright session policy JSON is invalid; administrator repair required",
+            ),
+            SessionError::Policy(StoreError::StoredPolicyInvalid) => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Stored Playwright session policy fails validation; administrator repair required",
+            ),
+            SessionError::Policy(StoreError::StoredRevisionMismatch) => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Playwright session policy revision mismatch; administrator repair required",
+            ),
+            SessionError::Policy(StoreError::Unavailable) => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Playwright session policy database is unavailable; verify PostgreSQL connectivity and schema",
             ),
             SessionError::TabIdentityChanged => Self(
                 StatusCode::CONFLICT,
@@ -87,6 +111,10 @@ pub fn router(sessions: Sessions, settings: Settings, token: &str) -> anyhow::Re
         .route(PATH, get(read).put(update))
         .route("/internal/playwright/administration/sessions", post(create))
         .route(
+            "/internal/playwright/administration/sessions/{id}",
+            get(session).put(update_session).delete(delete_session),
+        )
+        .route(
             "/internal/playwright/administration/sessions/{id}/pages",
             get(pages),
         )
@@ -106,6 +134,7 @@ async fn update(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Create {
+    #[serde(default)]
     label: String,
     #[serde(default)]
     rights: Option<crate::session_policy::Rights>,
@@ -118,6 +147,47 @@ async fn create(
         serde_json::to_value(admin.sessions.create(args.label, args.rights).await?)
             .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "serialization failed"))?,
     ))
+}
+async fn session(
+    State(admin): State<Admin>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    Ok(Json(
+        serde_json::to_value(admin.sessions.configuration().await?.session(&id)?)
+            .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "serialization failed"))?,
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateSession {
+    revision: i32,
+    session: crate::session_policy::Session,
+}
+async fn update_session(
+    State(admin): State<Admin>,
+    Path(id): Path<String>,
+    Json(args): Json<UpdateSession>,
+) -> Result<Json<crate::session_policy::Session>, Failure> {
+    Ok(Json(
+        admin
+            .sessions
+            .store()
+            .update_session(&id, args.revision, args.session)
+            .await?,
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteSession {
+    revision: i32,
+}
+async fn delete_session(
+    State(admin): State<Admin>,
+    Path(id): Path<String>,
+    Json(args): Json<DeleteSession>,
+) -> Result<Json<Value>, Failure> {
+    admin.sessions.delete(&id, args.revision).await?;
+    Ok(Json(json!({"deleted": true})))
 }
 async fn pages(State(admin): State<Admin>, Path(id): Path<String>) -> Result<Json<Value>, Failure> {
     Ok(Json(

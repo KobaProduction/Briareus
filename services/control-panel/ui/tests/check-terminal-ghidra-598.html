@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>#598 Terminal/Ghidra acceptance</title>
+<style>body{font:13px system-ui;margin:12px}pre{white-space:pre-wrap}iframe{display:block;width:390px;height:690px;border:1px solid #888}</style>
+<pre id="result" role="status">RUNNING</pre><iframe id="preview" title="Synthetic administration view"></iframe>
+<script type="module">
+const frame=document.querySelector('#preview'),out=document.querySelector('#result');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms)),doc=()=>frame.contentDocument,win=()=>frame.contentWindow;
+const report=s=>out.textContent+='\n'+s,assert=(v,m)=>{if(!v)throw Error(m)};
+async function until(fn,message){for(let i=0;i<130;i++){if(fn())return;await sleep(50)}throw Error(message)}
+function visible(e){return !!e&&e.getBoundingClientRect().width>0&&getComputedStyle(e).visibility!=='hidden'}
+function button(name){const b=[...doc().querySelectorAll('button')].find(x=>visible(x)&&x.textContent.trim()===name);assert(b,'Missing visible button '+name);return b}
+function headers(){return [...doc().querySelectorAll('[role="columnheader"]')].map(e=>e.textContent.trim()).join('|')}
+function modal(){return [...doc().querySelectorAll('.ant-modal')].find(visible)}
+function change(input,value){assert(input,'Missing editable field'); const setter=Object.getOwnPropertyDescriptor(win().HTMLInputElement.prototype,'value').set;setter.call(input,value);input.dispatchEvent(new(win().Event)('input',{bubbles:true}));input.dispatchEvent(new(win().Event)('change',{bubbles:true}));}
+async function open(view){frame.src='/tests/terminal-ghidra-598.fixture.html?view='+view;await new Promise(resolve=>frame.addEventListener('load',resolve,{once:true}));await until(()=>win().terminalGhidraFixture&&headers().length>4,'UI fixture failed to mount '+view);return win().terminalGhidraFixture}
+try{
+ let f=await open('terminal');
+ await until(()=>headers().includes('Job'),'Terminal heading missing');
+ f.setLocale('ru');await until(()=>headers().includes('Задача'),'Terminal job header did not switch to Russian');
+ assert(headers().includes('Действия'),'Terminal actions header did not switch');
+ report('PASS Terminal table headings switch EN → RU without remount');
+ f.setLocale('en'); await until(()=>[...doc().querySelectorAll('button')].some(x=>visible(x)&&x.textContent.trim()==='Save'),'English Terminal controls not applied');
+ const inputs=[...doc().querySelectorAll('.settings-card .ant-input-number-input')];assert(inputs.length===3,'Terminal policy fields missing');
+ change(inputs[0],'17');inputs[0].blur();
+ await until(()=>!button('Save').disabled,'Terminal policy edit not applied');
+ f.failSave=true;button('Save').click();
+ await until(()=>doc().querySelector('.settings-card [role="alert"]')?.textContent.includes('Synthetic policy refusal'),'Terminal policy failure not announced');
+ assert(f.saves===1,'Terminal policy failed to dispatch exactly once');
+ report('PASS Terminal rejected policy write stays visible and editable');
+ f.failSave=false;f.deferSave=true;button('Save').click();
+ await until(()=>f.saves===2 && inputs.every(x=>x.disabled),'Terminal pending save did not disable inputs');
+ button('Save').click();await sleep(90);assert(f.saves===2,'Terminal double write occurred');
+ f.deferSave=false;f.releaseSave();
+ await until(()=>!inputs[0].disabled&&!doc().querySelector('.settings-card [role="alert"]'),'Terminal successful retry not settled');
+ report('PASS Terminal pending save is single dispatch and recovers after retry');
+ f=await open('ghidra');
+ await until(()=>headers().includes('Name'),'Ghidra headings not mounted');
+ f.setLocale('ru');await until(()=>headers().includes('Имя'),'Ghidra project heading did not switch to Russian');
+ assert(headers().includes('Воркер'),'Ghidra worker header did not switch');
+ report('PASS Ghidra project/worker headings switch EN → RU');
+ f.setLocale('en'); await until(()=>[...doc().querySelectorAll('button')].some(x=>visible(x)&&x.textContent.trim()==='New project'),'English Ghidra controls not applied');
+ button('New project').click();await until(()=>!!modal(),'Ghidra create dialog did not open');
+ const name=modal().querySelector('input.field');change(name,'Retained test project');
+ await until(()=>!button('OK').disabled,'Create project OK disabled after name entry');
+ f.failCreate=true;button('OK').click();
+ await until(()=>modal()?.querySelector('[role="alert"]')?.textContent.includes('Synthetic project refusal'),'Ghidra rejected create not announced within dialog');
+ assert(name.value==='Retained test project' && f.creates===1,'Ghidra draft lost after rejection');
+ report('PASS Ghidra rejected create retains modal and draft');
+ f.failCreate=false;f.deferCreate=true;button('OK').click();
+ await until(()=>f.creates===2 && name.disabled,'Pending Ghidra create did not block editing');
+ button('OK').click();await sleep(90);assert(f.creates===2,'Duplicate Ghidra create operation');
+ f.deferCreate=false;f.releaseCreate();
+ await until(()=>!modal()&&doc().body.textContent.includes('Retained test project'),'Successful Ghidra create did not commit and close');
+ report('PASS Ghidra pending create cannot duplicate and retries successfully');
+ const idleInput=doc().querySelector('.settings-card .ant-input-number-input');assert(idleInput,'Ghidra policy input absent');
+ change(idleInput,'901');idleInput.blur();
+ f.failSave=true;button('Save').click();
+ await until(()=>doc().querySelector('.settings-card [role="alert"]')?.textContent.includes('Synthetic policy refusal'),'Ghidra policy refusal not announced');
+ assert(f.saves===1&&f.lastSaved.reverse_idle_timeout_seconds===901,'Ghidra policy update lost edited value');
+ f.failSave=false;f.deferSave=true;button('Save').click();
+ await until(()=>f.saves===2&&idleInput.disabled,'Ghidra pending policy save is not locked');
+ button('Save').click();await sleep(85);assert(f.saves===2,'Ghidra pending policy save was duplicated');
+ f.deferSave=false;f.releaseSave();
+ await until(()=>!idleInput.disabled&&!doc().querySelector('.settings-card [role="alert"]'),'Ghidra policy recovery failed');
+ report('PASS Ghidra policy rejection, pending single-dispatch and successful retry');
+ for (const width of [320,390,768,1280]) {
+   frame.style.width=width+'px'; await until(()=>win().innerWidth===width,'Resize failed '+width);
+   assert(doc().documentElement.scrollWidth<=width+1,'Ghidra page overflows '+width+'px viewport');
+ }
+ report('PASS Ghidra responsive 320/390/768/1280px');
+ document.title='PASS — Terminal/Ghidra';report('ALL CHECKS PASSED');
+}catch(e){document.title='FAIL — Terminal/Ghidra';report('FAIL: '+String(e.message||e))}
+</script></html>

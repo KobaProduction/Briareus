@@ -435,7 +435,7 @@ async fn real_server_and_gitlab_hands_preserve_native_tools_across_gateway_resta
     let server_tools = server_tools["result"]["tools"]
         .as_array()
         .expect("Server tool catalog");
-    assert_eq!(server_tools.len(), 29);
+    assert_eq!(server_tools.len(), 31);
     assert!(
         server_tools
             .iter()

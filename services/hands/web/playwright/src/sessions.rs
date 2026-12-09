@@ -5,6 +5,7 @@ use crate::{
     mcp::adapter,
     session_policy::{Configuration, Rights, Session, Store, StoreError},
     settings::Settings,
+    valkey_state::{StateError, ValkeyState},
 };
 use rmcp::model::CallToolResult;
 use serde_json::{Value, json};
@@ -18,11 +19,14 @@ pub struct Sessions {
     // Serialize the inventory/policy preflight with the corresponding action
     // for all agents intentionally sharing a managed session.
     operation_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    runtime: Option<ValkeyState>,
 }
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
     #[error(transparent)]
     Policy(#[from] StoreError),
+    #[error(transparent)]
+    State(#[from] StateError),
     #[error(transparent)]
     Browser(#[from] ExternalError),
     #[error("browser action is not permitted by the current session or tab policy")]
@@ -36,7 +40,12 @@ impl Sessions {
             store,
             connections: Arc::new(Mutex::new(HashMap::new())),
             operation_locks: Arc::new(Mutex::new(HashMap::new())),
+            runtime: None,
         }
+    }
+    pub fn with_runtime(mut self, runtime: ValkeyState) -> Self {
+        self.runtime = Some(runtime);
+        self
     }
     pub fn store(&self) -> &Store {
         &self.store
@@ -66,6 +75,31 @@ impl Sessions {
         let mut result = external.status().await?;
         result["session_id"] = json!(id);
         result["mode"] = json!("external");
+        result["connection_armed"] = json!(session.connection_armed);
+        result["auto_connect"] = json!(session.auto_connect);
+        if result["connected"] != true
+            && result["connecting"] != true
+            && let Some(runtime) = &self.runtime
+        {
+            if session.auto_connect {
+                result["connection_state"] = json!("automatic_connection_available");
+                result["next_action"] = json!(
+                    "Call browser_connect with this session_id. An extension token may be needed for browser-side automatic approval."
+                );
+            } else if runtime.attempted(id).await? && !session.connection_armed {
+                result["connection_state"] = json!("manual_recovery_required");
+                result["next_action"] = json!(
+                    "The previous Chrome group may still exist. No new MCP session is permitted without a deliberate operator approval. Reuse an existing group where upstream supports resumption."
+                );
+            } else if !session.connection_armed {
+                result["connection_state"] = json!("operator_approval_required");
+                result["next_action"] = json!(
+                    "Ask the administrator to arm a single new connection attempt in Control Panel. Do not create another group automatically."
+                );
+            } else {
+                result["connection_state"] = json!("approval_armed");
+            }
+        }
         let mut capabilities = adapter::capabilities(&external.tools().await);
         if let Some(common) = capabilities["common"].as_array_mut() {
             common.retain(|name| {
@@ -84,9 +118,65 @@ impl Sessions {
         Ok(result)
     }
     pub async fn connect(&self, id: &str) -> Result<Value, SessionError> {
+        crate::flow::step("managed.connect", "start", "serialized_policy_check");
+        let operation_lock = {
+            let mut locks = self.operation_locks.lock().await;
+            locks
+                .entry(id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _guard = operation_lock.lock().await;
         let external = self.connection(id).await?;
+        let status = external.status().await?;
+        if status["connected"] != true
+            && status["connecting"] != true
+            && self.runtime.is_some()
+            && self.store.read().await?.external_mcp_url.is_empty()
+        {
+            return Err(SessionError::Browser(ExternalError::Configuration));
+        }
+        if status["connected"] == true || status["connecting"] == true {
+            crate::flow::step("managed.connect", "reuse", "existing_upstream_client");
+        } else {
+            if let Some(runtime) = &self.runtime {
+                crate::flow::step("valkey.history", "start", "read_previous_attempt");
+                let previous = runtime.attempted(id).await?;
+                crate::flow::step(
+                    "valkey.history",
+                    "success",
+                    if previous {
+                        "prior_approval_may_exist"
+                    } else {
+                        "no_prior_record"
+                    },
+                );
+            }
+            // Automatic sessions need no additional administrative arm.
+            // Manual sessions consume a one-shot approval before attempting Chrome.
+            let auto = self.store.read().await?.session(id)?.auto_connect;
+            self.store.consume_connect_arm(id).await?;
+            crate::flow::step(
+                "managed.authorization",
+                "success",
+                if auto {
+                    "auto_connect_enabled"
+                } else {
+                    "one_shot_arm_consumed"
+                },
+            );
+            if let Some(runtime) = &self.runtime {
+                runtime.mark_attempt(id).await?;
+                crate::flow::step(
+                    "valkey.history",
+                    "success",
+                    "attempt_persisted_before_network",
+                );
+            }
+        }
         let mut result = external.connect().await?;
         result["session_id"] = json!(id);
+        crate::flow::step("managed.connect", "complete", "upstream_status_returned");
         Ok(result)
     }
     pub async fn disconnect(&self, id: &str) -> Result<Value, SessionError> {
@@ -95,18 +185,52 @@ impl Sessions {
         result["session_id"] = json!(id);
         Ok(result)
     }
+    pub async fn delete(&self, id: &str, revision: i32) -> Result<(), SessionError> {
+        let operation_lock = {
+            let mut locks = self.operation_locks.lock().await;
+            locks
+                .entry(id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _guard = operation_lock.lock().await;
+        self.store.delete_session(id, revision).await?;
+        let existing = self.connections.lock().await.remove(id);
+        if let Some(connection) = existing {
+            // Deletion is durable even if an upstream disconnect fails.
+            // Never close Chrome user tabs as a cleanup side effect.
+            let _ = connection.disconnect().await;
+        }
+        self.operation_locks.lock().await.remove(id);
+        Ok(())
+    }
     pub async fn list(&self) -> Result<Value, SessionError> {
         let config = self.store.read().await?;
         let connections = self.connections.lock().await.clone();
         let mut sessions = Vec::new();
         for session in &config.sessions {
-            let status = if let Some(external) = connections.get(&session.id) {
+            let mut status = if let Some(external) = connections.get(&session.id) {
                 let value = external.status().await?;
                 json!({"connected":value["connected"],"ready":value["browser_ready"],"connection_state":value["connection_state"]})
             } else {
                 json!({"connected":false,"ready":false,"connection_state":"not_connected"})
             };
-            sessions.push(json!({"session_id":session.id,"label":session.label,"rights":session.rights,"status":status}));
+            if status["connected"] != true
+                && status["connection_state"] != "mcp_initialize"
+                && let Some(runtime) = &self.runtime
+            {
+                let attempted = runtime.attempted(&session.id).await?;
+                status["connection_state"] = json!(if session.auto_connect {
+                    "automatic_connection_available"
+                } else if session.connection_armed {
+                    "approval_armed"
+                } else if attempted {
+                    "manual_recovery_required"
+                } else {
+                    "operator_approval_required"
+                });
+            }
+            sessions.push(json!({"session_id":session.id,"label":session.label,"rights":session.rights,"connection_armed":session.connection_armed,"auto_connect":session.auto_connect,"status":status}));
         }
         Ok(json!({"sessions":sessions,"count":sessions.len(),"default_backend":"internal"}))
     }

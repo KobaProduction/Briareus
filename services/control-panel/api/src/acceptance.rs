@@ -147,20 +147,6 @@ impl ServerHandler for ProviderFixture {
             }
             "browser_hard_stop" => json!({"stopped":true,"profile_preserved":true}),
             "browser_restart" => json!({"running":true}),
-            "browser_external_status" => serde_json::from_str(include_str!(
-                "../../../hands/web/playwright/tests/fixtures/external-disabled.json"
-            ))
-            .unwrap(),
-            "browser_external_connect"
-            | "browser_external_disconnect"
-            | "browser_external_reset" => {
-                let mut v: Value = serde_json::from_str(include_str!(
-                    "../../../hands/web/playwright/tests/fixtures/external-disabled.json"
-                ))
-                .unwrap();
-                v["ok"] = json!(true);
-                v
-            }
             _ => return Err(ErrorData::invalid_params("unexpected fixture call", None)),
         };
         Ok(CallToolResponse::Complete(CallToolResult::structured(r)))
@@ -890,6 +876,12 @@ async fn admin_accounts_settings_audit_and_identity() {
         .await;
     assert_eq!(next["count"], 1);
     assert_eq!(f.get("/dashboard").await["calls"]["total"], 3);
+    let focused = f.get("/dashboard/workspace").await;
+    assert!(focused.get("workspace").is_some());
+    assert!(focused.get("workspace_meta").is_some());
+    assert!(focused.get("accounts").is_none());
+    assert!(focused.get("analysis").is_none());
+    assert!(focused.get("calls").is_none());
     let stream = f.req(get.clone(), "/calls/stream").send().await.unwrap();
     assert!(
         stream.headers()["content-type"]
@@ -1065,13 +1057,7 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
         debug["websocket_path"],
         "/api/browser/cdp/page/fixture-target"
     );
-    for path in [
-        "hard-stop",
-        "restart",
-        "external/connect",
-        "external/disconnect",
-        "external/reset",
-    ] {
+    for path in ["hard-stop", "restart"] {
         f.mutate(
             post.clone(),
             &format!("/browser/{path}"),
@@ -1080,7 +1066,17 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
         )
         .await;
     }
-    assert_eq!(f.get("/browser/external/status").await["connected"], false);
+    for legacy in [
+        "/browser/external/status",
+        "/browser/external/connect",
+        "/browser/external/disconnect",
+        "/browser/external/reset",
+    ] {
+        assert_eq!(
+            f.req(get.clone(), legacy).send().await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
     let before = f.provider.calls.lock().await.len();
     f.active.lock().await.remove("playwright");
     assert_eq!(

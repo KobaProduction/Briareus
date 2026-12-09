@@ -16,6 +16,7 @@ const HOST: &str = "gateway:8000";
 const METADATA: &str = "/internal/identity/v1/metadata";
 const VERIFY: &str = "/internal/identity/v1/verify";
 const AUDIT: &str = "/internal/audit/v1/events";
+const AUDIT_RECENT: &str = "/internal/audit/v1/recent";
 const MAX_AUDIT_MESSAGE: usize = 131072;
 const MAX_MESSAGE: usize = 65536;
 
@@ -214,6 +215,38 @@ impl GatewayIdentity {
         }
         Ok(meta)
     }
+    // Dedicated recent-event projection; Gateway retains authority and never
+    // discloses arguments, result bodies or caller identity through this path.
+    pub async fn audit_recent(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<serde_json::Value, IdentityError> {
+        if !(1..=100).contains(&limit) {
+            return Err(IdentityError::Unavailable);
+        }
+        let mut target = url::Url::parse(&format!("{}{AUDIT_RECENT}", self.origin))
+            .map_err(|_| IdentityError::Unavailable)?;
+        target
+            .query_pairs_mut()
+            .append_pair("limit", &limit.to_string());
+        if let Some(cursor) = before {
+            target
+                .query_pairs_mut()
+                .append_pair("before", &cursor.to_string());
+        }
+        let response = self
+            .http
+            .get(target)
+            .send()
+            .await
+            .map_err(|_| IdentityError::Unavailable)?;
+        if response.status() != StatusCode::OK {
+            return Err(IdentityError::Unavailable);
+        }
+        read_json_limited(response, MAX_AUDIT_MESSAGE).await
+    }
+
     // Owner-scoped, bounded audit read. Admin authentication is still
     // checked independently by the Control Panel administration router.
     pub async fn audit_page(
@@ -417,6 +450,18 @@ mod tests {
             "total_bytes":128,"limit_bytes":65536,"records":[]}))
         .into_response()
     }
+    async fn recent(
+        headers: HeaderMap,
+        Query(args): Query<std::collections::BTreeMap<String, String>>,
+    ) -> Response {
+        assert_eq!(headers[header::HOST], HOST);
+        assert_eq!(headers[header::AUTHORIZATION], "Bearer internal-fixture");
+        assert_eq!(args["limit"], "100");
+        if let Some(cursor) = args.get("before") {
+            assert_eq!(cursor, "12");
+        }
+        Json(json!({"version":1,"records":[],"limit":100,"scan_limited":false})).into_response()
+    }
     #[tokio::test]
     async fn gateway_authority_pin_and_fail_closed() {
         let state = Fixture(Arc::new(Mutex::new(
@@ -426,6 +471,7 @@ mod tests {
             .route(METADATA, get(meta))
             .route(VERIFY, post(verify))
             .route(AUDIT, get(audit))
+            .route(AUDIT_RECENT, get(recent))
             .with_state(state.clone());
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = socket.local_addr().unwrap();
@@ -435,6 +481,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(client.node_id(), "node");
+        assert_eq!(
+            client.audit_recent(Some(12), 100).await.unwrap()["limit"],
+            100
+        );
+        assert_eq!(
+            client.audit_recent(None, 100).await.unwrap()["records"],
+            json!([])
+        );
+        assert_eq!(
+            client.audit_recent(None, 101).await.err(),
+            Some(IdentityError::Unavailable)
+        );
         assert_eq!(
             client.audit_page(0, 16384).await.unwrap()["next_cursor"],
             128

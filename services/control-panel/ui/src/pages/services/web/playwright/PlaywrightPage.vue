@@ -6,7 +6,6 @@ import { panelPinia } from "@/shared/state/pinia"
 import { browserPersistence } from "@/shared/state/persistence"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
 import BrowserOperator from "./BrowserOperator.vue"
-import ExternalBrowserSettings from "./settings/ExternalBrowserSettings.vue"
 import ManagedSessions from "./settings/ManagedSessions.vue"
 const { t } = useI18n()
 const useMode = defineStore("playwright-ui", {
@@ -37,10 +36,6 @@ function select(value: string): void {
       <BrowserOperator v-if="mode.mode !== 'external'" />
       <div v-else class="space-y-4">
         <ManagedSessions />
-        <details class="rounded-xl border border-border p-3">
-          <summary class="cursor-pointer text-sm font-medium">{{ t("managedSessions.legacyExternal") }}</summary>
-          <div class="mt-3"><ExternalBrowserSettings /></div>
-        </details>
       </div>
     </SectionTabs>
   </div>

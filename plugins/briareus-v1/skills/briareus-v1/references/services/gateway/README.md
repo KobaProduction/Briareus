@@ -271,5 +271,17 @@ for MCP authorization, execution, storage or recovery. Historical Panel audit
 rows are retained for data continuity. Old deployed Hands are replaced only
 after Gateway journal acceptance; no legacy publisher remains in the final
 source or deployed runtime.
-The old MCP Calls UI is not yet a unified view of these owner-local records,
-and this display gap must be addressed in the administrative cutover.
+Gateway's protected read-only projection is
+`GET /internal/audit/v1/recent?limit=<1..100>&before=<start-byte-offset>`
+(`before` optional). It paginates all retained admissions newest-first;
+each page includes an exact cumulative `total_calls`, `has_more`,
+`next_before`, journal occupied/capacity bytes and safely joined completion
+outcomes. The admission counter is rebuilt from the fully validated journal
+at startup and updated only after the synchronized append; an index of small
+start/completion byte offsets enables bounded per-page disk reads without
+rescanning all entries. Interrupted calls remain unknown. No subject, client ID,
+request body, tool arguments or response content is ever returned. The fixed
+256 MiB durable journal budget is still a hard fail-closed bound; the count is
+not a claim of infinite physical retention or an excuse to delete history.
+The original raw byte-cursor reader remains for authenticated export and
+external archiving. Control Panel never mutates Gateway's journal.

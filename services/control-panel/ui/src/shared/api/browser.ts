@@ -23,43 +23,6 @@ export interface BrowserRuntimeSettings {
   extension_token_configured: boolean
 }
 
-export interface BrowserExternalStatus {
-  configured?: boolean
-  enabled?: boolean
-  connected?: boolean
-  proxy_connected?: boolean
-  connection_state?: string
-  phase?: string
-  connecting?: boolean
-  session_scope?: string
-  other_client_sessions?: string
-  grant_state?: string
-  tab_access_state?: string
-  last_successful_tab_probe_at?: string
-  ok?: boolean | null
-  last_error?: {
-    code: string
-    stage: string
-    message: string
-    next_action: string
-    retryable: boolean
-    http_status?: number
-  } | null
-  next_action?: string
-  browser_ready?: boolean | null
-  provider?: string
-  namespace?: string
-  endpoint_origin?: string
-  profile_dir_name?: string
-  extension_token_configured?: boolean
-  session_connect_count?: number
-  last_activity_at?: string
-  call_timeout_seconds?: number
-  auto_disconnect_enabled?: boolean
-  idle_timeout_seconds?: number
-  tool_count?: number
-}
-
 export const browserApi = {
   browserState: (): Promise<BrowserState> => request("/api/browser/state"),
   setBrowserTheme: (colorScheme: "system" | "light" | "dark"): Promise<BrowserState> => request("/api/browser/theme", { method: "PUT", body: jsonBody({ color_scheme: colorScheme }) }),
@@ -67,10 +30,6 @@ export const browserApi = {
   setBrowserTabPolicy: (policy: BrowserTabPolicy): Promise<BrowserState> => request("/api/browser/tabs/policy", { method: "PUT", body: jsonBody(policy) }),
   browserHardStop: (): Promise<Record<string, unknown>> => request("/api/browser/hard-stop", { method: "POST", body: "{}" }),
   browserRestart: (): Promise<Record<string, unknown>> => request("/api/browser/restart", { method: "POST", body: "{}" }),
-  browserExternalStatus: (): Promise<BrowserExternalStatus> => request("/api/browser/external/status"),
-  browserExternalConnect: (): Promise<BrowserExternalStatus> => request("/api/browser/external/connect", { method: "POST", body: "{}" }),
-  browserExternalDisconnect: (): Promise<BrowserExternalStatus> => request("/api/browser/external/disconnect", { method: "POST", body: "{}" }),
-  browserExternalReset: (): Promise<BrowserExternalStatus> => request("/api/browser/external/reset", { method: "POST", body: "{}" }),
 }
 
 /** Playwright-owned policy; Panel is only an authenticated editor. */
@@ -87,6 +46,8 @@ export interface BrowserManagedSession {
   id: string
   label: string
   rights: BrowserSessionRights
+  connection_armed: boolean
+  auto_connect: boolean
   tabs: BrowserTabRights[]
 }
 export interface BrowserManagedConfiguration {
@@ -112,6 +73,12 @@ export const browserManagementApi = {
     request("/api/browser/sessions", { method: "PUT", body: jsonBody(value) }),
   createBrowserManagedSession: (label: string): Promise<BrowserManagedSession> =>
     request("/api/browser/sessions", { method: "POST", body: jsonBody({ label }) }),
+  browserManagedSession: (sessionId: string): Promise<BrowserManagedSession> =>
+    request(`/api/browser/sessions/${encodeURIComponent(sessionId)}`),
+  saveBrowserManagedSession: (sessionId: string, revision: number, session: BrowserManagedSession): Promise<BrowserManagedSession> =>
+    request(`/api/browser/sessions/${encodeURIComponent(sessionId)}`, { method: "PUT", body: jsonBody({ revision, session }) }),
+  deleteBrowserManagedSession: (sessionId: string, revision: number): Promise<{ deleted: boolean }> =>
+    request(`/api/browser/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE", body: jsonBody({ revision }) }),
   browserManagedPages: (sessionId: string): Promise<BrowserManagedPages> =>
     request(`/api/browser/sessions/${encodeURIComponent(sessionId)}/pages`),
 }

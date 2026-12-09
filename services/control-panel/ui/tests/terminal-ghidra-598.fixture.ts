@@ -1,0 +1,76 @@
+/** Isolated real-Vue acceptance fixture. No connected API, account or provider mutation. */
+import { createApp, h } from "vue"
+import { ConfigProvider } from "ant-design-vue"
+import { TooltipProvider } from "reka-ui"
+import "ant-design-vue/dist/reset.css"
+import "@/app/styles.css"
+import type { SettingsState, TerminalState, AnalysisState, TerminalJobState } from "@/shared/api/control-panel"
+
+if (location.hostname !== "127.0.0.1" && location.hostname !== "server-mcp-hand") throw new Error("Synthetic localhost fixture only")
+window.__BRIAREUS_CONTROL_PANEL_UI_CONFIG__ = { preview: true, telemetry: { enabled: false }, events: { mode: "mock" } }
+const rawFetch = window.fetch
+window.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input), location.origin)
+  if (url.origin === location.origin && !url.pathname.startsWith("/api/")) return rawFetch(input, init)
+  throw new Error("Network request outside synthetic test fixture")
+}
+const { controlPanelApi } = await import("@/shared/api/control-panel")
+const { i18n } = await import("@/shared/i18n")
+const { default: ServerTerminalPage } = await import("@/pages/services/infrastructure/server/ServerTerminalPage.vue")
+const { default: GhidraProjects } = await import("@/pages/services/analysis/ghidra/GhidraProjects.vue")
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
+let policy: SettingsState = {
+  revision: "1", management: { logging_enabled: false, logging_capture_payloads: false, logging_retention_days: 7, logging_max_records: 100, maintenance_interval_minutes: 5 },
+  terminal: { max_exec_timeout_seconds: 21600, max_job_runtime_seconds: 43200, max_concurrent_processes: 16 },
+  browser: { external_enabled: false, external_mcp_url: "", call_timeout_seconds: 30, auto_disconnect_enabled: false, idle_timeout_seconds: 300, profile_dir_name: "default" },
+  github: { local_first_guidance: true, local_git_transport_enabled: true, remote_source_mutations_enabled: false },
+  gitlab: { local_first_guidance: true, local_git_transport_enabled: true, remote_source_mutations_enabled: false },
+  analysis: { idle_timeout_seconds: 900 }, analysis_error: "",
+} as SettingsState
+const terminal: TerminalState = {
+  status: { uid: 1000, gid: 1000, groups: [], home: "/home", workspace_root: "/workspace", shell: "/bin/bash", workspaces: 1, jobs: {}, disk: { total_bytes: 4096, used_bytes: 1024, free_bytes: 3072 }, tools: {}, serial_devices: [], ssh_public_keys: [], git_configured: true },
+  workspaces: [{ workspace_id: "test", path: "/workspace/test", modified_at: "2026-01-01T00:00:00Z", active_jobs: 1 }],
+  jobs: [{ job_id: "fixture-job", workspace_id: "test", label: "Synthetic job", command: "echo fake", cwd: "/workspace", interactive: false, state: "completed", pid: null, exit_code: 0, signal: null, created_at: "2026-01-01T00:00:00Z", started_at: "2026-01-01T00:00:00Z", ended_at: "2026-01-01T00:00:01Z", duration_seconds: 1, output_bytes: 8, output_truncated: false, timeout_seconds: 30 }],
+}
+const analysis: AnalysisState = { overview: { projects: [{ project_id: "fixture-project", name: "Fixture project", group: "fixture", session: "active", worker_index: 0, path: "/test" }], workers: [{ worker_index: 0, enabled: true, running: false, queued: 0, project_id: "fixture-project" }] }, meta: {} }
+const fixture = {
+  saves: 0, creates: 0, settingsLoads: 0, failSave: false, deferSave: false, releaseSave: () => undefined,
+  failCreate: false, deferCreate: false, releaseCreate: () => undefined,
+  lastCreated: "", lastSaved: {} as Record<string, unknown>,
+  setLocale: (locale: "en" | "ru") => { i18n.global.locale.value = locale },
+}
+Object.assign(window, { terminalGhidraFixture: fixture })
+controlPanelApi.settings = async () => { fixture.settingsLoads++; return clone(policy) }
+controlPanelApi.updateSettings = async payload => {
+  fixture.saves++
+  fixture.lastSaved = clone(payload)
+  if (fixture.deferSave) await new Promise<void>(resolve => { fixture.releaseSave = resolve })
+  if (fixture.failSave) throw new Error("Synthetic policy refusal")
+  policy = { ...clone(policy), revision: String(Number(policy.revision) + 1), terminal: { max_concurrent_processes: payload.terminal_max_concurrent_processes, max_exec_timeout_seconds: payload.terminal_max_exec_timeout_seconds, max_job_runtime_seconds: payload.terminal_max_job_runtime_seconds }, analysis: { idle_timeout_seconds: payload.reverse_idle_timeout_seconds } }
+  return clone(policy)
+}
+controlPanelApi.terminal = async () => clone(terminal)
+controlPanelApi.terminalJob = async (): Promise<TerminalJobState> => ({ job: clone(terminal.jobs[0]!), tail: { job_id: "fixture-job", cursor: 0, next_cursor: 0, output: "synthetic output", total_output_bytes: 16, state: "completed", eof: true, output_truncated: false } })
+controlPanelApi.analysis = async () => clone(analysis)
+controlPanelApi.createAnalysisProject = async (name) => {
+  fixture.creates++; fixture.lastCreated = name
+  if (fixture.deferCreate) await new Promise<void>(resolve => { fixture.releaseCreate = resolve })
+  if (fixture.failCreate) throw new Error("Synthetic project refusal")
+  const result = { project_id: `fixture-new-${fixture.creates}`, name, group: "fixture", session: "idle", worker_index: -1, path: "/test" }
+  ;(analysis.overview.projects as Array<typeof result>).push(result)
+  return { ...result }
+}
+controlPanelApi.analysisProject = async () => ({ session: { session: "active" }, files: {}, programs: [], folder: "/" })
+controlPanelApi.analysisCoverage = async () => ({})
+controlPanelApi.setAnalysisWorker = async () => { throw new Error("Worker mutation not allowed by fixture") }
+controlPanelApi.deleteAnalysisProject = async () => { throw new Error("Delete not allowed by fixture") }
+controlPanelApi.deleteWorkspace = async () => { throw new Error("Delete not allowed by fixture") }
+controlPanelApi.deleteTerminalJob = async () => { throw new Error("Delete not allowed by fixture") }
+controlPanelApi.cleanupTerminalJobs = async () => { throw new Error("Cleanup not allowed by fixture") }
+i18n.global.locale.value = "en"
+const view = new URLSearchParams(location.search).get("view")
+if (view !== "terminal" && view !== "ghidra") throw new Error("Explicit view required")
+const component = view === "terminal" ? ServerTerminalPage : GhidraProjects
+const app = createApp({ render: () => h(ConfigProvider, null, { default: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-3" }, h(component)) }) }) })
+app.use(i18n)
+app.mount("#app")

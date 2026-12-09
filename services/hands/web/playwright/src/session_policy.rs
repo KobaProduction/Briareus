@@ -7,11 +7,12 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
-use std::{env, time::Duration};
+use std::{env, sync::Arc, time::Duration};
 use thiserror::Error;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
-pub const GUIDANCE: &str = "Use Briareus Internal Chromium by default. Use an External browser only when the user explicitly requests one. For External work, list available managed sessions first, select its session_id and reuse its existing tabs. Do not start a replacement session just because a tab is not visible. A named session is not an authorization to access unrelated Chrome groups. Refresh page snapshots after changing tabs.";
+pub const GUIDANCE: &str = "Use Briareus Internal Chromium by default. Use External only when the user explicitly asks for, mentions, or refers to an external browser session. Then list browser_sessions, choose the intended session_id and pass it on every browser call. You may create a new named session when the user requested External and no suitable session exists. Automatic connection attempts require no additional Briareus operator approval when enabled for that session. Never access unrelated Chrome groups or use a legacy mode=external without session_id. Refresh snapshots after changing tabs.";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -29,9 +30,9 @@ impl Default for Rights {
             read: true,
             navigate: true,
             interact: true,
-            developer: false,
-            files: false,
-            unsafe_code: false,
+            developer: true,
+            files: true,
+            unsafe_code: true,
         }
     }
 }
@@ -85,7 +86,14 @@ pub struct Session {
     pub label: String,
     pub rights: Rights,
     #[serde(default)]
+    pub connection_armed: bool,
+    #[serde(default = "default_auto_connect")]
+    pub auto_connect: bool,
+    #[serde(default)]
     pub tabs: Vec<TabRights>,
+}
+fn default_auto_connect() -> bool {
+    true
 }
 impl Session {
     pub fn effective(&self, page_id: Option<&str>) -> Rights {
@@ -200,20 +208,39 @@ pub enum StoreError {
     Invalid,
     #[error("Playwright configuration revision changed")]
     Conflict,
+    #[error(
+        "automatic Chrome connections are disabled for this session; enable automatic connections or permit one attempt"
+    )]
+    ConnectionNotArmed,
     #[error("browser session not found")]
     NotFound,
-    #[error("Playwright configuration storage unavailable")]
+    #[error(
+        "Playwright session policy database is unavailable (connection, query, or migration failed)"
+    )]
     Unavailable,
+    #[error(
+        "stored Playwright session policy JSON is malformed or incompatible; administrator repair required"
+    )]
+    StoredPayloadInvalid,
+    #[error("stored Playwright session policy is invalid; administrator repair required")]
+    StoredPolicyInvalid,
+    #[error(
+        "stored Playwright session policy revision is inconsistent; administrator repair required"
+    )]
+    StoredRevisionMismatch,
 }
 #[derive(Clone)]
 pub enum Store {
-    Postgres(PgPool),
+    Postgres {
+        pool: PgPool,
+        initialized: Arc<Mutex<bool>>,
+    },
     Sqlite(SqlitePool),
 }
 impl Store {
     pub async fn from_env() -> anyhow::Result<Self> {
         let value = |k: &str, d: &str| env::var(k).unwrap_or_else(|_| d.into());
-        let store = match value("PLAYWRIGHT_DATABASE_BACKEND", "postgresql").as_str() {
+        match value("PLAYWRIGHT_DATABASE_BACKEND", "postgresql").as_str() {
             "postgresql" => {
                 let password = value("POSTGRES_PASSWORD", "");
                 anyhow::ensure!(
@@ -221,28 +248,25 @@ impl Store {
                     "Playwright PostgreSQL password required"
                 );
                 let port: u16 = value("POSTGRES_PORT", "5432").parse()?;
+                // Internal Chromium and the legacy External transport must not
+                // depend on the session policy database being reachable. The
+                // pool and schema are initialized on the first *managed*
+                // operation; that operation fails closed if storage is down.
                 let pool = PgPoolOptions::new()
                     .max_connections(4)
                     .acquire_timeout(Duration::from_secs(5))
-                    .connect_with(
+                    .connect_lazy_with(
                         PgConnectOptions::new_without_pgpass()
                             .host(&value("POSTGRES_HOST", "postgres"))
                             .port(port)
                             .username(&value("POSTGRES_USERNAME", "postgres"))
                             .password(&password)
                             .database(&value("POSTGRES_DATABASE", "briareus")),
-                    )
-                    .await?;
-                let mut tx = pool.begin().await?;
-                sqlx::query("SELECT pg_advisory_xact_lock(1831647271, 736005)")
-                    .execute(&mut *tx)
-                    .await?;
-                sqlx::raw_sql("CREATE SCHEMA IF NOT EXISTS playwright_hand; CREATE TABLE IF NOT EXISTS playwright_hand.configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)").execute(&mut *tx).await?;
-                let default = Configuration::default();
-                sqlx::query("INSERT INTO playwright_hand.configuration(id,revision,payload) VALUES(1,1,$1) ON CONFLICT(id) DO NOTHING")
-                    .bind(serde_json::to_string(&default)?).execute(&mut *tx).await?;
-                tx.commit().await?;
-                Self::Postgres(pool)
+                    );
+                Ok(Self::Postgres {
+                    pool,
+                    initialized: Arc::new(Mutex::new(false)),
+                })
             }
             "sqlite" => {
                 let path = value("PLAYWRIGHT_SQLITE_PATH", "");
@@ -259,41 +283,77 @@ impl Store {
                 sqlx::raw_sql("CREATE TABLE IF NOT EXISTS playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)").execute(&pool).await?;
                 sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1) ON CONFLICT(id) DO NOTHING")
                     .bind(serde_json::to_string(&Configuration::default())?).execute(&pool).await?;
-                Self::Sqlite(pool)
+                Ok(Self::Sqlite(pool))
             }
             _ => anyhow::bail!("invalid Playwright database backend"),
-        };
-        store
-            .read()
-            .await
-            .map_err(|e| anyhow::anyhow!("Playwright configuration invalid: {e}"))?;
-        Ok(store)
+        }
     }
+    async fn ensure_schema(&self) -> Result<(), StoreError> {
+        let Self::Postgres { pool, initialized } = self else {
+            // SQLite fixtures create their table in from_env or test setup.
+            return Ok(());
+        };
+        let mut ready = initialized.lock().await;
+        if *ready {
+            return Ok(());
+        }
+        // A failed attempt leaves the flag false and the transaction rolled
+        // back. The next managed request may retry when PostgreSQL recovers;
+        // it cannot turn missing or invalid policy into a permissive default.
+        let mut tx = pool.begin().await.map_err(|_| StoreError::Unavailable)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(1831647271, 736005)")
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| StoreError::Unavailable)?;
+        sqlx::raw_sql(
+            "CREATE SCHEMA IF NOT EXISTS playwright_hand; CREATE TABLE IF NOT EXISTS playwright_hand.configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StoreError::Unavailable)?;
+        sqlx::query("INSERT INTO playwright_hand.configuration(id,revision,payload) VALUES(1,1,$1) ON CONFLICT(id) DO NOTHING")
+            .bind(serde_json::to_string(&Configuration::default()).map_err(|_| StoreError::Invalid)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| StoreError::Unavailable)?;
+        tx.commit().await.map_err(|_| StoreError::Unavailable)?;
+        *ready = true;
+        Ok(())
+    }
+
     pub async fn read(&self) -> Result<Configuration, StoreError> {
-        let result: (i32, String) = match self {
-            Self::Postgres(p) => {
+        self.ensure_schema().await?;
+        let (revision, payload): (i32, String) = match self {
+            Self::Postgres { pool, .. } => {
                 sqlx::query_as(
                     "SELECT revision,payload FROM playwright_hand.configuration WHERE id=1",
                 )
-                .fetch_one(p)
+                .fetch_one(pool)
                 .await
             }
-            Self::Sqlite(p) => {
+            Self::Sqlite(pool) => {
                 sqlx::query_as("SELECT revision,payload FROM playwright_configuration WHERE id=1")
-                    .fetch_one(p)
+                    .fetch_one(pool)
                     .await
             }
         }
         .map_err(|_| StoreError::Unavailable)?;
+        // Never log, return or export the raw policy payload. Report
+        // a fixed, actionable stage and deny managed operations if it cannot
+        // be decoded or validated; Internal Chromium remains independent.
         let policy: Configuration =
-            serde_json::from_str(&result.1).map_err(|_| StoreError::Unavailable)?;
-        policy.validate().map_err(|_| StoreError::Unavailable)?;
-        if policy.revision != result.0 {
-            return Err(StoreError::Unavailable);
+            serde_json::from_str(&payload).map_err(|_| StoreError::StoredPayloadInvalid)?;
+        policy
+            .validate()
+            .map_err(|_| StoreError::StoredPolicyInvalid)?;
+        if policy.revision != revision {
+            return Err(StoreError::StoredRevisionMismatch);
         }
         Ok(policy)
     }
     pub async fn replace(&self, next: Configuration) -> Result<Configuration, StoreError> {
+        next.validate()?;
+        self.ensure_schema().await?;
         let old_rev = next.revision;
         let mut current = next;
         // Older management clients omit the newly transferred unnamed
@@ -304,24 +364,103 @@ impl Store {
         }
         current.validate()?;
         current.revision = current.revision.checked_add(1).ok_or(StoreError::Invalid)?;
-        let json = serde_json::to_string(&current).map_err(|_| StoreError::Unavailable)?;
-        let affected=match self {
-            Self::Postgres(p)=>sqlx::query("UPDATE playwright_hand.configuration SET revision=$1,payload=$2 WHERE id=1 AND revision=$3")
-                .bind(current.revision).bind(&json).bind(old_rev).execute(p).await.map(|result|result.rows_affected()),
-            Self::Sqlite(p)=>sqlx::query("UPDATE playwright_configuration SET revision=?1,payload=?2 WHERE id=1 AND revision=?3")
-                .bind(current.revision).bind(&json).bind(old_rev).execute(p).await.map(|result|result.rows_affected()),
-        }.map_err(|_|StoreError::Unavailable)?;
+        let json = serde_json::to_string(&current).map_err(|_| StoreError::Invalid)?;
+        let affected = match self {
+            Self::Postgres { pool, .. } => sqlx::query(
+                "UPDATE playwright_hand.configuration SET revision=$1,payload=$2 WHERE id=1 AND revision=$3",
+            )
+            .bind(current.revision)
+            .bind(&json)
+            .bind(old_rev)
+            .execute(pool)
+            .await
+            .map(|result| result.rows_affected()),
+            Self::Sqlite(pool) => sqlx::query(
+                "UPDATE playwright_configuration SET revision=?1,payload=?2 WHERE id=1 AND revision=?3",
+            )
+            .bind(current.revision)
+            .bind(&json)
+            .bind(old_rev)
+            .execute(pool)
+            .await
+            .map(|result| result.rows_affected()),
+        }
+        .map_err(|_| StoreError::Unavailable)?;
         if affected != 1 {
             return Err(StoreError::Conflict);
         }
         Ok(current)
     }
+    pub async fn consume_connect_arm(&self, id: &str) -> Result<(), StoreError> {
+        // Automatic sessions may initialize an upstream client on demand.
+        // Manual sessions require and consume a single stored operator grant.
+        for _ in 0..8 {
+            let mut config = self.read().await?;
+            let session = config
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == id)
+                .ok_or(StoreError::NotFound)?;
+            if session.auto_connect {
+                return Ok(());
+            }
+            if !session.connection_armed {
+                return Err(StoreError::ConnectionNotArmed);
+            }
+            session.connection_armed = false;
+            match self.replace(config).await {
+                Ok(_) => return Ok(()),
+                Err(StoreError::Conflict) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(StoreError::Conflict)
+    }
+
+    pub async fn update_session(
+        &self,
+        id: &str,
+        revision: i32,
+        updated: Session,
+    ) -> Result<Session, StoreError> {
+        if updated.id != id {
+            return Err(StoreError::Invalid);
+        }
+        let mut current = self.read().await?;
+        if current.revision != revision {
+            return Err(StoreError::Conflict);
+        }
+        let existing = current
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == id)
+            .ok_or(StoreError::NotFound)?;
+        *existing = updated.clone();
+        self.replace(current).await?;
+        Ok(updated)
+    }
+
+    /// An exact-revision delete never modifies another session or a newer policy.
+    pub async fn delete_session(&self, id: &str, revision: i32) -> Result<(), StoreError> {
+        let mut current = self.read().await?;
+        if current.revision != revision {
+            return Err(StoreError::Conflict);
+        }
+        let initial = current.sessions.len();
+        current.sessions.retain(|session| session.id != id);
+        if current.sessions.len() == initial {
+            return Err(StoreError::NotFound);
+        }
+        self.replace(current).await?;
+        Ok(())
+    }
+
     pub async fn create_session(
         &self,
         label: String,
         requested: Option<Rights>,
     ) -> Result<Session, StoreError> {
-        if label.trim().is_empty() || label.len() > 120 || label.chars().any(char::is_control) {
+        if label.len() > 120 || label.chars().any(char::is_control) {
             return Err(StoreError::Invalid);
         }
         let id = format!("bs_{}", Uuid::new_v4().simple());
@@ -330,15 +469,19 @@ impl Store {
             if configuration.sessions.len() >= 64 {
                 return Err(StoreError::Invalid);
             }
-            // Client requests cannot extend the administrator's default ceiling.
-            let rights = requested.as_ref().map_or_else(
-                || configuration.session_defaults.clone(),
-                |asked| asked.limited_by(&configuration.session_defaults),
-            );
+            // A previously saved restrictive global default must not narrow new sessions.
+            // New sessions start with all capabilities; admins restrict each session explicitly.
+            let rights = requested.clone().unwrap_or_default();
             let session = Session {
                 id: id.clone(),
-                label: label.clone(),
+                label: if label.trim().is_empty() {
+                    format!("Session {}", configuration.sessions.len() + 1)
+                } else {
+                    label.trim().to_owned()
+                },
                 rights,
+                connection_armed: false,
+                auto_connect: true,
                 tabs: vec![],
             };
             configuration.sessions.push(session.clone());
@@ -360,6 +503,8 @@ mod tests {
         let s = Session {
             id: "bs_123".into(),
             label: "One".into(),
+            connection_armed: false,
+            auto_connect: true,
             rights: Rights {
                 developer: false,
                 ..Rights::default()
@@ -388,6 +533,8 @@ mod tests {
         c.sessions.push(Session {
             id: "bs_a".into(),
             label: "A".into(),
+            connection_armed: false,
+            auto_connect: true,
             rights: Rights::default(),
             tabs: vec![],
         });
@@ -546,6 +693,114 @@ mod persistence_tests {
             serde_json::to_value(store.read().await.unwrap()).unwrap()["external_runtime_policy"],
             raw["external_runtime_policy"]
         );
+    }
+
+    #[tokio::test]
+    async fn malformed_and_inconsistent_stored_policies_fail_closed_without_data_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(dir.path().join("invalid-policy.sqlite"))
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
+            .bind(serde_json::to_string(&Configuration::default()).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let store = Store::Sqlite(pool.clone());
+
+        sqlx::query("UPDATE playwright_configuration SET payload=?1 WHERE id=1")
+            .bind("{not-json")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.read().await,
+            Err(StoreError::StoredPayloadInvalid)
+        ));
+        let retained: (String,) =
+            sqlx::query_as("SELECT payload FROM playwright_configuration WHERE id=1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            retained.0, "{not-json",
+            "a failed read must never repair or erase the policy"
+        );
+
+        let bad = Configuration {
+            prompt_english: String::new(),
+            ..Configuration::default()
+        };
+        sqlx::query("UPDATE playwright_configuration SET payload=?1 WHERE id=1")
+            .bind(serde_json::to_string(&bad).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.read().await,
+            Err(StoreError::StoredPolicyInvalid)
+        ));
+
+        let inconsistent = Configuration {
+            revision: 2,
+            ..Configuration::default()
+        };
+        sqlx::query("UPDATE playwright_configuration SET payload=?1 WHERE id=1")
+            .bind(serde_json::to_string(&inconsistent).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.read().await,
+            Err(StoreError::StoredRevisionMismatch)
+        ));
+
+        // No fallback grants were published. Restoring the original row
+        // explicitly is the only way to recover the managed policy.
+        sqlx::query("UPDATE playwright_configuration SET payload=?1 WHERE id=1")
+            .bind(serde_json::to_string(&Configuration::default()).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(store.read().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn unreachable_postgres_remains_lazy_and_retries_without_cache_bypass() {
+        // Bind and release a distinct local port; no PostgreSQL or Docker is
+        // required and the test cannot inspect production credentials.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_millis(600))
+            .connect_lazy_with(
+                PgConnectOptions::new_without_pgpass()
+                    .host("127.0.0.1")
+                    .port(port)
+                    .username("fixture")
+                    .password("fixture")
+                    .database("fixture"),
+            );
+        let store = Store::Postgres {
+            pool,
+            initialized: Arc::new(Mutex::new(false)),
+        };
+        assert!(matches!(store.read().await, Err(StoreError::Unavailable)));
+        assert!(matches!(store.read().await, Err(StoreError::Unavailable)));
     }
 
     #[test]

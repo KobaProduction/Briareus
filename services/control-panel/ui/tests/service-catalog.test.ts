@@ -73,18 +73,18 @@ describe("discovered MCP catalog", () => {
     expect(serviceDisplayGroup({ id: "serena", group: "development" })).toBe("development")
     expect(groupedServices([server, { ...serena, connected: false }], false).map(group => group.id)).toEqual(["infrastructure"])
   })
-  test("Appium is presented under Emulators without changing its live MCP route", () => {
+  test("Appium uses the Virtualization group and native public route", () => {
     const appium: McpServiceDescriptor = {
-      id: "appium", name: "Appium", group: "mobile", connected: true,
-      mcp_path: "/mobile/appium/mcp",
+      id: "appium", name: "Appium", group: "virtualization", connected: true,
+      mcp_path: "/virtualization/appium/mcp",
     }
-    expect(serviceDisplayGroup(appium)).toBe("emulators")
+    expect(serviceDisplayGroup(appium)).toBe("virtualization")
     const groups = groupedServices([appium], true)
-    expect(groups).toEqual([{ id: "emulators", services: [{ ...appium, group: "emulators" }] }])
-    expect(appium.group).toBe("mobile")
-    expect(appium.mcp_path).toBe("/mobile/appium/mcp")
+    expect(groups).toEqual([{ id: "virtualization", services: [appium] }])
+    expect(appium.group).toBe("virtualization")
+    expect(appium.mcp_path).toBe("/virtualization/appium/mcp")
     expect(serviceConnectionUrl(appium.mcp_path, "https://briareus.tmb.koba.nexus"))
-      .toBe("https://briareus.tmb.koba.nexus/mobile/appium/mcp")
+      .toBe("https://briareus.tmb.koba.nexus/virtualization/appium/mcp")
   })
   test("Skills Manager belongs to an independent Knowledge group", () => {
     const skills: McpServiceDescriptor = { id: "skills-manager", name: "Skills Manager", group: "knowledge", connected: true, mcp_path: "/knowledge/skills-manager/mcp" }

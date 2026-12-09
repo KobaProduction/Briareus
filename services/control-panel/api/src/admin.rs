@@ -341,6 +341,7 @@ pub fn router(s: AdminState) -> Router {
         .route("/admin/api/identity", get(identity))
         .route("/admin/api/bootstrap", get(bootstrap))
         .route("/admin/api/dashboard", get(dashboard))
+        .route("/admin/api/dashboard/workspace", get(workspace_dashboard))
         .route("/admin/api/accounts", get(accounts).post(create_account))
         .route(
             "/admin/api/accounts/{provider}/{account_id}",
@@ -356,6 +357,7 @@ pub fn router(s: AdminState) -> Router {
         )
         .route("/admin/api/calls", get(calls).delete(clear_calls))
         .route("/admin/api/calls/gateway", get(gateway_calls))
+        .route("/admin/api/calls/gateway/recent", get(gateway_recent_calls))
         .route("/admin/api/calls/{id}", delete(delete_call))
         .route("/admin/api/calls/stream", get(calls_stream))
         .route("/admin/api/files", get(file_list).delete(file_delete))
@@ -430,6 +432,12 @@ pub async fn dashboard_value(s: &AdminState) -> Result<Value, ApiError> {
     Ok(
         json!({"accounts":{"total":accounts.count,"enabled":enabled,"by_provider":by_provider},"calls":calls,"workspace":workspace.0,"workspace_meta":workspace.1,"analysis":analysis_summary(analysis.0),"analysis_meta":analysis.1}),
     )
+}
+async fn workspace_dashboard(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
+    let (workspace, workspace_meta) = s.snapshots.view(WORKSPACE).await?;
+    Ok(Json(
+        json!({"workspace":workspace,"workspace_meta":workspace_meta}),
+    ))
 }
 async fn dashboard(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
     Ok(Json(dashboard_value(&s).await?))
@@ -857,6 +865,31 @@ async fn gateway_calls(
             .map_err(|_| ApiError::unavailable())?,
     ))
 }
+#[derive(Deserialize)]
+struct GatewayRecentQuery {
+    #[serde(default)]
+    before: Option<u64>,
+    #[serde(default = "gateway_recent_limit")]
+    limit: usize,
+}
+fn gateway_recent_limit() -> usize {
+    100
+}
+async fn gateway_recent_calls(
+    State(s): State<AdminState>,
+    Query(q): Query<GatewayRecentQuery>,
+) -> Result<Json<Value>, ApiError> {
+    if !(1..=100).contains(&q.limit) {
+        return Err(ApiError::bad("invalid Gateway recent limit"));
+    }
+    Ok(Json(
+        s.identity
+            .audit_recent(q.before, q.limit)
+            .await
+            .map_err(|_| ApiError::unavailable())?,
+    ))
+}
+
 async fn clear_calls(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
     let result = json!({"deleted":s.core.audit.clear().await?});
     s.publish("management.events", "calls.cleared", result.clone())

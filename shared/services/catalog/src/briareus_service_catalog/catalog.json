@@ -17,7 +17,7 @@
   {
     "id": "appium",
     "name": "Appium",
-    "group": "mobile"
+    "group": "virtualization"
   },
   {
     "id": "playwright",

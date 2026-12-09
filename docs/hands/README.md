@@ -8,12 +8,23 @@ Each Hand is an **independently packaged, optionally deployed MCP application** 
 | --- | --- | --- |
 | Files, terminal, jobs | `server` | [Server](server.md) |
 | Browser | `playwright` | [Browser](browser.md) |
-| Emulators and simulators | `appium` | [Appium](../../services/hands/appium/README.md) |
+| Virtualization and emulation | `appium` | [Appium](../../services/hands/appium/README.md) |
 | Source control | `github`, `gitlab` | [Source control](source-control.md) |
 | Program analysis | `analysis-r` (Analyzer-R), `analysis-g`, `ghidra`, `radare2` | [Analysis](analysis.md) |
 | Observability and controlled infrastructure | `signoz`, `grafana`, `coolify` | [Telemetry & infrastructure](telemetry.md) |
 | Knowledge and agent context | `skills-manager` | [Skills Manager](skills.md) |
 | Semantic code tools | `serena` | [Serena](semantic.md) |
+
+## Virtualization and emulation family
+
+The `virtualization` transport namespace groups independently owned services
+for Android emulators, iOS simulators, virtual machines, and isolated,
+resource-intensive build, test and validation environments. **Appium is the
+first implemented Hand in this family** and owns only approved Android/iOS
+WebDriver sessions. It does not expose hypervisor lifecycle, general VM
+provisioning or build workers. Those capabilities require distinct owner
+contracts and deployments before being advertised as available. This
+category is a navigation and routing family, not a shared privileged engine.
 
 ## Public tool contracts
 

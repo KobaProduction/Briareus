@@ -422,19 +422,6 @@ async fn update(
         s.publish("mcp.calls", "retention_applied", json!({"removed":removed}))
             .await;
     }
-    if (browser != current.browser || !token.is_empty() || input.browser_clear_extension_token)
-        && s.hands
-            .call("browser", "browser_external_disconnect", json!({}))
-            .await
-            .is_err()
-    {
-        s.publish(
-            "browser.runtime",
-            "external.policy_disconnect_failed",
-            json!({"error":"browser disconnect failed"}),
-        )
-        .await;
-    }
     let mut result = Settings {
         management,
         terminal,

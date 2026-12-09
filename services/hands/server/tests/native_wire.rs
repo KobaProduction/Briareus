@@ -521,7 +521,7 @@ async fn inspect_catalog(client: &mut McpClient) -> BTreeSet<String> {
             );
         }
     }
-    assert_eq!(names.len(), 29);
+    assert_eq!(names.len(), 31);
     names
 }
 async fn exercise_tools(
@@ -587,6 +587,11 @@ async fn exercise_tools(
         "destination":format!("{path}.ingest")}),
         error
     );
+    let inventory = call!("build_cache_status", json!({}));
+    assert!(inventory["entries"].is_array());
+    // This synthetic Server mount is intentionally NOT the canonical SSD path.
+    // Prune must fail closed even for a requested dry run.
+    call!("build_cache_prune", json!({"apply":false}), error);
     call!("terminal_status", json!({}));
     let status = call!("terminal_status", json!({}));
     assert_eq!(status["workspaces"], 1);

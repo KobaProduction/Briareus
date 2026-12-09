@@ -32,10 +32,11 @@ connects to production Postgres or reads real secrets. It uses synthetic
 Valkey/OTLP only for discovery and telemetry, not for terminal permission
 fallback. Runtime policy writes use the Server private, authenticated CAS API.
 The dedicated Server CI workflow uses only native Rust tools and does not install Python or uv. It
-verifies the 29 captured tool schemas, tool dispatch, Skills/resources,
-prompt and fallback, owner-local PostgreSQL policy updates, stale revision
-rejection and process admission, discovery lease registration/withdrawal,
-audit metadata and all three OTLP signals. Native tests exercise real local Git publication, PTY/process
+verifies the 31 captured tool schemas, tool dispatch, Skills/resources,
+prompt and fallback, owner-local PostgreSQL terminal policy updates,
+stale revision rejection, dynamic shared policy and process admission,
+discovery lease registration/withdrawal, audit metadata and all three OTLP
+signals. Native tests exercise real local Git publication, PTY/process
 cleanup, old job metadata, shared mount behavior, symlink races, and
 streamed HTTPS attachments against an isolated TLS fixture. The fixture
 resolver does not change the production public-address validation.

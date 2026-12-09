@@ -23,6 +23,7 @@ const useState = defineStore("mcp-calls", { state: () => ({ data: {
   recent: [] as InvocationRecord[],
   recentHydrated: false,
   recentLoading: false,
+  recentError: "",
   rows: [] as InvocationRecord[],
   pending: [] as InvocationRecord[],
   loading: false,
@@ -145,6 +146,7 @@ function handle(event: BusEvent): void {
       state.recent = mergeCallJournal([], payload.events.filter(isInvocationRecord), RECENT_CACHE_SIZE)
       state.recentHydrated = true
       state.recentLoading = false
+      state.recentError = ""
       recentReady = true
     }
     rowsReady = pageReady = false
@@ -166,6 +168,7 @@ async function reconcileRecent(): Promise<void> {
   recentReady = false
   setSynced(false)
   state.recentLoading = true
+  state.recentError = ""
   try {
     const page = await callsApi.calls({ limit: RECENT_CACHE_SIZE }, { notifyErrors: false })
     if (run !== recentRun) return
@@ -175,8 +178,11 @@ async function reconcileRecent(): Promise<void> {
     state.recentHydrated = true
     recentReady = true
     setSynced(true)
-  } catch {
-    if (run === recentRun) setSynced(false)
+  } catch (caught) {
+    if (run === recentRun) {
+      state.recentError = caught instanceof Error ? caught.message : "Unable to load recent calls"
+      setSynced(false)
+    }
   } finally {
     if (run === recentRun) state.recentLoading = false
   }
@@ -348,6 +354,7 @@ function clear(): void {
   recentReady = rowsReady = pageReady = false
   state.loading = state.loadingMore = state.pageLoading = state.recentLoading = false
   state.hydrated = state.recentHydrated = state.synced = false
+  state.recentError = ""
   state.recent = []
   state.rows = []
   state.pending = []

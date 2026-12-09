@@ -37,6 +37,12 @@ struct JournalFile {
     cap: u64,
     pending: u64,
     poisoned: bool,
+    calls: Vec<IndexedCall>,
+}
+#[derive(Clone, Copy)]
+struct IndexedCall {
+    started_at: u64,
+    completed_at: Option<u64>,
 }
 
 /// Only completed attempts get a second record. A dropped ticket intentionally
@@ -60,6 +66,19 @@ fn serialize(record: Value) -> Result<Vec<u8>, JournalError> {
     }
     bytes.push(b'\n');
     Ok(bytes)
+}
+fn read_record(file: &mut File, offset: u64) -> Result<Value, JournalError> {
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| JournalError)?;
+    let mut bytes = Vec::new();
+    let mut limited = BufReader::new(std::io::Read::take(file, (MAX_RECORD_BYTES + 1) as u64));
+    let n = limited
+        .read_until(b'\n', &mut bytes)
+        .map_err(|_| JournalError)?;
+    if n == 0 || n > MAX_RECORD_BYTES || bytes.last() != Some(&b'\n') {
+        return Err(JournalError);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| JournalError)
 }
 
 impl JournalFile {
@@ -129,6 +148,7 @@ impl AuditJournal {
         }
         let mut reader = BufReader::new(file.try_clone().map_err(|_| JournalError)?);
         let mut length = 0u64;
+        let mut calls: Vec<IndexedCall> = Vec::new();
         while length < bytes {
             let mut line = Vec::new();
             let n = std::io::Read::take(&mut reader, (MAX_RECORD_BYTES + 1) as u64)
@@ -137,7 +157,23 @@ impl AuditJournal {
             if n == 0 || n > MAX_RECORD_BYTES || line.last() != Some(&b'\n') {
                 return Err(JournalError);
             }
-            serde_json::from_slice::<Value>(&line).map_err(|_| JournalError)?;
+            let record: Value = serde_json::from_slice(&line).map_err(|_| JournalError)?;
+            match record.get("event").and_then(Value::as_str) {
+                Some("started") if record.get("id").and_then(Value::as_u64) == Some(length) => {
+                    calls.push(IndexedCall {
+                        started_at: length,
+                        completed_at: None,
+                    });
+                }
+                Some("completed") => {
+                    if let Some(id) = record.get("id").and_then(Value::as_u64)
+                        && let Ok(index) = calls.binary_search_by_key(&id, |c| c.started_at)
+                    {
+                        calls[index].completed_at = Some(length);
+                    }
+                }
+                _ => {}
+            }
             length += n as u64;
         }
         file.seek(SeekFrom::End(0)).map_err(|_| JournalError)?;
@@ -147,6 +183,7 @@ impl AuditJournal {
             cap: max_bytes,
             pending: 0,
             poisoned: false,
+            calls,
         }))))
     }
 
@@ -188,6 +225,10 @@ impl AuditJournal {
                 return Err(JournalError);
             }
             inner.append(&data)?;
+            inner.calls.push(IndexedCall {
+                started_at: id,
+                completed_at: None,
+            });
             inner.pending += 1;
             drop(inner);
             Ok(AuditTicket {
@@ -255,6 +296,51 @@ impl AuditJournal {
         .map_err(|_| JournalError)?
     }
 
+    /// Durable, indexed and paginated projection of all retained public MCP
+    /// exchanges. No request/response payload or principal leaves Gateway.
+    /// A finite journal capacity still requires an explicit archival policy.
+    pub(super) async fn recent(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Value, JournalError> {
+        if !(1..=100).contains(&limit) {
+            return Err(JournalError);
+        }
+        let journal = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let inner = journal.0.lock().map_err(|_| JournalError)?;
+            if inner.poisoned { return Err(JournalError); }
+            let end = before.map_or(inner.calls.len(), |cursor| {
+                inner.calls.partition_point(|entry| entry.started_at < cursor)
+            });
+            let first = end.saturating_sub(limit);
+            let mut reader = inner.file.try_clone().map_err(|_| JournalError)?;
+            let mut records = Vec::with_capacity(end-first);
+            for call in inner.calls[first..end].iter().rev() {
+                let started = read_record(&mut reader, call.started_at)?;
+                let completed = call.completed_at.map(|offset| read_record(&mut reader, offset)).transpose()?;
+                records.push(json!({
+                    "id":call.started_at,
+                    "service":started.get("service").and_then(Value::as_str).unwrap_or(""),
+                    "occurred_at_ms":started.get("at_ms").and_then(Value::as_u64).unwrap_or(0),
+                    "tool":completed.as_ref().and_then(|v|v.get("tool")).cloned().unwrap_or(Value::Null),
+                    "http_status":completed.as_ref().and_then(|v|v.get("http_status")).cloned().unwrap_or(Value::Null),
+                    "mcp_outcome":completed.as_ref().and_then(|v|v.get("mcp_outcome")).cloned().unwrap_or(Value::Null),
+                    "duration_ms":completed.as_ref().and_then(|v|v.get("duration_ms")).cloned().unwrap_or(Value::Null),
+                }));
+            }
+            Ok(json!({
+                "version":1,"records":records,"limit":limit,
+                "total_calls":inner.calls.len(),
+                "has_more":first>0,
+                "next_before":records.last().and_then(|v|v.get("id")).cloned().unwrap_or(Value::Null),
+                "journal_bytes":inner.bytes,"journal_limit_bytes":inner.cap,
+                "scan_limited":false
+            }))
+        }).await.map_err(|_| JournalError)?
+    }
+
     /// Test-only bulk reader; production readers use bounded pages.
     #[cfg(test)]
     fn read_all(&self) -> Result<Vec<Value>, JournalError> {
@@ -286,6 +372,7 @@ impl AuditTicket {
             "http_status":http_status, "mcp_outcome":status,
             "tool":tool_name,
         });
+        let id = self.id;
         let journal = self.journal;
         tokio::task::spawn_blocking(move || {
             let mut inner = journal.0.lock().map_err(|_| JournalError)?;
@@ -293,7 +380,11 @@ impl AuditTicket {
             if data.len() as u64 > OUTCOME_RESERVE {
                 return Err(JournalError);
             }
+            let completed_at = inner.bytes;
             inner.append(&data)?;
+            if let Ok(index) = inner.calls.binary_search_by_key(&id, |c| c.started_at) {
+                inner.calls[index].completed_at = Some(completed_at);
+            }
             inner.pending = inner.pending.saturating_sub(1);
             Ok(())
         })
@@ -354,10 +445,66 @@ mod tests {
         assert_eq!(rows[0]["event"], "started");
         assert_eq!(rows[1]["mcp_outcome"], "succeeded");
         assert_eq!(rows[2]["service"], "ghidra");
+        assert!(journal.page(1, 2048).await.is_err());
+        assert!(journal.page(u64::MAX, 2048).await.is_err());
+        assert!(journal.page(0, 1000).await.is_err());
         drop(journal);
         let reopened = AuditJournal::open(&path, MAX_BYTES).unwrap();
         assert_eq!(reopened.read_all().unwrap(), rows);
         drop(reopened);
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn recent_calls_pair_outcomes_and_hide_principals() {
+        let path = temp();
+        let journal = AuditJournal::open(&path, MAX_BYTES).unwrap();
+        journal
+            .begin("server", &principal(), &Method::POST)
+            .await
+            .unwrap()
+            .complete(
+                200,
+                Some(ToolObservation {
+                    tool: "terminal_exec".into(),
+                    outcome: super::super::audit::ResultKind::Succeeded,
+                }),
+            )
+            .await
+            .unwrap();
+        journal
+            .begin("ghidra", &principal(), &Method::POST)
+            .await
+            .unwrap()
+            .complete(500, None)
+            .await
+            .unwrap();
+        let running = journal
+            .begin("playwright", &principal(), &Method::POST)
+            .await
+            .unwrap();
+        let recent = journal.recent(None, 3).await.unwrap();
+        let rows = recent["records"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["service"], "playwright");
+        assert!(rows[0]["duration_ms"].is_null());
+        assert_eq!(rows[1]["service"], "ghidra");
+        assert_eq!(rows[1]["http_status"], 500);
+        assert_eq!(rows[2]["service"], "server");
+        assert_eq!(rows[2]["tool"], "terminal_exec");
+        assert_eq!(rows[2]["mcp_outcome"], "succeeded");
+        assert!(recent.to_string().find("fixture-user").is_none());
+        assert!(recent.to_string().find("fixture-client").is_none());
+        assert_eq!(
+            journal.recent(None, 1).await.unwrap()["records"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(journal.recent(None, 0).await.is_err());
+        drop(running);
+        drop(journal);
         fs::remove_dir_all(path).unwrap();
     }
 
@@ -388,10 +535,28 @@ mod tests {
             cursor = next;
         }
         assert_eq!(all.len(), 360);
-        assert!(journal.page(1, 2048).await.is_err());
-        assert!(journal.page(u64::MAX, 2048).await.is_err());
-        assert!(journal.page(0, 1000).await.is_err());
+        let first = journal.recent(None, 100).await.unwrap();
+        assert_eq!(first["total_calls"], 180);
+        assert_eq!(first["records"].as_array().unwrap().len(), 100);
+        assert_eq!(first["has_more"], true);
+        let second = journal
+            .recent(first["next_before"].as_u64(), 100)
+            .await
+            .unwrap();
+        assert_eq!(second["total_calls"], 180);
+        assert_eq!(second["records"].as_array().unwrap().len(), 80);
+        assert_eq!(second["has_more"], false);
+        assert!(
+            first["records"][99]["id"].as_u64().unwrap()
+                > second["records"][0]["id"].as_u64().unwrap()
+        );
         drop(journal);
+        let reopened = AuditJournal::open(&path, MAX_BYTES).unwrap();
+        assert_eq!(
+            reopened.recent(None, 100).await.unwrap()["total_calls"],
+            180
+        );
+        drop(reopened);
         fs::remove_dir_all(path).unwrap();
     }
 

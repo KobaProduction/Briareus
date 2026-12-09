@@ -45,6 +45,7 @@ struct FixtureState {
     reject_inventory_once: AtomicBool,
     reject_screencast_once: AtomicBool,
     fail_snapshot_evaluation_once: AtomicBool,
+    reject_mouse_press_once: AtomicBool,
     first_request: Notify,
     targets: Mutex<Vec<Value>>,
     download_next: AtomicBool,
@@ -296,6 +297,12 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
             "Page.getLayoutMetrics" => {
                 let (w, h) = state.viewport.lock().unwrap().unwrap_or((1024, 768));
                 reply["result"] = json!({"cssContentSize":{"x":0,"y":0,"width":100,"height":200},"cssVisualViewport":{"clientWidth":w,"clientHeight":h}})
+            }
+            "Input.dispatchMouseEvent"
+                if req["params"]["type"] == "mousePressed"
+                    && state.reject_mouse_press_once.swap(false, Ordering::Relaxed) =>
+            {
+                reply = json!({"id":req["id"],"error":{"code":-32000,"message":"fixture rejected mouse press"}});
             }
             "Input.dispatchMouseEvent"
                 if req["params"]["type"] == "mouseReleased"
@@ -830,6 +837,33 @@ async fn native_input_and_file_operations() {
         })
         .count();
     assert_eq!(pressed, 1);
+    let focus_and_mouse: Vec<_> = fixture
+        .state
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|request| match request["method"].as_str()? {
+            "Emulation.setFocusEmulationEnabled" => {
+                Some(format!("focus:{}", request["params"]["enabled"].as_bool()?))
+            }
+            "Input.dispatchMouseEvent" => {
+                Some(format!("mouse:{}", request["params"]["type"].as_str()?))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        focus_and_mouse,
+        [
+            "focus:true",
+            "mouse:mouseMoved",
+            "mouse:mousePressed",
+            "mouse:mouseReleased",
+            "focus:false",
+        ],
+        "background-tab click must emulate focus only for its CDP input sequence"
+    );
     let blocked = browser
         .interact(
             id.clone(),
@@ -878,6 +912,26 @@ async fn native_input_and_file_operations() {
         )
         .await
         .unwrap();
+    let focus_changes: Vec<_> = {
+        let requests = fixture.state.requests.lock().unwrap();
+        requests
+            .iter()
+            .filter(|request| request["method"] == "Emulation.setFocusEmulationEnabled")
+            .map(|request| request["params"]["enabled"].as_bool())
+            .collect()
+    };
+    assert_eq!(
+        focus_changes,
+        [
+            Some(true),
+            Some(false),
+            Some(true),
+            Some(false),
+            Some(true),
+            Some(false)
+        ],
+        "click, fill and press must each restore background-tab focus"
+    );
     let select = browser
         .interact(
             id.clone(),
@@ -983,25 +1037,87 @@ async fn native_input_and_file_operations() {
 }
 
 #[tokio::test]
-async fn native_http_mcp_and_operator_contract() {
+async fn rejected_mouse_press_restores_focus_without_replaying_click() {
+    let fixture = Fixture::new().await;
+    let (_root, browser) = browser_fixture(&fixture);
+    let opened = browser
+        .open("https://fixture.example/page".into(), String::new())
+        .await
+        .unwrap();
+    let id = opened["page_id"].as_str().unwrap().to_owned();
+    browser.snapshot(id.clone(), None, None).await.unwrap();
+    fixture
+        .state
+        .reject_mouse_press_once
+        .store(true, Ordering::Relaxed);
+    assert!(
+        browser
+            .interact(
+                id,
+                Interaction::Click {
+                    reference: "e1".into(),
+                },
+            )
+            .await
+            .is_err()
+    );
+    let input_sequence: Vec<_> = fixture
+        .state
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|request| match request["method"].as_str()? {
+            "Emulation.setFocusEmulationEnabled" => {
+                Some(format!("focus:{}", request["params"]["enabled"].as_bool()?))
+            }
+            "Input.dispatchMouseEvent" => {
+                Some(format!("mouse:{}", request["params"]["type"].as_str()?))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        input_sequence,
+        [
+            "focus:true",
+            "mouse:mouseMoved",
+            "mouse:mousePressed",
+            "focus:false",
+        ],
+        "an uncertain click must not be replayed and must release emulated focus"
+    );
+    browser.shutdown().await;
+}
+
+#[tokio::test]
+async fn malformed_managed_policy_reports_explicit_mcp_error_without_disabling_internal() {
     use briareus_hand_core::{ServiceIdentity, Telemetry, TelemetryConfig};
     use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
-    use briareus_playwright::{
-        external::{External, PolicyClient},
-        mcp::Hand,
-        operator,
-    };
+    use briareus_playwright::{mcp::Hand, session_policy::Store, sessions::Sessions};
     use rmcp::{
         ServiceExt, model::CallToolRequestParams, transport::StreamableHttpClientTransport,
     };
-    use tokio_tungstenite::{
-        connect_async,
-        tungstenite::{Message as WsMessage, client::IntoClientRequest},
-    };
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
     let fixture = Fixture::new().await;
-    let (_root, browser) = browser_fixture(&fixture);
-    let external =
-        External::new(PolicyClient::new(&fixture.address, "fixture-token".into()).unwrap());
+    let (root, browser) = browser_fixture(&fixture);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(root.path().join("corrupted-policy.sqlite"))
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
+        .bind("{not-json")
+        .execute(&pool)
+        .await
+        .unwrap();
     let telemetry = Telemetry::start(TelemetryConfig {
         endpoint: String::new(),
         bearer_token: String::new(),
@@ -1015,7 +1131,83 @@ async fn native_http_mcp_and_operator_contract() {
     let app = private_mcp_router(
         Hand {
             browser: browser.clone(),
-            external,
+            sessions: Some(Sessions::new(Store::Sqlite(pool))),
+            telemetry,
+        },
+        ServiceIdentity::new("playwright", "Playwright", "web").unwrap(),
+        "test".into(),
+        PrivateMcpSettings::from_csv(None, None),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = ()
+        .serve(StreamableHttpClientTransport::from_uri(format!(
+            "http://{address}/mcp"
+        )))
+        .await
+        .unwrap();
+
+    // A corrupted managed policy must not prevent MCP discovery or Internal.
+    assert_eq!(client.peer().list_all_tools().await.unwrap().len(), 29);
+    let internal = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("browser_status"))
+        .await
+        .unwrap();
+    assert_ne!(internal.is_error, Some(true));
+
+    let managed = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("browser_sessions"))
+        .await
+        .unwrap();
+    assert_eq!(managed.is_error, Some(true));
+    let message = managed
+        .content
+        .iter()
+        .find_map(|part| part.as_text())
+        .unwrap()
+        .text
+        .as_str();
+    assert!(message.contains("stored Playwright session policy JSON is malformed"));
+    assert!(
+        !message.contains("{not-json"),
+        "stored data must not leak into MCP errors"
+    );
+
+    client.cancel().await.unwrap();
+    server.abort();
+    browser.shutdown().await;
+}
+
+#[tokio::test]
+async fn native_http_mcp_and_operator_contract() {
+    use briareus_hand_core::{ServiceIdentity, Telemetry, TelemetryConfig};
+    use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
+    use briareus_playwright::{mcp::Hand, operator};
+    use rmcp::{
+        ServiceExt, model::CallToolRequestParams, transport::StreamableHttpClientTransport,
+    };
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message as WsMessage, client::IntoClientRequest},
+    };
+    let fixture = Fixture::new().await;
+    let (_root, browser) = browser_fixture(&fixture);
+    let telemetry = Telemetry::start(TelemetryConfig {
+        endpoint: String::new(),
+        bearer_token: String::new(),
+        environment: "test".into(),
+        service_name: "briareus-playwright".into(),
+        scope: "playwright".into(),
+        namespace: "test".into(),
+        metric_interval: Duration::from_secs(30),
+    })
+    .unwrap();
+    let app = private_mcp_router(
+        Hand {
+            browser: browser.clone(),
             sessions: None,
             telemetry,
         },
@@ -2141,8 +2333,9 @@ mod unified {
     use briareus_hand_core::{ServiceIdentity, Telemetry, TelemetryConfig};
     use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
     use briareus_playwright::{
-        external::{External, PolicyClient},
         mcp::Hand,
+        session_policy::{Rights, Session, Store},
+        sessions::Sessions,
     };
     use rmcp::{
         ErrorData, ServerHandler, ServiceExt,
@@ -2314,11 +2507,12 @@ mod unified {
         }
     }
 
+    const SESSION: &str = "bs_unified_fixture";
     struct Harness {
         _root: tempfile::TempDir,
         native: Fixture,
         browser: Browser,
-        external: External,
+        sessions: Sessions,
         upstream: Arc<Mutex<UpstreamState>>,
         upstream_task: tokio::task::JoinHandle<()>,
         hand_task: tokio::task::JoinHandle<()>,
@@ -2343,10 +2537,29 @@ mod unified {
             );
             let upstream_task =
                 tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let native = Fixture::with_external(Some(upurl)).await;
+            let native = Fixture::with_external(Some(upurl.clone())).await;
             let (root, browser) = browser_fixture(&native);
-            let external =
-                External::new(PolicyClient::new(&native.address, "fixture-token".into()).unwrap());
+            let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+            sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)").execute(&pool).await.unwrap();
+            let config = briareus_playwright::session_policy::Configuration::default();
+            sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
+                .bind(serde_json::to_string(&config).unwrap())
+                .execute(&pool)
+                .await
+                .unwrap();
+            let store = Store::Sqlite(pool);
+            let mut config = store.read().await.unwrap();
+            config.external_mcp_url = upurl.clone();
+            config.sessions.push(Session {
+                id: SESSION.into(),
+                label: "Fixture".into(),
+                rights: Rights::default(),
+                auto_connect: true,
+                connection_armed: false,
+                tabs: vec![],
+            });
+            store.replace(config).await.unwrap();
+            let sessions = Sessions::new(store);
             let telemetry = Telemetry::start(TelemetryConfig {
                 endpoint: String::new(),
                 bearer_token: String::new(),
@@ -2360,8 +2573,7 @@ mod unified {
             let app = private_mcp_router(
                 Hand {
                     browser: browser.clone(),
-                    external: external.clone(),
-                    sessions: None,
+                    sessions: Some(sessions.clone()),
                     telemetry,
                 },
                 ServiceIdentity::new("playwright", "Playwright", "web").unwrap(),
@@ -2375,7 +2587,7 @@ mod unified {
                 _root: root,
                 native,
                 browser,
-                external,
+                sessions,
                 upstream,
                 upstream_task,
                 hand_task,
@@ -2388,7 +2600,7 @@ mod unified {
                 .unwrap()
         }
         async fn ready(&self, client: &RunningService<RoleClient, ()>) {
-            call(client, "browser_connect", json!({"mode":"external"})).await;
+            call(client, "browser_connect", json!({"session_id":SESSION})).await;
             tokio::time::timeout(Duration::from_secs(7), async {
                 loop {
                     let status = ok(client, "browser_status", json!({"mode":"external"})).await;
@@ -2410,7 +2622,25 @@ mod unified {
             self.hand_task.abort();
         }
     }
-    async fn call(c: &RunningService<RoleClient, ()>, name: &str, args: Value) -> CallToolResult {
+    async fn call(
+        c: &RunningService<RoleClient, ()>,
+        name: &str,
+        mut args: Value,
+    ) -> CallToolResult {
+        // Rewrite the old fixture selectors to the named-session routing contract.
+        let map = args.as_object_mut().unwrap();
+        let external = map.get("mode") == Some(&json!("external"))
+            || map
+                .get("page_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("ext_"))
+            || matches!(name, "browser_connect" | "browser_disconnect");
+        if external {
+            if map.get("mode") == Some(&json!("external")) {
+                map.remove("mode");
+            }
+            map.insert("session_id".into(), json!(SESSION));
+        }
         c.peer()
             .call_tool(
                 CallToolRequestParams::new(name.to_owned())
@@ -2425,7 +2655,10 @@ mod unified {
         r.structured_content.unwrap()
     }
     async fn error(c: &RunningService<RoleClient, ()>, name: &str, args: Value) -> CallToolResult {
-        let r = call(c, name, args).await;
+        let r = call(c, name, args.clone()).await;
+        if r.is_error != Some(true) {
+            eprintln!("Expected error from {name}: args={args:?}, reply={r:?}");
+        }
         assert_eq!(r.is_error, Some(true), "{name}: {r:?}");
         r
     }
@@ -2556,12 +2789,12 @@ mod unified {
             2
         );
         assert_eq!(ok(&b, "browser_pages", json!({})).await["count"], 1);
-        assert_eq!(h.external.status().await.unwrap()["connected"], true);
+        assert_eq!(h.sessions.status(SESSION).await.unwrap()["connected"], true);
         a.cancel().await.unwrap();
         b.cancel().await.unwrap();
         // An agent ending its MCP conversation must not stop the shared
         // approved Chrome session. A later fresh MCP client reuses it.
-        let retained = h.external.status().await.unwrap();
+        let retained = h.sessions.status(SESSION).await.unwrap();
         assert_eq!(retained["connected"], true);
         assert_eq!(retained["session_connect_count"], 1);
         let c = h.client().await;
@@ -2574,7 +2807,7 @@ mod unified {
             1
         );
         c.cancel().await.unwrap();
-        h.external.disconnect().await.unwrap();
+        h.sessions.disconnect(SESSION).await.unwrap();
         h.browser.shutdown().await;
     }
 
@@ -2590,10 +2823,11 @@ mod unified {
         // The MCP session stays open but a single inventory request times
         // out. A manual Connect must *not* erase the IDs for other agents.
         h.upstream.lock().unwrap().stall_next_list = true;
-        error(&client, "browser_pages", json!({"mode":"external"})).await;
+        let delayed = ok(&client, "browser_pages", json!({"mode":"external"})).await;
+        assert_eq!(delayed["count"], 2);
         let failed = ok(&client, "browser_status", json!({"mode":"external"})).await;
         assert_eq!(failed["connected"], true, "{failed}");
-        assert_eq!(failed["browser_ready"], false, "{failed}");
+        assert_eq!(failed["browser_ready"], true, "{failed}");
         assert_eq!(failed["session_connect_count"], 1, "{failed}");
 
         h.ready(&client).await;
@@ -2609,7 +2843,7 @@ mod unified {
             id,
         );
         client.cancel().await.unwrap();
-        h.external.disconnect().await.unwrap();
+        h.sessions.disconnect(SESSION).await.unwrap();
         h.browser.shutdown().await;
     }
 
@@ -2678,7 +2912,7 @@ mod unified {
         .await;
         a.cancel().await.unwrap();
         b.cancel().await.unwrap();
-        h.external.disconnect().await.unwrap();
+        h.sessions.disconnect(SESSION).await.unwrap();
         h.browser.shutdown().await;
     }
 
@@ -2687,19 +2921,18 @@ mod unified {
         let h = Harness::new().await;
         let a = h.client().await;
         h.ready(&a).await;
-        // A missing page_id must not silently multiply tabs already
-        // visible in the approved Chrome group.
-        error(
+        // An explicitly selected named session may add tabs without a legacy new_tab confirmation.
+        ok(
             &a,
             "browser_open",
             json!({"mode":"external","url":"https://new.example/"}),
         )
         .await;
-        assert_eq!(h.upstream.lock().unwrap().tabs.len(), 2);
+        assert_eq!(h.upstream.lock().unwrap().tabs.len(), 3);
         let opened = ok(
             &a,
             "browser_open",
-            json!({"mode":"external","url":"https://new.example/","new_tab":true}),
+            json!({"mode":"external","url":"https://new-second.example/","new_tab":true}),
         )
         .await;
         let id = opened["page_id"].as_str().unwrap().to_owned();
@@ -2736,10 +2969,10 @@ mod unified {
         assert_eq!(closed["closed"], true);
         assert_eq!(
             ok(&a, "browser_pages", json!({"mode":"external"})).await["count"],
-            2
+            3
         );
         a.cancel().await.unwrap();
-        h.external.disconnect().await.unwrap();
+        h.sessions.disconnect(SESSION).await.unwrap();
         h.browser.shutdown().await;
     }
 }

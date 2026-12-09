@@ -19,6 +19,9 @@ export interface DashboardState {
   analysis_meta: DashboardSnapshotMeta
 }
 
+export type WorkspaceDashboardState = Pick<DashboardState, "workspace" | "workspace_meta">
+
 export const dashboardApi = {
+  workspace: (options: RequestOptions = {}): Promise<WorkspaceDashboardState> => request("/api/dashboard/workspace", {}, options),
   dashboard: (options: RequestOptions = {}): Promise<DashboardState> => request("/api/dashboard", {}, options),
 }
