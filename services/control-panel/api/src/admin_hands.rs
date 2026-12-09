@@ -16,6 +16,11 @@ use serde_json::{Value, json};
 pub fn routes() -> Router<AdminState> {
     Router::new()
         .route("/admin/api/terminal", get(terminal))
+        .route("/admin/api/terminal/build-cache", get(build_cache))
+        .route(
+            "/admin/api/terminal/build-cache/prune",
+            get(preview_build_cache).post(prune_build_cache),
+        )
         .route("/admin/api/terminal/jobs/{id}", get(job).delete(delete_job))
         .route("/admin/api/terminal/jobs/{id}/cancel", post(cancel_job))
         .route("/admin/api/terminal/jobs/cleanup", post(cleanup_jobs))
@@ -118,6 +123,31 @@ async fn change(
     let result = object(s.hands.call(owner, tool, args).await?)?;
     s.publish(topic, event, result.clone()).await;
     Ok(Json(result))
+}
+async fn build_cache(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(object(
+        s.hands
+            .call("server", "build_cache_status", json!({}))
+            .await?,
+    )?))
+}
+async fn preview_build_cache(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(object(
+        s.hands
+            .call("server", "build_cache_prune", json!({"apply":false}))
+            .await?,
+    )?))
+}
+async fn prune_build_cache(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
+    change(
+        &s,
+        "server",
+        "build_cache_prune",
+        json!({"apply":true}),
+        "management.events",
+        "terminal.build-cache.pruned",
+    )
+    .await
 }
 async fn terminal(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
     let (status, workspaces, jobs) = tokio::try_join!(

@@ -181,20 +181,37 @@ reader so unrelated Ghidra/account snapshots are not prerequisites for its
 Workspace tiles. The older aggregate `/api/dashboard` contract remains for
 rolling upgrades and other existing consumers.
 
-Dashboard is a compact four-card overview: recent Gateway MCP request count (a bounded
-sample of at most 100 requests, **not** a lifetime total), average completed-request
-latency, Workspace free space and Workspace size. Unknown completion or unavailable
-snapshots show explicit unavailable/unknown states, not fabricated zeroes. A failed
-Gateway read leaves a visible retry affordance and does not silently fall back to
-historical Control Panel rows. The Dashboard has no embedded MCP table, Ghidra project
-cards or integration/authorization cards; those remain in their owning routes.
+Dashboard uses four overview cards: **cumulative Gateway MCP admissions** since
+this persistent journal began (not the last-100 row count), average latency over
+an operator-selectable window of 20, 50 or 100 recent completed calls, Workspace
+free space and Workspace size. The count is reconstructed from all journal
+records on Gateway restart and increments only after an admitted record is
+synchronized. An unknown outcome has no fabricated latency. REST refresh and
+realtime metric snapshots reconcile the count without duplicating an account
+cache; request errors stay visible. The full-width MCP Calls table is restored
+under the metrics with **absolute timestamps** and a link to the complete
+paginated Gateway history. Ghidra project and integration/authentication cards
+stay in their own pages. The shared table lives under the
+`widgets/gateway-call-history` owner rather than importing another page.
 
-The MCP Calls page defaults to Gateway's authorized, read-only recent journal. Its
-historical Control Panel archive is a separate tab with its existing filters,
-pagination and deletion semantics; archive deletion never affects Gateway's
-append-only audit. The Gateway view never implies raw arguments/results or account
-identities exist in that journal. Its optional explicit Refresh performs one
-bounded read; it is not an implicit unbounded scan or background polling.
+MCP Calls pages through all *retained* Gateway entries using explicit byte-offset
+start IDs; batches are bounded to 100, but the history and cumulative count
+are **not truncated to 100**. The historical Control Panel archive remains a
+separate tab with its existing filters and deletion operations; those never
+modify Gateway's protected append-only journal. This is not infinite storage:
+Gateway's existing 256 MiB budget remains fail-closed until an independently
+approved archiving/retention design is implemented. No caller identities,
+arguments or results are revealed in the Gateway projection.
+
+When `server` is connected, Dashboard additionally shows Server-owned managed
+Cargo SSD cache size, SSD free space and safe prune eligibility. The read-only
+preview and confirmed POST use explicit `build_cache_status` /
+`build_cache_prune` Server MCP tools and `/api/terminal/build-cache[/prune]`
+administration endpoints; there is no generic user-supplied shell command. Only
+old, registered orphan Cargo intermediate directories that pass native lock,
+lease, filesystem identity and process-reference checks can be removed.
+Active worktrees, package stores, toolchains and existing projects are never
+implicitly cleaned. Unavailable cache evidence is not displayed as zero.
 
 ### Dashboard snapshot and destructive-action contracts
 

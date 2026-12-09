@@ -19,6 +19,8 @@ const { settingsApi } = await import("@/shared/api/settings")
 const { settingsStore } = await import("@/shared/settings/store")
 const { callsApi, gatewayCallsApi } = await import("@/shared/api/calls")
 const { dashboardApi } = await import("@/shared/api/dashboard")
+const { serverApi } = await import("@/shared/api/server")
+const { useServiceCatalog } = await import("@/shared/services/store")
 const { callStore } = await import("@/features/call-history")
 const { i18n } = await import("@/shared/i18n")
 const { panelPinia } = await import("@/shared/state/pinia")
@@ -41,7 +43,7 @@ const fixture = {
   saves: 0, settingsLoads: 0, calls: 0, lastSaved: {} as Record<string, unknown>,
   failSave: false, deferSave: false, releaseSave: () => undefined,
   failSettings: false, deferSettings: false, releaseSettings: () => undefined,
-  failCalls: false, failGateway: false,
+  failCalls: false, failGateway: false, cacheClears: 0, gatewayReads: 0,
   setProvider: (value: "github" | "gitlab") => { provider.value = value },
   setLocale: (locale: "en" | "ru") => { i18n.global.locale.value = locale },
   policy: () => deepCopy(policy),
@@ -78,10 +80,36 @@ callsApi.calls = async (query) => {
   const events = matches && matchesStatus ? [deepCopy(sample)] : []
   return { events, count: events.length, total: events.length, limit: options.limit ?? 100, offset: options.offset ?? 0, next_cursor: "", has_more: false }
 }
-gatewayCallsApi.recent = async () => {
+gatewayCallsApi.recent = async (limit, _options, before) => {
+  fixture.gatewayReads++
   if (fixture.failGateway) throw new Error("Synthetic Gateway journal unavailable")
-  return { version: 1, limit: 100, scan_limited: false, records: [{ id: 100, service: "server", tool: "terminal_exec", occurred_at_ms: Date.parse(sample.occurred_at), mcp_outcome: "succeeded", http_status: 200, duration_ms: 123 }] }
+  const all = Array.from({ length: 225 }, (_, index) => ({
+    id: 1000 - index * 2,
+    service: index % 3 === 0 ? "server" : "playwright",
+    tool: index % 3 === 0 ? "terminal_exec" : "browser_open",
+    occurred_at_ms: Date.parse(sample.occurred_at) - index * 30000,
+    mcp_outcome: index % 13 === 0 ? "rpc_error" as const : "succeeded" as const,
+    http_status: index % 13 === 0 ? 500 : 200,
+    duration_ms: index + 10,
+  }))
+  const allPage = before === undefined ? all : all.filter(item => item.id < before)
+  const records = allPage.slice(0, limit)
+  return { version: 1, limit, scan_limited: false, total_calls: 147325, records,
+    has_more: allPage.length > records.length, next_before: records.at(-1)?.id ?? null,
+    journal_bytes: 4096, journal_limit_bytes: 256 * 1024 * 1024 }
 }
+serverApi.buildCache = async () => ({ entries: [
+  { build_directory: "/workspace/caches/server/data/builds/cargo/ab/root1", allocated_bytes: 1073741824, owner_state: "present" },
+  { build_directory: "/workspace/caches/server/data/builds/cargo/cd/root2", allocated_bytes: 524288000, owner_state: "missing" },
+] })
+serverApi.buildCachePreview = async () => ({ dry_run: true, eligible: 1, removed: 0, scanned: 2, skipped: 1, errors: 0,
+  allocated_bytes: 524288000, available_bytes_before: 85899345920, available_bytes_after: 85899345920,
+  below_soft_budget: false, retention_hours: 24, recovery_directories: [] })
+serverApi.pruneBuildCache = async () => { fixture.cacheClears++; return {
+  dry_run: false, eligible: 1, removed: 1, scanned: 2, skipped: 1, errors: 0,
+  allocated_bytes: 524288000, available_bytes_before: 85899345920, available_bytes_after: 86423633920,
+  below_soft_budget: false, retention_hours: 24, recovery_directories: [],
+} }
 callsApi.clearCalls = async () => { throw new Error("Synthetic fixture does not delete calls") }
 callsApi.deleteCall = async () => { throw new Error("Synthetic fixture does not delete a call") }
 dashboardApi.workspace = async () => ({ workspace: { size_bytes: 4096, free_bytes: 2048, files: 1 }, workspace_meta: { status: "fresh", updated_at: "2026-01-01T00:00:00Z" } })
@@ -89,7 +117,11 @@ dashboardApi.dashboard = async () => ({ accounts: { total: 0, enabled: 0, by_pro
 i18n.global.locale.value = "en"
 const view = new URLSearchParams(location.search).get("view")
 if (view !== "vcs" && view !== "dashboard" && view !== "calls") throw new Error("Select explicit synthetic view")
-if (view === "dashboard") fixture.failGateway = true
+if (view === "dashboard") {
+  fixture.failGateway = new URLSearchParams(location.search).get("state") !== "healthy"
+  const catalog = useServiceCatalog()
+  catalog.services = [{ id: "server", name: "Server", group: "infrastructure", connected: true, mcp_path: "/infrastructure/server/mcp" }]
+}
 if (view === "dashboard" || view === "calls") callStore.setSessionActive(true)
 const child = view === "vcs" ? () => h(VcsPolicyPanel, { provider: provider.value }) : view === "dashboard" ? () => h(DashboardPage) : () => h(CallsPage)
 const app = createApp({ render: () => h(ConfigProvider, null, { default: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => [h("main", { class: "p-3" }, child()), h(ConfirmationHost)] }) }) })

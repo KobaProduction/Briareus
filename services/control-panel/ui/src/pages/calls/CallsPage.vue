@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import GatewayCallsPanel from "./GatewayCallsPanel.vue"
+import { GatewayCallsPanel } from "@/widgets/gateway-call-history"
 import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { Trash2 } from "lucide-vue-next"

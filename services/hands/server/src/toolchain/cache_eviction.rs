@@ -135,6 +135,9 @@ fn c_path(path: &OsStr) -> Result<CString> {
 // opens remain relative to a pinned directory and cannot cross a bind mount
 // (even on the same filesystem) or follow a symlink.
 fn open_child(parent: &File, path: &Path, flags: i32) -> Result<File> {
+    open_child_guarded(parent, path, flags, true)
+}
+fn open_child_guarded(parent: &File, path: &Path, flags: i32, forbid_mounts: bool) -> Result<File> {
     #[repr(C)]
     struct OpenHow {
         flags: u64,
@@ -149,8 +152,10 @@ fn open_child(parent: &File, path: &Path, flags: i32) -> Result<File> {
     let how = OpenHow {
         flags: (flags | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
         mode: 0,
-        // RESOLVE_NO_XDEV | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS | RESOLVE_BENEATH
-        resolve: 0x01 | 0x02 | 0x04 | 0x08,
+        // Allow the one validated Server SSD mount at the canonical cache root;
+        // never allow mount crossings inside its cleanup tree.
+        // RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS | RESOLVE_BENEATH
+        resolve: 0x02 | 0x04 | 0x08 | if forbid_mounts { 0x01 } else { 0 },
     };
     // SAFETY: the live directory fd, NUL-terminated name and initialized
     // kernel ABI structure remain valid during this syscall.
@@ -648,10 +653,11 @@ fn prune_at(
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(workspace)?;
-    let root = open_child(
+    let root = open_child_guarded(
         &workspace_dir,
         Path::new("caches/server/data"),
         libc::O_RDONLY | libc::O_DIRECTORY,
+        false,
     )?;
     ensure!(
         identity(&root.metadata()?) == identity(&cache.symlink_metadata()?),
@@ -888,6 +894,20 @@ mod tests {
         fn assert_preserved(&self) {
             assert!(self.build.join("debug/deps/fixture.o").is_file());
         }
+    }
+
+    #[test]
+    fn cache_root_mount_boundary_is_allowed_but_child_guard_remains_strict() {
+        let root = OpenOptions::new().read(true).open("/").unwrap();
+        let mounted = open_child_guarded(
+            &root,
+            Path::new("proc"),
+            libc::O_RDONLY | libc::O_DIRECTORY,
+            false,
+        )
+        .unwrap();
+        assert!(mounted.metadata().unwrap().is_dir());
+        assert!(open_child(&root, Path::new("proc"), libc::O_RDONLY | libc::O_DIRECTORY).is_err());
     }
 
     #[test]

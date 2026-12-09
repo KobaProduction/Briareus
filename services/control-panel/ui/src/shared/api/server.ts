@@ -24,7 +24,32 @@ async function downloadFile(path: string): Promise<void> {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+export interface BuildCacheEntry {
+  build_directory: string
+  allocated_bytes: number | null
+  owner_state: "present" | "missing" | "unregistered" | "invalid" | "unknown"
+  active_lease?: boolean | null
+}
+export interface BuildCacheInventory { entries: BuildCacheEntry[]; note?: string }
+export interface BuildCachePruneReport {
+  dry_run: boolean
+  eligible: number
+  removed: number
+  scanned: number
+  skipped: number
+  errors: number
+  allocated_bytes: number
+  available_bytes_before: number
+  available_bytes_after: number
+  below_soft_budget: boolean
+  retention_hours: number
+  recovery_directories: string[]
+}
+
 export const serverApi = {
+  buildCache: (): Promise<BuildCacheInventory> => request("/api/terminal/build-cache"),
+  buildCachePreview: (): Promise<BuildCachePruneReport> => request("/api/terminal/build-cache/prune"),
+  pruneBuildCache: (): Promise<BuildCachePruneReport> => request("/api/terminal/build-cache/prune", { method: "POST", body: "{}" }),
   files: (path = "", offset = 0, limit = 200): Promise<FilesState> => request(`/api/files?path=${encodeURIComponent(path)}&offset=${offset}&limit=${limit}`),
   uploadFile: (path: string, file: File, overwrite = false): Promise<FileEntry> => { const body = new FormData(); body.set("path", path); body.set("overwrite", String(overwrite)); body.set("file", file); return request("/api/files/upload", { method: "POST", body }) },
   mkdir: (path: string, name: string): Promise<FileEntry> => { const body = new FormData(); body.set("path", path); body.set("name", name); return request("/api/files/mkdir", { method: "POST", body }) },

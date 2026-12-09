@@ -656,6 +656,8 @@ async fn gateway_calls(
 }
 #[derive(Deserialize)]
 struct GatewayRecentQuery {
+    #[serde(default)]
+    before: Option<u64>,
     #[serde(default = "gateway_recent_limit")]
     limit: usize,
 }
@@ -671,7 +673,7 @@ async fn gateway_recent_calls(
     }
     Ok(Json(
         s.identity
-            .audit_recent(q.limit)
+            .audit_recent(q.before, q.limit)
             .await
             .map_err(|_| ApiError::unavailable())?,
     ))

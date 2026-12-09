@@ -55,9 +55,36 @@ try{
  await until(()=>!doc().querySelector('main [role="alert"]')&&doc().body.textContent.includes('MCP requests'),'Dashboard retry did not recover Gateway metrics');
  assert(!doc().body.textContent.includes('Ghidra projects')&&!doc().body.textContent.includes('Enabled integrations'),'Dashboard still renders removed cards');
  report('PASS Dashboard Gateway error and four-card metric recovery');
+ assert(doc().body.textContent.includes('147')&&doc().body.textContent.includes('325'),'Cumulative Gateway count is not displayed');
+ assert(doc().body.textContent.includes('Server SSD build caches'),'Connected Server SSD controls missing');
+ assert(doc().body.textContent.includes('Recent MCP requests')&&doc().body.textContent.includes('terminal_exec'),'MCP Calls table missing from Dashboard');
+ assert(doc().body.textContent.includes('01/01/2026'),'Absolute call timestamps missing');
+ assert(f.cacheClears===0,'Reading cache status unexpectedly triggered cleanup');
+ for (const width of [320,390,768,1280,1920]) {
+   frame.style.width=width+'px';
+   await until(()=>win().innerWidth===width,'Dashboard viewport resize failed '+width);
+   const grid=doc().querySelector('[aria-labelledby="dashboard-overview"] .grid');
+   assert(grid,'Dashboard metric grid missing');
+   const columns=getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length;
+   const expected=width>=1536?4:width>=640?2:1;
+   assert(columns===expected,'Dashboard '+width+'px should have '+expected+' columns, got '+columns);
+   assert(doc().documentElement.scrollWidth<=width+1,'Dashboard overflows '+width+'px viewport');
+   report('PASS Dashboard responsive '+width+'px: '+columns+' columns, no document overflow');
+ }
+ frame.style.width='390px';
+ button('Safely prune').click();await until(()=>!!dialog(),'Cache prune must ask for confirmation');
+ assert(f.cacheClears===0,'Cache prune executed before confirmation');
+ clicked([...dialog().querySelectorAll('button')].find(b=>b.textContent.trim()==='Cancel'));
+ await until(()=>!dialog(),'Cache prune cancel did not dismiss');
+ assert(f.cacheClears===0,'Cache prune cancel dispatched mutation');
+ report('PASS Server cache preview is read only and cancellation cannot prune');
  f=await open('calls');await until(()=>doc().body.textContent.includes('terminal_exec'),'Gateway recent calls did not render');
  assert(doc().body.textContent.includes('Recent MCP requests'),'Gateway current journal not the default view');
  report('PASS current Gateway calls load without legacy writes');
+ const priorCalls=f.gatewayReads;
+ button('Load older calls').click();
+ await until(()=>f.gatewayReads>priorCalls,'Gateway older-history cursor was not fetched');
+ report('PASS MCP Calls loads older history beyond initial 100 without truncating');
  button('Control Panel archive').click();
  await until(()=>doc().body.textContent.includes('terminal_exec'),'Historical calls journal did not render');
  const callRow=[...doc().querySelectorAll('[role="row"]')].find(row=>row.textContent.includes('terminal_exec'));

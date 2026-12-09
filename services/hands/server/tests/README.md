@@ -27,7 +27,7 @@ The `native_wire.rs` Rust integration test starts the actual Server binary on
 loopback with disposable workspace/home/cache directories, synthetic
 Control Panel/Valkey/OTLP endpoints, and no live service credentials.
 The dedicated Server CI workflow uses only native Rust tools and does not install Python or uv. It
-verifies the 29 captured tool schemas, tool dispatch, Skills/resources,
+verifies the 31 captured tool schemas, tool dispatch, Skills/resources,
 prompt and fallback, revision, dynamic shared policy and process admission,
 discovery lease registration/withdrawal, audit metadata and all three OTLP
 signals. Native tests exercise real local Git publication, PTY/process

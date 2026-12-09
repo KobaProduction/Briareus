@@ -166,6 +166,16 @@ may overlap through hardlinks, and concurrent filesystem activity affects
 the before/after free-space observation. Neither number is a guaranteed
 physical reclaim.
 
+The panel's connected-Server Dashboard uses the same native safety model
+through `build_cache_status` and `build_cache_prune` MCP operations.
+The authenticated administrative API exposes inventory, a dry-run preview
+and an explicitly confirmed mutation. Only an eligible orphan root is
+removed. The cleanup's root fd may cross the one canonical SSD mount under
+`/workspace/caches/server/data` (whose identity is verified); **all**
+subsequent descendant opens still reject symlinks, magic links and mount
+crossings via pinned `openat2` descriptors. This fixes an `EXDEV` error
+when the protected cache volume is mounted as a separate filesystem.
+
 The image includes SHA-256-pinned sccache 0.21.0. Default compatible managed
 Cargo builds use a local-only compiler cache with a private Unix socket,
 bounded native LRU store (`TERMINAL_SCCACHE_CACHE_SIZE_GIB=5`) and client-side
