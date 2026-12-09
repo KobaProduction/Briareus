@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><meta charset="utf-8"><title>Managed Playwright CRUD acceptance</title>
+<html lang="en"><meta charset="utf-8"><title>Realtime Playwright sessions fixture</title>
 <style>body{font:13px system-ui;margin:12px}pre{white-space:pre-wrap}iframe{display:block;width:390px;height:760px;border:1px solid #888}</style>
 <pre id="result" role="status">RUNNING</pre><iframe id="preview" title="Synthetic managed sessions"></iframe>
 <script type="module">
@@ -14,36 +14,45 @@ try{
  await new Promise(resolve=>frame.addEventListener('load',resolve,{once:true}));
  await until(()=>doc()?.querySelector('h3')?.textContent?.includes('Managed browser sessions'),'Managed sessions did not mount');
  const f=win().managedSessionsFixture;assert(f&&f.loads===1,'Missing isolated API fixture');
+ assert(!doc().body.textContent.includes('Create session'),'Manual session creation button must be absent');
+ assert(!doc().body.textContent.includes('Reload'),'Manual refresh button must be absent');
  assert(doc().querySelector('table[aria-label]')?.querySelectorAll('tbody tr').length===1,'Session table missing');
  const textarea=()=>doc().querySelector('textarea[lang="en"]');
+ assert(textarea().getBoundingClientRect().top<doc().querySelector('table').getBoundingClientRect().top,'Prompt must be above session table');
  change(textarea(),'Это не ASCII');
  await until(()=>button('Save changes').disabled,'Non-ASCII agent guidance was accepted');
  assert(doc().querySelector('[role="alert"]')?.textContent.includes('ASCII'),'Invalid English prompt has no accessible error');
  change(textarea(),'Edited guidance in English');
- button('Reload').click();
- await until(()=>doc()?.querySelector('[role="alertdialog"]'),'Unsaved reload has no confirmation');
- button('Cancel').click();
- await until(()=>!doc().querySelector('[role="alertdialog"]'),'Cancel confirmation did not dismiss');
- assert(textarea().value==='Edited guidance in English'&&f.loads===1,'Cancel lost the unsaved guidance');
- report('PASS English-only prompt and discard confirmation');
- button('Reload').click();
- await until(()=>doc()?.querySelector('[role="alertdialog"]'),'Discard confirmation missing');
- button('Confirm').click();
- await until(()=>textarea().value==='Use Internal unless the user requests External.'&&f.loads===2,'Confirmed reload did not restore policy');
+ button('Save changes').click();
+ await until(()=>f.saves===1,'Prompt was not saved');
+ report('PASS prompt first and ASCII validation');
+ const allow=[...doc().querySelectorAll('label')].find(l=>l.textContent.includes('Allow agents to create sessions automatically'))?.querySelector('input[type="checkbox"]');
+ assert(allow&&!allow.checked,'Global session creation must start disabled');
+ allow.click();
+ await until(()=>allow.checked,'Enabling automatic session creation was not saved');
+ allow.click();
+ await until(()=>!allow.checked,'Disabling automatic session creation was not saved');
+ button('Allow creation for five minutes').click();
+ await until(()=>doc().body.textContent.includes('Session creation allowed until'),'Five-minute window not issued');
+ button('Revoke temporary access').click();
+ await until(()=>doc().body.textContent.includes('Allow creation for five minutes'),'Temporary access not revoked');
+ report('PASS global policy and bounded five-minute window');
+ f.agentCreate();
+ await until(()=>doc().querySelector('table tbody')?.textContent.includes('Agent created session'),'Agent creation event not reconciled');
+ assert(!doc().querySelector('[aria-busy="true"]')||doc().querySelector('table'),'Realtime update replaced entire panel with loader');
+ const agent=f.creations;f.agentDelete('bs_agent_'+agent);
+ await until(()=>!doc().querySelector('table tbody')?.textContent.includes('Agent created session'),'Agent deletion event not reconciled');
+ assert(f.loads>=3,'Events did not trigger an authoritative config read');
+ report('PASS Hand event-style updates preserve table without manual refresh');
  button('Edit').click();
- await until(()=>doc().querySelector('[role="dialog"]')?.textContent.includes('Automatically')||doc().querySelector('[role="dialog"]'),'Session editor did not open');
+ await until(()=>doc().querySelector('[role="dialog"]'),'Session editor did not open');
  const dialog=doc().querySelector('[role="dialog"]');
- assert(dialog,'Session dialog missing');
+ assert(!dialog.textContent.includes('Allow automatic connection attempts'),'Per-session connection policy must be absent');
  const label=dialog.querySelector('input[maxlength="120"]');
  change(label,'Updated session');
- const automatic=dialog.querySelector('input[type="checkbox"]');
- assert(automatic&&automatic.checked,'Automatic connections not enabled by default');
- automatic.click();
- await until(()=>dialog.querySelectorAll('input[type="checkbox"]').length>=8,'Manual one-shot control did not appear');
  button('Save changes').click();
  await until(()=>!doc().querySelector('[role="dialog"]')&&doc().querySelector('table tbody')?.textContent.includes('Updated session'),'Session save not applied');
- assert(doc().querySelector('table tbody').textContent.includes('Manual'),'Automatic switch was not persisted');
- report('PASS session detail editor, automatic/manual switch, and CAS save');
+ report('PASS modal session rights/label without per-session connection gate');
  button('Delete').click();
  await until(()=>doc().querySelector('[role="alertdialog"]'),'Delete confirmation missing');
  button('Cancel').click();
@@ -52,12 +61,15 @@ try{
  button('Delete').click();
  await until(()=>doc().querySelector('[role="alertdialog"]'),'Second delete confirmation missing');
  button('Confirm').click();
- await until(()=>doc().querySelector('table tbody')?.textContent.includes('No sessions'),'Confirmed delete not applied');
- report('PASS confirmed deletion and cancel preserve session');
- button('Create session').click();
- await until(()=>doc().querySelector('[role="dialog"]'),'New session editor did not open');
- assert(doc().querySelector('[role="dialog"] input[type="checkbox"]')?.checked,'New session must auto-connect');
- report('PASS new named session default auto-connect');
+ await until(()=>doc().querySelector('table tbody')?.textContent.includes('No managed sessions'),'Confirmed delete not applied');
+ f.setLocale('ru');
+ await until(()=>doc().querySelector('h3')?.textContent?.includes('Управляемые сессии'),'Russian locale not applied');
+ for(const width of [320,390,768,1280]){
+   frame.style.width=width+'px';
+   await until(()=>win().innerWidth===width,'Fixture viewport resize failed at '+width);
+   assert(doc().documentElement.scrollWidth<=width+1,'Managed session editor overflows '+width+'px');
+ }
+ report('PASS confirmed deletion, RU localization and responsive geometry');
  document.title='PASS — managed sessions';report('ALL CHECKS PASSED');
 }catch(e){document.title='FAIL — managed sessions';report('FAIL: '+String(e.message||e))}
 </script></html>

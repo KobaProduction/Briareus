@@ -14,7 +14,7 @@ axum = { version = "0.8", features = ["ws"] }
 briareus-hand-core = { path = "../../../../shared/hand-core" }
 briareus-mcp-runtime = { path = "../../../../shared/mcp-runtime" }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-rmcp = { version = "=3.10.0", default-features = false, features = ["client", "server", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
+rmcp = { version = "=3.10.0", default-features = false, features = ["client", "server", "transport-streamable-http-client-reqwest", "transport-streamable-http-server", "elicitation"] }
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 mime_guess = "2"

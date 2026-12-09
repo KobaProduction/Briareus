@@ -520,29 +520,155 @@ impl Hand {
         Ok(status)
     }
 
+    /// Consent is bound to the exact agent-supplied creation arguments and used once.
+    /// A client without a supported MCP confirmation protocol cannot create when
+    /// global admission is disabled; it must use the operator's five-minute window.
+    async fn create_via_mcp(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResponse {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Create {
+            #[serde(default)]
+            label: String,
+            #[serde(default)]
+            rights: Option<crate::session_policy::Rights>,
+        }
+        let incoming = Value::Object(request.arguments.unwrap_or_default());
+        let args: Create = match arguments(incoming.clone()) {
+            Ok(v) => v,
+            Err(e) => return Self::creation_error(e.to_string()),
+        };
+        let Some(sessions) = &self.sessions else {
+            return Self::creation_error("Playwright session storage is unavailable".into());
+        };
+        let configuration = match sessions.configuration().await {
+            Ok(c) => c,
+            Err(e) => return Self::creation_error(e.to_string()),
+        };
+        let has_roundtrip = request.request_state.is_some() || request.input_responses.is_some();
+        if configuration.can_create_session(chrono::Utc::now().timestamp()) && !has_roundtrip {
+            return match sessions.create(args.label, args.rights).await {
+                Ok(created) => Self::creation_success(created),
+                Err(e) => Self::creation_error(e.to_string()),
+            };
+        }
+        if has_roundtrip {
+            let (Some(nonce), Some(responses), Some(runtime)) = (
+                request.request_state.as_deref(),
+                request.input_responses.as_ref(),
+                sessions.runtime(),
+            ) else {
+                return Self::creation_error("MCP creation approval state is incomplete".into());
+            };
+            let verified = runtime.consume_creation_challenge(nonce, &incoming).await;
+            if !matches!(verified, Ok(true)) {
+                return Self::creation_error("MCP session creation approval expired, was already used, or did not match the request".into());
+            }
+            let approved = responses.len() == 1
+                && responses
+                    .get("approval")
+                    .and_then(|v| serde_json::from_value::<ElicitResult>(v.clone()).ok())
+                    .is_some_and(|result| {
+                        result.action == ElicitationAction::Accept
+                            && result
+                                .content
+                                .as_ref()
+                                .and_then(|c| c.get("approved"))
+                                .and_then(Value::as_bool)
+                                == Some(true)
+                    });
+            if !approved {
+                return Self::creation_error(
+                    "The user did not approve creation of this browser session".into(),
+                );
+            }
+            return match sessions
+                .create_approved(args.label, args.rights, true)
+                .await
+            {
+                Ok(created) => Self::creation_success(created),
+                Err(e) => Self::creation_error(e.to_string()),
+            };
+        }
+        let consent_message = "Allow this agent to create a named External Playwright browser session with the requested rights? This does not grant access to any unrelated Chrome tabs.";
+        // New MCP protocol uses a round-trip InputRequired result; the nonce is
+        // stored on the server and consumed at most once on an exact retry.
+        if context
+            .protocol_version()
+            .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28)
+        {
+            let Some(runtime) = sessions.runtime() else {
+                return Self::creation_error("Temporary MCP creation approval is unavailable. Use the five-minute operator window.".into());
+            };
+            let nonce = match runtime.issue_creation_challenge(&incoming).await {
+                Ok(nonce) => nonce,
+                Err(_) => return Self::creation_error("Temporary MCP creation approval is unavailable. Use the five-minute operator window.".into()),
+            };
+            let form: ElicitRequestParams = serde_json::from_value(serde_json::json!({
+                "mode":"form", "message":consent_message,
+                "requestedSchema":{"type":"object","properties":{"approved":{"type":"boolean","title":"Approve browser session creation"}},"required":["approved"]}
+            })).expect("fixed elicitation schema");
+            let elicitation = ElicitRequest::new(form);
+            let mut requests = InputRequests::new();
+            requests.insert("approval".into(), InputRequest::Elicitation(elicitation));
+            return CallToolResponse::InputRequired(InputRequiredResult::new(
+                Some(requests),
+                Some(nonce),
+            ));
+        }
+        // Older client versions can ask directly, but only when capability
+        // was advertised; unsupported/failed consent never implies approval.
+        if context
+            .client_capabilities()
+            .is_some_and(|c| c.elicitation.is_some())
+        {
+            let form = serde_json::from_value(serde_json::json!({
+                "mode":"form", "message":consent_message,
+                "requestedSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]}
+            })).expect("fixed form schema");
+            let result = context
+                .peer
+                .create_elicitation_with_timeout(form, Some(Duration::from_secs(90)))
+                .await;
+            let approved = result.ok().is_some_and(|r| {
+                r.action == ElicitationAction::Accept
+                    && r.content
+                        .as_ref()
+                        .and_then(|c| c.get("approved"))
+                        .and_then(Value::as_bool)
+                        == Some(true)
+            });
+            if approved {
+                return match sessions
+                    .create_approved(args.label, args.rights, true)
+                    .await
+                {
+                    Ok(created) => Self::creation_success(created),
+                    Err(e) => Self::creation_error(e.to_string()),
+                };
+            }
+            return Self::creation_error("MCP client did not approve session creation".into());
+        }
+        Self::creation_error("Agent session creation is disabled and this MCP client cannot request user approval. Enable the five-minute creation window in Control Panel.".into())
+    }
+
+    fn creation_success(session: crate::session_policy::Session) -> CallToolResponse {
+        CallToolResponse::Complete(structured(
+            serde_json::to_value(session).expect("session serializable"),
+        ))
+    }
+    fn creation_error(message: String) -> CallToolResponse {
+        CallToolResponse::Complete(CallToolResult::error(vec![ContentBlock::text(message)]))
+    }
+
     async fn route(&self, name: &str, mut value: Value) -> Result<CallToolResult> {
-        if matches!(name, "browser_sessions" | "browser_session_create") {
+        if name == "browser_sessions" {
+            let _: Empty = arguments(value)?;
             let sessions = self.sessions.as_ref().ok_or(Failure::Invalid)?;
-            return Ok(structured(match name {
-                "browser_sessions" => {
-                    let _: Empty = arguments(value)?;
-                    sessions.list().await?
-                }
-                "browser_session_create" => {
-                    #[derive(Deserialize)]
-                    #[serde(deny_unknown_fields)]
-                    struct Create {
-                        #[serde(default)]
-                        label: String,
-                        #[serde(default)]
-                        rights: Option<crate::session_policy::Rights>,
-                    }
-                    let args: Create = arguments(value)?;
-                    serde_json::to_value(sessions.create(args.label, args.rights).await?)
-                        .map_err(|_| Failure::Invalid)?
-                }
-                _ => return Err(Failure::Unknown),
-            }));
+            return Ok(structured(sessions.list().await?));
         }
         // A named session selects its own upstream connection and target inventory.
         // Unlike a global mode switch, selection is explicit on each call.
@@ -778,12 +904,18 @@ impl ServerHandler for Hand {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, ErrorData> {
         let owner = self.clone();
-        tokio::spawn(async move { owner.execute(request).await })
-            .await
-            .map_err(|_| ErrorData::internal_error("browser operation worker stopped", None))
+        tokio::spawn(async move {
+            if request.name.as_ref() == "browser_session_create" {
+                owner.create_via_mcp(request, context).await
+            } else {
+                owner.execute(request).await
+            }
+        })
+        .await
+        .map_err(|_| ErrorData::internal_error("browser operation worker stopped", None))
     }
 }
 

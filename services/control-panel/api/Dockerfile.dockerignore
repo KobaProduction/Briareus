@@ -32,6 +32,14 @@
 !shared/skills-registry/Cargo.toml
 !shared/skills-registry/src/
 !shared/skills-registry/src/**
+!shared/hand-core/
+!shared/hand-core/Cargo.toml
+!shared/hand-core/src/
+!shared/hand-core/src/**
+!shared/owner-accounts/
+!shared/owner-accounts/Cargo.toml
+!shared/owner-accounts/src/
+!shared/owner-accounts/src/**
 !services/
 !services/control-panel/
 !services/control-panel/api/

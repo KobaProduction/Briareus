@@ -2,9 +2,9 @@
 # Native Android/iOS device drivers and Appium servers run on remote hosts.
 services:
   appium-mcp-hand:
-    # Do not inherit the generic MCP template's Control Panel URL or service
-    # credential: Appium owns its configuration and talks only to Gateway via
-    # the private MCP route and to its operator-approved WebDriver endpoints.
+    # No Control Panel runtime dependency: the existing shared service token
+    # authenticates inbound Panel-to-Hand administration only. MCP execution
+    # and owned PostgreSQL state do not call the Control Panel.
     restart: unless-stopped
     healthcheck:
       test: [CMD, nc, -z, -w, '1', 127.0.0.1, '8000']

@@ -1084,7 +1084,7 @@
   },
   {
     "name": "browser_connect",
-    "description": "Connect or reuse a named External session when session_id is supplied. Connect or select a backend explicitly. Internal is managed; External starts or revalidates the same shared upstream session and may await Chrome approval. Repeated Connect while pending never creates another session. Without session_id, mode=external still selects the legacy shared connector. If the previous upstream session was actually lost, Connect returns manual_recovery_required instead of silently creating another Chrome tab group; only explicit Control Panel Reset starts a new session. Poll browser_status(mode=external); pass mode=external on later calls without page_id. No global selection or unknown-outcome replay.",
+    "description": "Connect or reuse the explicitly selected named External session by session_id. Existing session reconnection does not require the global grant used for NEW session creation. The upstream Chrome Extension may still request browser approval. Repeated Connect while active/pending reuses its connection; after a lost transport the client may need upstream resumption of a prior gray group. Without session_id only Internal is supported; mode=external alone is rejected. Poll browser_status(session_id), then use browser_pages(session_id). Never replay uncertain mutations.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1119,7 +1119,7 @@
   },
   {
     "name": "browser_disconnect",
-    "description": "Disconnect only the named External session when session_id is supplied. Explicitly disconnect the Hand-owned shared External MCP session. The legacy unnamed External connector affects other callers; named sessions only affect their own group. Neither stops Internal Chromium. Internal is persistent and cannot be disconnected by this tool.",
+    "description": "Disconnect only the named External session specified by session_id. This does not close user Chrome tabs, alter other named sessions or stop Internal Chromium. Unnamed External is retired.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1128,7 +1128,7 @@
           "enum": [
             "external"
           ],
-          "description": "Explicit shared External disconnect."
+          "description": "Legacy unnamed External mode is retired; supply session_id."
         },
         "session_id": {
           "type": "string",
@@ -1221,7 +1221,7 @@
   },
   {
     "name": "browser_session_create",
-    "description": "Create named External session metadata. All six technical rights and automatic connection attempts are enabled by default; rights may be narrowed explicitly. Label is optional. No external connection is made until browser_connect(session_id).",
+    "description": "Agent-only creation of a new named External session. Requires global operator permission, an unexpired five-minute creation window, or explicit MCP user approval if the client supports elicitation; otherwise denied. All six technical rights are enabled by default and may be narrowed. Label optional. This creates metadata only; then connect using browser_connect(session_id).",
     "inputSchema": {
       "type": "object",
       "properties": {

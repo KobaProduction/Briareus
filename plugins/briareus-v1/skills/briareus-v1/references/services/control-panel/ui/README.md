@@ -162,6 +162,20 @@ Current frontend infrastructure includes:
 - `shared/settings/` — typed helpers for preserving full backend settings while domain pages edit only owned values;
 - `shared/ui/DataTable.vue` — TanStack Table sorting plus TanStack Virtual windowing with an accessible `table/rowgroup/row/columnheader/cell` structure, explicit row indexes, and an end-of-scroll signal. `PaginatedTable` exposes known server totals/row offsets; `VirtualInfiniteTable` uses an unknown accessible row total while more rows are available. Table labels come from their owning screens, not backend identifiers. Neither the generic table nor its wrappers own route navigation or server-side filters.
 
+### Event-driven Playwright managed sessions
+
+The English MCP agent prompt is first on the Playwright page, then the global
+agent-session creation switch/optional five-minute window, then a table of
+existing sessions. Agents create sessions through MCP; no UI Create/Reload
+button or per-session creation-permission switch exists. The Hand publishes
+bounded changes to its Valkey channel; Control Panel API subscribes and emits
+topic `browser.sessions` through the authenticated existing `/api/realtime`
+WebSocket, proxied by Gateway. `eventBus` listeners reconcile the authoritative
+config after `changed`, `snapshot` or `reconcile`, preserve unsaved drafts and
+mounted tables, and use `LoadingSkeleton` only for first entry. Reconnects
+reconcile missed volatile messages. No raw URLs, credentials or user tokens
+are sent as session events.
+
 ### Modal form errors and in-flight writes (#598)
 
 `shared/ui/AppDialog` is the existing Reka UI dialog composition, with focus return

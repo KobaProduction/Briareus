@@ -183,6 +183,7 @@ impl Runtime {
         let s = &self.admin;
         let mut tasks = vec![
             tokio::spawn(s.core.events.clone().listen()),
+            tokio::spawn(s.core.events.clone().listen_playwright()),
             tokio::spawn(s.telemetry.clone().run()),
         ];
         let state = s.clone();

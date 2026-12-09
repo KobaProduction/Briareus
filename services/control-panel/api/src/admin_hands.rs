@@ -86,12 +86,17 @@ pub fn routes() -> Router<AdminState> {
         .route("/admin/api/browser/restart", post(browser_restart))
         .route(
             "/admin/api/browser/sessions",
-            get(managed_sessions)
-                .put(
-                    update_managed_sessions
-                        .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024)),
-                )
-                .post(create_managed_session),
+            get(managed_sessions).put(
+                update_managed_sessions.layer(axum::extract::DefaultBodyLimit::max(1024 * 1024)),
+            ),
+        )
+        .route(
+            "/admin/api/browser/sessions/creation-policy",
+            put(update_creation_policy),
+        )
+        .route(
+            "/admin/api/browser/sessions/creation-window",
+            post(update_creation_window),
         )
         .route(
             "/admin/api/browser/sessions/{id}",
@@ -723,11 +728,27 @@ async fn update_managed_sessions(
 ) -> Result<Json<playwright_admin::Configuration>, ApiError> {
     Ok(Json(playwright_admin::update(&s.core.token, config).await?))
 }
-async fn create_managed_session(
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreationAccessChange {
+    revision: i32,
+    enabled: bool,
+}
+async fn update_creation_policy(
     State(s): State<AdminState>,
-    crate::admin::Input(args): crate::admin::Input<playwright_admin::Create>,
-) -> Result<Json<playwright_admin::Session>, ApiError> {
-    Ok(Json(playwright_admin::create(&s.core.token, args).await?))
+    crate::admin::Input(input): crate::admin::Input<CreationAccessChange>,
+) -> Result<Json<playwright_admin::Configuration>, ApiError> {
+    Ok(Json(
+        playwright_admin::creation_policy(&s.core.token, input.revision, input.enabled).await?,
+    ))
+}
+async fn update_creation_window(
+    State(s): State<AdminState>,
+    crate::admin::Input(input): crate::admin::Input<CreationAccessChange>,
+) -> Result<Json<playwright_admin::Configuration>, ApiError> {
+    Ok(Json(
+        playwright_admin::creation_window(&s.core.token, input.revision, input.enabled).await?,
+    ))
 }
 async fn managed_session(
     State(s): State<AdminState>,
