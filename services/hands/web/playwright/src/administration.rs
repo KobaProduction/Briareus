@@ -11,7 +11,7 @@ use axum::{
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,6 +42,10 @@ impl From<SessionError> for Failure {
             SessionError::State(_) => Self(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Valkey connection history unavailable; new Chrome approval denied",
+            ),
+            SessionError::Policy(StoreError::CreationDenied) => Self(
+                StatusCode::FORBIDDEN,
+                "agent session creation is disabled; enable global automatic creation or grant a five-minute window",
             ),
             SessionError::Policy(StoreError::Conflict) => {
                 Self(StatusCode::CONFLICT, "Playwright configuration changed")
@@ -109,7 +113,14 @@ pub fn router(sessions: Sessions, settings: Settings, token: &str) -> anyhow::Re
     let auth = Arc::new(format!("Bearer {token}"));
     Ok(Router::new()
         .route(PATH, get(read).put(update))
-        .route("/internal/playwright/administration/sessions", post(create))
+        .route(
+            "/internal/playwright/administration/creation-policy",
+            axum::routing::put(creation_policy),
+        )
+        .route(
+            "/internal/playwright/administration/creation-window",
+            axum::routing::post(creation_window),
+        )
         .route(
             "/internal/playwright/administration/sessions/{id}",
             get(session).put(update_session).delete(delete_session),
@@ -129,23 +140,40 @@ async fn update(
     State(admin): State<Admin>,
     Json(next): Json<Configuration>,
 ) -> Result<Json<Configuration>, Failure> {
-    Ok(Json(admin.sessions.store().replace(next).await?))
+    Ok(Json(admin.sessions.replace_configuration(next).await?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Create {
-    #[serde(default)]
-    label: String,
-    #[serde(default)]
-    rights: Option<crate::session_policy::Rights>,
+struct CreationPolicy {
+    revision: i32,
+    enabled: bool,
 }
-async fn create(
+async fn creation_policy(
     State(admin): State<Admin>,
-    Json(args): Json<Create>,
-) -> Result<Json<Value>, Failure> {
+    Json(input): Json<CreationPolicy>,
+) -> Result<Json<Configuration>, Failure> {
     Ok(Json(
-        serde_json::to_value(admin.sessions.create(args.label, args.rights).await?)
-            .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "serialization failed"))?,
+        admin
+            .sessions
+            .set_creation_enabled(input.revision, input.enabled)
+            .await?,
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreationWindow {
+    revision: i32,
+    enabled: bool,
+}
+async fn creation_window(
+    State(admin): State<Admin>,
+    Json(input): Json<CreationWindow>,
+) -> Result<Json<Configuration>, Failure> {
+    Ok(Json(
+        admin
+            .sessions
+            .set_creation_window(input.revision, input.enabled)
+            .await?,
     ))
 }
 async fn session(
@@ -171,7 +199,6 @@ async fn update_session(
     Ok(Json(
         admin
             .sessions
-            .store()
             .update_session(&id, args.revision, args.session)
             .await?,
     ))

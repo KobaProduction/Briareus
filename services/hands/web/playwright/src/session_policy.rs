@@ -12,7 +12,11 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-pub const GUIDANCE: &str = "Use Briareus Internal Chromium by default. Use External only when the user explicitly asks for, mentions, or refers to an external browser session. Then list browser_sessions, choose the intended session_id and pass it on every browser call. You may create a new named session when the user requested External and no suitable session exists. Automatic connection attempts require no additional Briareus operator approval when enabled for that session. Never access unrelated Chrome groups or use a legacy mode=external without session_id. Refresh snapshots after changing tabs.";
+pub const GUIDANCE: &str = "Use Briareus Internal Chromium by default. Only select External when the user explicitly requests or mentions an external browser. First list browser_sessions and reuse an existing session_id when suitable. New External sessions are created by agents, not by the user in Control Panel. Global browser-session creation policy may allow creation automatically or for a five-minute operator window. If disabled, ask for MCP user consent when the client supports elicitation; never treat an unsupported consent request as approval. Once admitted, connect using session_id; per-session rights and tab overrides are independent of global creation admission. Never use an unnamed legacy External connector. Refresh page snapshots after changing tabs.";
+
+// Only the previous shipped built-in instruction is upgraded. Custom operator
+// prompts are never overwritten by a deploy or ordinary settings read.
+const PREVIOUS_BUILTIN_GUIDANCE: &str = "Use Briareus Internal Chromium by default. Use External only when the user explicitly asks for, mentions, or refers to an external browser session. Then list browser_sessions, choose the intended session_id and pass it on every browser call. You may create a new named session when the user requested External and no suitable session exists. Automatic connection attempts require no additional Briareus operator approval when enabled for that session. Never access unrelated Chrome groups or use a legacy mode=external without session_id. Refresh snapshots after changing tabs.";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -118,6 +122,12 @@ pub struct Configuration {
     pub external_runtime_policy: Option<ExternalPolicy>,
     #[serde(default)]
     pub session_defaults: Rights,
+    /// Global admission switch: agents may create sessions only after operator consent.
+    #[serde(default)]
+    pub agent_session_creation_enabled: bool,
+    /// Server-generated Unix deadline for temporary five-minute creation admission.
+    #[serde(default)]
+    pub creation_window_until: Option<i64>,
     pub sessions: Vec<Session>,
 }
 impl Default for Configuration {
@@ -128,6 +138,8 @@ impl Default for Configuration {
             external_mcp_url: String::new(),
             external_runtime_policy: None,
             session_defaults: Rights::default(),
+            agent_session_creation_enabled: false,
+            creation_window_until: None,
             sessions: vec![],
         }
     }
@@ -148,6 +160,7 @@ impl Configuration {
                 .chars()
                 .any(|c| c.is_control() && c != '\n' && c != '\t')
             || self.sessions.len() > 64
+            || self.creation_window_until.is_some_and(|until| until <= 0)
             || self.external_mcp_url.len() > 2048
             || serde_json::to_vec(self)
                 .map_err(|_| StoreError::Invalid)?
@@ -195,6 +208,11 @@ impl Configuration {
         }
         Ok(())
     }
+    pub fn can_create_session(&self, now: i64) -> bool {
+        self.agent_session_creation_enabled
+            || self.creation_window_until.is_some_and(|until| now < until)
+    }
+
     pub fn session(&self, id: &str) -> Result<&Session, StoreError> {
         self.sessions
             .iter()
@@ -212,6 +230,10 @@ pub enum StoreError {
         "automatic Chrome connections are disabled for this session; enable automatic connections or permit one attempt"
     )]
     ConnectionNotArmed,
+    #[error(
+        "browser session creation is disabled; request MCP user approval or a five-minute creation window from Control Panel"
+    )]
+    CreationDenied,
     #[error("browser session not found")]
     NotFound,
     #[error(
@@ -321,7 +343,10 @@ impl Store {
         Ok(())
     }
 
-    pub async fn read(&self) -> Result<Configuration, StoreError> {
+    /// Read the stored policy without triggering the one-time guidance upgrade.
+    /// A policy write may need this to preserve unrelated owner-owned fields;
+    /// using the public read() there would recursively invoke replace().
+    async fn read_stored(&self) -> Result<Configuration, StoreError> {
         self.ensure_schema().await?;
         let (revision, payload): (i32, String) = match self {
             Self::Postgres { pool, .. } => {
@@ -351,6 +376,19 @@ impl Store {
         }
         Ok(policy)
     }
+
+    pub async fn read(&self) -> Result<Configuration, StoreError> {
+        let policy = self.read_stored().await?;
+        if policy.prompt_english == PREVIOUS_BUILTIN_GUIDANCE {
+            let mut upgraded = policy;
+            upgraded.prompt_english = GUIDANCE.to_owned();
+            // Revision-checked one-time migration: concurrent edits win rather
+            // than being overwritten, and a failed write cannot claim success.
+            return self.replace(upgraded).await;
+        }
+        Ok(policy)
+    }
+
     pub async fn replace(&self, next: Configuration) -> Result<Configuration, StoreError> {
         next.validate()?;
         self.ensure_schema().await?;
@@ -360,7 +398,7 @@ impl Store {
         // External policy. Do not silently erase that authoritative policy
         // when they change only managed sessions or their separate endpoint.
         if current.external_runtime_policy.is_none() {
-            current.external_runtime_policy = self.read().await?.external_runtime_policy;
+            current.external_runtime_policy = self.read_stored().await?.external_runtime_policy;
         }
         current.validate()?;
         current.revision = current.revision.checked_add(1).ok_or(StoreError::Invalid)?;
@@ -417,6 +455,42 @@ impl Store {
         Err(StoreError::Conflict)
     }
 
+    /// A named session creation grant is a server-owned global policy, not a per-session toggle.
+    pub async fn set_creation_enabled(
+        &self,
+        revision: i32,
+        enabled: bool,
+    ) -> Result<Configuration, StoreError> {
+        let mut current = self.read().await?;
+        if current.revision != revision {
+            return Err(StoreError::Conflict);
+        }
+        current.agent_session_creation_enabled = enabled;
+        current.creation_window_until = None;
+        self.replace(current).await
+    }
+
+    pub async fn set_creation_window(
+        &self,
+        revision: i32,
+        enable: bool,
+        now: i64,
+    ) -> Result<Configuration, StoreError> {
+        let mut current = self.read().await?;
+        if current.revision != revision {
+            return Err(StoreError::Conflict);
+        }
+        if current.agent_session_creation_enabled && enable {
+            return Err(StoreError::Invalid);
+        }
+        current.creation_window_until = if enable {
+            Some(now.checked_add(300).ok_or(StoreError::Invalid)?)
+        } else {
+            None
+        };
+        self.replace(current).await
+    }
+
     pub async fn update_session(
         &self,
         id: &str,
@@ -460,12 +534,25 @@ impl Store {
         label: String,
         requested: Option<Rights>,
     ) -> Result<Session, StoreError> {
+        self.create_session_admitted(label, requested, false).await
+    }
+
+    /// `elicited` is accepted only from a validated MCP client consent round-trip.
+    pub async fn create_session_admitted(
+        &self,
+        label: String,
+        requested: Option<Rights>,
+        elicited: bool,
+    ) -> Result<Session, StoreError> {
         if label.len() > 120 || label.chars().any(char::is_control) {
             return Err(StoreError::Invalid);
         }
         let id = format!("bs_{}", Uuid::new_v4().simple());
         for _ in 0..5 {
             let mut configuration = self.read().await?;
+            if !elicited && !configuration.can_create_session(chrono::Utc::now().timestamp()) {
+                return Err(StoreError::CreationDenied);
+            }
             if configuration.sessions.len() >= 64 {
                 return Err(StoreError::Invalid);
             }
@@ -563,7 +650,13 @@ mod persistence_tests {
         sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
-            .bind(serde_json::to_string(&Configuration::default()).unwrap())
+            .bind(
+                serde_json::to_string(&Configuration {
+                    agent_session_creation_enabled: true,
+                    ..Configuration::default()
+                })
+                .unwrap(),
+            )
             .execute(&pool)
             .await
             .unwrap();
@@ -643,6 +736,107 @@ mod persistence_tests {
             store.read().await.unwrap().external_runtime_policy,
             Some(unnamed)
         );
+    }
+
+    #[tokio::test]
+    async fn default_creation_is_denied_until_global_switch_or_five_minute_window() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
+            .bind(serde_json::to_string(&Configuration::default()).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let store = Store::Sqlite(pool);
+        assert!(matches!(
+            store.create_session("denied".into(), None).await,
+            Err(StoreError::CreationDenied)
+        ));
+        let now = chrono::Utc::now().timestamp();
+        let original = store.read().await.unwrap();
+        assert!(!original.can_create_session(now));
+        let window = store
+            .set_creation_window(original.revision, true, now)
+            .await
+            .unwrap();
+        assert_eq!(window.creation_window_until, Some(now + 300));
+        assert!(window.can_create_session(now + 299));
+        assert!(!window.can_create_session(now + 300));
+        assert!(matches!(
+            store
+                .set_creation_window(original.revision, false, now)
+                .await,
+            Err(StoreError::Conflict)
+        ));
+        let session = store
+            .create_session("in-window".into(), None)
+            .await
+            .unwrap();
+        assert!(session.rights.unsafe_code && session.rights.developer && session.rights.files);
+        let revoked = store
+            .set_creation_window(store.read().await.unwrap().revision, false, now)
+            .await
+            .unwrap();
+        assert!(!revoked.can_create_session(now));
+        assert!(matches!(
+            store.create_session("denied".into(), None).await,
+            Err(StoreError::CreationDenied)
+        ));
+        let enabled = store
+            .set_creation_enabled(revoked.revision, true)
+            .await
+            .unwrap();
+        assert!(enabled.agent_session_creation_enabled);
+        assert!(enabled.creation_window_until.is_none());
+        assert!(store.create_session("allowed".into(), None).await.is_ok());
+        let stopped = store
+            .set_creation_enabled(store.read().await.unwrap().revision, false)
+            .await
+            .unwrap();
+        assert!(!stopped.can_create_session(now));
+        // Per-session auto_connect is legacy data, never a creation admission grant.
+        assert!(matches!(
+            store.create_session("still denied".into(), None).await,
+            Err(StoreError::CreationDenied)
+        ));
+    }
+
+    #[tokio::test]
+    async fn prior_builtin_prompt_is_upgraded_exactly_once_without_overwriting_custom_guidance() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)").execute(&pool).await.unwrap();
+        let prior = Configuration {
+            prompt_english: PREVIOUS_BUILTIN_GUIDANCE.into(),
+            ..Configuration::default()
+        };
+        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
+            .bind(serde_json::to_string(&prior).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let store = Store::Sqlite(pool);
+        let updated = store.read().await.unwrap();
+        assert_eq!(updated.revision, 2);
+        assert_eq!(updated.prompt_english, GUIDANCE);
+        let unchanged = store.read().await.unwrap();
+        assert_eq!(unchanged.revision, 2);
+        let mut customized = unchanged;
+        customized.prompt_english = "Explicitly selected custom session policy.".into();
+        store.replace(customized).await.unwrap();
+        let custom = store.read().await.unwrap();
+        assert_eq!(
+            custom.prompt_english,
+            "Explicitly selected custom session policy."
+        );
+        assert_eq!(custom.revision, 3);
     }
 
     #[tokio::test]

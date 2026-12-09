@@ -74,6 +74,117 @@ impl ValkeyState {
         }
     }
 
+    /// One Hand-owned invalidation channel, subscribed to directly by Control Panel API.
+    /// Gateway remains the authenticated websocket proxy; no Panel is needed for MCP calls.
+    pub fn session_events_channel(&self) -> String {
+        format!(
+            "{}sessions:events",
+            self.prefix.trim_end_matches("connection:")
+        )
+    }
+
+    pub async fn publish_session_change(
+        &self,
+        kind: &'static str,
+        revision: i32,
+        session_id: Option<&str>,
+    ) -> Result<(), StateError> {
+        if !matches!(
+            kind,
+            "created" | "updated" | "deleted" | "policy" | "admission" | "connection"
+        ) || revision < 1
+            || session_id.is_some_and(|id| {
+                id.len() > 64
+                    || !id.starts_with("bs_")
+                    || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+        {
+            return Err(StateError::Configuration);
+        }
+        let payload = serde_json::json!({
+            "version": 1,
+            "kind": kind,
+            "revision": revision,
+            "session_id": session_id,
+        });
+        timeout(Duration::from_secs(2), async {
+            let mut connection = self.client.get_multiplexed_async_connection().await?;
+            let _: i64 = redis::cmd("PUBLISH")
+                .arg(self.session_events_channel())
+                .arg(payload.to_string())
+                .query_async(&mut connection)
+                .await?;
+            Ok::<_, redis::RedisError>(())
+        })
+        .await
+        .map_err(|_| StateError::Unavailable)?
+        .map_err(|_| StateError::Unavailable)
+    }
+
+    /// An opaque consent challenge, scoped to this node and the exact MCP create arguments.
+    /// A replayed or forged response cannot consume another request's permission.
+    fn challenge_key(&self, nonce: &str) -> Result<String, StateError> {
+        if !nonce.starts_with("consent_")
+            || nonce.len() != 40
+            || !nonce
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(StateError::Configuration);
+        }
+        Ok(format!("{}challenge:{nonce}", self.prefix))
+    }
+
+    pub async fn issue_creation_challenge(
+        &self,
+        arguments: &serde_json::Value,
+    ) -> Result<String, StateError> {
+        let encoded = arguments.to_string();
+        if encoded.len() > 4096 {
+            return Err(StateError::Configuration);
+        }
+        let nonce = format!("consent_{}", uuid::Uuid::new_v4().simple());
+        let key = self.challenge_key(&nonce)?;
+        timeout(Duration::from_secs(2), async {
+            let mut connection = self.client.get_multiplexed_async_connection().await?;
+            let set: Option<String> = redis::cmd("SET")
+                .arg(key)
+                .arg(encoded)
+                .arg("EX")
+                .arg(300)
+                .arg("NX")
+                .query_async(&mut connection)
+                .await?;
+            Ok::<_, redis::RedisError>(set.is_some())
+        })
+        .await
+        .map_err(|_| StateError::Unavailable)?
+        .map_err(|_| StateError::Unavailable)?
+        .then_some(nonce)
+        .ok_or(StateError::Unavailable)
+    }
+
+    /// Atomically consume once, including declines and invalid client responses.
+    pub async fn consume_creation_challenge(
+        &self,
+        nonce: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<bool, StateError> {
+        let key = self.challenge_key(nonce)?;
+        let expected = arguments.to_string();
+        timeout(Duration::from_secs(2), async {
+            let mut connection = self.client.get_multiplexed_async_connection().await?;
+            redis::cmd("GETDEL")
+                .arg(key)
+                .query_async::<Option<String>>(&mut connection)
+                .await
+        })
+        .await
+        .map_err(|_| StateError::Unavailable)?
+        .map_err(|_| StateError::Unavailable)
+        .map(|value| value.as_deref() == Some(expected.as_str()))
+    }
+
     fn key(&self, id: &str) -> Result<String, StateError> {
         if id.len() > 64
             || id.is_empty()
@@ -145,8 +256,8 @@ impl ValkeyState {
 mod tests {
     use super::*;
     use crate::{
-        session_policy::{Configuration, Store, StoreError},
-        sessions::{SessionError, Sessions},
+        session_policy::{Configuration, Store},
+        sessions::Sessions,
     };
     use std::{collections::HashMap, sync::Arc};
     use tokio::{
@@ -224,6 +335,14 @@ mod tests {
                                     "+OK\r\n".to_owned()
                                 }
                             }
+                            "GETDEL" => {
+                                let value = data.lock().await.remove(&fields[1]);
+                                match value {
+                                    Some(v) => format!("${}\r\n{}\r\n", v.len(), v),
+                                    None => "$-1\r\n".to_owned(),
+                                }
+                            }
+                            "PUBLISH" => ":1\r\n".to_owned(),
                             "PING" => "+PONG\r\n".to_owned(),
                             "AUTH" | "CLIENT" | "SELECT" => "+OK\r\n".to_owned(),
                             _ => "-ERR unexpected test command\r\n".to_owned(),
@@ -236,6 +355,41 @@ mod tests {
             }
         });
         (client, server)
+    }
+
+    #[tokio::test]
+    async fn user_consent_challenge_is_one_shot_and_binds_exact_mcp_arguments() {
+        let (client, server) = fake_valkey().await;
+        let state = ValkeyState::test_client(client, "fixture");
+        let first = serde_json::json!({"label":"Agent review","rights":{"read":true}});
+        let other = serde_json::json!({"label":"Different request","rights":{"read":true}});
+        let challenge = state.issue_creation_challenge(&first).await.unwrap();
+        assert!(
+            !state
+                .consume_creation_challenge(&challenge, &other)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !state
+                .consume_creation_challenge(&challenge, &first)
+                .await
+                .unwrap()
+        );
+        let next = state.issue_creation_challenge(&first).await.unwrap();
+        assert!(
+            state
+                .consume_creation_challenge(&next, &first)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !state
+                .consume_creation_challenge(&next, &first)
+                .await
+                .unwrap()
+        );
+        server.abort();
     }
 
     #[tokio::test]
@@ -256,7 +410,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn attempts_survive_hand_client_recreation_and_restarts_do_not_rearm() {
+    async fn attempts_survive_hand_client_recreation_and_new_connections_are_globally_admitted() {
         let (client, server) = fake_valkey().await;
         let runtime = ValkeyState::test_client(client.clone(), "fixture");
         let id = "bs_deadbeef";
@@ -290,7 +444,13 @@ mod tests {
         sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
-            .bind(serde_json::to_string(&Configuration::default()).unwrap())
+            .bind(
+                serde_json::to_string(&Configuration {
+                    agent_session_creation_enabled: true,
+                    ..Configuration::default()
+                })
+                .unwrap(),
+            )
             .execute(&pool)
             .await
             .unwrap();
@@ -301,7 +461,6 @@ mod tests {
             .unwrap();
         let mut config = store.read().await.unwrap();
         config.external_mcp_url = "http://127.0.0.1:1/mcp".to_owned();
-        config.sessions[0].auto_connect = false;
         store.replace(config).await.unwrap();
 
         let legacy =
@@ -318,25 +477,16 @@ mod tests {
         ));
 
         let sessions = Sessions::new(store.clone()).with_runtime(restarted.clone());
-        assert!(matches!(
-            sessions.connect(&session.id).await,
-            Err(SessionError::Policy(StoreError::ConnectionNotArmed))
-        ));
-        let mut config = store.read().await.unwrap();
-        config.sessions[0].connection_armed = true;
-        store.replace(config).await.unwrap();
+        // Per-session connection_armed no longer gates an existing session.
         let _ = sessions.connect(&session.id).await.unwrap();
         assert!(restarted.attempted(&session.id).await.unwrap());
         assert!(!store.read().await.unwrap().sessions[0].connection_armed);
         let after_restart = Sessions::new(store).with_runtime(restarted);
         assert_eq!(
             after_restart.status(&session.id).await.unwrap()["connection_state"],
-            "manual_recovery_required"
+            "previous_group_may_exist"
         );
-        assert!(matches!(
-            after_restart.connect(&session.id).await,
-            Err(SessionError::Policy(StoreError::ConnectionNotArmed))
-        ));
+        let _ = after_restart.connect(&session.id).await.unwrap();
         server.abort();
     }
 }

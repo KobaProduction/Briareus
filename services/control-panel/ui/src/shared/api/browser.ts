@@ -57,6 +57,8 @@ export interface BrowserManagedConfiguration {
   /** Preserved, typed compatibility metadata; managed-session rights do not use it. */
   external_runtime_policy?: BrowserRuntimeSettings
   session_defaults: BrowserSessionRights
+  agent_session_creation_enabled: boolean
+  creation_window_until: number | null
   sessions: BrowserManagedSession[]
 }
 export interface BrowserManagedPage {
@@ -71,8 +73,10 @@ export const browserManagementApi = {
   browserManagedConfiguration: (): Promise<BrowserManagedConfiguration> => request("/api/browser/sessions"),
   saveBrowserManagedConfiguration: (value: BrowserManagedConfiguration): Promise<BrowserManagedConfiguration> =>
     request("/api/browser/sessions", { method: "PUT", body: jsonBody(value) }),
-  createBrowserManagedSession: (label: string): Promise<BrowserManagedSession> =>
-    request("/api/browser/sessions", { method: "POST", body: jsonBody({ label }) }),
+  saveBrowserCreationPolicy: (revision: number, enabled: boolean): Promise<BrowserManagedConfiguration> =>
+    request("/api/browser/sessions/creation-policy", { method: "PUT", body: jsonBody({ revision, enabled }) }),
+  setBrowserCreationWindow: (revision: number, enabled: boolean): Promise<BrowserManagedConfiguration> =>
+    request("/api/browser/sessions/creation-window", { method: "POST", body: jsonBody({ revision, enabled }) }),
   browserManagedSession: (sessionId: string): Promise<BrowserManagedSession> =>
     request(`/api/browser/sessions/${encodeURIComponent(sessionId)}`),
   saveBrowserManagedSession: (sessionId: string, revision: number, session: BrowserManagedSession): Promise<BrowserManagedSession> =>

@@ -104,7 +104,13 @@ async fn storage(path: &Path) -> Store {
     sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
-        .bind(serde_json::to_string(&Configuration::default()).unwrap())
+        .bind(
+            serde_json::to_string(&Configuration {
+                agent_session_creation_enabled: true,
+                ..Configuration::default()
+            })
+            .unwrap(),
+        )
         .execute(&pool)
         .await
         .unwrap();
@@ -427,6 +433,7 @@ async fn tab_rights_survive_owned_navigation_and_fail_closed_on_unverified_chang
 async fn management_http_requires_token_and_rejects_stale_revisions() {
     let root = tempfile::tempdir().unwrap();
     let store = storage(&root.path().join("managed.sqlite")).await;
+    let store_for_test = store.clone();
     let sessions = Sessions::new(store);
     let app =
         administration::router(sessions, settings(root.path()), "private-test-token").unwrap();
@@ -470,15 +477,80 @@ async fn management_http_requires_token_and_rejects_stale_revisions() {
         .await
         .unwrap();
     assert_eq!(stale.status(), reqwest::StatusCode::CONFLICT);
-    let created = http
+    // The operator cannot create an agent-owned session via the Panel.
+    let forbidden_create = http
         .post(format!("{url}/sessions"))
         .bearer_auth("private-test-token")
         .json(&json!({"label":"Operator"}))
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status(), reqwest::StatusCode::OK);
-    let body: Value = created.json().await.unwrap();
+    assert_eq!(forbidden_create.status(), reqwest::StatusCode::NOT_FOUND);
+    let current = http
+        .get(&url)
+        .bearer_auth("private-test-token")
+        .send()
+        .await
+        .unwrap()
+        .json::<Configuration>()
+        .await
+        .unwrap();
+    assert!(current.agent_session_creation_enabled);
+    let initial_disable = http
+        .put(format!("{url}/creation-policy"))
+        .bearer_auth("private-test-token")
+        .json(&json!({"revision":current.revision,"enabled":false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(initial_disable.status(), reqwest::StatusCode::OK);
+    let disabled = initial_disable.json::<Configuration>().await.unwrap();
+    assert!(!disabled.agent_session_creation_enabled);
+    let globally_enabled = http
+        .put(format!("{url}/creation-policy"))
+        .bearer_auth("private-test-token")
+        .json(&json!({"revision":disabled.revision,"enabled":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(globally_enabled.status(), reqwest::StatusCode::OK);
+    let config = globally_enabled.json::<Configuration>().await.unwrap();
+    assert!(config.agent_session_creation_enabled);
+    let rejected_window = http
+        .post(format!("{url}/creation-window"))
+        .bearer_auth("private-test-token")
+        .json(&json!({"revision":config.revision,"enabled":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        rejected_window.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let stopped = http
+        .put(format!("{url}/creation-policy"))
+        .bearer_auth("private-test-token")
+        .json(&json!({"revision":config.revision,"enabled":false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stopped.status(), reqwest::StatusCode::OK);
+    let config = stopped.json::<Configuration>().await.unwrap();
+    let window = http
+        .post(format!("{url}/creation-window"))
+        .bearer_auth("private-test-token")
+        .json(&json!({"revision":config.revision,"enabled":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(window.status(), reqwest::StatusCode::OK);
+    let admitted = window.json::<Configuration>().await.unwrap();
+    assert!(admitted.creation_window_until.unwrap() > chrono::Utc::now().timestamp());
+    let created = store_for_test
+        .create_session("Operator".into(), None)
+        .await
+        .unwrap();
+    let body = serde_json::to_value(created).unwrap();
     assert!(body["id"].as_str().unwrap().starts_with("bs_"));
     assert_eq!(body["auto_connect"], true);
     for key in [

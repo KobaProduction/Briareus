@@ -54,13 +54,11 @@ pub struct Configuration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_runtime_policy: Option<ExternalRuntimePolicy>,
     pub session_defaults: Rights,
+    #[serde(default)]
+    pub agent_session_creation_enabled: bool,
+    #[serde(default)]
+    pub creation_window_until: Option<i64>,
     pub sessions: Vec<Session>,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Create {
-    pub label: String,
-    pub rights: Option<Rights>,
 }
 
 struct ClientConfig {
@@ -135,9 +133,30 @@ pub async fn update(token: &ServiceToken, input: Configuration) -> Result<Config
         .request(Method::PUT, PATH, Some(&input))
         .await
 }
-pub async fn create(token: &ServiceToken, input: Create) -> Result<Session, ApiError> {
+pub async fn creation_policy(
+    token: &ServiceToken,
+    revision: i32,
+    enabled: bool,
+) -> Result<Configuration, ApiError> {
     ClientConfig::new(token)?
-        .request(Method::POST, &format!("{PATH}/sessions"), Some(&input))
+        .request(
+            Method::PUT,
+            &format!("{PATH}/creation-policy"),
+            Some(&serde_json::json!({"revision":revision,"enabled":enabled})),
+        )
+        .await
+}
+pub async fn creation_window(
+    token: &ServiceToken,
+    revision: i32,
+    enabled: bool,
+) -> Result<Configuration, ApiError> {
+    ClientConfig::new(token)?
+        .request(
+            Method::POST,
+            &format!("{PATH}/creation-window"),
+            Some(&serde_json::json!({"revision":revision,"enabled":enabled})),
+        )
         .await
 }
 pub async fn session(token: &ServiceToken, session_id: &str) -> Result<Session, ApiError> {
@@ -206,6 +225,8 @@ mod compatibility_tests {
             "prompt_english": "Use Internal by default.",
             "external_mcp_url": "http://127.0.0.1:8931/mcp",
             "session_defaults": rights,
+            "agent_session_creation_enabled": false,
+            "creation_window_until": null,
             "sessions": [],
             "external_runtime_policy": {
                 "external_enabled": true,

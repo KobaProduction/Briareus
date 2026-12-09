@@ -102,6 +102,10 @@ async fn snapshot(s: &AdminState, topic: &str) -> Option<Envelope> {
     let value = match topic {
         "mcp.calls" => serde_json::to_value(s.core.audit.recent(100).await.ok()?).ok()?,
         "system.metrics" => dashboard_value(s).await.ok()?,
+        "browser.sessions" => match crate::playwright_admin::read(&s.core.token).await {
+            Ok(configuration) => json!({"revision":configuration.revision}),
+            Err(_) => json!({"available":false}),
+        },
         "browser.runtime" => browser_value(s)
             .await
             .unwrap_or_else(|_| json!({"available":false,"error":"browser unavailable"})),

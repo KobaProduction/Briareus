@@ -4,7 +4,6 @@ import { fileURLToPath, URL } from "node:url"
 import { parse } from "@vue/compiler-sfc"
 import en from "../src/shared/i18n/locales/en"
 import ru from "../src/shared/i18n/locales/ru"
-
 function source(path: string): string {
   return readFileSync(fileURLToPath(new URL("../src/" + path, import.meta.url)), "utf8")
 }
@@ -12,8 +11,8 @@ const editor = source("pages/services/web/playwright/settings/ManagedSessions.vu
 const page = source("pages/services/web/playwright/PlaywrightPage.vue")
 const api = source("shared/api/browser.ts")
 
-describe("managed Playwright session administration UX", () => {
-  test("English and Russian translations cover the complete table and dialog", () => {
+describe("agent-created Playwright sessions are live-managed, not user-created", () => {
+  test("English and Russian translations cover the editor and no legacy panel", () => {
     for (const [filename, value] of [["ManagedSessions.vue", editor], ["PlaywrightPage.vue", page]] as const) {
       expect(parse(value, { filename }).errors).toEqual([])
     }
@@ -21,7 +20,6 @@ describe("managed Playwright session administration UX", () => {
     const russian = ru.managedSessions
     expect(Object.keys(english).sort()).toEqual(Object.keys(russian).sort())
     const used = [...editor.matchAll(/managedSessions\.([a-zA-Z]+)/g), ...page.matchAll(/managedSessions\.([a-zA-Z]+)/g)]
-    expect(used.length).toBeGreaterThan(35)
     for (const [, key] of used) {
       expect(english[key as keyof typeof english]).toBeTruthy()
       expect(russian[key as keyof typeof russian]).toBeTruthy()
@@ -29,35 +27,37 @@ describe("managed Playwright session administration UX", () => {
     expect(page).not.toContain('ExternalBrowserSettings')
     expect(editor).toContain('lang="en"')
   })
-
-  test("table, named session read/edit/delete, confirmation, and conditional one-shot permission", () => {
-    expect(editor).toContain('<table')
+  test("prompt first, then global policy, then existing table: no refresh or manual create", () => {
+    expect(editor.indexOf('managedSessions.guidance')).toBeLessThan(editor.indexOf('managedSessions.creationPolicy'))
+    expect(editor.indexOf('managedSessions.creationPolicy')).toBeLessThan(editor.indexOf('managedSessions.sessionList'))
+    expect(editor).toContain('eventBus.subscribe("browser.sessions"')
+    expect(editor).toContain('event.type === "changed" || event.type === "snapshot" || event.type === "reconcile"')
+    expect(editor).toContain('<LoadingSkeleton v-if="!policy"')
+    expect(editor).not.toContain('requestReload')
+    expect(editor).not.toContain('createSession()')
+    expect(editor).not.toContain('createBrowserManagedSession')
+    expect(api).not.toContain('createBrowserManagedSession:')
+    expect(editor).not.toContain('v-model="draft.auto_connect"')
+    expect(editor).not.toContain('v-model="draft.connection_armed"')
+  })
+  test("five-minute window and persistent global policy are server-authoritative", () => {
+    expect(editor).toContain('controlPanelApi.saveBrowserCreationPolicy(')
+    expect(editor).toContain('controlPanelApi.setBrowserCreationWindow(')
+    expect(api).toContain('saveBrowserCreationPolicy:')
+    expect(api).toContain('setBrowserCreationWindow:')
+    expect(editor).toContain('!policy.agent_session_creation_enabled')
+    expect(editor).toContain('v-if="!windowOpen"')
+    expect(editor).toContain('setWindow(false)')
+    expect(editor).toContain('clearTimeout(expiryTimer)')
+  })
+  test("user edits and delete use revision checks and confirmation, with a stable table", () => {
     expect(editor).toContain('v-for="session in policy.sessions"')
-    expect(editor).toContain('<AppDialog')
-    expect(editor).toContain('controlPanelApi.browserManagedSession(id)')
+    expect(editor).toContain('await confirmAction(t("managedSessions.deleteConfirm"')
     expect(editor).toContain('controlPanelApi.saveBrowserManagedSession(')
     expect(editor).toContain('controlPanelApi.deleteBrowserManagedSession(')
-    expect(editor).toContain('await confirmAction(t("managedSessions.deleteConfirm"')
-    expect(editor).toContain('v-model="draft.auto_connect"')
-    expect(editor).toContain('v-if="!draft.auto_connect"')
-    expect(editor).toContain('v-model="draft.connection_armed"')
-    expect(api).toContain('browserManagedSession:')
-    expect(api).toContain('saveBrowserManagedSession:')
-    expect(api).toContain('deleteBrowserManagedSession:')
-  })
-
-  test("unsaved writes remain protected and errors stay visible in the active dialog", () => {
-    expect(editor).toContain('const working = computed(')
-    expect(editor).toContain(':disabled="working"')
-    expect(editor).toContain('await requestConfirmation(t("managedSessions.discardConfirm"))')
     expect(editor).toContain('await requestConfirmation(t("managedSessions.discardSessionConfirm"))')
-    expect(editor).toContain('if (!policy.value || !dirty.value || working.value || promptInvalid.value) return')
+    expect(editor).toContain('if (dirty.value || draftDirty.value || working.value || syncing)')
     expect(editor).toContain('draftError.value = caught instanceof Error')
     expect(editor).toContain('v-if="draftError" role="alert"')
-    expect(editor).toContain('v-if="promptInvalid" role="alert"')
-    expect(editor).toContain('message.value = "managedSessions.saved"')
-    expect(editor).toContain('v-if="!policy.sessions.length"')
-    expect(en.managedSessions.guidance).toContain("English")
-    expect(ru.managedSessions.guidance).toContain("английском")
   })
 })

@@ -123,6 +123,18 @@ orphan-only cleanup pass through explicit Server MCP operations. There is no
 arbitrary shell input, no deletion of active project builds or package stores,
 and no Panel-owned cache inventory. A disconnected Server fails closed.
 
+## Playwright-owned session changes and global creation admission
+
+Playwright Hand owns its PostgreSQL-backed global agent-session creation policy
+and five-minute UTC deadline; Panel forwards authenticated admission updates
+and session reads/edits/deletes. New sessions are created by agents through
+MCP, not a Panel admin endpoint. The Hand publishes bounded event invalidations
+on its Valkey channel. Panel API independently subscribes, validates fields
+and relays topic `browser.sessions` into the existing authorized realtime
+WebSocket through Gateway. A reconnect emits a reconcile event: state is read
+authoritatively from the Hand and not inferred from ephemeral event history.
+Panel remains optional for Hand operation.
+
 ## Focused Dashboard workspace reader (#598)
 
 `GET /admin/api/dashboard/workspace` returns only the cached Server Workspace

@@ -4,7 +4,7 @@ One browser provider with internal and external modes at `/mcp`. Internal browse
 and the Browser Operator attach to the independent Chromium dependency. External mode
 adapts an explicitly configured, user-managed official Playwright MCP to the same public tools.
 The provider owns Browser Operator `/operator/ws` and private `/cdp/page/{target_id}` routes.
-The native CDP transport does not require Google's Chrome DevTools MCP package. Internal `browser_screenshot` and `browser_snapshot` capture the selected authorized target through a short-lived, dedicated page CDP socket rather than the shared browser-wide control connection. Full-page screenshots retain explicit CSS document dimensions and the existing 100-million-pixel and 32-MiB publication bounds. Both browser operations retain their existing per-page serialization, policy and active-tab protection; failures never silently fall back, restart Chromium or replay an uncertain capture. All Playwright MCP failures preserve severity and attach fixed `mcp.failure.stage` and `mcp.failure.category` labels to the existing single OTLP error event and span; no page content, URL, selector or raw exception text is exported. Each admitted MCP invocation also produces correlated INFO logs and stage spans in SigNoz (`body=Playwright MCP flow`, attributes `mcp.flow.id`, `mcp.flow.route`, `mcp.flow.session_id`, `mcp.tool`, `mcp.flow.stage`, `mcp.flow.outcome`, `mcp.flow.detail`). Traced stages include routing, Valkey history, one-shot admission, upstream MCP initialization, catalog lookup, tab inventory and actual upstream tool method/result. Only allowlisted route/stage data and bounded protocol identifiers are exported, never request bodies, authentication credentials, URLs, selectors or page content.
+The native CDP transport does not require Google's Chrome DevTools MCP package. Internal `browser_screenshot` and `browser_snapshot` capture the selected authorized target through a short-lived, dedicated page CDP socket rather than the shared browser-wide control connection. Full-page screenshots retain explicit CSS document dimensions and the existing 100-million-pixel and 32-MiB publication bounds. Both browser operations retain their existing per-page serialization, policy and active-tab protection; failures never silently fall back, restart Chromium or replay an uncertain capture. All Playwright MCP failures preserve severity and attach fixed `mcp.failure.stage` and `mcp.failure.category` labels to the existing single OTLP error event and span; no page content, URL, selector or raw exception text is exported. Each admitted MCP invocation also produces correlated INFO logs and stage spans in SigNoz (`body=Playwright MCP flow`, attributes `mcp.flow.id`, `mcp.flow.route`, `mcp.flow.session_id`, `mcp.tool`, `mcp.flow.stage`, `mcp.flow.outcome`, `mcp.flow.detail`). Traced stages include routing, Valkey history, global creation admission, upstream MCP initialization, catalog lookup, tab inventory and actual upstream tool method/result. Only allowlisted route/stage data and bounded protocol identifiers are exported, never request bodies, authentication credentials, URLs, selectors or page content.
 
 Browser downloads share `SERVER_MOUNT_PATH/browser/downloads` with Server. Browser profile
 volumes remain unchanged. The unnamed external-browser runtime policy now belongs to
@@ -43,16 +43,17 @@ browser session. This is guidance, not an extra operator authorization gate.
 
 1. `browser_sessions()` lists named sessions and connection state; it cannot enumerate
    arbitrary physical groups owned by other Chrome Extension clients.
-2. `browser_session_create({})` creates a named session with an automatically generated
-   label, **all six technical rights enabled**, and `auto_connect=true`.
-   Optional `label` and `rights` may customize the new session. Creation only
-   saves metadata; it does not contact Chrome or open tabs.
-3. `browser_connect({"session_id":"bs_..."})` reuses an existing connected
-   upstream client or creates one on demand. With `auto_connect=true`, no
-   Briareus administrator approval is required for repeated attempts.
-   With auto-connect disabled, the session administrator can grant exactly
-   one new connection attempt via `connection_armed=true`. The PostgreSQL
-   revision-checked grant is consumed *before* contacting Chrome.
+2. The **agent**, not the user, calls `browser_session_create({})` when a
+   new External session is required. New sessions have generated labels and
+   all six technical rights enabled. Creation is admitted only if the global
+   `agent_session_creation_enabled` switch is on, a server-issued five-minute
+   `creation_window_until` has not expired, or an MCP client has obtained
+   explicit consent from the user. If consent is unsupported or declined,
+   creation is denied; never interpret ordinary instructions as approval.
+3. `browser_connect({"session_id":"bs_..."})` reuses an existing upstream
+   connection or reconnects the named session. **No additional Briareus
+   creation approval is needed for an existing named session.**
+   Upstream Chrome Extension approval is independent.
 4. Poll `browser_status({"session_id":"bs_..."})` and list tabs using
    `browser_pages({"session_id":"bs_..."})`. Pass the same session ID
    to every later operation. `browser_open` with a page ID navigates that tab;
@@ -86,14 +87,14 @@ disabled, and tab rights are bounded by their parent session grants.
 Unsafe code still requires Read, Interact, Developer and Unsafe Code on the
 target; ordinary JS evaluation requires Read, Interact and Developer.
 
-The Control Panel session list is a table with View/Edit and confirmed Delete.
-Editing opens one session's details: display label, automatic connection mode,
-conditional one-time authorization for manual mode, session rights, available
-tabs and their overrides. GET/PUT/DELETE for a specific session check the
-PostgreSQL revision and return conflicts rather than replacing concurrent
-edits. Deletion removes its metadata and disconnects only its upstream MCP
-client; **it never closes or deletes actual Chrome user tabs**.
-
+Control Panel lists existing sessions in a stable table. There is **no** manual
+Create or Refresh button. Its English agent prompt appears first, followed
+by the global agent-creation toggle and a single operator-issued five-minute
+creation window when the toggle is off. Session View/Edit opens label, six
+rights and tab overrides only; there are no per-session connection grant
+switches. GET/PUT/DELETE for a specific session check the PostgreSQL revision
+and return conflicts rather than replacing concurrent edits. Deleting a
+session disconnects its MCP client but never closes physical Chrome tabs.
 Per-tab overrides follow the opaque `ext_...` handle in the named session.
 Hand-owned navigation preserves a handle only when identity is verified.
 When an externally modified tab loses verified identity, the session's
@@ -102,16 +103,15 @@ stale override; neither session-level rights nor newly created tabs can bypass
 that restriction. The official extension exposes positional indices and
 URLs/titles, not immutable physical tab IDs.
 
-The existing Valkey, configured by the standard node `VALKEY_*` settings,
-records that a connection may have created a Chrome group before upstream
-initialization starts. It is history/observability, **not an authorization
-source or a persisted MCP transport**. When auto-connect is enabled, this
-history does not block a requested new connection. Valkey availability still
-fails closed for new attempts; on manual sessions PostgreSQL consumes the
-one-shot grant even if the upstream attempt subsequently fails. The V1 Valkey
-is RAM-only and its history may be lost on a Valkey restart. PostgreSQL
-remains the durable source of session rights and connection mode.
-
+The Hand uses existing Valkey (`VALKEY_*` settings) for Chrome attempt history,
+bounded one-time MCP consent challenges and domain event notifications. Global
+agent-creation permission and per-session rights are durable in the Hand-owned
+PostgreSQL schema. A five-minute grant stores a server-generated absolute UTC
+Unix deadline; every PostgreSQL CAS create attempt checks it against server
+time, independently of Control Panel uptime. Valkey is RAM-backed on V1;
+missing invalidation events are corrected from an authoritative snapshot after
+WebSocket subscription/reconnection. It never becomes authorization authority
+or a persistent MCP transport.
 The Hand uses the shared `POSTGRES_HOST`, `POSTGRES_PORT`,
 `POSTGRES_DATABASE`, `POSTGRES_USERNAME`, and `POSTGRES_PASSWORD`.
 Existing Coolify Shared Variables supply passwords. No new database,
@@ -122,11 +122,37 @@ are limited to isolated test fixtures. The historical typed
 migration, but no unnamed External client or Legacy Control Panel operation
 can be reached in the current runtime.
 
+### Session events and MCP user consent
+
+The Hand publishes allowlisted create/update/delete/connection/admission changes
+as bounded JSON on `{VALKEY_NAMESPACE}:playwright:{DEPLOYMENT_ENVIRONMENT}:sessions:events`.
+Control Panel API is a subscriber, **not** a required runtime dependency.
+It validates the events and dispatches topic `browser.sessions` through its
+existing realtime WebSocket, authenticated/proxied by Gateway at
+`/api/realtime`. The UI subscribes with `eventBus` and refreshes the
+Hand-owned configuration on each invalidation and after reconnect; it keeps
+its table mounted, retains unsaved drafts, uses a loading skeleton only on
+first entry, and neither polls nor offers a Refresh button.
+
+When automatic creation is disabled and the five-minute window is closed,
+`browser_session_create` requests MCP user confirmation where the client
+supports it: `elicitation/create` for older negotiated protocol versions, or
+`input_required` for protocol 2026-07-28 and later. The modern retry uses a
+unique server-side Valkey challenge with five-minute expiry and atomic
+`GETDEL`, bound to the exact original MCP arguments. Decline, cancel,
+missing/altered input, expiry, replay and missing client support **deny**
+creation. The client decides how to present approval; generating an MCP
+request does not prove that the ChatGPT UI displayed a confirmation button.
+The Panel's five-minute access window is the fallback.
+
 ### Chrome Extension approval is independent of Briareus session policy
 
-`auto_connect=true` removes the *Briareus administrative one-shot grant*.
-It **does not** bypass permissions enforced by Chrome or its official
-extension. Automatic browser-side approval requires configuring the separately
+The global agent-session creation policy applies only to **new sessions**,
+not reconnecting existing ones. Older stored `auto_connect` and
+`connection_armed` fields are retained for lossless schema compatibility and
+ignored for connection authorization. It does **not** bypass permissions
+enforced by Chrome or its official extension.
+Automatic browser-side approval requires configuring the separately
 launched upstream `playwright-mcp --extension` process with its supported
 `PLAYWRIGHT_MCP_EXTENSION_TOKEN` and compatible extension version.
 Briareus does not automatically pass a Control Panel token to that independent
@@ -138,8 +164,8 @@ to hide old groups. A fresh named MCP connection after Hand restart cannot
 be called a seamless continuation of the old transport.
 
 Local unit tests cannot prove the installed extension version's behavior.
-Validate two agents/two groups, auto-create, manual one-shot mode,
-restart/resume, and browser-side approval separately against a real Chrome
+Validate two agents/two groups, global creation policy, five-minute expiry,
+MCP user elicitation (when the client supports it), restart/resume, and browser-side approval separately against a real Chrome
 Extension before claiming that end-to-end acceptance is complete.
 
 ## Backend routing
@@ -178,13 +204,12 @@ history, not for granting or reconstructing such ownership.
 
 ### External connection continuity
 
-Repeated named `browser_connect(session_id)` calls reuse the same
-in-process connection while it is active/initializing. A transient tool error
-never blindly replays an unknown mutation or reinitializes the upstream
-without a deliberate new call. When the transport is genuinely disconnected,
-the `auto_connect` setting controls whether a fresh client attempt is
-admitted. Disabled auto-connect requires an administrator's consumed one-shot
-grant; enabled auto-connect permits new attempts without extra operator action.
+Repeated named `browser_connect(session_id)` calls reuse the same in-process
+connection while it is active/initializing. A transient tool error never
+blindly replays an unknown mutation or reinitializes the upstream without a
+deliberate call. Reconnecting an existing session is admitted independently
+of the global permission for creating **new** sessions; a lost upstream MCP
+transport cannot be reconstructed merely from Valkey history.
 The official Chrome Extension may keep disconnected groups gray; connection
 history is observable but cannot restore its transport. Browser-side resume
 requires the separate upstream token/session-name configuration described

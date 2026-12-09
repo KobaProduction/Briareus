@@ -47,18 +47,102 @@ impl Sessions {
         self.runtime = Some(runtime);
         self
     }
+    pub fn runtime(&self) -> Option<&ValkeyState> {
+        self.runtime.as_ref()
+    }
     pub fn store(&self) -> &Store {
         &self.store
     }
     pub async fn configuration(&self) -> Result<Configuration, SessionError> {
         Ok(self.store.read().await?)
     }
+    async fn notify(&self, kind: &'static str, id: Option<&str>, revision: Option<i32>) {
+        if let Some(runtime) = &self.runtime {
+            let rev = match revision {
+                Some(value) => value,
+                None => match self.store.read().await {
+                    Ok(config) => config.revision,
+                    Err(_) => return,
+                },
+            };
+            // Notification failures cannot roll back a committed PostgreSQL mutation.
+            // On websocket resubscribe the UI reads an authoritative snapshot.
+            let _ = runtime.publish_session_change(kind, rev, id).await;
+        }
+    }
+
+    pub async fn replace_configuration(
+        &self,
+        next: Configuration,
+    ) -> Result<Configuration, SessionError> {
+        let current = self.store.read().await?;
+        // Generic settings updates may edit guidance/endpoint, not bypass agent
+        // creation admission or create/delete sessions outside its owner methods.
+        if next.agent_session_creation_enabled != current.agent_session_creation_enabled
+            || next.creation_window_until != current.creation_window_until
+            || next.sessions != current.sessions
+        {
+            return Err(StoreError::Invalid.into());
+        }
+        let saved = self.store.replace(next).await?;
+        self.notify("policy", None, Some(saved.revision)).await;
+        Ok(saved)
+    }
+
+    pub async fn set_creation_enabled(
+        &self,
+        revision: i32,
+        enabled: bool,
+    ) -> Result<Configuration, SessionError> {
+        let saved = self.store.set_creation_enabled(revision, enabled).await?;
+        self.notify("admission", None, Some(saved.revision)).await;
+        Ok(saved)
+    }
+
+    pub async fn set_creation_window(
+        &self,
+        revision: i32,
+        enabled: bool,
+    ) -> Result<Configuration, SessionError> {
+        let saved = self
+            .store
+            .set_creation_window(revision, enabled, chrono::Utc::now().timestamp())
+            .await?;
+        self.notify("admission", None, Some(saved.revision)).await;
+        Ok(saved)
+    }
+
+    pub async fn update_session(
+        &self,
+        id: &str,
+        revision: i32,
+        updated: Session,
+    ) -> Result<Session, SessionError> {
+        let saved = self.store.update_session(id, revision, updated).await?;
+        self.notify("updated", Some(id), None).await;
+        Ok(saved)
+    }
+
     pub async fn create(
         &self,
         label: String,
         rights: Option<Rights>,
     ) -> Result<Session, SessionError> {
-        Ok(self.store.create_session(label, rights).await?)
+        self.create_approved(label, rights, false).await
+    }
+
+    pub async fn create_approved(
+        &self,
+        label: String,
+        rights: Option<Rights>,
+        elicited: bool,
+    ) -> Result<Session, SessionError> {
+        let session = self
+            .store
+            .create_session_admitted(label, rights, elicited)
+            .await?;
+        self.notify("created", Some(&session.id), None).await;
+        Ok(session)
     }
     async fn connection(&self, id: &str) -> Result<External, SessionError> {
         self.store.read().await?.session(id)?;
@@ -81,23 +165,16 @@ impl Sessions {
             && result["connecting"] != true
             && let Some(runtime) = &self.runtime
         {
-            if session.auto_connect {
-                result["connection_state"] = json!("automatic_connection_available");
+            if runtime.attempted(id).await? {
+                result["connection_state"] = json!("previous_group_may_exist");
                 result["next_action"] = json!(
-                    "Call browser_connect with this session_id. An extension token may be needed for browser-side automatic approval."
-                );
-            } else if runtime.attempted(id).await? && !session.connection_armed {
-                result["connection_state"] = json!("manual_recovery_required");
-                result["next_action"] = json!(
-                    "The previous Chrome group may still exist. No new MCP session is permitted without a deliberate operator approval. Reuse an existing group where upstream supports resumption."
-                );
-            } else if !session.connection_armed {
-                result["connection_state"] = json!("operator_approval_required");
-                result["next_action"] = json!(
-                    "Ask the administrator to arm a single new connection attempt in Control Panel. Do not create another group automatically."
+                    "A previous Chrome group may exist; reuse it where the upstream supports resumption. Existing sessions may reconnect without another Briareus creation grant."
                 );
             } else {
-                result["connection_state"] = json!("approval_armed");
+                result["connection_state"] = json!("connection_available");
+                result["next_action"] = json!(
+                    "Call browser_connect with this session_id. Agent session creation consent is global and applies only when creating a session."
+                );
             }
         }
         let mut capabilities = adapter::capabilities(&external.tools().await);
@@ -152,18 +229,12 @@ impl Sessions {
                     },
                 );
             }
-            // Automatic sessions need no additional administrative arm.
-            // Manual sessions consume a one-shot approval before attempting Chrome.
-            let auto = self.store.read().await?.session(id)?.auto_connect;
-            self.store.consume_connect_arm(id).await?;
+            // Creating an agent session is controlled by the global policy.
+            // Reconnecting an existing named session does not need another grant.
             crate::flow::step(
                 "managed.authorization",
                 "success",
-                if auto {
-                    "auto_connect_enabled"
-                } else {
-                    "one_shot_arm_consumed"
-                },
+                "existing_session_authorized",
             );
             if let Some(runtime) = &self.runtime {
                 runtime.mark_attempt(id).await?;
@@ -176,6 +247,7 @@ impl Sessions {
         }
         let mut result = external.connect().await?;
         result["session_id"] = json!(id);
+        self.notify("connection", Some(id), None).await;
         crate::flow::step("managed.connect", "complete", "upstream_status_returned");
         Ok(result)
     }
@@ -183,6 +255,7 @@ impl Sessions {
         let external = self.connection(id).await?;
         let mut result = external.disconnect().await?;
         result["session_id"] = json!(id);
+        self.notify("connection", Some(id), None).await;
         Ok(result)
     }
     pub async fn delete(&self, id: &str, revision: i32) -> Result<(), SessionError> {
@@ -195,6 +268,7 @@ impl Sessions {
         };
         let _guard = operation_lock.lock().await;
         self.store.delete_session(id, revision).await?;
+        self.notify("deleted", Some(id), None).await;
         let existing = self.connections.lock().await.remove(id);
         if let Some(connection) = existing {
             // Deletion is durable even if an upstream disconnect fails.
@@ -220,14 +294,10 @@ impl Sessions {
                 && let Some(runtime) = &self.runtime
             {
                 let attempted = runtime.attempted(&session.id).await?;
-                status["connection_state"] = json!(if session.auto_connect {
-                    "automatic_connection_available"
-                } else if session.connection_armed {
-                    "approval_armed"
-                } else if attempted {
-                    "manual_recovery_required"
+                status["connection_state"] = json!(if attempted {
+                    "previous_group_may_exist"
                 } else {
-                    "operator_approval_required"
+                    "connection_available"
                 });
             }
             sessions.push(json!({"session_id":session.id,"label":session.label,"rights":session.rights,"connection_armed":session.connection_armed,"auto_connect":session.auto_connect,"status":status}));
