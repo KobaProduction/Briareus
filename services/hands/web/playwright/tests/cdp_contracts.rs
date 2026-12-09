@@ -45,6 +45,7 @@ struct FixtureState {
     reject_inventory_once: AtomicBool,
     reject_screencast_once: AtomicBool,
     fail_snapshot_evaluation_once: AtomicBool,
+    reject_mouse_press_once: AtomicBool,
     first_request: Notify,
     targets: Mutex<Vec<Value>>,
     download_next: AtomicBool,
@@ -296,6 +297,12 @@ async fn peer(socket: WebSocket, state: Arc<FixtureState>) {
             "Page.getLayoutMetrics" => {
                 let (w, h) = state.viewport.lock().unwrap().unwrap_or((1024, 768));
                 reply["result"] = json!({"cssContentSize":{"x":0,"y":0,"width":100,"height":200},"cssVisualViewport":{"clientWidth":w,"clientHeight":h}})
+            }
+            "Input.dispatchMouseEvent"
+                if req["params"]["type"] == "mousePressed"
+                    && state.reject_mouse_press_once.swap(false, Ordering::Relaxed) =>
+            {
+                reply = json!({"id":req["id"],"error":{"code":-32000,"message":"fixture rejected mouse press"}});
             }
             "Input.dispatchMouseEvent"
                 if req["params"]["type"] == "mouseReleased"
@@ -830,6 +837,33 @@ async fn native_input_and_file_operations() {
         })
         .count();
     assert_eq!(pressed, 1);
+    let focus_and_mouse: Vec<_> = fixture
+        .state
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|request| match request["method"].as_str()? {
+            "Emulation.setFocusEmulationEnabled" => {
+                Some(format!("focus:{}", request["params"]["enabled"].as_bool()?))
+            }
+            "Input.dispatchMouseEvent" => {
+                Some(format!("mouse:{}", request["params"]["type"].as_str()?))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        focus_and_mouse,
+        [
+            "focus:true",
+            "mouse:mouseMoved",
+            "mouse:mousePressed",
+            "mouse:mouseReleased",
+            "focus:false",
+        ],
+        "background-tab click must emulate focus only for its CDP input sequence"
+    );
     let blocked = browser
         .interact(
             id.clone(),
@@ -878,6 +912,26 @@ async fn native_input_and_file_operations() {
         )
         .await
         .unwrap();
+    let focus_changes: Vec<_> = {
+        let requests = fixture.state.requests.lock().unwrap();
+        requests
+            .iter()
+            .filter(|request| request["method"] == "Emulation.setFocusEmulationEnabled")
+            .map(|request| request["params"]["enabled"].as_bool())
+            .collect()
+    };
+    assert_eq!(
+        focus_changes,
+        [
+            Some(true),
+            Some(false),
+            Some(true),
+            Some(false),
+            Some(true),
+            Some(false)
+        ],
+        "click, fill and press must each restore background-tab focus"
+    );
     let select = browser
         .interact(
             id.clone(),
@@ -979,6 +1033,60 @@ async fn native_input_and_file_operations() {
         )
         .await
         .unwrap();
+    browser.shutdown().await;
+}
+
+#[tokio::test]
+async fn rejected_mouse_press_restores_focus_without_replaying_click() {
+    let fixture = Fixture::new().await;
+    let (_root, browser) = browser_fixture(&fixture);
+    let opened = browser
+        .open("https://fixture.example/page".into(), String::new())
+        .await
+        .unwrap();
+    let id = opened["page_id"].as_str().unwrap().to_owned();
+    browser.snapshot(id.clone(), None, None).await.unwrap();
+    fixture
+        .state
+        .reject_mouse_press_once
+        .store(true, Ordering::Relaxed);
+    assert!(
+        browser
+            .interact(
+                id,
+                Interaction::Click {
+                    reference: "e1".into(),
+                },
+            )
+            .await
+            .is_err()
+    );
+    let input_sequence: Vec<_> = fixture
+        .state
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|request| match request["method"].as_str()? {
+            "Emulation.setFocusEmulationEnabled" => {
+                Some(format!("focus:{}", request["params"]["enabled"].as_bool()?))
+            }
+            "Input.dispatchMouseEvent" => {
+                Some(format!("mouse:{}", request["params"]["type"].as_str()?))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        input_sequence,
+        [
+            "focus:true",
+            "mouse:mouseMoved",
+            "mouse:mousePressed",
+            "focus:false",
+        ],
+        "an uncertain click must not be replayed and must release emulated focus"
+    );
     browser.shutdown().await;
 }
 
