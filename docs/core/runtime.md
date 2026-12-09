@@ -7,8 +7,8 @@ Briareus V1 is a collection of independently deployed applications on one node n
 Core services:
 
 - **Control Panel UI** — static browser SPA under `/admin/*`, with Gateway-owned browser sessions.
-- **Control Panel API** — `/api/*`, account administration, legacy invocation audit (pending Gateway cutover), workspace administration, persistence and discovery.
-- **Gateway** — public HTTPS edge, MCP resource metadata, bearer authorization, routing, and the target owner of public MCP invocation audit.
+- **Control Panel API** — `/api/*`, authenticated administration of owner-managed accounts/policies, retained historical invocation audit, snapshots, workspace administration and discovery views. It is not on the MCP execution path.
+- **Gateway** — public HTTPS edge, MCP resource metadata, bearer authorization, routing and durable ownership of public MCP invocation audit.
 - **Dependencies** — private PostgreSQL, Valkey and persistent Chromium containers.
 
 Hands implement MCP capabilities (source control, files/jobs, browser, analysis, telemetry and infrastructure). Their per-resource details are in [Hands](../hands/README.md); public URLs are defined by [the service catalog](../../shared/services/catalog/), and the panel exposes actual connected endpoints. There is no Briareus-owned `engines/` directory, Engine service family, or public Engine identity. A native Hand may depend on an independently deployed upstream runtime (Serena, Java Ghidra, radare2); these separately managed upstream provider deployments are **outside** the 18 Briareus resources and must not be deleted merely because a former Briareus Engine was retired. See [ADR 0005](../decisions/0005-external-native-providers.md).
@@ -47,12 +47,15 @@ must be independent of administration availability, with bounded resources
 and explicit delivery/overload semantics; neither silent loss nor an
 unbounded buffer is acceptable.
 
-**Migration boundary:** the implementation still contains the account,
-policy and audit dependencies described below and in existing owner
-contracts. They are transitional, not permission to extend the coupling.
-Do not declare compliance until cold startup, authenticated reads/writes,
-policy enforcement, audit and independent service recovery have passed
-with both panel applications absent. See [ADR 0004](../decisions/0004-v1-runtime-independence.md)
+**Acceptance boundary:** current production provider Hands resolve accounts and
+runtime policies from owner-local state; Gateway writes its own durable
+invocation journal and the Panel reads it as an administration client. The
+Panel API still retains historical account/policy/audit tables and legacy
+compatibility routes. Do not declare complete compliance until isolated
+cold startup, authenticated reads/writes, policy enforcement, audit and
+independent recovery of every enabled Hand have passed with **both** Panel
+applications absent, including an extended outage and restoration.
+See [ADR 0004](../decisions/0004-v1-runtime-independence.md)
 and [acceptance](../operations/testing.md). Administrative API rolling
 availability remains [#588](https://github.com/KobaProduction/Briareus/issues/588).
 
@@ -60,12 +63,17 @@ availability remains [#588](https://github.com/KobaProduction/Briareus/issues/58
 
 Clients authenticate with the **external OIDC provider**. Gateway alone validates access-token issuer, audience, lifetime, node role and signatures; explicitly configured token introspection is an alternative. API uses the authenticated private identity contract. Gateway also owns browser OAuth and node-role provisioning. Gateway publishes the resource metadata and routes independently to available Hands. There is no local user/password authority, local OAuth issuer, standalone Management service, root aggregate `/mcp`, separate Files MCP, Terminal MCP, Curl MCP, or Chrome DevTools MCP.
 
-The shared Valkey holds discovery leases and bounded caches, **not user authorization authority**. In the current transitional implementation, provider Hands resolve selected credentials through Control Panel API rather than opening its database. This runtime dependency must be removed under #594; do not make Hands read the legacy panel-owned schema as a shortcut. A Hand being registered, connected, enabled and callable are distinct states. Missing optional Hands must not prevent healthy providers from serving callers.
+The shared Valkey holds discovery leases and bounded caches, **not user authorization authority**. Provider Hands resolve selected credentials and policies from their own PostgreSQL owner schemas, not the Panel API or its legacy tables. Panel removal must not produce stale cached grants or fail-open access. A Hand being registered, connected, enabled and callable are distinct states. Missing optional Hands must not prevent healthy providers from serving callers.
 
 ## Persistence and failure isolation
 
-Until #594 is implemented and accepted, Control Panel API owns legacy account, audit and configuration data and their native
-schema updates. Migrate their authority and data losslessly to the appropriate owners; the panel remains their management client. Skills Manager owns its domain data in the `skills_manager`
+Migrated provider account state and runtime policy are authoritative in their
+Hand-owned schemas. The Panel API retains **legacy** account/policy tables,
+administrative state and historical audit for backward compatibility and
+recovery until #594 archival/reconciliation is accepted; it does not own
+current provider credential resolution or Gateway invocation audit. Do not
+drop these tables while API startup, local fixtures or historical readers
+still require them. Skills Manager owns its domain data in the `skills_manager`
 schema of the existing PostgreSQL database, using the common node connection
 settings; the panel is its management client. Production defaults to PostgreSQL; **SQLite is an explicit lightweight local/test backend**, never an implicit production fallback or migration mechanism. See [API database tests](../../services/control-panel/api/tests/README.md). Server and authorized consumers share the configured persistent workspace; Chromium's browser profile and transfer storage are separately owned. Ghidra native project data is external and does not become a shared Files directory.
 

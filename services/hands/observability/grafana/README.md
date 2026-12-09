@@ -2,10 +2,11 @@
 
 Independent native MCP backend for Grafana, exposed by the Gateway at
 `/observability/grafana/mcp`. Register a Grafana service account token and
-base URL through the administrator UI. The pending owner migration resolves
-`account_id` directly from its encrypted `grafana_hand.owner_accounts` table;
-its existing independent tool-policy schema is preserved. The live deployment
-remains on Panel credentials until the new storage key and accounts are verified.
+base URL through the administrator UI. The deployed Hand resolves `account_id` from its encrypted
+`grafana_hand.owner_accounts` table and enforces its independent
+owner-local tool policy. The Tambov migration and two activated accounts were
+verified through the private owner contract on 2026-12-09. It does not
+resolve provider credentials through Control Panel API.
 No provider credentials are exposed to agents.
 
 The first development stage ports the official Go MCP

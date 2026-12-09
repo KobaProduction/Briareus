@@ -1,12 +1,14 @@
 # Briareus V1 Coolify MCP — read, operate and protect secrets
 
 Coolify is an independently deployed **Infrastructure Hand** at
-`/infrastructure/coolify/mcp`. The pending owner-storage migration switches
-credential lookup to its own encrypted `coolify_hand.owner_accounts` table.
-The active production deployment still uses Panel until the nine original
-provider accounts have been transferred and separately verified. Do not deploy
-this pending source revision before its owner key, scoped PostgreSQL role and
-migration receipt exist.
+`/infrastructure/coolify/mcp`. The deployed V1 Hand resolves credentials from its own encrypted
+`coolify_hand.owner_accounts` PostgreSQL table, not Control Panel API.
+Tambov has two activated Coolify accounts in the owner schema, with their
+private management contract verified on 2026-12-09. Current execution and
+policy checks are independent of Panel availability. The existing PostgreSQL
+`postgres` user is shared by deliberate node configuration, so schema naming
+is logical isolation rather than an SQL grant boundary. Preserve historical
+Panel account copies until the audited #594 archival/retirement is approved.
 
 ## Permission and application scope
 

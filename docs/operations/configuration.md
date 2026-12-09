@@ -16,7 +16,7 @@ This is an **ownership map**, not a copy of real Coolify variable values.
 | Playwright | `BROWSER_CLICK_TIMEOUT_MS`, CDP connect/reconnect and idle cleanup settings | Runtime behavior, not Chromium cgroup |
 | radare2 Hand + external engine | `RADARE2_ENGINE_TOKEN` (dedicated protected credential), private `RADARE2_ENGINE_URL`; engine-only `RADARE2_WORKSPACE_VOLUME`, `RADARE2_STATE_VOLUME` | Actual existing external volumes; no engine mounts in Hand |
 | Appium Hand | Existing node `POSTGRES_*`, existing shared `BRIAREUS_SERVICE_TOKEN` for inbound Panel administration, legacy `APPIUM_PROFILES_PATH` on first migration | Appium owns revisioned profiles in its own schema; API is an authorized editor, not runtime storage |
-| Hands | Provider account selectors, scoped policies and upstream URLs | Current legacy encrypted credentials in Control Panel API are transitional (#594); follow [runtime ownership](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) for secure owner-scoped migration |
+| Hands | Provider account selectors, scoped policies and upstream URLs | Provider credentials and current runtime policies are owner-local; historical Panel copies are protected recovery data pending #594 cleanup; follow [runtime ownership](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) for secure owner-scoped migration |
 
 For a shared external OIDC provider, put the **non-secret** `OIDC_ISSUER_URL` in
 Team Shared Variables and supply it to each explicitly authorized consuming

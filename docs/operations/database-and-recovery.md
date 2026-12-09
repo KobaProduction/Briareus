@@ -2,7 +2,7 @@
 
 ## PostgreSQL versus SQLite
 
-Control Panel API owns account/configuration/audit application data. Its default production backend is **PostgreSQL** with SQLx and the native schema baseline. An explicit `CONTROL_PANEL_DATABASE_BACKEND=sqlite` with `CONTROL_PANEL_SQLITE_PATH` provides a supported lightweight **local/test** database through the same repository and migration layer. No implicit fallback occurs when PostgreSQL fails.
+Control Panel API retains historical account/configuration/audit data and administrative snapshots; authoritative provider accounts/policies live with their Hands, and public MCP invocation audit lives with Gateway. The API default production backend is **PostgreSQL** with SQLx and the native schema baseline. An explicit `CONTROL_PANEL_DATABASE_BACKEND=sqlite` with `CONTROL_PANEL_SQLITE_PATH` provides a supported lightweight **local/test** database through the same repository and migration layer. No implicit fallback occurs when PostgreSQL fails.
 
 Skills Manager owns the `skills_manager` schema in the existing PostgreSQL
 database, using the common node credential. Its legacy Control Panel tables
@@ -41,6 +41,39 @@ nodes are confirmed. During cutover, ensure the old Panel settings writer has
 not changed the source rows since migration. Cold-start and authenticated
 runtime acceptance must be performed without both Panel applications; keeping
 a warm Valkey cache or restarting only one Hand is insufficient proof.
+
+## Historical Panel audit archival and final retirement (#594)
+
+Gateway persists current public MCP invocation outcomes in its own bounded,
+append-only, volume-backed journal, readable by the Panel through the protected
+Gateway API. The older Panel database still contains the historical
+`public.invocations` table and management/configuration tables. It is not
+the runtime audit authority, but it is still used by Panel API startup and
+historical readers; **do not drop or neutralize it while these consumers exist**.
+
+Tambov evidence on 2026-12-09: 10,000 retained legacy invocation rows were
+exported without mutation to a protected per-table PostgreSQL custom archive
+under `/root/briareus-owner-accounts-594-backups/` (mode 0700, archive 0600).
+`pg_restore --file=/dev/null` successfully decoded the archive, its SHA-256
+checksum verified and the legacy row count remained 10,000 before and after.
+A second check restored that single-table archive into a disposable PostgreSQL 16\ncontainer with networking disabled, tmpfs-only data and synthetic credentials.\nAll 10,000 rows were present after restore; the fixture was removed. This\nverifies the archived table, **not** full Panel API recovery, a complete\nnode database restore or any Morshansk archive.
+The old history ends at 2026-12-07 14:38:47 UTC; Gateway journal begins at
+2026-12-07 13:31:35 UTC, so their time ranges overlap for roughly 67 minutes.
+Different event schemas and invocation identifiers mean timestamps alone are
+not a safe deduplication key.
+
+For final cutover, first preserve an immutable, verified archive of all
+legacy account/policy/management and invocation records and the protected
+credential recovery material for **each** node. Confirm the Gateway journal
+is durable and complete over the intended interval, reconcile overlaps by
+actual request identity/protocol semantics and document unmatched or unknown
+outcomes. Verify a restore into a **disposable** PostgreSQL fixture and
+recovery of administration after Panel absence. Only after every Panel
+reader/startup migration has removed its dependency and the owner has
+accepted the retention and deletion policy may a reviewed, reversible
+forward migration retire any legacy table. The currently retained archives
+and original database must remain untouched until that approval; never
+issue an unreviewed `DROP TABLE`, `TRUNCATE` or blanket secret removal.
 
 ## Schema updates and rollback
 

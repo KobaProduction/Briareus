@@ -1,13 +1,15 @@
 # ADR 0004: Runtime independence from Control Panel
 
-**Status: Accepted target architecture (operator decision, 2026-12-07).
-Implementation and acceptance pending [#594](https://github.com/KobaProduction/Briareus/issues/594).**
+**Status: Accepted target architecture (operator decision, 2026-12-07);
+owner-local runtime implementation deployed, full operational acceptance and
+legacy reconciliation pending [#594](https://github.com/KobaProduction/Briareus/issues/594).**
 
 ## Context
 
 Separate images and deployments do not guarantee runtime independence.
-Provider credentials, invocation policies and audit in V1 still rely on
-Control Panel API. API replacement can disrupt requests (#588). Skills
+Before the #594 migration, provider credentials, invocation policies and
+audit in V1 relied on Control Panel API. API replacement could disrupt
+requests (#588). Skills
 Manager already demonstrates independently owned domain persistence and
 a panel acting as management client. The external Serena provider cutover (#589) demonstrates independent
 upstream-provider and native Hand lifecycles; V1 does not own an Engine service
@@ -45,9 +47,10 @@ implementation. It does not import V2 architecture.
 Administrative downtime is independent of normal MCP execution. Storage,
 credential/policy and audit migration requires explicit ownership, secure
 access, recovery and cold-start evidence. Do not replace migration with
-stale authorization or suppressed errors. Existing panel dependencies
-remain documented until removed. Exact schema/API design and migration
-sequence are to be reviewed as part of #594.
+stale authorization or suppressed errors. Current runtime paths have moved
+to owner-local storage and Gateway audit;
+retained legacy Panel tables and historical overlap still require coordinated
+reconciliation and safe retirement under #594.
 
 Deployment isolation is a complementary requirement tracked in
 [#595](https://github.com/KobaProduction/Briareus/issues/595), owned by
