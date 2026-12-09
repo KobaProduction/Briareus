@@ -4,7 +4,7 @@ Standalone Vue 3 + TypeScript + Vite + Tailwind CSS Control Panel frontend.
 
 ## Isolation boundary
 
-The frontend container is built with `services/control-panel/ui/` as its Docker build context. The build cannot read or copy the Rust API/Gateway source, root development `Dockerfile`, `uv.lock`, or backend Compose topology.
+The frontend container is built with `services/control-panel/ui/` as its Docker build context. The build cannot read or copy the Rust API/Gateway source, backend Cargo locks, or backend Compose topology. The retired root Python lock and development Dockerfile are absent.
 
 For a standalone Coolify application use:
 

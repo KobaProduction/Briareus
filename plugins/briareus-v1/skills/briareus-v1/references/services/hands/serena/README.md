@@ -61,12 +61,13 @@ Failures closing one project are logged and do not disable the next sweep.
 
 The independently deployed Serena provider container runs with `init: true`
 to reap orphaned descendants.
-The existing `SERENA_MEMORY_LIMIT` (3 GiB default) limits the external
-provider and its LSP children. The independent Rust Hand uses
-`SERENA_HAND_MEMORY_LIMIT` (512 MiB default). Set both bounds according to
-measured usage. Project concurrency settings remain the Hand's operational
-policy; set the same `SERENA_MAX_PROCESSES` on both applications so the provider
-also enforces the limit. The provider is not rebuilt when the Hand changes.
+The external provider has its own deployed memory cgroup, independent of the
+Rust Hand's `SERENA_HAND_MEMORY_LIMIT` (512 MiB Compose default). The old
+`SERENA_MEMORY_LIMIT` entry may remain in an earlier Hand container environment,
+but is not read by the native Hand; do not use it to configure the provider.
+Configure the two resource limits independently, based on actual usage. Keep
+`SERENA_MAX_PROCESSES` consistent on both applications for shared project
+concurrency control. The provider is not rebuilt when the Hand changes.
 
 Language runtimes belong to Server's shared `<SERVER_MOUNT_PATH>/toolchains`.
 Each Serena child prepends `toolchains/bin` from that mount to its PATH, using

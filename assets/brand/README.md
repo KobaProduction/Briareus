@@ -22,10 +22,10 @@ npm ci --prefix scripts/brand
 Then regenerate all service SVGs and all service upload PNGs:
 
 ```sh
-python scripts/brand_assets.py build
+cargo run --locked --manifest-path scripts/brand-native/Cargo.toml -- build
 ```
 
-Requires Python 3.10+ and Node.js 20.9+. PNGs are at most **10,000 bytes**.
+Requires Rust 1.95 and Node.js 20.9+ for the pinned Sharp renderer. PNGs are at most **10,000 bytes**.
 The builder tries the largest configured dimension first and reduces palette
 colors, then dimensions, to fit. It fails rather than exceed the limit.
 Actual dimensions and byte counts are printed; no manifests, archives or
@@ -45,9 +45,7 @@ trims transparent margins. PNG budget, sizes and palette options are configurabl
 The build reads the approved base artwork without replacing its geometry.
 Generated files are ready for manual upload; the builder does not deploy them.
 
-The optional `python scripts/brand_assets.py palettes` command rebuilds the
-copper base SVGs from `base/*-marble.svg`. If master geometry changes, update
-`STRUCTURE_CONTOURS` in the script before using that command.
+The optional `cargo run --locked --manifest-path scripts/brand-native/Cargo.toml -- palettes` command rebuilds the copper base SVGs from `base/*-marble.svg`. If master geometry changes, update the native Rust contour definitions in `scripts/brand-native` before using that command.
 
 ## Source attribution
 
@@ -65,8 +63,8 @@ so updated artwork gets a new cache key, including under `/admin/`.
 The builder also exports all finished service SVGs to the self-contained UI
 source tree (`frontendServices` in `build.json`). These are byte-identical
 generated copies, not a second artwork owner. Refresh or verify them without
-the PNG renderer using `python scripts/brand_assets.py frontend` or
-`python scripts/brand_assets.py frontend --check`. The UI uses Vite-fingerprinted
+the PNG renderer using `cargo run --locked --manifest-path scripts/brand-native/Cargo.toml -- frontend` or
+`cargo run --locked --manifest-path scripts/brand-native/Cargo.toml -- frontend --check`. The UI uses Vite-fingerprinted
 URLs and keeps unknown discovered providers usable with a generic icon.
 
 radare2 uses its upstream emblem; Analyzer-R adds the repository program-analysis badge. Its finished icon files are named `analysis-r.svg` and `analysis-r.png`. Serena uses the portrait from its upstream vector logo. The builder crops wordmarks in memory; source vectors and attribution are retained.

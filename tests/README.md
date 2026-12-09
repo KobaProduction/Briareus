@@ -43,7 +43,7 @@ SQLite local acceptance does not prove PostgreSQL. To exercise PostgreSQL,
 provide the explicit disposable PostgreSQL binary toolchain and run:
 
 ```sh
-BRIAREUS_TEST_DATABASE_BACKEND=both BRIAREUS_TEST_POSTGRES_MODE=native \
+BRIAREUS_TEST_DATABASE_BACKEND=both \
   cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
 ```
 

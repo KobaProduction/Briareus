@@ -47,8 +47,14 @@ The active owner contracts are [Core runtime](../core/runtime.md),
 and [deployment](../operations/deployment.md). Do not implement the superseded
 #589 external HTTP/TLS client solely to satisfy the old checklist. Preserve
 native provider authentication, bounded requests, durable jobs, fail-closed
-error semantics and real per-project acceptance. Briareus itself deploys
-neither a Python runtime nor an owned analysis Engine Dockerfile.
+error semantics and real per-project acceptance. Briareus has no owned analysis
+Engine Dockerfile. **Source-language acceptance is not image/runtime acceptance:**
+its Debian Chromium dependency currently runs Python 3.11 as PID 1 to host
+Supervisor's authenticated XML-RPC process-control API. Unlike upstream Serena
+or the general-purpose Server toolchain, this is a Briareus-owned infrastructure
+runtime dependency and remains to be replaced before claiming Python-free V1
+containers. Do not delete the live Supervisor or its persistent browser profile
+without a compatible process manager and authenticated lifecycle acceptance.
 
 On 2026-12-08, published `v1` `9762e37a` had zero tracked Python files and no
 `engines/serena`, passed the native SQLite aggregate Quality Gate and all eight

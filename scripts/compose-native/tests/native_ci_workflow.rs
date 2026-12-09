@@ -85,23 +85,21 @@ fn native_compose_validation_only_runs_after_source_discovery_and_ci_planning() 
     assert!(compose_command.contains("scripts/compose-native/Cargo.toml -- --validate"));
     assert_eq!(steps[compose]["if"], "steps.plan.outputs.compose == 'true'");
 
-    // The remaining external Python linters serve Serena Engine only.
-    // Native source discovery itself never requires Python or uv.
-    let setup_uv = steps.iter().position(|s| {
-        s["uses"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("astral-sh/setup-uv@"))
-    });
-    let uv_sync = steps.iter().position(|s| {
-        s["run"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("uv sync --frozen"))
-    });
-    if let Some(sync) = uv_sync {
-        let setup = setup_uv.expect("uv sync needs setup-uv first");
-        assert!(setup < sync && sync < discover);
-        assert!(steps[setup].get("if").is_none());
-        assert!(steps[sync].get("if").is_none());
+    // Native CI must not reinstall or invoke retired Briareus Python tooling.
+    for step in &steps {
+        let uses = step["uses"].as_str().unwrap_or_default();
+        let run = step["run"].as_str().unwrap_or_default();
+        assert!(!uses.starts_with("astral-sh/setup-uv@"));
+        for forbidden in [
+            "uv sync",
+            "uv run",
+            "ruff check",
+            "mypy ",
+            "pytest",
+            "python3 ",
+        ] {
+            assert!(!run.contains(forbidden), "retired Python step: {forbidden}");
+        }
     }
 }
 

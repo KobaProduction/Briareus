@@ -219,44 +219,25 @@ pub fn check_docs(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn validate_locks(root: &Path, project: Option<&Path>) -> Result<()> {
-    let mut python = Vec::new();
+pub fn validate_locks(root: &Path) -> Result<()> {
+    let mut native = 0;
     for path in owner_directories(root)? {
         let dir = path.parent().context("Compose owner has no directory")?;
+        let relative = dir.strip_prefix(root).unwrap_or(dir).display();
+        ensure!(
+            !dir.join("pyproject.toml").exists() && !dir.join("uv.lock").exists(),
+            "Python packaging is forbidden for Briareus service owner {relative}"
+        );
         if dir.join("Cargo.toml").is_file() {
             ensure!(
                 dir.join("Cargo.lock").is_file(),
-                "Missing owned manifest/lock: {}",
-                dir.strip_prefix(root).unwrap_or(dir).display()
+                "Missing owned Rust manifest/lock: {relative}"
             );
-        } else if dir.join("pyproject.toml").is_file() {
-            ensure!(
-                dir.join("uv.lock").is_file(),
-                "Missing owned manifest/lock: {}",
-                dir.strip_prefix(root).unwrap_or(dir).display()
-            );
-            python.push(dir.canonicalize()?);
+            native += 1;
         }
     }
-    if let Some(selected) = project {
-        let requested = root.join(selected).canonicalize()?;
-        ensure!(
-            python.contains(&requested),
-            "Selected project must belong to an owned Python image"
-        );
-        let status = std::process::Command::new("uv")
-            .args(["lock", "--check", "--offline"])
-            .current_dir(&requested)
-            .status()?;
-        ensure!(
-            status.success(),
-            "Frozen project lock does not match manifest"
-        );
-    }
-    println!(
-        "Verified {} service-owned Python dependency locks",
-        python.len()
-    );
+    ensure!(native > 0, "No native Rust service owners found");
+    println!("Verified {native} native service-owned Cargo locks");
     Ok(())
 }
 
@@ -287,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn owned_lock_is_required_and_existing_python_lock_can_be_inspected() {
+    fn native_lock_is_required_and_python_owners_are_rejected() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
         let service = root.join("services/hands/test");
@@ -302,13 +283,11 @@ mod tests {
             "[package]\nname=\"test\"\nversion=\"1.0.0\"\n",
         )
         .unwrap();
-        assert!(validate_locks(root, None).is_err());
+        assert!(validate_locks(root).is_err());
         fs::write(service.join("Cargo.lock"), "").unwrap();
-        validate_locks(root, None).unwrap();
-        fs::remove_file(service.join("Cargo.toml")).unwrap();
+        validate_locks(root).unwrap();
         fs::write(service.join("pyproject.toml"), "[project]\nname='test'\n").unwrap();
         fs::write(service.join("uv.lock"), "").unwrap();
-        validate_locks(root, None).unwrap();
-        assert!(validate_locks(root, Some(Path::new("services/hands/test"))).is_err());
+        assert!(validate_locks(root).is_err());
     }
 }

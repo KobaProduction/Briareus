@@ -53,11 +53,19 @@ See [test README](https://github.com/KobaProduction/Briareus/blob/v1/tests/READM
 
 The binding [AGENTS.md language rule](../../AGENTS.md#implementation-language--mandatory-operator-decision-2026-12-07) prohibits new Briareus-owned Python tooling and test harnesses. The native Compose crate owns deployment auditing and its Rust contract tests. The former Briareus-owned Serena Engine supervisor and Python sources were
 transferred to the external `KobaProduction/serena-mcp` fork as a separately
-versioned multi-project provider. The completed migration [#597](https://github.com/KobaProduction/Briareus/issues/597)
+versioned multi-project provider. The source migration [#597](https://github.com/KobaProduction/Briareus/issues/597)
 is evidenced by the published zero-Python V1 source tree, native aggregate receipts,
 GitHub CI and external provider/Hand acceptance on Tambov. The native gate's
-small `.py` inventory check is part of existing validation, not a separate
-Python or CI framework; see [ADR 0005](../decisions/0005-external-native-providers.md).
+small Python-source and packaging inventory check is part of existing
+validation, not a separate Python or CI framework. This source/CI result does
+**not** certify Python-free container images: the current Debian Chromium
+container in the Dependencies owner runs the Python-based Supervisor as PID 1.
+A complete runtime acceptance must inspect the running image, process tree,
+package inventory and exact browser lifecycle/authorization contract before
+removing that dependency. The Server Hand remains a permitted general-purpose
+Python/uv tool runner; upstream Serena is separately owned. See
+[ADR 0005](../decisions/0005-external-native-providers.md) and the
+[Chromium owner](https://github.com/KobaProduction/Briareus/blob/v1/services/dependencies/chromium/README.md).
 
 ### Runtime independence and deployment isolation
 

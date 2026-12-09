@@ -59,6 +59,19 @@ fn rejects_reintroduced_python_in_index_or_worktree() {
     fs::remove_file(root.join("legacy.py")).unwrap();
     let error = verify_implementation_language(root).unwrap_err();
     assert!(error.to_string().contains("legacy.py"));
+    for input in [
+        "pyproject.toml",
+        "uv.lock",
+        ".ruff.toml",
+        "mypy.ini",
+        "requirements-dev.txt",
+        "stub.pyi",
+    ] {
+        fs::write(root.join(input), "retired Python dependency").unwrap();
+        let error = verify_implementation_language(root).unwrap_err();
+        assert!(error.to_string().contains(input), "{error}");
+        fs::remove_file(root.join(input)).unwrap();
+    }
 }
 
 #[test]
@@ -76,14 +89,14 @@ fn outgoing_non_head_and_dirty_push_are_rejected() {
         )
         .is_err()
     );
-    assert!(
-        !hook_paths(
+    assert_eq!(
+        hook_paths(
             root,
             Mode::Push,
             &format!("refs/heads/test {head} refs/heads/test {zero}\n")
         )
-        .unwrap()
-        .is_empty()
+        .unwrap(),
+        BTreeSet::from(["scripts/quality-native/Cargo.toml".into()])
     );
     assert!(hook_paths(root, Mode::Push, "invalid line").is_err());
     stage_change(root);

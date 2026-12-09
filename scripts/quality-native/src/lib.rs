@@ -1,5 +1,4 @@
-//! Native quality-policy and receipt owner. Python validators remain leaf
-//! tools while the repository still contains Python-owned components.
+//! Native Rust quality-policy and receipt owner for Briareus V1.
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -171,7 +170,8 @@ pub fn hook_paths(root: &Path, mode: Mode, stdin: &str) -> Result<BTreeSet<Strin
             "Check out the outgoing commit before push validation."
         );
         if zeros(remote) {
-            changed.insert("pyproject.toml".into());
+            // Creating a branch must require a native receipt, even with no diff.
+            changed.insert("scripts/quality-native/Cargo.toml".into());
         } else {
             ensure!(
                 matches!(remote.len(), 40 | 64) && remote.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -269,14 +269,44 @@ pub fn native_checks(root: &Path, manifest: &str) -> Result<()> {
     cargo(root, "test", manifest, &[])
 }
 
+fn forbidden_python_source_or_manifest(path: &str) -> bool {
+    let Some(name) = Path::new(path).file_name().and_then(|part| part.to_str()) else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".py")
+        || name.ends_with(".pyi")
+        || name.ends_with(".pyx")
+        || name.ends_with(".ipynb")
+        || matches!(
+            name.as_str(),
+            "pyproject.toml"
+                | "uv.lock"
+                | "uv.toml"
+                | "ruff.toml"
+                | ".ruff.toml"
+                | "mypy.ini"
+                | ".mypy.ini"
+                | "pytest.ini"
+                | "tox.ini"
+                | "pipfile"
+                | "pipfile.lock"
+                | "poetry.lock"
+                | "setup.cfg"
+                | ".python-version"
+        )
+        || name == "requirements.txt"
+        || (name.starts_with("requirements-") && name.ends_with(".txt"))
+}
+
 pub fn verify_implementation_language(root: &Path) -> Result<()> {
     let owned_python: Vec<_> = inputs(root)?
         .into_iter()
-        .filter(|name| name.ends_with(".py"))
+        .filter(|name| forbidden_python_source_or_manifest(name))
         .collect();
     ensure!(
         owned_python.is_empty(),
-        "Briareus V1 must not contain Python-owned sources: {}",
+        "Briareus V1 must not contain Python source or packaging inputs: {}",
         owned_python.join(", ")
     );
     Ok(())
@@ -447,7 +477,7 @@ pub fn full_tests(root: &Path, backend: Backend) -> Result<()> {
     briareus_compose::catalog::check(root)?;
     cargo(root, "test", compose, &[])?;
     cargo(root, "run", compose, &["--", "--check"])?;
-    native_validation::validate_locks(root, None)?;
+    native_validation::validate_locks(root)?;
     cargo(root, "run", compose, &["--", "--validate"])?;
     native_runtime_contracts(root)?;
     api_database_checks(root, backend)?;

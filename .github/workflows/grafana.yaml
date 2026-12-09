@@ -39,6 +39,14 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.95.0
+      - name: Provision isolated PostgreSQL test toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql
+          PG_BIN="$(pg_config --bindir)"
+          test -x "$PG_BIN/initdb"
+          test -x "$PG_BIN/pg_ctl"
+          echo "BRIAREUS_TEST_PG_BIN_DIR=$PG_BIN" >> "$GITHUB_ENV"
       - name: Check Rust formatting
         run: cargo fmt --check --manifest-path services/hands/observability/grafana/Cargo.toml
       - name: Run frozen native Rust unit and executable MCP/provider wire tests, then lints
@@ -48,10 +56,6 @@ jobs:
           cargo test --manifest-path shared/hand-core/Cargo.toml
           cargo clippy --locked --all-targets --manifest-path services/hands/observability/grafana/Cargo.toml -- -D warnings
       - name: Verify native PostgreSQL owner policy migration
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql
-          export BRIAREUS_TEST_PG_BIN_DIR="$(pg_config --bindir)"
-          cargo test --locked --manifest-path services/hands/observability/grafana/Cargo.toml postgres_legacy_transfer_and_independent_policy -- --ignored
+        run: cargo test --locked --manifest-path services/hands/observability/grafana/Cargo.toml postgres_legacy_transfer_and_independent_policy -- --ignored
       - name: Build Grafana
         run: cargo build --locked --manifest-path services/hands/observability/grafana/Cargo.toml

@@ -155,8 +155,8 @@ identity proof projection, internal service-token admission, protected-resource
 metadata and challenges, both node-role encodings, claim and signature
 rejections, ES512 JWK policy, duplicate key IDs and live key rotation. This
 replaces the retired Python OIDC/ASGI signal-isolation fixtures; the dedicated
-Gateway CI requires Rustfmt, Clippy and the native executable test alongside
-the separately owned cross-service Python integration runner.
+Gateway CI requires Rustfmt, Clippy and the native executable tests;
+the cross-service integration runner is also native Rust.
 `tests/native_control_panel_runtime.rs` verifies the actual Gateway and API binaries
 with a disposable SQLite database and synthetic external OIDC: independent
 Gateway/API restarts, persisted identity authority, browser Code + PKCE,

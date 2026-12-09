@@ -4,6 +4,11 @@ Stable PostgreSQL, Valkey and persistent Chromium lifecycle. ZITADEL and the exi
 
 Deploy this owner with `docker-compose.yaml` or the generated
 `docker-compose.coolify.yaml`. Use the common environment Destination/network.
+The [Chromium image](chromium/README.md) still executes Debian's Python-based
+Supervisor as its process manager. This is separate from the completed
+Briareus-owned Python *source* removal and must be replaced before reporting
+Python-free infrastructure runtime acceptance. Never remove Supervisor from a
+running browser container without its authenticated lifecycle replacement.
 
 ## Valkey lifecycle (RAM-only)
 

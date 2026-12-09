@@ -32,12 +32,10 @@ fn main() -> Result<()> {
                 return native_validation::check_docs(&root);
             }
             "--validate-locks" => {
-                let selected = match args.as_slice() {
-                    [_, flag, path] if flag == "--project" => Some(std::path::Path::new(path)),
-                    [_] => None,
-                    _ => bail!("--validate-locks [--project PATH]"),
-                };
-                return native_validation::validate_locks(&root, selected);
+                if args.len() != 1 {
+                    bail!("--validate-locks takes no arguments");
+                }
+                return native_validation::validate_locks(&root);
             }
             "--native-only" => {
                 if args.len() != 2 {
