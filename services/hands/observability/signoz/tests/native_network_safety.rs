@@ -1,6 +1,10 @@
 //! Adversarial end-to-end wire tests for the real SigNoz Rust binary.
 //! All provider, panel and attacker services are local synthetic fixtures.
 #![cfg(unix)]
+#[path = "../../../../../shared/owner-accounts/tests/support/ephemeral.rs"]
+mod owner_pg;
+use briareus_owner_accounts::{AccountMutation, Owner};
+use zeroize::Zeroizing;
 
 use axum::{
     Router,
@@ -212,7 +216,7 @@ fn mcp_json(body: &str) -> Value {
             .expect("MCP JSON/SSE frame")
     })
 }
-async fn call_tool(client: &reqwest::Client, mcp: &str) -> Value {
+async fn call_tool_for(client: &reqwest::Client, mcp: &str, account_id: &str) -> Value {
     let initialize = client
         .post(mcp)
         .header("Accept", "application/json, text/event-stream")
@@ -246,7 +250,7 @@ async fn call_tool(client: &reqwest::Client, mcp: &str) -> Value {
     let result = request
         .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
         "params":{"name":"signoz_query_telemetry","arguments":{
-            "account_id":"test-id","query":{"requestType":"raw"}
+            "account_id":account_id,"query":{"requestType":"raw"}
         }}}))
         .send()
         .await
@@ -257,6 +261,9 @@ async fn call_tool(client: &reqwest::Client, mcp: &str) -> Value {
         result.status()
     );
     mcp_json(&result.text().await.unwrap())
+}
+async fn call_tool(client: &reqwest::Client, mcp: &str) -> Value {
+    call_tool_for(client, mcp, owner_pg::ACCOUNT_ID).await
 }
 fn is_error(value: &Value) -> bool {
     value["result"]["isError"].as_bool().unwrap_or(false)
@@ -273,7 +280,7 @@ fn assert_private(value: &Value) {
 #[tokio::test]
 async fn real_binary_rejects_untrusted_origins_and_bounds_provider_errors() {
     let shared = Arc::new(Mutex::new(FixtureState::new()));
-    let panel = Server::start(Role::Panel, Arc::clone(&shared)).await;
+    let _panel = Server::start(Role::Panel, Arc::clone(&shared)).await;
     let provider = Server::start(Role::Provider, Arc::clone(&shared)).await;
     let attacker = Server::start(Role::Attacker, Arc::clone(&shared)).await;
     {
@@ -281,12 +288,22 @@ async fn real_binary_rejects_untrusted_origins_and_bounds_provider_errors() {
         state.provider_url = provider.url.clone();
         state.attacker_url = attacker.url.clone();
     }
+    let owner = owner_pg::PgTestFixture::start(
+        Owner::Signoz,
+        Some(owner_pg::Account {
+            id: owner_pg::ACCOUNT_ID,
+            alias: "fixture",
+            base_url: &provider.url,
+            credential: KEY,
+        }),
+    )
+    .await;
     let port = unused_port();
     let mut process = Process(
         Command::new(env!("CARGO_BIN_EXE_briareus-signoz"))
             .env_clear()
+            .envs(owner.envs())
             .env("BRIAREUS_SERVICE_TOKEN", PANEL_TOKEN)
-            .env("CONTROL_PANEL_URL", &panel.url)
             .env("PORT", port.to_string())
             .env("BIND_HOST", "127.0.0.1")
             .env("PRIVATE_MCP_ALLOWED_HOSTS", "localhost:*,127.0.0.1:*")
@@ -411,7 +428,9 @@ async fn real_binary_rejects_untrusted_origins_and_bounds_provider_errors() {
         state.provider = "github".into();
     }
     let before = shared.lock().unwrap().provider_calls;
-    let result = call_tool(&client, &mcp).await;
+    // A selector from another provider can never resolve in the owning
+    // Signoz schema, even when stale Panel metadata disagrees.
+    let result = call_tool_for(&client, &mcp, "00000000-0000-4000-8000-000000000002").await;
     assert!(is_error(&result));
     assert_private(&result);
     assert_eq!(
@@ -426,6 +445,23 @@ async fn real_binary_rejects_untrusted_origins_and_bounds_provider_errors() {
         state.account_key = "rotated-synthetic-key".into();
         state.provider_key = "rotated-synthetic-key".into();
     }
+    let previous = owner
+        .store
+        .resolve(owner_pg::ACCOUNT_ID)
+        .await
+        .unwrap()
+        .public;
+    let mut updated = previous.clone();
+    updated.revision += 1;
+    owner
+        .store
+        .upsert(AccountMutation {
+            public: updated,
+            expected_revision: Some(previous.revision),
+            credential: Some(Zeroizing::new("rotated-synthetic-key".into())),
+        })
+        .await
+        .unwrap();
     let result = call_tool(&client, &mcp).await;
     assert!(!is_error(&result), "rotated credentials failed: {result}");
     assert_eq!(
@@ -437,8 +473,8 @@ async fn real_binary_rejects_untrusted_origins_and_bounds_provider_errors() {
     let invalid = Process(
         Command::new(env!("CARGO_BIN_EXE_briareus-signoz"))
             .env_clear()
+            .envs(owner.envs())
             .env("BRIAREUS_SERVICE_TOKEN", "")
-            .env("CONTROL_PANEL_URL", &panel.url)
             .env("PORT", unused_port().to_string())
             .env("OTEL_ENDPOINT", "")
             .stdout(Stdio::null())
@@ -467,6 +503,11 @@ async fn real_binary_rejects_untrusted_origins_and_bounds_provider_errors() {
     );
     assert!(
         !shared.lock().unwrap().crossed_authorization,
-        "credentials crossed panel/provider trust boundaries"
+        "credentials crossed Panel/provider trust boundaries"
+    );
+    assert_eq!(
+        shared.lock().unwrap().panel_calls,
+        0,
+        "an account lookup unexpectedly depended on Panel"
     );
 }

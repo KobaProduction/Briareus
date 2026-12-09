@@ -5,6 +5,7 @@ use briareus_server::{
     git_push,
     jobs::Jobs,
     mcp::Hand,
+    owner_policy,
     process::ProcessRuntime,
     settings::Settings,
     terminal::{GitGuidance, PolicyClient},
@@ -49,31 +50,11 @@ async fn main() -> Result<()> {
     let runtime = ProcessRuntime::new(Workspace::new(&settings.workspace_root)?, settings)?;
     let jobs = Jobs::open(runtime.clone())?;
     let environment = read("DEPLOYMENT_ENVIRONMENT", "");
-    let panel = read("CONTROL_PANEL_URL", "http://control-panel-api:8000");
     let token = read("BRIAREUS_SERVICE_TOKEN", "");
     ensure!(!token.is_empty(), "BRIAREUS_SERVICE_TOKEN is required");
-    let mut policy = PolicyClient::new(&panel, &token)?;
-    let cache_password = read("VALKEY_PASSWORD", "");
-    if !cache_password.is_empty() {
-        let seconds = |key: &str, default: &str, min: f64, max: f64| -> Result<Duration> {
-            let value: f64 = read(key, default)
-                .parse()
-                .map_err(|_| anyhow::anyhow!("invalid {key}"))?;
-            ensure!((min..=max).contains(&value), "invalid {key} range");
-            Ok(Duration::from_secs_f64(value))
-        };
-        policy = policy.with_cache(briareus_cache::CacheReader::new(
-            briareus_cache::CacheSettings {
-                url: read("VALKEY_URL", "redis://valkey:6379/0"),
-                username: read("VALKEY_USERNAME", "default"),
-                password: cache_password,
-                namespace: read("VALKEY_NAMESPACE", "briareus:v1"),
-                connect_timeout: seconds("VALKEY_CONNECT_TIMEOUT_SECONDS", "0.15", 0.01, 5.0)?,
-                socket_timeout: seconds("VALKEY_SOCKET_TIMEOUT_SECONDS", "0.25", 0.01, 5.0)?,
-                failure_backoff: seconds("VALKEY_FAILURE_BACKOFF_SECONDS", "5", 0.1, 60.0)?,
-            },
-        )?);
-    }
+    let owner = owner_policy::Store::from_env().await?;
+    let management = owner_policy::router(owner.clone(), &token)?;
+    let policy = PolicyClient::owned(owner);
     let config = TelemetryConfig {
         endpoint: read("OTEL_ENDPOINT", ""),
         bearer_token: read("OTEL_BEARER_TOKEN", ""),
@@ -133,7 +114,8 @@ async fn main() -> Result<()> {
         environment,
         settings,
     )
-    .merge(git_push::router(runtime.clone(), policy, &token));
+    .merge(git_push::router(runtime.clone(), policy, &token))
+    .merge(management);
     let listen: SocketAddr = format!(
         "{}:{}",
         read("BIND_HOST", "127.0.0.1"),

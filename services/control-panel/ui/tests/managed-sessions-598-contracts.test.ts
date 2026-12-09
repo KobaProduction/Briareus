@@ -10,9 +10,10 @@ function source(path: string): string {
 }
 const editor = source("pages/services/web/playwright/settings/ManagedSessions.vue")
 const page = source("pages/services/web/playwright/PlaywrightPage.vue")
+const api = source("shared/api/browser.ts")
 
-describe("managed Playwright session administration UX (#598)", () => {
-  test("new editor and existing external compatibility summary have complete paired RU/EN translations", () => {
+describe("managed Playwright session administration UX", () => {
+  test("English and Russian translations cover the complete table and dialog", () => {
     for (const [filename, value] of [["ManagedSessions.vue", editor], ["PlaywrightPage.vue", page]] as const) {
       expect(parse(value, { filename }).errors).toEqual([])
     }
@@ -25,27 +26,37 @@ describe("managed Playwright session administration UX (#598)", () => {
       expect(english[key as keyof typeof english]).toBeTruthy()
       expect(russian[key as keyof typeof russian]).toBeTruthy()
     }
-    expect(page).toContain('t("managedSessions.legacyExternal")')
-    expect(editor).toContain('lang="en"') // Content language must remain English ASCII.
+    expect(page).not.toContain('ExternalBrowserSettings')
+    expect(editor).toContain('lang="en"')
   })
 
-  test("in-flight policy writes freeze editing and discard requires explicit confirmation", () => {
-    expect(editor).toContain('const working = computed(() => loading.value || saving.value || Boolean(busySession.value))')
+  test("table, named session read/edit/delete, confirmation, and conditional one-shot permission", () => {
+    expect(editor).toContain('<table')
+    expect(editor).toContain('v-for="session in policy.sessions"')
+    expect(editor).toContain('<AppDialog')
+    expect(editor).toContain('controlPanelApi.browserManagedSession(id)')
+    expect(editor).toContain('controlPanelApi.saveBrowserManagedSession(')
+    expect(editor).toContain('controlPanelApi.deleteBrowserManagedSession(')
+    expect(editor).toContain('await confirmAction(t("managedSessions.deleteConfirm"')
+    expect(editor).toContain('v-model="draft.auto_connect"')
+    expect(editor).toContain('v-if="!draft.auto_connect"')
+    expect(editor).toContain('v-model="draft.connection_armed"')
+    expect(api).toContain('browserManagedSession:')
+    expect(api).toContain('saveBrowserManagedSession:')
+    expect(api).toContain('deleteBrowserManagedSession:')
+  })
+
+  test("unsaved writes remain protected and errors stay visible in the active dialog", () => {
+    expect(editor).toContain('const working = computed(')
     expect(editor).toContain(':disabled="working"')
-    expect(editor).toContain('if (working.value || session.tabs.some')
-    expect(editor).toContain('if (working.value) return')
     expect(editor).toContain('await requestConfirmation(t("managedSessions.discardConfirm"))')
+    expect(editor).toContain('await requestConfirmation(t("managedSessions.discardSessionConfirm"))')
     expect(editor).toContain('if (!policy.value || !dirty.value || working.value || promptInvalid.value) return')
-  })
-
-  test("server-owned English prompt stays ASCII and user-facing failures are announced", () => {
-    expect(editor).toContain('const promptInvalid = computed(')
+    expect(editor).toContain('draftError.value = caught instanceof Error')
+    expect(editor).toContain('v-if="draftError" role="alert"')
     expect(editor).toContain('v-if="promptInvalid" role="alert"')
-    expect(editor).toContain('v-if="error" role="alert"')
     expect(editor).toContain('message.value = "managedSessions.saved"')
-    expect(editor).toContain('{{ t(message) }}</p>')
-    expect(editor).toContain('v-if="!policy.sessions.length" role="status"')
-    expect(editor).toContain('v-if="!pages[session.id].pages.length" role="status"')
+    expect(editor).toContain('v-if="!policy.sessions.length"')
     expect(en.managedSessions.guidance).toContain("English")
     expect(ru.managedSessions.guidance).toContain("английском")
   })

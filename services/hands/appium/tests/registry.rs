@@ -115,7 +115,7 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
         store: registry.clone(),
         sessions: live.clone(),
     };
-    let token = "fixture-appium-management-secret-00000000001";
+    let token = "fixture-shared-briareus-service-token-00000000001";
     let app = management.router(token).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!(
@@ -126,6 +126,16 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     assert_eq!(http.get(&url).send().await.unwrap().status().as_u16(), 401);
+    assert_eq!(
+        http.get(&url)
+            .bearer_auth("unrelated-service-token")
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        401
+    );
     assert_eq!(
         http.put(&url)
             .json(&json!({"revision": 3, "profiles": [configured("first", 4723)]}))

@@ -1,10 +1,9 @@
 //! Authenticated Panel client for the independent, owner-managed Appium registry.
 //! No database access, user-selected upstream host or public MCP tool mutation.
-use crate::admin::ApiError;
+use crate::{admin::ApiError, identity::ServiceToken};
 use reqwest::{Client, Method, Url, header};
 use serde::{Deserialize, Serialize};
-use std::{env, time::Duration};
-use zeroize::Zeroizing;
+use std::time::Duration;
 
 const MANAGEMENT_PATH: &str = "/internal/appium/profiles";
 const STATUS_PATH: &str = "/internal/appium/profiles/check";
@@ -44,23 +43,19 @@ pub struct ManagementClient {
     url: Url,
 }
 impl ManagementClient {
-    pub fn new() -> Result<Self, ApiError> {
-        // Independent, Appium-owned management credential: never reuse the
-        // node-wide service token or require the panel for MCP execution.
-        let secret = Zeroizing::new(
-            env::var("APPIUM_MANAGEMENT_TOKEN").map_err(|_| ApiError::unavailable())?,
-        );
-        if secret.len() < 32 || secret.chars().any(char::is_control) {
-            return Err(ApiError::unavailable());
-        }
-        let mut bytes = Zeroizing::new(Vec::with_capacity(secret.len() + 7));
-        bytes.extend_from_slice(b"Bearer ");
-        bytes.extend_from_slice(secret.as_bytes());
-        let mut auth =
-            header::HeaderValue::from_bytes(&bytes).map_err(|_| ApiError::unavailable())?;
-        auth.set_sensitive(true);
+    pub fn new(token: &ServiceToken) -> Result<Self, ApiError> {
+        Self::new_at(token, ORIGIN)
+    }
+
+    fn new_at(token: &ServiceToken, origin: &str) -> Result<Self, ApiError> {
+        // The shared Briareus service credential authenticates the Panel as a
+        // private caller. Browser-session authority is checked at the API edge;
+        // the Appium Hand never calls back to the Panel for runtime state.
         let mut headers = header::HeaderMap::new();
-        headers.insert(header::AUTHORIZATION, auth);
+        headers.insert(
+            header::AUTHORIZATION,
+            token.header().map_err(|_| ApiError::unavailable())?,
+        );
         let http = Client::builder()
             .no_proxy()
             .default_headers(headers)
@@ -69,7 +64,7 @@ impl ManagementClient {
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|_| ApiError::unavailable())?;
-        let url = Url::parse(ORIGIN)
+        let url = Url::parse(origin)
             .map_err(|_| ApiError::unavailable())?
             .join(MANAGEMENT_PATH)
             .map_err(|_| ApiError::unavailable())?;
@@ -157,5 +152,96 @@ impl ManagementClient {
             return Err(ApiError::unavailable());
         }
         Ok(snapshot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Json, Router,
+        extract::Query,
+        http::{HeaderMap, StatusCode},
+        response::{IntoResponse, Response},
+        routing::get,
+    };
+    use serde_json::json;
+
+    const TOKEN: &str = "fixture-briareus-internal-service-token-00000000001";
+
+    fn valid(headers: &HeaderMap) -> bool {
+        headers
+            .get(header::AUTHORIZATION)
+            .is_some_and(|value| value.as_bytes() == format!("Bearer {TOKEN}").as_bytes())
+    }
+
+    async fn read(headers: HeaderMap) -> Response {
+        if !valid(&headers) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        Json(json!({"revision": 1, "profiles": []})).into_response()
+    }
+
+    async fn update(headers: HeaderMap, Json(body): Json<Update>) -> Response {
+        if !valid(&headers) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        if body.revision != 1 || !body.profiles.is_empty() {
+            return StatusCode::CONFLICT.into_response();
+        }
+        Json(json!({"revision": 2, "profiles": []})).into_response()
+    }
+
+    #[derive(Deserialize)]
+    struct StatusQuery {
+        profile_id: String,
+    }
+    async fn status(headers: HeaderMap, Query(query): Query<StatusQuery>) -> Response {
+        if !valid(&headers) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        Json(json!({"profile_id":query.profile_id,"ready":true})).into_response()
+    }
+
+    #[tokio::test]
+    async fn panel_uses_existing_service_token_for_appium_management() {
+        let app = Router::new()
+            .route(MANAGEMENT_PATH, get(read).put(update))
+            .route(STATUS_PATH, get(status));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let token = ServiceToken::new(TOKEN).unwrap();
+        let client = ManagementClient::new_at(&token, &origin).unwrap();
+        assert_eq!(client.read().await.unwrap().revision, 1);
+        assert_eq!(
+            client
+                .update(Update {
+                    revision: 1,
+                    profiles: vec![]
+                })
+                .await
+                .unwrap()
+                .revision,
+            2
+        );
+        assert!(client.check("android-test").await.unwrap().ready);
+
+        // The same protected endpoint rejects any other internal credential.
+        let wrong = ServiceToken::new("unrelated-service-token").unwrap();
+        let unauthorized = ManagementClient::new_at(&wrong, &origin).unwrap();
+        assert!(unauthorized.read().await.is_err());
+        assert!(
+            unauthorized
+                .update(Update {
+                    revision: 1,
+                    profiles: vec![]
+                })
+                .await
+                .is_err()
+        );
+        assert!(unauthorized.check("android-test").await.is_err());
+        serving.abort();
     }
 }

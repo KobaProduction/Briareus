@@ -1,6 +1,6 @@
 //! Public administrative HTTP surface. Gateway remains the identity authority.
 use crate::{
-    accounts::{AccountError, AccountPayload, Provider},
+    accounts::{AccountError, AccountPayload, Provider, owner_mutation},
     audit::{AuditError, Filter, Status},
     dependencies::{Directory, Hands, ProviderError},
     files::{FileError, Files},
@@ -23,6 +23,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use briareus_owner_accounts::{Owner, OwnerAdminClient, OwnerError};
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -38,6 +39,70 @@ use tokio::{
 };
 
 #[derive(Clone)]
+pub struct OwnerClients {
+    pub github: OwnerAdminClient,
+    pub gitlab: OwnerAdminClient,
+    pub coolify: OwnerAdminClient,
+    pub grafana: OwnerAdminClient,
+    pub signoz: OwnerAdminClient,
+}
+impl OwnerClients {
+    pub fn new(service_token: &str) -> Result<Self, OwnerError> {
+        Ok(Self {
+            github: OwnerAdminClient::new(Owner::Github, service_token)?,
+            gitlab: OwnerAdminClient::new(Owner::Gitlab, service_token)?,
+            coolify: OwnerAdminClient::new(Owner::Coolify, service_token)?,
+            grafana: OwnerAdminClient::new(Owner::Grafana, service_token)?,
+            signoz: OwnerAdminClient::new(Owner::Signoz, service_token)?,
+        })
+    }
+
+    pub fn provider(&self, provider: Provider) -> &OwnerAdminClient {
+        match provider {
+            Provider::Github => &self.github,
+            Provider::Gitlab => &self.gitlab,
+            Provider::Coolify => &self.coolify,
+            Provider::Grafana => &self.grafana,
+            Provider::Signoz => &self.signoz,
+        }
+    }
+
+    pub async fn list(
+        &self,
+        provider: Option<Provider>,
+    ) -> Result<crate::accounts::AccountList, OwnerError> {
+        let mut accounts = Vec::new();
+        for p in Provider::ALL {
+            if provider.is_none_or(|selected| selected == p) {
+                for row in self.provider(p).list().await? {
+                    accounts.push(owner_public_to_panel(row).map_err(|_| OwnerError::Storage)?);
+                }
+            }
+        }
+        Ok(crate::accounts::AccountList {
+            count: accounts.len(),
+            accounts,
+        })
+    }
+}
+
+fn owner_public_to_panel(
+    account: briareus_owner_accounts::AccountPublic,
+) -> Result<crate::accounts::AccountPublic, serde_json::Error> {
+    let mut value = serde_json::to_value(&account)?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.remove("revision");
+        if let Some(commit) = obj
+            .get_mut("commit_identity")
+            .and_then(Value::as_object_mut)
+        {
+            commit.remove("account_id");
+        }
+    }
+    serde_json::from_value(value)
+}
+
+#[derive(Clone)]
 pub struct AdminState {
     pub core: InternalState,
     pub identity: GatewayIdentity,
@@ -46,6 +111,7 @@ pub struct AdminState {
     pub files: Files,
     pub snapshots: Snapshots,
     pub telemetry: crate::frontend_telemetry::Telemetry,
+    pub owners: Option<OwnerClients>,
     pub settings_lock: Arc<Mutex<()>>,
     pub coverage_wake: Arc<tokio::sync::Notify>,
     verify_slots: Arc<Semaphore>,
@@ -69,11 +135,16 @@ impl AdminState {
             files,
             snapshots,
             telemetry,
+            owners: None,
             settings_lock: Arc::new(Mutex::new(())),
             coverage_wake: Arc::new(tokio::sync::Notify::new()),
             verify_slots: Arc::new(Semaphore::new(4)),
             verify_attempts: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+    pub fn with_owners(mut self, owners: OwnerClients) -> Self {
+        self.owners = Some(owners);
+        self
     }
     pub async fn publish(&self, topic: &str, event: &str, value: Value) {
         self.core.events.publish(topic, event, value).await;
@@ -120,6 +191,16 @@ impl IntoResponse for ApiError {
             _ => "http_error",
         };
         (self.0,Json(json!({"error":{"version":1,"code":code,"message":self.1,"status":self.0.as_u16()}}))).into_response()
+    }
+}
+impl From<OwnerError> for ApiError {
+    fn from(error: OwnerError) -> Self {
+        match error {
+            OwnerError::Invalid => Self::validation("invalid owner policy"),
+            OwnerError::Conflict => Self::conflict("owner policy revision changed; reload"),
+            OwnerError::Unavailable => Self::not_found("owner account unavailable"),
+            _ => Self::unavailable(),
+        }
     }
 }
 impl From<AccountError> for ApiError {
@@ -313,9 +394,19 @@ async fn bootstrap(State(s): State<AdminState>) -> Result<Json<Value>, ApiError>
         json!({"product":"Briareus Control Panel API","environment":"runtime","node":{"id":s.identity.node_id(),"hostname":parsed.host_str().unwrap_or("localhost"),"origin":origin},"services":services,"checked_at":Utc::now().to_rfc3339()}),
     ))
 }
+async fn account_list(
+    s: &AdminState,
+    provider: Option<Provider>,
+) -> Result<crate::accounts::AccountList, ApiError> {
+    if let Some(owners) = &s.owners {
+        return Ok(owners.list(provider).await?);
+    }
+    Ok(s.core.accounts.list(provider).await?)
+}
+
 pub async fn dashboard_value(s: &AdminState) -> Result<Value, ApiError> {
     let (accounts, calls, workspace, analysis) = tokio::try_join!(
-        async { Ok::<_, ApiError>(s.core.accounts.list(None).await?) },
+        account_list(s, None),
         async { Ok::<_, ApiError>(s.core.audit.summary().await?) },
         async { Ok::<_, ApiError>(s.snapshots.view(WORKSPACE).await?) },
         async { Ok::<_, ApiError>(s.snapshots.view(OVERVIEW).await?) },
@@ -360,13 +451,20 @@ async fn accounts(
     State(s): State<AdminState>,
     Query(q): Query<ProviderQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(s.core.accounts.list(q.provider).await?))
+    Ok(Json(account_list(&s, q.provider).await?))
 }
 async fn create_account(
     State(s): State<AdminState>,
     Input(p): Input<AccountPayload>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let a = s.core.accounts.create(p).await?;
+    let a = if let Some(owners) = &s.owners {
+        let provider = p.provider;
+        let change = owner_mutation(p, None)?;
+        owner_public_to_panel(owners.provider(provider).upsert(&change).await?)
+            .map_err(|_| ApiError::unavailable())?
+    } else {
+        s.core.accounts.create(p).await?
+    };
     s.publish("management.events", "account.created", json!(a))
         .await;
     Ok((StatusCode::CREATED, Json(a)))
@@ -393,11 +491,32 @@ async fn update_account(
         .as_deref()
         .map(parse_timestamp)
         .transpose()?;
-    let a = s
-        .core
-        .accounts
-        .update(provider, &id, p.account, expected)
-        .await?;
+    let a = if let Some(owners) = &s.owners {
+        let client = owners.provider(provider);
+        let matches: Vec<_> = client
+            .list()
+            .await?
+            .into_iter()
+            .filter(|a| a.id == id || a.alias == id)
+            .collect();
+        let old = match matches.as_slice() {
+            [one] => one,
+            [] => return Err(ApiError::not_found("account not found")),
+            _ => return Err(ApiError::conflict("ambiguous account selector")),
+        };
+        if expected.is_some_and(|e| parse_timestamp(&old.updated_at).ok() != Some(e)) {
+            return Err(ApiError::conflict(
+                "account changed since it was loaded; reload",
+            ));
+        }
+        let change = owner_mutation(p.account, Some(old))?;
+        owner_public_to_panel(client.upsert(&change).await?).map_err(|_| ApiError::unavailable())?
+    } else {
+        s.core
+            .accounts
+            .update(provider, &id, p.account, expected)
+            .await?
+    };
     s.publish("management.events", "account.updated", json!(a))
         .await;
     Ok(Json(a))
@@ -406,7 +525,23 @@ async fn delete_account(
     State(s): State<AdminState>,
     Path((provider, id)): Path<(Provider, String)>,
 ) -> Result<Json<Value>, ApiError> {
-    let actual = s.core.accounts.delete(provider, &id).await?;
+    let actual = if let Some(owners) = &s.owners {
+        let client = owners.provider(provider);
+        let matches: Vec<_> = client
+            .list()
+            .await?
+            .into_iter()
+            .filter(|a| a.id == id || a.alias == id)
+            .collect();
+        let old = match matches.as_slice() {
+            [one] => one,
+            [] => return Err(ApiError::not_found("account not found")),
+            _ => return Err(ApiError::conflict("ambiguous account selector")),
+        };
+        client.revoke(&old.id, old.revision).await?.id
+    } else {
+        s.core.accounts.delete(provider, &id).await?
+    };
     s.publish(
         "management.events",
         "account.deleted",
@@ -534,12 +669,65 @@ async fn verify_candidate(
         bucket.push_back(now);
     }
     let provider = input.account.provider;
-    let candidate = s
-        .core
-        .accounts
-        .candidate(input.account, &input.account_id)
-        .await?;
-    let verification = bounded_account_verification(&s, &candidate).await?;
+    let verification = if let Some(owners) = &s.owners {
+        let client = owners.provider(provider);
+        let selected = if input.account_id.is_empty() {
+            None
+        } else {
+            let matches: Vec<_> = client
+                .list()
+                .await
+                .map_err(ApiError::from)?
+                .into_iter()
+                .filter(|a| a.id == input.account_id || a.alias == input.account_id)
+                .collect();
+            match matches.as_slice() {
+                [one] => Some(one.clone()),
+                [] => return Err(ApiError::not_found("account not found").into()),
+                _ => return Err(ApiError::conflict("ambiguous account selector").into()),
+            }
+        };
+        let supplied_credential = !input.account.credential.trim().is_empty();
+        let change = owner_mutation(input.account, selected.as_ref())?;
+        if supplied_credential {
+            let account =
+                owner_public_to_panel(change.public).map_err(|_| ApiError::unavailable())?;
+            let credential = change
+                .credential
+                .ok_or_else(|| ApiError::validation("credential required"))?;
+            let candidate = crate::accounts::ResolvedAccount {
+                account,
+                credential,
+            };
+            bounded_account_verification(&s, &candidate).await?
+        } else {
+            let old = selected
+                .ok_or_else(|| ApiError::validation("credential required for new account"))?;
+            if !old.enabled
+                || change.public.auth_type != old.auth_type
+                || change.public.base_url != old.base_url
+                || change.public.external_id != old.external_id
+                || change.public.verify_tls != old.verify_tls
+                || change.public.ca_cert_pem != old.ca_cert_pem
+            {
+                return Err(ApiError::validation(
+                    "new credential required when authentication changes",
+                )
+                .into());
+            }
+            client
+                .verify_account(&old.id)
+                .await
+                .map_err(ApiError::from)?
+        }
+    } else {
+        let candidate = s
+            .core
+            .accounts
+            .candidate(input.account, &input.account_id)
+            .await?;
+        bounded_account_verification(&s, &candidate).await?
+    };
     let mut result = json!({"ok":true,"provider":provider,"draft_revision":input.draft_revision});
     if provider.supports_commit_identity() {
         result["default_commit_identity"] = verification["default_commit_identity"].clone();
@@ -550,12 +738,35 @@ async fn verify_account(
     State(s): State<AdminState>,
     Path((provider, id)): Path<(Provider, String)>,
 ) -> Result<Json<Value>, VerificationFailure> {
-    let a = s.core.accounts.resolve(provider, &id).await?;
-    let result = bounded_account_verification(&s, &a).await?;
+    let (actual, result) = if let Some(owners) = &s.owners {
+        let client = owners.provider(provider);
+        let matches: Vec<_> = client
+            .list()
+            .await
+            .map_err(ApiError::from)?
+            .into_iter()
+            .filter(|a| a.id == id || a.alias == id)
+            .collect();
+        let stored = match matches.as_slice() {
+            [one] if one.enabled => one,
+            [] => return Err(ApiError::not_found("account not found").into()),
+            [_] => return Err(ApiError::not_found("account disabled").into()),
+            _ => return Err(ApiError::conflict("ambiguous account selector").into()),
+        };
+        let verified = client
+            .verify_account(&stored.id)
+            .await
+            .map_err(ApiError::from)?;
+        (stored.id.clone(), verified)
+    } else {
+        let a = s.core.accounts.resolve(provider, &id).await?;
+        let verified = bounded_account_verification(&s, &a).await?;
+        (a.account.id, verified)
+    };
     s.publish(
         "management.events",
         "account.verified",
-        json!({"id":a.account.id,"provider":provider,"ok":true}),
+        json!({"id":actual,"provider":provider,"ok":true}),
     )
     .await;
     Ok(Json(result))
@@ -657,6 +868,8 @@ async fn gateway_calls(
 }
 #[derive(Deserialize)]
 struct GatewayRecentQuery {
+    #[serde(default)]
+    before: Option<u64>,
     #[serde(default = "gateway_recent_limit")]
     limit: usize,
 }
@@ -672,7 +885,7 @@ async fn gateway_recent_calls(
     }
     Ok(Json(
         s.identity
-            .audit_recent(q.limit)
+            .audit_recent(q.before, q.limit)
             .await
             .map_err(|_| ApiError::unavailable())?,
     ))

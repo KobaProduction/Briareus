@@ -11,10 +11,10 @@ services:
     cap_drop:
       - ALL
     environment:
-      APPIUM_MANAGEMENT_TOKEN: "${APPIUM_MANAGEMENT_TOKEN:?}"
       APPIUM_PROFILES_PATH: /etc/briareus-appium/profiles.json
       APPIUM_STATE_PATH: /var/lib/appium-hand/reservations.json
       BIND_HOST: 0.0.0.0
+      BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       PORT: "8000"
       POSTGRES_DATABASE: "${POSTGRES_DATABASE:-briareus}"

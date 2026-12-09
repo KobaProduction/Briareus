@@ -1,7 +1,8 @@
 //! Bounded process-local HTTP client reuse across Rust Hands.
 //!
-//! Account authority stays in Control Panel: callers MUST resolve and validate
-//! the account for every operation before consulting this cache. No disk or
+//! Account authority belongs to the selected provider Hand: callers MUST
+//! resolve and validate its current owner-local account for every operation
+//! before consulting this cache. No disk or
 //! Valkey persistence is added; a changed account revision, credential, TLS
 //! policy or endpoint never reuses the prior connection pool.
 use std::{

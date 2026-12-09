@@ -1,6 +1,7 @@
 //! Native wire boundary, using the catalog captured from the legacy Server.
 use crate::rejection::{RequestRejected, require_request};
 use crate::{
+    cache_ownership,
     ingress::{self, IngestRequest},
     jobs::{Jobs, StartRequest},
     process::ExecRequest,
@@ -111,12 +112,12 @@ impl Hand {
                 .guidance
                 .annotate(
                     jobs.runtime()
-                        .exec(args.decode::<ExecRequest>()?, self.policy.current().await)
+                        .exec(args.decode::<ExecRequest>()?, self.policy.current().await?)
                         .await?,
                 )
                 .await),
             "job_start" => {
-                jobs.start(args.decode::<StartRequest>()?, self.policy.current().await)
+                jobs.start(args.decode::<StartRequest>()?, self.policy.current().await?)
                     .await
             }
             "job_read" => Ok(self
@@ -160,6 +161,32 @@ impl Hand {
         let w = &jobs.runtime().workspace;
         Ok(match name {
             "read_project_workflow" => json!({"result":SKILL}),
+            "build_cache_status" => {
+                let root = jobs
+                    .runtime()
+                    .settings
+                    .cache_root
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("managed Server cache unavailable"))?;
+                cache_ownership::inventory(
+                    root,
+                    &jobs.runtime().settings.workspace_root.join("projects"),
+                )?
+            }
+            "build_cache_prune" => {
+                let root = jobs
+                    .runtime()
+                    .settings
+                    .cache_root
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("managed Server cache unavailable"))?;
+                serde_json::to_value(cache_ownership::prune(
+                    root,
+                    &jobs.runtime().settings.workspace_root.join("projects"),
+                    jobs.runtime().settings.build_cache_retention,
+                    args.get("apply")?,
+                )?)?
+            }
             "file_status" => w.status()?,
             "file_list" => w.list(
                 &args.get::<String>("path")?,

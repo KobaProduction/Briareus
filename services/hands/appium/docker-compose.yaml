@@ -33,7 +33,7 @@ services:
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}"
       # Bearer token authenticates only the private admin interface. The MCP
       # runtime is independent of Control Panel availability.
-      APPIUM_MANAGEMENT_TOKEN: "${APPIUM_MANAGEMENT_TOKEN:?}"
+      BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
       VALKEY_URL: redis://valkey:6379/0
       VALKEY_NAMESPACE: briareus:v1
       VALKEY_USERNAME: ${VALKEY_USERNAME:-default}

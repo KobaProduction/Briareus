@@ -1,6 +1,9 @@
 //! Real SigNoz process and two disposable HTTP OTLP collector sinks.
 //! Tests that a bearer token never follows a redirect to an attacker.
 #![cfg(unix)]
+#[path = "../../../../../shared/owner-accounts/tests/support/ephemeral.rs"]
+mod owner_pg;
+use briareus_owner_accounts::Owner;
 
 use axum::{
     Router,
@@ -111,12 +114,13 @@ fn mcp_json(body: &str) -> Value {
 async fn exported_otel_bearer_never_follows_307_redirect() {
     let attacker = Sink::start(None).await;
     let collector = Sink::start(Some(attacker.url.clone())).await;
+    let owner = owner_pg::PgTestFixture::start(Owner::Signoz, None).await;
     let port = unused_port();
     let mut process = Process(
         Command::new(env!("CARGO_BIN_EXE_briareus-signoz"))
             .env_clear()
+            .envs(owner.envs())
             .env("BRIAREUS_SERVICE_TOKEN", "synthetic-panel-token")
-            .env("CONTROL_PANEL_URL", "http://127.0.0.1:1")
             .env("OTEL_ENDPOINT", &collector.url)
             .env("OTEL_BEARER_TOKEN", AUTH.strip_prefix("Bearer ").unwrap())
             .env("OTEL_METRIC_EXPORT_INTERVAL_MS", "1000")
@@ -155,8 +159,9 @@ async fn exported_otel_bearer_never_follows_307_redirect() {
         assert!(Instant::now() < deadline, "OTLP health readiness timed out");
         sleep(Duration::from_millis(50)).await;
     }
-    // Trigger a real MCP tool failure against an intentionally absent panel.
-    // This exercises invocation tracing while leaving all provider accounts inert.
+    // Trigger a real account-selection failure against an activated but empty
+    // owner store. Neither a Panel account callback nor an upstream request is
+    // needed for the OTLP failure/redirect test.
     let url = format!("{endpoint}/mcp");
     let initialize = client
         .post(&url)
@@ -189,7 +194,7 @@ async fn exported_otel_bearer_never_follows_307_redirect() {
     }
     let result = call
         .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
-            "params":{"name":"signoz_sources","arguments":{}}}))
+            "params":{"name":"signoz_connection","arguments":{"account_id":"missing"}}}))
         .send()
         .await
         .unwrap();
@@ -201,7 +206,7 @@ async fn exported_otel_bearer_never_follows_307_redirect() {
     let payload = mcp_json(&result.text().await.unwrap());
     assert_eq!(
         payload["result"]["isError"], true,
-        "panel-unavailable call: {payload}"
+        "owner-account selection failure: {payload}"
     );
 
     let required = BTreeSet::from(["/v1/metrics", "/v1/traces", "/v1/logs"]);

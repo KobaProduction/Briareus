@@ -140,9 +140,15 @@ pub enum ExternalError {
 }
 type Result<T> = std::result::Result<T, ExternalError>;
 
+#[derive(Clone, Copy)]
+enum ManagedPolicyMode {
+    SharedExternal,
+    NamedSession,
+}
+
 #[derive(Clone)]
 pub struct PolicyClient {
-    managed: Option<crate::session_policy::Store>,
+    managed: Option<(crate::session_policy::Store, ManagedPolicyMode)>,
     http: reqwest::Client,
     url: Url,
     token: Arc<str>,
@@ -169,27 +175,60 @@ impl PolicyClient {
     }
     pub fn managed(store: crate::session_policy::Store) -> Self {
         Self {
-            managed: Some(store),
+            managed: Some((store, ManagedPolicyMode::SharedExternal)),
+            http: reqwest::Client::new(),
+            url: Url::parse("http://localhost/").expect("valid fixed placeholder"),
+            token: Arc::from(""),
+        }
+    }
+    /// Named sessions use an independently configured endpoint and never
+    /// inherit the unnamed external connector's enabled/disabled state.
+    pub fn named(store: crate::session_policy::Store) -> Self {
+        Self {
+            managed: Some((store, ManagedPolicyMode::NamedSession)),
             http: reqwest::Client::new(),
             url: Url::parse("http://localhost/").expect("valid fixed placeholder"),
             token: Arc::from(""),
         }
     }
     async fn policy(&self) -> Result<ExternalPolicy> {
-        if let Some(store) = &self.managed {
+        if let Some((store, mode)) = &self.managed {
             let config = store
                 .read()
                 .await
                 .map_err(|_| ExternalError::PolicyUnavailable)?;
-            return Ok(ExternalPolicy {
-                external_enabled: !config.external_mcp_url.is_empty(),
-                external_mcp_url: config.external_mcp_url,
-                call_timeout_seconds: 300,
-                auto_disconnect_enabled: false,
-                idle_timeout_seconds: 300,
-                profile_dir_name: "Default".into(),
-                extension_token_configured: false,
-            });
+            // The owner configuration, not Control Panel, is authoritative.
+            // An untransferred configured external endpoint must never be
+            // implicitly activated. Fresh internal-only installs can use the
+            // restrictive default until their owner policy is provisioned.
+            let policy = match mode {
+                ManagedPolicyMode::NamedSession => ExternalPolicy {
+                    external_enabled: !config.external_mcp_url.is_empty(),
+                    external_mcp_url: config.external_mcp_url,
+                    call_timeout_seconds: 300,
+                    auto_disconnect_enabled: false,
+                    idle_timeout_seconds: 300,
+                    profile_dir_name: "Default".into(),
+                    extension_token_configured: false,
+                },
+                ManagedPolicyMode::SharedExternal => match config.external_runtime_policy {
+                    Some(policy) => policy,
+                    None if config.external_mcp_url.is_empty() => ExternalPolicy {
+                        external_enabled: false,
+                        external_mcp_url: String::new(),
+                        call_timeout_seconds: 300,
+                        auto_disconnect_enabled: false,
+                        idle_timeout_seconds: 300,
+                        profile_dir_name: "Default".into(),
+                        extension_token_configured: false,
+                    },
+                    None => return Err(ExternalError::PolicyUnavailable),
+                },
+            };
+            policy
+                .validate()
+                .map_err(|_| ExternalError::PolicyUnavailable)?;
+            return Ok(policy);
         }
         let response = self
             .http
@@ -442,6 +481,13 @@ impl External {
         }
     }
     pub async fn connect(&self) -> Result<Value> {
+        // The unnamed External connection was retired when named sessions
+        // became authoritative. Never consult a legacy URL or start Chrome
+        // approval through that compatibility path, even if its old policy
+        // still says enabled or the managed store is temporarily unavailable.
+        if self.0.legacy_guard.is_some() {
+            return Err(ExternalError::ManagedSessionRequired);
+        }
         crate::flow::step("external.connect", "start", "check_current_transport");
         let _transition = self.0.transition.lock().await;
         let policy = self.0.policies.policy().await?;
@@ -1044,6 +1090,11 @@ impl External {
         Ok(result)
     }
     pub async fn reset(&self) -> Result<Value> {
+        // Retired unnamed transport cannot be rearmed through Reset.
+        // In particular, do not disconnect or replace a managed Chrome group.
+        if self.0.legacy_guard.is_some() {
+            return Err(ExternalError::ManagedSessionRequired);
+        }
         // Do not tear down an approved group before discovering that the
         // replacement would be denied. A legacy reset is not an implicit
         // operator grant for a second group.
@@ -1146,5 +1197,63 @@ mod tests {
         assert!(External::recovery_required(&state, &policy));
         state.attempted_connection = false;
         assert!(!External::recovery_required(&state, &policy));
+    }
+}
+
+#[cfg(test)]
+mod owner_policy_tests {
+    use super::*;
+    use crate::session_policy::{Configuration, Store};
+    use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
+
+    #[tokio::test]
+    async fn durable_owner_policy_overrides_defaults_and_fails_closed() {
+        let pool: SqlitePool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY,revision INTEGER NOT NULL,payload TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let expected = ExternalPolicy {
+            external_enabled: true,
+            external_mcp_url: "http://127.0.0.1:7777/mcp".into(),
+            call_timeout_seconds: 91,
+            auto_disconnect_enabled: true,
+            idle_timeout_seconds: 371,
+            profile_dir_name: "Custom profile".into(),
+            extension_token_configured: false,
+        };
+        let config = Configuration {
+            revision: 2,
+            external_mcp_url: "http://127.0.0.1:8888/named-sessions".into(),
+            external_runtime_policy: Some(expected.clone()),
+            ..Configuration::default()
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,2,?1)")
+            .bind(json)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let client = PolicyClient::managed(Store::Sqlite(pool.clone()));
+        assert_eq!(client.policy().await.unwrap(), expected);
+        let named = PolicyClient::named(Store::Sqlite(pool.clone()));
+        let named_policy = named.policy().await.unwrap();
+        assert!(named_policy.external_enabled);
+        assert_eq!(
+            named_policy.external_mcp_url,
+            "http://127.0.0.1:8888/named-sessions"
+        );
+        sqlx::query("UPDATE playwright_configuration SET payload='invalid json' WHERE id=1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            client.policy().await,
+            Err(ExternalError::PolicyUnavailable)
+        ));
     }
 }

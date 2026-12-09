@@ -5,6 +5,7 @@ pub mod git_push;
 pub mod ingress;
 pub mod jobs;
 pub mod mcp;
+pub mod owner_policy;
 pub mod process;
 mod rejection;
 pub mod settings;

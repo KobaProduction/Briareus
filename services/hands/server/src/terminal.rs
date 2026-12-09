@@ -21,12 +21,14 @@ use tokio::time::timeout;
 
 #[derive(Clone)]
 pub struct PolicyClient {
+    owner: Option<crate::owner_policy::Store>,
     http: Option<JsonHttp>,
     cache: Option<briareus_cache::CacheReader>,
 }
 impl PolicyClient {
     pub fn new(panel: &str, token: &str) -> Result<Self> {
         Ok(Self {
+            owner: None,
             http: Some(JsonHttp::new(
                 panel,
                 "Authorization",
@@ -39,6 +41,14 @@ impl PolicyClient {
     }
     pub fn local() -> Self {
         Self {
+            owner: None,
+            http: None,
+            cache: None,
+        }
+    }
+    pub fn owned(store: crate::owner_policy::Store) -> Self {
+        Self {
+            owner: Some(store),
             http: None,
             cache: None,
         }
@@ -47,19 +57,22 @@ impl PolicyClient {
         self.cache = Some(cache);
         self
     }
-    pub async fn current(&self) -> Policy {
+    pub async fn current(&self) -> Result<Policy> {
+        if let Some(owner) = &self.owner {
+            return Ok(owner.read().await?.policy);
+        }
         if let Some(cache) = &self.cache
             && let Some(value) = cache.get_json(&["system", "runtime", "terminal"]).await
             && value.is_object()
         {
             // Match the existing V1 typed-cache validation and fallback.
-            return serde_json::from_value::<Policy>(value)
+            return Ok(serde_json::from_value::<Policy>(value)
                 .ok()
                 .and_then(|v| v.validate().ok())
-                .unwrap_or_default();
+                .unwrap_or_default());
         }
         let Some(client) = &self.http else {
-            return Policy::default();
+            return Ok(Policy::default());
         };
         let result = client
             .json(
@@ -70,11 +83,11 @@ impl PolicyClient {
             )
             .await;
         // Preserve the existing V1 default if the panel is unavailable.
-        result
+        Ok(result
             .ok()
             .and_then(|v| serde_json::from_value::<Policy>(v).ok())
             .and_then(|v| v.validate().ok())
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 }
 

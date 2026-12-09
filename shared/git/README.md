@@ -12,15 +12,19 @@ Cargo locks remain independent; there is no cross-provider source dependency.
   common command models, validation and binary/text contracts.
 - `local_git.rs`: checkout, account/remote-bound authorization, protected branches,
   publication and bounded credential refresh signaling. Git remains the local transport.
-- `policy.rs`: current policy fetched from the private Control Panel API.
+- `policy.rs`: deployed GitHub/GitLab read current policy directly from their
+  revisioned owner-local PostgreSQL tables; legacy Panel HTTP remains only
+  for explicit loopback-only test fixtures.
 - `mcp.rs`, `workflow.rs`, `runtime.rs`: native MCP handlers, embedded resources/prompts,
   explicit local/private launch and shared discovery, audit and telemetry composition.
 
 Provider-specific REST/GraphQL behavior stays in the owning Hand. Shared HTTP,
 account resolution, credential-scoped pools, bounded downloads, telemetry and
 audit are owned by `shared/hand-core`; private HTTP by `shared/mcp-runtime`.
-Control Panel remains the sole account and persistent data authority. The common
-layer never replaces provider authorization. Coolify watches only the existing
+Feature-branch runtime authority is owner-local PostgreSQL for GitHub/GitLab.
+The Panel remains an optional administrative client and a retained legacy
+recovery source, not a mandatory account or policy endpoint. The common layer
+never replaces actual provider authorization. Coolify watches only the existing
 service-owner directory, while CI checks its actual shared dependencies.
 
 ## Local Git transport

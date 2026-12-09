@@ -1,8 +1,10 @@
 # Briareus V1 Control Panel API
 
-Native Rust API for account administration, encrypted provider credentials,
-runtime policies, invocation audit, cached snapshots and panel HTTP/realtime
-contracts. It owns PostgreSQL/SQLite persistence through SQLx and the versioned
+Native Rust API for account administration, policy management, invocation
+audit, cached snapshots and panel HTTP/realtime contracts. In the #594
+feature branch, PostgreSQL provider account and Git/SigNoz policy management
+is delegated to the five owner Hands through fixed private typed clients.
+SQLite local fixtures and historical legacy tables remain Panel-owned through SQLx and the versioned
 [native schema](migrations/README.md). No Python runtime is needed.
 
 The [Skills Manager Hand](../../hands/skills-manager/README.md) owns staged
@@ -25,6 +27,9 @@ provider token exchange or provisioning credential. It uses the authenticated
 private Gateway identity contract and checks node, role and expiry before
 protected operations. GitHub App authentication for selected integrations
 remains a separate provider-specific responsibility.
+Provider account verification in owner mode is performed by the selected Hand
+using its own stored credential; candidate verification uses only credentials
+submitted with that candidate. Neither path returns secrets to the Panel.
 Account candidate verification and persisted updates require a new credential
 when the auth type or GitHub App ID changes; an unchanged auth identity may
 retain its encrypted credential when the replacement field is blank.
@@ -108,6 +113,16 @@ and local ZIP exports to the Hand. Only the export route accepts a bounded
 32 MiB binary response with ZIP media type and signature; other management
 responses retain their JSON limits. Export responses are non-cacheable.
 
+## Server-owned SSD cache administration (#598)
+
+Authenticated `GET /admin/api/terminal/build-cache` reads the Server native
+managed Cargo ownership inventory; `GET /admin/api/terminal/build-cache/prune`
+performs only a safe dry-run. A separately authorized and confirmed
+`POST /admin/api/terminal/build-cache/prune` applies one bounded native
+orphan-only cleanup pass through explicit Server MCP operations. There is no
+arbitrary shell input, no deletion of active project builds or package stores,
+and no Panel-owned cache inventory. A disconnected Server fails closed.
+
 ## Focused Dashboard workspace reader (#598)
 
 `GET /admin/api/dashboard/workspace` returns only the cached Server Workspace
@@ -119,7 +134,9 @@ Ghidra snapshot dependencies, while preserving the previous aggregate
 
 `GET/PUT /admin/api/appium/profiles` are verified Gateway browser-session
 administration endpoints. The API forwards a bounded revisioned request to
-the fixed, authenticated Appium Hand internal management path. It owns no
+the fixed, authenticated Appium Hand internal management path, using the
+existing `BRIAREUS_SERVICE_TOKEN` rather than a new Appium-specific secret.
+It owns no
 Appium tables, device leases or WebDriver sessions. Only the Hand writes its
 PostgreSQL registry and applies edits live; active/fenced leases prevent
 changes to affected devices. A missing Hand or database returns an explicit
@@ -135,9 +152,10 @@ returns it with the same admin identity and `no-store` protections as the
 other `/admin/api/*` routes. This is a separate view of Gateway-owned
 append-only records; the API does not write into Gateway's audit store or
 make Gateway execution depend on this read. An additional authenticated read-only endpoint,
-`GET /admin/api/calls/gateway/recent?limit=<1..100>`, forwards Gateway's
-bounded newest-first projection without exposing client IDs, subjects, request
-arguments or response bodies. This endpoint requires the corresponding Gateway
+`GET /admin/api/calls/gateway/recent?limit=<1..100>&before=<optional-start-offset>`,
+forwards Gateway's bounded cursor-paginated retained history plus cumulative
+`total_calls`, without exposing client IDs, subjects, request arguments or
+response bodies. This endpoint requires the corresponding Gateway
 revision before the current-calls UI is rolled out. The legacy `/admin/api/calls`
 view and persisted history remain separate; deletion of archived Panel rows does
 not delete the Gateway journal. Read cursor refers to whole NDJSON lines, not event

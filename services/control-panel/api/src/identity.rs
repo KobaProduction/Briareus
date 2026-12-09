@@ -217,7 +217,11 @@ impl GatewayIdentity {
     }
     // Dedicated recent-event projection; Gateway retains authority and never
     // discloses arguments, result bodies or caller identity through this path.
-    pub async fn audit_recent(&self, limit: usize) -> Result<serde_json::Value, IdentityError> {
+    pub async fn audit_recent(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<serde_json::Value, IdentityError> {
         if !(1..=100).contains(&limit) {
             return Err(IdentityError::Unavailable);
         }
@@ -226,6 +230,11 @@ impl GatewayIdentity {
         target
             .query_pairs_mut()
             .append_pair("limit", &limit.to_string());
+        if let Some(cursor) = before {
+            target
+                .query_pairs_mut()
+                .append_pair("before", &cursor.to_string());
+        }
         let response = self
             .http
             .get(target)
@@ -448,6 +457,9 @@ mod tests {
         assert_eq!(headers[header::HOST], HOST);
         assert_eq!(headers[header::AUTHORIZATION], "Bearer internal-fixture");
         assert_eq!(args["limit"], "100");
+        if let Some(cursor) = args.get("before") {
+            assert_eq!(cursor, "12");
+        }
         Json(json!({"version":1,"records":[],"limit":100,"scan_limited":false})).into_response()
     }
     #[tokio::test]
@@ -470,11 +482,15 @@ mod tests {
             .unwrap();
         assert_eq!(client.node_id(), "node");
         assert_eq!(
-            client.audit_recent(100).await.unwrap()["records"],
+            client.audit_recent(Some(12), 100).await.unwrap()["limit"],
+            100
+        );
+        assert_eq!(
+            client.audit_recent(None, 100).await.unwrap()["records"],
             json!([])
         );
         assert_eq!(
-            client.audit_recent(101).await.err(),
+            client.audit_recent(None, 101).await.err(),
             Some(IdentityError::Unavailable)
         );
         assert_eq!(

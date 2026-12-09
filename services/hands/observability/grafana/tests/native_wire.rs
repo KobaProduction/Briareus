@@ -2,6 +2,9 @@
 //! All provider, Panel, collector and policy storage are disposable local fixtures.
 //! This replaces Python-only FastMCP contract harnesses without weakening owner security.
 #![cfg(unix)]
+#[path = "../../../../../shared/owner-accounts/tests/support/ephemeral.rs"]
+mod owner_pg;
+use briareus_owner_accounts::Owner;
 
 use axum::{
     Router,
@@ -745,38 +748,9 @@ async fn http_handler(
             .into_response();
     }
     if path.starts_with("/internal/") {
-        if headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            != Some("Bearer fixture-panel-token")
-        {
-            return response(StatusCode::UNAUTHORIZED, json!({}));
-        }
-        let f = shared.lock().unwrap();
-        let account = json!({
-            "id":"test-id","alias":"fixture","provider":"grafana",
-            "auth_type":"grafana_service_token","base_url":f.base,
-            "credential":PROVIDER_KEY,"verify_tls":true,"enabled":true,
-            "created_at":"created","updated_at":"updated"
-        });
-        return match (method, path) {
-            (Method::GET, "/internal/accounts") => response(
-                StatusCode::OK,
-                json!({
-                    "accounts":[account],"count":1
-                }),
-            ),
-            (Method::GET, "/internal/accounts/test-id/resolve") => {
-                response(StatusCode::OK, account)
-            }
-            (Method::GET, "/internal/runtime-settings/grafana") => response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                json!({
-                    "unavailable":true
-                }),
-            ),
-            _ => response(StatusCode::NOT_FOUND, json!({})),
-        };
+        // Grafana credentials and policy now belong to their own stores.
+        // Any Panel account fallback is an executable-contract regression.
+        return response(StatusCode::SERVICE_UNAVAILABLE, json!({"unavailable":true}));
     }
     if path.starts_with("/oncall/api/v1/") {
         let f = shared.lock().unwrap();
@@ -922,6 +896,7 @@ struct TestRuntime {
     _dir: tempfile::TempDir,
     provider: FixtureHttp,
     _child: ChildProcess,
+    _owner: owner_pg::PgTestFixture,
     url: String,
 }
 impl TestRuntime {
@@ -930,15 +905,25 @@ impl TestRuntime {
         let policy = dir.path().join("grafana-policy.sqlite");
         prepare_policy(&policy, all).await;
         let provider = FixtureHttp::start(native, external_oncall).await;
+        let owner = owner_pg::PgTestFixture::start(
+            Owner::Grafana,
+            Some(owner_pg::Account {
+                id: owner_pg::ACCOUNT_ID,
+                alias: "fixture",
+                base_url: &provider.url,
+                credential: PROVIDER_KEY,
+            }),
+        )
+        .await;
         let port = free_port();
         let log = std::fs::File::create(dir.path().join("grafana.log")).unwrap();
         let mut child = ChildProcess(
             Command::new(env!("CARGO_BIN_EXE_briareus-grafana"))
                 .env_clear()
+                .envs(owner.envs())
                 .env("GRAFANA_DATABASE_BACKEND", "sqlite")
                 .env("GRAFANA_SQLITE_PATH", &policy)
                 .env("BRIAREUS_SERVICE_TOKEN", PANEL_KEY)
-                .env("CONTROL_PANEL_URL", &provider.url)
                 .env("PORT", port.to_string())
                 .env("BIND_HOST", "127.0.0.1")
                 .env("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*")
@@ -987,6 +972,7 @@ impl TestRuntime {
             _dir: dir,
             provider,
             _child: child,
+            _owner: owner,
             url,
         }
     }
@@ -1115,7 +1101,7 @@ impl McpClient {
 fn account(mut args: Value) -> Value {
     args.as_object_mut()
         .unwrap()
-        .insert("account_id".into(), json!("test-id"));
+        .insert("account_id".into(), json!(owner_pg::ACCOUNT_ID));
     args
 }
 fn result(response: &Value) -> &Value {
@@ -1146,7 +1132,7 @@ async fn grafana_synthetic_policy_and_mcp_wire_smoke() {
     assert_eq!(result(&sources)["result"]["count"], 1);
     let connected = mcp.call("connection", account(json!({})), true).await;
     assert_eq!(result(&connected)["result"]["provider"], "grafana");
-    assert_eq!(result(&connected)["result"]["id"], "test-id");
+    assert_eq!(result(&connected)["result"]["id"], owner_pg::ACCOUNT_ID);
     let query = mcp
         .call("get_datasource", account(json!({"uid":"prom"})), true)
         .await;
@@ -2379,7 +2365,7 @@ async fn grafana_alert_group_revision_interval_and_routing_cas_are_fail_closed()
         json!({"operation":"reset_notification_policies","expected_policy":{"receiver":"ops","routes":[{"receiver":"other"}]}}),
     ];
     for mut args in cases {
-        args["account_id"] = json!("test-id");
+        args["account_id"] = json!(owner_pg::ACCOUNT_ID);
         args["confirm"] = json!(true);
         mcp.call("alerting_routing_write", args, true).await;
     }

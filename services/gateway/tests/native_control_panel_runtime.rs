@@ -361,7 +361,7 @@ impl Fixture {
                 "CONTROL_PANEL_SQLITE_PATH",
                 dir.path().join("api.sqlite3").to_string_lossy().to_string(),
             ),
-            ("CONTROL_PANEL_ENCRYPTION_KEY", URL_SAFE.encode(key)),
+            ("BRIAREUS_ENCRYPTION_KEY", URL_SAFE.encode(key)),
             ("CONTROL_PANEL_TEST_GATEWAY_ORIGIN", origin(gateway_port)),
             ("BIND_HOST", "127.0.0.1".into()),
             ("PORT", api_port.to_string()),

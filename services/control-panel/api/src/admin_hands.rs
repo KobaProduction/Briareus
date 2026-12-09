@@ -28,6 +28,11 @@ pub fn routes() -> Router<AdminState> {
             get(check_appium_profile),
         )
         .route("/admin/api/terminal", get(terminal))
+        .route("/admin/api/terminal/build-cache", get(build_cache))
+        .route(
+            "/admin/api/terminal/build-cache/prune",
+            get(preview_build_cache).post(prune_build_cache),
+        )
         .route("/admin/api/terminal/jobs/{id}", get(job).delete(delete_job))
         .route("/admin/api/terminal/jobs/{id}/cancel", post(cancel_job))
         .route("/admin/api/terminal/jobs/cleanup", post(cleanup_jobs))
@@ -79,16 +84,6 @@ pub fn routes() -> Router<AdminState> {
         .route("/admin/api/browser/remote-debug", post(debug))
         .route("/admin/api/browser/hard-stop", post(browser_stop))
         .route("/admin/api/browser/restart", post(browser_restart))
-        .route("/admin/api/browser/external/status", get(external_status))
-        .route(
-            "/admin/api/browser/external/connect",
-            post(external_connect),
-        )
-        .route(
-            "/admin/api/browser/external/disconnect",
-            post(external_disconnect),
-        )
-        .route("/admin/api/browser/external/reset", post(external_reset))
         .route(
             "/admin/api/browser/sessions",
             get(managed_sessions)
@@ -97,6 +92,12 @@ pub fn routes() -> Router<AdminState> {
                         .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024)),
                 )
                 .post(create_managed_session),
+        )
+        .route(
+            "/admin/api/browser/sessions/{id}",
+            get(managed_session)
+                .put(update_managed_session)
+                .delete(delete_managed_session),
         )
         .route(
             "/admin/api/browser/sessions/{id}/pages",
@@ -134,6 +135,31 @@ async fn change(
     let result = object(s.hands.call(owner, tool, args).await?)?;
     s.publish(topic, event, result.clone()).await;
     Ok(Json(result))
+}
+async fn build_cache(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(object(
+        s.hands
+            .call("server", "build_cache_status", json!({}))
+            .await?,
+    )?))
+}
+async fn preview_build_cache(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(object(
+        s.hands
+            .call("server", "build_cache_prune", json!({"apply":false}))
+            .await?,
+    )?))
+}
+async fn prune_build_cache(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
+    change(
+        &s,
+        "server",
+        "build_cache_prune",
+        json!({"apply":true}),
+        "management.events",
+        "terminal.build-cache.pruned",
+    )
+    .await
 }
 async fn terminal(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
     let (status, workspaces, jobs) = tokio::try_join!(
@@ -686,50 +712,6 @@ async fn browser_restart(State(s): State<AdminState>) -> Result<Json<Value>, Api
     )
     .await
 }
-async fn external_status(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(object(
-        s.hands
-            .call("browser", "browser_external_status", json!({}))
-            .await?,
-    )?))
-}
-async fn external_connect(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    let v = object(
-        s.hands
-            .call("browser", "browser_external_connect", json!({}))
-            .await?,
-    )?;
-    let event = match v["ok"].as_bool() {
-        Some(true) => "external.connected",
-        Some(false) => "external.connect_failed",
-        None => "external.connecting",
-    };
-    s.publish("browser.runtime", event, v.clone()).await;
-    Ok(Json(v))
-}
-async fn external_disconnect(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    change(
-        &s,
-        "browser",
-        "browser_external_disconnect",
-        json!({}),
-        "browser.runtime",
-        "external.disconnected",
-    )
-    .await
-}
-async fn external_reset(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    change(
-        &s,
-        "browser",
-        "browser_external_reset",
-        json!({}),
-        "browser.runtime",
-        "external.reset",
-    )
-    .await
-}
-
 async fn managed_sessions(
     State(s): State<AdminState>,
 ) -> Result<Json<playwright_admin::Configuration>, ApiError> {
@@ -747,6 +729,41 @@ async fn create_managed_session(
 ) -> Result<Json<playwright_admin::Session>, ApiError> {
     Ok(Json(playwright_admin::create(&s.core.token, args).await?))
 }
+async fn managed_session(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+) -> Result<Json<playwright_admin::Session>, ApiError> {
+    Ok(Json(playwright_admin::session(&s.core.token, &id).await?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateManagedSession {
+    revision: i32,
+    session: playwright_admin::Session,
+}
+async fn update_managed_session(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+    crate::admin::Input(args): crate::admin::Input<UpdateManagedSession>,
+) -> Result<Json<playwright_admin::Session>, ApiError> {
+    Ok(Json(
+        playwright_admin::update_session(&s.core.token, &id, args.revision, args.session).await?,
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteManagedSession {
+    revision: i32,
+}
+async fn delete_managed_session(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+    crate::admin::Input(args): crate::admin::Input<DeleteManagedSession>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(
+        playwright_admin::delete_session(&s.core.token, &id, args.revision).await?,
+    ))
+}
 async fn managed_session_pages(
     State(s): State<AdminState>,
     Path(id): Path<String>,
@@ -756,14 +773,14 @@ async fn managed_session_pages(
 
 // The panel edits Appium-owned PostgreSQL state over a fixed private bearer
 // endpoint. The Hand remains operational when both panel applications stop.
-async fn appium_profiles(State(_s): State<AdminState>) -> Result<Json<AppiumSnapshot>, ApiError> {
-    Ok(Json(ManagementClient::new()?.read().await?))
+async fn appium_profiles(State(s): State<AdminState>) -> Result<Json<AppiumSnapshot>, ApiError> {
+    Ok(Json(ManagementClient::new(&s.core.token)?.read().await?))
 }
 async fn update_appium_profiles(
     State(s): State<AdminState>,
     crate::admin::Input(update): crate::admin::Input<AppiumUpdate>,
 ) -> Result<Json<AppiumSnapshot>, ApiError> {
-    let snapshot = ManagementClient::new()?.update(update).await?;
+    let snapshot = ManagementClient::new(&s.core.token)?.update(update).await?;
     s.publish(
         "management.events",
         "appium.profiles.updated",
@@ -774,11 +791,13 @@ async fn update_appium_profiles(
 }
 
 async fn check_appium_profile(
-    State(_s): State<AdminState>,
+    State(s): State<AdminState>,
     axum::extract::Query(query): axum::extract::Query<AppiumProfileQuery>,
 ) -> Result<Json<AppiumStatus>, ApiError> {
     Ok(Json(
-        ManagementClient::new()?.check(&query.profile_id).await?,
+        ManagementClient::new(&s.core.token)?
+            .check(&query.profile_id)
+            .await?,
     ))
 }
 #[derive(serde::Deserialize)]

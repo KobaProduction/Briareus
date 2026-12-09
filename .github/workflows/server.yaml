@@ -43,6 +43,14 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.95.0
+      - name: Install disposable PostgreSQL test binaries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql postgresql-client
+          PG_BIN="$(pg_config --bindir)"
+          test -x "$PG_BIN/initdb"
+          test -x "$PG_BIN/pg_ctl"
+          echo "BRIAREUS_TEST_PG_BIN_DIR=$PG_BIN" >> "$GITHUB_ENV"
       - name: Test native Server and real MCP wire, then build binary
         run: |
           cargo fmt --check --manifest-path services/hands/server/Cargo.toml

@@ -1147,5 +1147,60 @@
         "tags": []
       }
     }
+  },
+  {
+    "name": "build_cache_status",
+    "title": "Build cache status",
+    "description": "Read the Server-owned managed Cargo SSD build-cache inventory. Never deletes caches, project data, or toolchains.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {},
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": {}
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
+  },
+  {
+    "name": "build_cache_prune",
+    "title": "Safely prune orphan build caches",
+    "description": "Preview (default) or explicitly apply the Server native orphan-only retention cleanup. Existing worktrees, active/young builds, package caches and unrelated data are protected.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "apply": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": {}
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
   }
 ]

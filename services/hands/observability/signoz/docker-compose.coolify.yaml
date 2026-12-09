@@ -12,8 +12,8 @@ services:
       - ALL
     environment:
       BIND_HOST: 0.0.0.0
+      BRIAREUS_ENCRYPTION_KEY: "${BRIAREUS_ENCRYPTION_KEY:?}"
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
-      CONTROL_PANEL_URL: "http://control-panel-api:8000"
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"
       OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"
@@ -21,6 +21,11 @@ services:
       OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
       OTEL_SERVICE_NAME: briareus-signoz
       PORT: "8000"
+      POSTGRES_DATABASE: "${POSTGRES_DATABASE:-briareus}"
+      POSTGRES_HOST: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}"
+      POSTGRES_PORT: "5432"
+      POSTGRES_USERNAME: "${POSTGRES_USERNAME:-postgres}"
       PRIVATE_MCP_ALLOWED_HOSTS: "signoz-mcp-hand:*,localhost:*,127.0.0.1:*"
       PRIVATE_MCP_ALLOWED_ORIGINS: "http://signoz-mcp-hand:*,http://localhost:*"
       RUST_MCP_DISCOVERY_ENABLED: "${RUST_MCP_DISCOVERY_ENABLED:-true}"

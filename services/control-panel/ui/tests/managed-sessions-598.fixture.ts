@@ -16,7 +16,7 @@ const { i18n } = await import("@/shared/i18n")
 const { default: ManagedSessions } = await import("@/pages/services/web/playwright/settings/ManagedSessions.vue")
 const { default: ConfirmationHost } = await import("@/shared/ui/ConfirmationHost.vue")
 const rights = { read: true, navigate: true, interact: true, developer: false, files: false, unsafe_code: false }
-const initialSession: BrowserManagedSession = { id: "bs_fixture", label: "Existing session", rights: { ...rights }, tabs: [] }
+const initialSession: BrowserManagedSession = { id: "bs_fixture", label: "Existing session", rights: { ...rights }, auto_connect: true, connection_armed: false, tabs: [] }
 let serverPolicy: BrowserManagedConfiguration = { revision: 1, prompt_english: "Use Internal unless the user requests External.", external_mcp_url: "http://example.test:8931/mcp", session_defaults: { ...rights }, sessions: [initialSession] }
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const fixture = {
@@ -36,10 +36,23 @@ controlPanelApi.saveBrowserManagedConfiguration = async value => {
 }
 controlPanelApi.createBrowserManagedSession = async label => {
   fixture.creations++
-  const session: BrowserManagedSession = { id: `bs_new_${fixture.creations}`, label, rights: clone(serverPolicy.session_defaults), tabs: [] }
+  const session: BrowserManagedSession = { id: `bs_new_${fixture.creations}`, label: label || `Session ${fixture.creations}`, rights: {read:true,navigate:true,interact:true,developer:true,files:true,unsafe_code:true}, auto_connect: true, connection_armed: false, tabs: [] }
   serverPolicy.sessions.push(session)
   serverPolicy.revision++
   return clone(session)
+}
+controlPanelApi.browserManagedSession = async id => {
+  const item = serverPolicy.sessions.find(session => session.id === id); if (!item) throw Error("Session not found"); return clone(item)
+}
+controlPanelApi.saveBrowserManagedSession = async (id, revision, value) => {
+  if (revision !== serverPolicy.revision) throw Error("Revision conflict")
+  const index = serverPolicy.sessions.findIndex(session => session.id === id); if (index < 0) throw Error("Session not found")
+  serverPolicy.sessions[index] = clone(value); serverPolicy.revision++; return clone(value)
+}
+controlPanelApi.deleteBrowserManagedSession = async (id, revision) => {
+  if (revision !== serverPolicy.revision) throw Error("Revision conflict")
+  serverPolicy.sessions = serverPolicy.sessions.filter(session => session.id !== id); serverPolicy.revision++
+  return { deleted: true }
 }
 controlPanelApi.browserManagedPages = async (): Promise<BrowserManagedPages> => ({ count: 0, pages: [] })
 i18n.global.locale.value = "en"

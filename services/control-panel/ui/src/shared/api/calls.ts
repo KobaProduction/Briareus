@@ -65,8 +65,16 @@ export interface GatewayRecentPage {
   records: GatewayInvocation[]
   limit: number
   scan_limited: boolean
+  total_calls: number
+  has_more: boolean
+  next_before: number | null
+  journal_bytes: number
+  journal_limit_bytes: number
 }
 export const gatewayCallsApi = {
-  recent: (limit = 100, options: RequestOptions = {}): Promise<GatewayRecentPage> =>
-    request(`/api/calls/gateway/recent?limit=${Math.max(1, Math.min(100, Math.trunc(limit)))}`, {}, options),
+  recent: (limit = 100, options: RequestOptions = {}, before?: number): Promise<GatewayRecentPage> => {
+    const params = new URLSearchParams({ limit: String(Math.max(1, Math.min(100, Math.trunc(limit)))) })
+    if (before !== undefined) params.set("before", String(before))
+    return request("/api/calls/gateway/recent?" + params.toString(), {}, options)
+  },
 }

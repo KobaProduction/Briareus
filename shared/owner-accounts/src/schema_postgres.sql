@@ -22,3 +22,19 @@ CREATE TABLE IF NOT EXISTS owner_accounts (
     encrypted_credential TEXT NOT NULL CHECK (length(encrypted_credential) > 0)
 );
 CREATE INDEX IF NOT EXISTS ix_owner_accounts_enabled ON owner_accounts(enabled);
+
+-- Only GitHub/GitLab use this table; explicit migration must populate the
+-- initial row from the legacy policy before enabling owner-local enforcement.
+CREATE TABLE IF NOT EXISTS git_runtime_policy (
+    id SMALLINT PRIMARY KEY CHECK (id = 1),
+    revision BIGINT NOT NULL CHECK (revision > 0),
+    local_first_guidance BOOLEAN NOT NULL,
+    local_git_transport_enabled BOOLEAN NOT NULL,
+    remote_source_mutations_enabled BOOLEAN NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS signoz_alert_policy (
+    id SMALLINT PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    grants_json TEXT NOT NULL
+);

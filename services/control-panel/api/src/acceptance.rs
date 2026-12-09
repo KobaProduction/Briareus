@@ -147,20 +147,6 @@ impl ServerHandler for ProviderFixture {
             }
             "browser_hard_stop" => json!({"stopped":true,"profile_preserved":true}),
             "browser_restart" => json!({"running":true}),
-            "browser_external_status" => serde_json::from_str(include_str!(
-                "../../../hands/web/playwright/tests/fixtures/external-disabled.json"
-            ))
-            .unwrap(),
-            "browser_external_connect"
-            | "browser_external_disconnect"
-            | "browser_external_reset" => {
-                let mut v: Value = serde_json::from_str(include_str!(
-                    "../../../hands/web/playwright/tests/fixtures/external-disabled.json"
-                ))
-                .unwrap();
-                v["ok"] = json!(true);
-                v
-            }
             _ => return Err(ErrorData::invalid_params("unexpected fixture call", None)),
         };
         Ok(CallToolResponse::Complete(CallToolResult::structured(r)))
@@ -1071,13 +1057,7 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
         debug["websocket_path"],
         "/api/browser/cdp/page/fixture-target"
     );
-    for path in [
-        "hard-stop",
-        "restart",
-        "external/connect",
-        "external/disconnect",
-        "external/reset",
-    ] {
+    for path in ["hard-stop", "restart"] {
         f.mutate(
             post.clone(),
             &format!("/browser/{path}"),
@@ -1086,7 +1066,17 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
         )
         .await;
     }
-    assert_eq!(f.get("/browser/external/status").await["connected"], false);
+    for legacy in [
+        "/browser/external/status",
+        "/browser/external/connect",
+        "/browser/external/disconnect",
+        "/browser/external/reset",
+    ] {
+        assert_eq!(
+            f.req(get.clone(), legacy).send().await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
     let before = f.provider.calls.lock().await.len();
     f.active.lock().await.remove("playwright");
     assert_eq!(
@@ -1196,6 +1186,46 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
     f.db.close().await;
 }
 
+/// Read/write the Server's authoritative owner policy through its protected
+/// admin route, never through the Panel cache or legacy settings table.
+async fn set_server_owner_exec_limit(origin: &str, seconds: u64) {
+    let client = Client::builder().no_proxy().build().unwrap();
+    let url = format!("{origin}/internal/server/terminal-policy");
+    let current = client
+        .get(&url)
+        .header(reqwest::header::HOST, "server-mcp-hand:8000")
+        .bearer_auth("fixture-token")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let policy: Value = current.json().await.unwrap();
+    let revision = policy["revision"].as_i64().unwrap();
+    let replaced = client
+        .put(&url)
+        .header(reqwest::header::HOST, "server-mcp-hand:8000")
+        .bearer_auth("fixture-token")
+        .json(&json!({
+            "revision":revision,
+            "policy":{
+                "max_concurrent_processes":1,
+                "max_exec_timeout_seconds":seconds,
+                "max_job_runtime_seconds":30
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replaced.status(), StatusCode::OK);
+    let next: Value = replaced.json().await.unwrap();
+    assert_eq!(next["revision"].as_i64(), Some(revision + 1));
+    assert_eq!(
+        next["policy"]["max_exec_timeout_seconds"].as_u64(),
+        Some(seconds)
+    );
+}
+
 /// Exercised by Server's real isolated wire fixture. This test never accepts
 /// production destinations or credentials.
 #[tokio::test]
@@ -1231,30 +1261,7 @@ async fn server_panel_wire() {
     assert_eq!(probe["service"]["id"], "server");
     let f = Fixture::start_at(Some(&format!("{origin}/mcp"))).await;
     let hands = &f.admin.hands;
-    let cache_port: u16 = std::env::var("BRIAREUS_TEST_SERVER_FIXTURE_CACHE_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let cache = Events::new(&briareus_service_discovery_rs::DiscoveryConfig {
-        enabled: true,
-        valkey_url: format!("redis://127.0.0.1:{cache_port}/0"),
-        username: "default".into(),
-        password: "fixture-token".into(),
-        namespace: "briareus:v1".into(),
-        environment: "fixture".into(),
-    })
-    .unwrap();
-    cache
-        .terminal_policy(
-            &f.admin.core.policies,
-            Some(crate::policies::TerminalPolicy {
-                max_concurrent_processes: 1,
-                max_exec_timeout_seconds: 6,
-                max_job_runtime_seconds: 30,
-            }),
-        )
-        .await
-        .unwrap();
+    set_server_owner_exec_limit(&origin, 6).await;
 
     let id = "panel-admin-contract";
     assert!(
@@ -1279,19 +1286,9 @@ async fn server_panel_wire() {
     assert_eq!(
         exec["timeout_seconds"].as_f64(),
         Some(6.0),
-        "Server must use the native panel's published policy"
+        "Server must use the authoritative Server-owned PostgreSQL policy"
     );
-    cache
-        .terminal_policy(
-            &f.admin.core.policies,
-            Some(crate::policies::TerminalPolicy {
-                max_concurrent_processes: 1,
-                max_exec_timeout_seconds: 10,
-                max_job_runtime_seconds: 30,
-            }),
-        )
-        .await
-        .unwrap();
+    set_server_owner_exec_limit(&origin, 10).await;
     let overview = f.get("/terminal").await;
     assert!(
         overview["workspaces"]

@@ -10,7 +10,6 @@ services:
       dockerfile: services/hands/ghidra/Dockerfile
     environment:
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
-      CONTROL_PANEL_URL: "http://control-panel-api:8000"
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       GHIDRA_DATA_VOLUME: "${GHIDRA_DATA_VOLUME:?}"
       GHIDRA_MCP_ALLOW_SCRIPTS: "${GHIDRA_MCP_ALLOW_SCRIPTS:-false}"

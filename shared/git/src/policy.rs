@@ -1,4 +1,5 @@
 //! Shared local-first enforcement, separate from upstream provider authorization.
+use briareus_owner_accounts::{Owner, OwnerStore};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::Provider;
@@ -133,6 +134,15 @@ impl RuntimePolicy {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn local_policy_never_contacts_control_panel_without_owner_authority() {
+        let local = PolicyClient::local_unavailable();
+        assert!(matches!(
+            local.current(Provider::GitLab, None).await,
+            Err(briareus_hand_core::HandError::Configuration)
+        ));
+    }
+
     #[test]
     fn all_eight_policy_combinations_per_provider() {
         for provider in [Provider::GitHub, Provider::GitLab] {
@@ -233,7 +243,10 @@ impl RuntimePolicy {
 
 #[derive(Clone)]
 pub struct PolicyClient {
-    http: briareus_hand_core::JsonHttp,
+    // Legacy HTTP is only retained for isolated local fixtures. Deployed Git
+    // Hands read the authoritative, revisioned policy from their own schema.
+    http: Option<briareus_hand_core::JsonHttp>,
+    owner: Option<OwnerStore>,
 }
 impl PolicyClient {
     pub fn new(url: &str, token: &str) -> Result<Self, briareus_hand_core::HandError> {
@@ -241,20 +254,80 @@ impl PolicyClient {
             return Err(briareus_hand_core::HandError::MissingToken);
         }
         Ok(Self {
-            http: briareus_hand_core::JsonHttp::new(
+            http: Some(briareus_hand_core::JsonHttp::new(
                 url,
                 "Authorization",
                 &format!("Bearer {token}"),
                 true,
                 None,
-            )?,
+            )?),
+            owner: None,
         })
     }
+    /// An isolated loopback instance has no account authority or fallback
+    /// to the optional administration API; every policy request fails closed.
+    pub fn local_unavailable() -> Self {
+        Self {
+            http: None,
+            owner: None,
+        }
+    }
+
+    pub fn from_owner(owner: OwnerStore) -> Self {
+        Self {
+            http: None,
+            owner: Some(owner),
+        }
+    }
+
     pub async fn current(
         &self,
         provider: Provider,
         account_id: Option<&str>,
     ) -> Result<RuntimePolicy, briareus_hand_core::HandError> {
+        if let Some(owner) = &self.owner {
+            let expected = match provider {
+                Provider::GitHub => Owner::Github,
+                Provider::GitLab => Owner::Gitlab,
+            };
+            if owner.owner() != expected {
+                return Err(briareus_hand_core::HandError::Configuration);
+            }
+            let stored = owner.git_policy().await.map_err(|_| {
+                briareus_hand_core::HandError::Runtime("owner-local Git policy unavailable")
+            })?;
+            let mut policy = RuntimePolicy {
+                local_first_guidance: stored.local_first_guidance,
+                local_git_transport_enabled: stored.local_git_transport_enabled,
+                remote_source_mutations_enabled: stored.remote_source_mutations_enabled,
+                commit_identity: CommitIdentity::default(),
+            };
+            if let Some(id) = account_id.filter(|id| !id.is_empty()) {
+                let selected: Vec<_> = owner
+                    .list()
+                    .await
+                    .map_err(|_| {
+                        briareus_hand_core::HandError::Runtime(
+                            "owner-local Git account unavailable",
+                        )
+                    })?
+                    .into_iter()
+                    .filter(|a| a.id == id || a.alias == id)
+                    .collect();
+                if selected.len() != 1 || !selected[0].enabled {
+                    return Err(briareus_hand_core::HandError::AccountUnavailable);
+                }
+                if let Some(identity) = &selected[0].commit_identity {
+                    policy.commit_identity = CommitIdentity {
+                        name: identity.name.clone(),
+                        email: identity.email.clone(),
+                        account_id: Some(selected[0].id.clone()),
+                    };
+                    policy.commit_identity.validate()?;
+                }
+            }
+            return Ok(policy);
+        }
         // Request the extended projection explicitly. Older Panels return the
         // legacy flags and therefore retain automatic identity during rollout.
         let mut query = vec![("include_commit_identity", "true")];
@@ -263,6 +336,8 @@ impl PolicyClient {
         }
         let data = self
             .http
+            .as_ref()
+            .ok_or(briareus_hand_core::HandError::Configuration)?
             .json(
                 reqwest::Method::GET,
                 &["internal", "runtime-settings", provider.id()],

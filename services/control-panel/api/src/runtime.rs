@@ -1,6 +1,6 @@
 use crate::{
     accounts::Accounts,
-    admin::{self, AdminState},
+    admin::{self, AdminState, OwnerClients},
     admin_hands,
     audit::Audit,
     crypto::CredentialCipher,
@@ -56,7 +56,7 @@ pub struct Runtime {
 impl Runtime {
     pub async fn from_env() -> anyhow::Result<Self> {
         let token = ServiceToken::new(&secret("BRIAREUS_SERVICE_TOKEN"))?;
-        let cipher = CredentialCipher::new(&secret("CONTROL_PANEL_ENCRYPTION_KEY"))?;
+        let cipher = CredentialCipher::new(&secret("BRIAREUS_ENCRYPTION_KEY"))?;
         // A loopback-only integration fixture may start the real Gateway and
         // API on independently allocated ports. Production has a fixed origin.
         let identity = match std::env::var("CONTROL_PANEL_TEST_GATEWAY_ORIGIN") {
@@ -161,6 +161,11 @@ impl Runtime {
             snapshots,
             telemetry,
         );
+        let admin = if matches!(&db, Database::Postgres(_)) {
+            admin.with_owners(OwnerClients::new(&secret("BRIAREUS_SERVICE_TOKEN"))?)
+        } else {
+            admin
+        };
         Ok(Self {
             admin,
             db,

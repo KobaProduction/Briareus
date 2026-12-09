@@ -285,9 +285,9 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
         let result = self
             .telemetry
             .instrument_tool(scope, name, started, async {
-                if policy_unavailable && matches!(name, "authorize_local_git" | "push_local_git") {
+                if policy_unavailable && (local || policy.is_source_mutation(provider, name)) {
                     Err(HandError::Runtime(
-                        "local Git identity policy unavailable; retry after Control Panel recovery",
+                        "owner-local Git mutation policy unavailable; operation denied",
                     ))
                 } else if let Some(denial) = policy.denial(provider, name) {
                     Err(HandError::Invalid(denial.message(provider).into()))

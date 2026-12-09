@@ -653,7 +653,7 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
             .env("APPIUM_DATABASE_BACKEND", "sqlite")
             .env("APPIUM_SQLITE_PATH", home.path().join("profiles.sqlite"))
             .env(
-                "APPIUM_MANAGEMENT_TOKEN",
+                "BRIAREUS_SERVICE_TOKEN",
                 "appium-fixture-management-token-0000000000000001",
             )
             .stdout(Stdio::null())

@@ -54,7 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         store: registry,
         sessions,
     }
-    .router(&env::var("APPIUM_MANAGEMENT_TOKEN").map_err(|_| Error::Configuration)?)
+    .router(&env::var("BRIAREUS_SERVICE_TOKEN").map_err(|_| Error::Configuration)?)
     .map_err(|_| Error::Configuration)?;
     let port = read("PORT", "8000")
         .parse::<u16>()

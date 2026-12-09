@@ -301,6 +301,7 @@ mod tests {
             .unwrap();
         let mut config = store.read().await.unwrap();
         config.external_mcp_url = "http://127.0.0.1:1/mcp".to_owned();
+        config.sessions[0].auto_connect = false;
         store.replace(config).await.unwrap();
 
         let legacy =

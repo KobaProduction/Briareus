@@ -24,11 +24,17 @@ cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
 ```
 
 The `native_wire.rs` Rust integration test starts the actual Server binary on
-loopback with disposable workspace/home/cache directories, synthetic
-Control Panel/Valkey/OTLP endpoints, and no live service credentials.
+loopback with disposable workspace/home/cache directories and a disposable
+native PostgreSQL cluster containing the owner-local terminal policy.
+Set `BRIAREUS_TEST_PG_BIN_DIR` to a directory containing `initdb` and `pg_ctl`
+(or install PostgreSQL development tools exposing `pg_config`). The test never
+connects to production Postgres or reads real secrets. It uses synthetic
+Valkey/OTLP only for discovery and telemetry, not for terminal permission
+fallback. Runtime policy writes use the Server private, authenticated CAS API.
 The dedicated Server CI workflow uses only native Rust tools and does not install Python or uv. It
-verifies the 29 captured tool schemas, tool dispatch, Skills/resources,
-prompt and fallback, revision, dynamic shared policy and process admission,
+verifies the 31 captured tool schemas, tool dispatch, Skills/resources,
+prompt and fallback, owner-local PostgreSQL terminal policy updates,
+stale revision rejection, dynamic shared policy and process admission,
 discovery lease registration/withdrawal, audit metadata and all three OTLP
 signals. Native tests exercise real local Git publication, PTY/process
 cleanup, old job metadata, shared mount behavior, symlink races, and

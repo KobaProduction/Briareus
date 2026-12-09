@@ -12,6 +12,14 @@ The [mandatory runtime independence contract](../core/runtime.md#mandatory-runti
 
 Gateway forwards `/api/*` to Control Panel API and routes realtime and Browser Operator WebSockets. API obtains a verified identity from the private Gateway contract and checks the returned node role and expiry, manages selected GitHub/GitLab/SigNoz/Grafana/Coolify accounts and encrypted credentials, records bounded invocation audit, and owns application data.
 
+The provider Hands are authoritative for migrated accounts, Git/GitLab/SigNoz runtime
+policies, and Grafana tool policy. Server additionally owns terminal limits;
+Playwright owns external-browser runtime policy and managed sessions. The Panel
+is an administrative HTTP client of those owners; a Panel outage does not
+authorize cached or default write permissions for their runtime operations.
+Server is optional per node. On a node without a connected Server, the
+legacy terminal configuration is shown only for compatibility; the settings
+endpoint cannot write it as if the missing owner had accepted the change.
 The API **defaults to PostgreSQL**, with SQLx and the native schema baseline. SQLite can be **explicitly selected for local/test** with its own migration path; it is not a silent fallback in production. Failed migrations must not silently drop or reset application tables. See [database and tests](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/tests/README.md).
 
 API/Gateway read the shared `BRIAREUS_SERVICE_TOKEN` for private service communication. Gateway alone owns OIDC and provisioning. API obtains node and public-origin metadata from Gateway and has no provider configuration. A Hand obtains explicitly selected provider access through the private Control Panel client; it does not read the panel database.
@@ -46,8 +54,8 @@ Gateway and both Control Panel applications are authoritative core services:
 use explicit typed configuration, application ports, domain models and
 validated request/response contracts. Keep native Rust format, Clippy and contract tests and strict TypeScript
 checks mandatory; do not use untyped JSON or broad casts to bypass the
-core contract. The aggregate gate also validates retained Python tooling and
-test fixtures. MCP Hand provider payloads may remain dynamic at the external
+core contract. The aggregate gate validates native Rust/TypeScript tooling and
+test fixtures; Briareus-owned Python validation has been retired. MCP Hand provider payloads may remain dynamic at the external
 protocol boundary, with validation for control-plane identity and permissions.
 
 ## Active contracts

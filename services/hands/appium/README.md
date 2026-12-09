@@ -77,9 +77,11 @@ The Control Panel **Virtualization & Emulation → Appium** page edits a
 revisioned registry owned by the running Rust Hand. The Panel API forwards
 a browser-session-authorized GET/PUT to the fixed private
 `/internal/appium/profiles` endpoint using the node's existing
-`APPIUM_MANAGEMENT_TOKEN` (a dedicated Appium-owned secret, never the
-node-wide `BRIAREUS_SERVICE_TOKEN`). No arbitrary public MCP tool can edit the catalog,
-and the Hand never calls Control Panel to read its runtime profiles.
+`BRIAREUS_SERVICE_TOKEN` shared private service credential. The Panel
+validates the browser session before forwarding a management request; the
+Hand independently checks the service Bearer token before changing its own
+registry. No arbitrary public MCP tool can edit the catalog, and the Hand
+never calls Control Panel to read its runtime profiles.
 
 Each entry selects a trusted remote Appium Server, approved device UDID,
 platform and installed test application. Up to **256** profiles can reside in
@@ -101,9 +103,12 @@ updates and fails cold-start rather than falling back to stale file data.
 The Hand owns schema `appium_hand` in the existing node PostgreSQL database,
 not a separate PostgreSQL server or a Control Panel table. Configure the
 existing node `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DATABASE`,
-`POSTGRES_USERNAME`, `POSTGRES_PASSWORD` and the dedicated `APPIUM_MANAGEMENT_TOKEN` on both Appium and Panel API
-Coolify resources using the same protected environment-shared reference.
-Do not reuse `BRIAREUS_SERVICE_TOKEN`: the Appium Hand must not receive it. `APPIUM_DATABASE_BACKEND` defaults
+`POSTGRES_USERNAME`, `POSTGRES_PASSWORD` and the existing shared
+`BRIAREUS_SERVICE_TOKEN` on the Appium Coolify resource through protected
+references. Control Panel API already uses that same credential for private
+inter-service calls. The Hand uses it **only to authenticate inbound management
+requests**; it does not depend on Control Panel availability or query its data.
+`APPIUM_DATABASE_BACKEND` defaults
 to `postgresql`; explicit file-backed SQLite is accepted **only when
 `DEPLOYMENT_ENVIRONMENT=test`**, for disposable integration tests.
 
@@ -159,7 +164,7 @@ It runs as UID 10001, read-only root filesystem, a private persistent
 Appium state volume, non-root/no-capabilities, and a private MCP network
 without a published port. It has **no runtime dependency on Control Panel
 UI/API**: Appium's Compose does not inherit the generic template's
-`CONTROL_PANEL_URL` or `BRIAREUS_SERVICE_TOKEN`. Its own configuration
+`CONTROL_PANEL_URL` or `PANEL_API_URL`. Its own configuration
 covers only operator-approved device profiles, durable device reservations,
 private HTTP admission and optional Valkey discovery. Gateway remains the
 public OAuth and MCP audit boundary; removal of the panel is not removal of

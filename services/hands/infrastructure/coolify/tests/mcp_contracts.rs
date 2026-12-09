@@ -8,7 +8,7 @@ fn parse(source: &str) -> Value {
     serde_json::from_str(source).unwrap()
 }
 fn base() -> Value {
-    json!({"account_id":"test-id"})
+    json!({"account_id":support::ACCOUNT_ID})
 }
 fn args(fields: Value) -> Value {
     let mut result = base();
@@ -64,12 +64,14 @@ async fn invalid_response_emits_one_safe_correlated_otlp_diagnostic() {
     });
     let fixture = Fixture::start_with_otel(&endpoint).await;
     let mut mcp = Mcp::connect(&fixture).await;
-    fixture.update(|s| {
-        s.deployment_list_override = Some(json!({
-            "message": "synthetic-confidential-provider-message",
-            "details": {"token": "synthetic-private-token"}
-        }));
-    });
+    fixture
+        .update(|s| {
+            s.deployment_list_override = Some(json!({
+                "message": "synthetic-confidential-provider-message",
+                "details": {"token": "synthetic-private-token"}
+            }));
+        })
+        .await;
     mcp.denied("coolify_list_deployments", base()).await;
     let deadline = Instant::now() + Duration::from_secs(8);
     let diagnostics = loop {
@@ -129,22 +131,27 @@ async fn invalid_response_emits_one_safe_correlated_otlp_diagnostic() {
 async fn malformed_deployment_json_is_rejected_without_leaking_provider_data() {
     let fixture = Fixture::start().await;
     let mut mcp = Mcp::connect(&fixture).await;
-    fixture.update(|s| {
-        s.deployment_list_override = Some(json!({
-            "message": "synthetic-confidential-provider-message",
-            "details": {"token": "synthetic-private-token"}
-        }));
-    });
+    fixture
+        .update(|s| {
+            s.deployment_list_override = Some(json!({
+                "message": "synthetic-confidential-provider-message",
+                "details": {"token": "synthetic-private-token"}
+            }));
+        })
+        .await;
     let text = mcp.denied("coolify_list_deployments", base()).await;
     assert!(text.contains("invalid"));
     assert!(!text.contains("synthetic-confidential-provider-message"));
     assert!(!text.contains("synthetic-private-token"));
 
-    fixture.update(|s| {
-        s.deployment_list_override = Some(json!([{"status": "running"}, "synthetic-secret-row"]));
-        s.application_deployments_override =
-            Some(json!({"deployments": "synthetic-private-string"}));
-    });
+    fixture
+        .update(|s| {
+            s.deployment_list_override =
+                Some(json!([{"status": "running"}, "synthetic-secret-row"]));
+            s.application_deployments_override =
+                Some(json!({"deployments": "synthetic-private-string"}));
+        })
+        .await;
     let text = mcp.denied("coolify_list_deployments", base()).await;
     assert!(text.contains("invalid"));
     assert!(!text.contains("synthetic-secret-row"));
@@ -333,18 +340,22 @@ async fn confirmation_scope_replay_and_provider_errors() {
     mcp.denied(CONFIRM, confirm.clone()).await;
     for rotate in [false, true] {
         confirm["confirmation_token"] = stage(&mut mcp).await;
-        fixture.update(|s| {
-            if rotate {
-                s.revision = "r2"
-            } else {
-                s.env_rows = json!([{"key":"LOCAL","value":LOCAL_VALUE,"is_locked":true}])
-            }
-        });
+        fixture
+            .update(|s| {
+                if rotate {
+                    s.revision = "r2"
+                } else {
+                    s.env_rows = json!([{"key":"LOCAL","value":LOCAL_VALUE,"is_locked":true}])
+                }
+            })
+            .await;
         mcp.denied(CONFIRM, confirm.clone()).await;
-        fixture.update(|s| {
-            s.revision = "r1";
-            s.env_rows = variables();
-        });
+        fixture
+            .update(|s| {
+                s.revision = "r1";
+                s.env_rows = variables();
+            })
+            .await;
     }
     let app = args(json!({"application_uuid":"app"}));
     for (name, input, permission) in [
@@ -356,19 +367,19 @@ async fn confirmation_scope_replay_and_provider_errors() {
             "deploy",
         ),
     ] {
-        fixture.update(|s| s.status = 403);
+        fixture.update(|s| s.status = 403).await;
         let text = mcp.denied(&format!("coolify_{name}"), input).await;
         assert!(text.contains(&format!("'{permission}'")));
         assert!(!text.contains("synthetic-error-body"));
     }
     for status in [401, 404, 500] {
-        fixture.update(|s| s.status = status);
+        fixture.update(|s| s.status = status).await;
         let text = mcp
             .denied("coolify_get_application", args(json!({"uuid":"app"})))
             .await;
         assert!(text.contains(&status.to_string()));
     }
-    fixture.update(|s| s.status = 200);
+    fixture.update(|s| s.status = 200).await;
     let before = fixture.provider_count();
     for (name, input) in [
         (
@@ -395,9 +406,14 @@ async fn confirmation_scope_replay_and_provider_errors() {
     ] {
         mcp.denied(&format!("coolify_{name}"), input).await;
     }
-    fixture.update(|s| s.enabled = false);
+    fixture.update(|s| s.enabled = false).await;
     mcp.denied("coolify_application_variables", app).await;
     assert_eq!(fixture.provider_count(), before);
+    assert_eq!(
+        fixture.panel_count(),
+        0,
+        "Coolify runtime must not ask Panel for accounts"
+    );
     let audit = fixture.audit(0).await;
     assert_eq!(
         audit, "[]",

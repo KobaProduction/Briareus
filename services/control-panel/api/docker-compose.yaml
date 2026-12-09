@@ -10,12 +10,9 @@ services:
       TZ: ${TZ:-Europe/Moscow}
       VALKEY_URL: redis://valkey:6379/0
       VALKEY_NAMESPACE: briareus:v1
-      CONTROL_PANEL_URL: http://control-panel-api:8000
       BRIAREUS_SERVICE_TOKEN: ${BRIAREUS_SERVICE_TOKEN:?}
       OTEL_SERVICE_NAME: briareus-control-panel-api
-      CONTROL_PANEL_ENCRYPTION_KEY: ${CONTROL_PANEL_ENCRYPTION_KEY:?}
-      # Optional during rollout: Appium admin returns 503 until provisioned.
-      APPIUM_MANAGEMENT_TOKEN: ${APPIUM_MANAGEMENT_TOKEN:-}
+      BRIAREUS_ENCRYPTION_KEY: ${BRIAREUS_ENCRYPTION_KEY:?}
       DEPLOYMENT_ENVIRONMENT: ${DEPLOYMENT_ENVIRONMENT:?}
       OTEL_NAMESPACE: ${OTEL_NAMESPACE:-briareus}
       OTEL_ENDPOINT: ${OTEL_ENDPOINT:-}

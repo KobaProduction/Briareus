@@ -21,6 +21,7 @@ pub mod policies;
 pub mod provider_verify;
 pub mod realtime;
 pub mod runtime;
+pub mod server_admin;
 pub mod skills;
 pub mod snapshots;
 

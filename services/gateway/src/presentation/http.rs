@@ -77,20 +77,31 @@ async fn handle(State(state): State<Arc<AppState>>, mut request: Request<Body>) 
             return StatusCode::METHOD_NOT_ALLOWED.into_response();
         }
         let mut limit = 100usize;
-        let mut seen = false;
+        let mut before: Option<u64> = None;
+        let mut keys = std::collections::BTreeSet::new();
         for (key, value) in
             url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
         {
-            if seen || key != "limit" {
+            if !keys.insert(key.to_string()) {
                 return StatusCode::BAD_REQUEST.into_response();
             }
-            limit = match value.parse::<usize>() {
-                Ok(v) if (1..=100).contains(&v) => v,
+            match key.as_ref() {
+                "limit" => {
+                    limit = match value.parse::<usize>() {
+                        Ok(v) if (1..=100).contains(&v) => v,
+                        _ => return StatusCode::BAD_REQUEST.into_response(),
+                    };
+                }
+                "before" => {
+                    before = match value.parse::<u64>() {
+                        Ok(v) => Some(v),
+                        _ => return StatusCode::BAD_REQUEST.into_response(),
+                    };
+                }
                 _ => return StatusCode::BAD_REQUEST.into_response(),
-            };
-            seen = true;
+            }
         }
-        let mut response = match state.mcp.audit_recent(limit).await {
+        let mut response = match state.mcp.audit_recent(before, limit).await {
             Ok(value) => axum::Json(value).into_response(),
             Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };

@@ -266,10 +266,16 @@ fn appium_hand_has_no_control_panel_runtime_environment_or_dependency() {
     ] {
         let service = &model["services"]["appium-mcp-hand"];
         let env = object(&service["environment"]).unwrap();
+        // A shared service credential authenticates inbound Panel-to-Hand
+        // management traffic. It is not a dependency on Panel availability.
+        assert_eq!(
+            env.get("BRIAREUS_SERVICE_TOKEN"),
+            Some(&json!("${BRIAREUS_SERVICE_TOKEN:?}"))
+        );
         for forbidden in [
             "CONTROL_PANEL_URL",
             "CONTROL_PANEL_UI_URL",
-            "BRIAREUS_SERVICE_TOKEN",
+            "APPIUM_MANAGEMENT_TOKEN",
             "PANEL_API_URL",
         ] {
             assert!(

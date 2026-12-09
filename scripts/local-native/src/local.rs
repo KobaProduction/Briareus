@@ -242,6 +242,37 @@ pub fn ensure_dependency_environment(runtime: &Path) -> Result<()> {
     }
     append_missing(runtime, &missing)
 }
+/// Preserve the existing Fernet key when updating local V1 environments.
+/// Never invent a second key or silently change credentials already at rest.
+fn ensure_owner_encryption_key(runtime: &Path) -> Result<()> {
+    let values = validate_inputs(runtime)?;
+    match (
+        values.get("BRIAREUS_ENCRYPTION_KEY"),
+        values.get("CONTROL_PANEL_ENCRYPTION_KEY"),
+    ) {
+        (Some(current), Some(legacy)) => {
+            ensure!(
+                !current.is_empty() && current == legacy,
+                "Local encryption key names have different values; refuse implicit rotation"
+            );
+        }
+        (Some(current), None) => {
+            ensure!(!current.is_empty(), "Local encryption key is empty");
+        }
+        (None, Some(legacy)) => {
+            ensure!(!legacy.is_empty(), "Legacy local encryption key is empty");
+            append_missing(
+                runtime,
+                &BTreeMap::from([("BRIAREUS_ENCRYPTION_KEY".into(), legacy.clone())]),
+            )?;
+        }
+        (None, None) => {
+            ensure!(false, "Missing local BRIAREUS_ENCRYPTION_KEY");
+        }
+    }
+    Ok(())
+}
+
 pub fn preserve_configuration(runtime: &Path, config: &Value, state: &Path) -> Result<()> {
     ensure!(
         config.get("environment_aliases").is_none(),
@@ -315,7 +346,7 @@ impl<R: Runner> Local<R> {
             let values = [
                 ("BRIAREUS_LOCAL_STATE_DIR", self.state.display().to_string()),
                 ("BRIAREUS_SERVICE_TOKEN", identity::token(48)?),
-                ("CONTROL_PANEL_ENCRYPTION_KEY", encoded),
+                ("BRIAREUS_ENCRYPTION_KEY", encoded),
                 ("BROWSER_CONTROL_TOKEN", identity::token(48)?),
                 ("ZITADEL_MASTERKEY", identity::hex_secret(16)?),
                 ("ZITADEL_POSTGRES_PASSWORD", identity::token(48)?),
@@ -338,6 +369,7 @@ impl<R: Runner> Local<R> {
         preserve_configuration(&runtime, &self.config, &self.state)?;
         ensure_deployment_environment(&runtime)?;
         ensure_dependency_environment(&runtime)?;
+        ensure_owner_encryption_key(&runtime)?;
         self.identity_routes()?;
         println!(
             "Local state ready: {}; existing credentials preserved.",
@@ -890,6 +922,27 @@ mod tests {
         assert!(local_state(root, &json!({"state_directory":".local/briareus-v1"})).is_ok());
     }
     #[test]
+    fn legacy_local_encryption_key_is_adopted_idempotently_without_rotation() {
+        let (_dir, local) = fixture();
+        fs::create_dir_all(&local.state).unwrap();
+        let path = local.runtime();
+        fs::write(&path, "CONTROL_PANEL_ENCRYPTION_KEY=original=protected\n").unwrap();
+        ensure_owner_encryption_key(&path).unwrap();
+        let initial = fs::read(&path).unwrap();
+        ensure_owner_encryption_key(&path).unwrap();
+        assert_eq!(initial, fs::read(&path).unwrap());
+        let values = runtime_values(&path).unwrap();
+        assert_eq!(values["BRIAREUS_ENCRYPTION_KEY"], "original=protected");
+        assert_eq!(values["CONTROL_PANEL_ENCRYPTION_KEY"], "original=protected");
+        fs::write(
+            &path,
+            "CONTROL_PANEL_ENCRYPTION_KEY=original=protected\nBRIAREUS_ENCRYPTION_KEY=changed\n",
+        )
+        .unwrap();
+        assert!(ensure_owner_encryption_key(&path).is_err());
+    }
+
+    #[test]
     fn initial_private_state_is_idempotent_and_does_not_replace_existing_tokens() {
         let (_dir, local) = fixture();
         fs::create_dir_all(local.root.join("tests/fixtures/zitadel")).unwrap();
@@ -909,6 +962,8 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), before);
         let values = runtime_values(&path).unwrap();
         assert!(!values["BRIAREUS_SERVICE_TOKEN"].is_empty());
+        assert!(!values["BRIAREUS_ENCRYPTION_KEY"].is_empty());
+        assert!(!values.contains_key("CONTROL_PANEL_ENCRYPTION_KEY"));
         assert!(!values["POSTGRES_PASSWORD"].is_empty());
         assert!(
             fs::read_to_string(local.state.join("identity-routes.yaml"))

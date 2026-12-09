@@ -36,9 +36,137 @@ fn local_port() -> u16 {
         .unwrap()
         .port()
 }
+/// A disposable loopback PostgreSQL instance for the real Server Hand.
+/// This test never consumes a production database URL, password or schema.
+struct DisposableServerPg {
+    root: tempfile::TempDir,
+    bin: PathBuf,
+    port: u16,
+}
+impl DisposableServerPg {
+    fn start() -> Self {
+        let bin = std::env::var("BRIAREUS_TEST_PG_BIN_DIR")
+            .map(PathBuf::from)
+            .or_else(|_| {
+                let output = Command::new("pg_config").arg("--bindir").output()?;
+                if !output.status.success() {
+                    return Err(std::io::Error::other("pg_config unavailable"));
+                }
+                Ok(PathBuf::from(
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                ))
+            })
+            .expect("disposable PostgreSQL binaries required");
+        assert!(
+            bin.is_absolute()
+                && bin.join("initdb").is_file()
+                && bin.join("pg_ctl").is_file()
+                && bin.join("psql").is_file(),
+            "a disposable PostgreSQL toolchain is required"
+        );
+        let root = tempfile::Builder::new()
+            .prefix("briareus-gateway-server-owner-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let data = root.path().join("data");
+        let socket = root.path().join("socket");
+        fs::create_dir(&socket).unwrap();
+        let port = local_port();
+        let init = Command::new(bin.join("initdb"))
+            .args([
+                "--no-instructions",
+                "--auth-local=trust",
+                "--auth-host=trust",
+                "-U",
+                "postgres",
+                "-D",
+            ])
+            .arg(&data)
+            .output()
+            .expect("disposable initdb executable");
+        assert!(
+            init.status.success(),
+            "disposable initdb failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        let start = Command::new(bin.join("pg_ctl"))
+            .arg("-D")
+            .arg(&data)
+            .arg("-o")
+            .arg(format!(
+                "-c listen_addresses=127.0.0.1 -c unix_socket_directories={} -p {port}",
+                socket.display()
+            ))
+            .arg("-l")
+            .arg(root.path().join("postgres.log"))
+            .args(["-w", "start"])
+            .output()
+            .expect("disposable PostgreSQL launcher");
+        assert!(
+            start.status.success(),
+            "disposable PostgreSQL failed: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let fixture = Self { root, bin, port };
+        fixture.psql([
+            "-c",
+            "CREATE TABLE public.runtime_settings (id INTEGER PRIMARY KEY, terminal_max_concurrent_processes INTEGER NOT NULL, terminal_max_exec_timeout_seconds INTEGER NOT NULL, terminal_max_job_runtime_seconds INTEGER NOT NULL); INSERT INTO public.runtime_settings VALUES (1, 1, 10, 30)",
+        ]);
+        let migration =
+            self::root().join("services/hands/server/migrations/0001_owner_terminal_policy.sql");
+        assert!(
+            migration.is_file(),
+            "Server owner policy migration required"
+        );
+        fixture.psql(["-f", migration.to_str().expect("UTF-8 repository path")]);
+        fixture
+    }
+
+    fn psql<const N: usize>(&self, arguments: [&str; N]) {
+        let output = Command::new(self.bin.join("psql"))
+            .args(["-X", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1"])
+            .arg("-p")
+            .arg(self.port.to_string())
+            .args(["-U", "postgres", "-d", "postgres"])
+            .args(arguments)
+            .output()
+            .expect("disposable psql");
+        assert!(
+            output.status.success(),
+            "disposable owner policy seed failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn set_env(&self, command: &mut Command) {
+        command
+            .env("POSTGRES_HOST", "127.0.0.1")
+            .env("POSTGRES_PORT", self.port.to_string())
+            .env("POSTGRES_USERNAME", "postgres")
+            .env("POSTGRES_DATABASE", "postgres")
+            .env("POSTGRES_PASSWORD", "synthetic-only-server-fixture");
+    }
+}
+impl Drop for DisposableServerPg {
+    fn drop(&mut self) {
+        let stopped = Command::new(self.bin.join("pg_ctl"))
+            .arg("-D")
+            .arg(self.root.path().join("data"))
+            .args(["-m", "immediate", "-w", "stop"])
+            .output()
+            .is_ok_and(|r| r.status.success());
+        if !stopped {
+            let placeholder = tempfile::tempdir().unwrap();
+            let retained = std::mem::replace(&mut self.root, placeholder).keep();
+            eprintln!("Review disposable PostgreSQL before cleanup: {retained:?}");
+        }
+    }
+}
+
 struct FixtureProcess {
     child: Child,
     _home: tempfile::TempDir,
+    _postgres: Option<DisposableServerPg>,
     log: PathBuf,
     origin: String,
 }
@@ -52,6 +180,7 @@ impl FixtureProcess {
     async fn start(gitlab: bool) -> Self {
         let port = local_port();
         let home = tempfile::tempdir().unwrap();
+        let postgres = (!gitlab).then(DisposableServerPg::start);
         let log = home
             .path()
             .join(if gitlab { "gitlab.log" } else { "server.log" });
@@ -76,7 +205,6 @@ impl FixtureProcess {
             )
             .env("BIND_HOST", "127.0.0.1")
             .env("PORT", port.to_string())
-            .env("CONTROL_PANEL_URL", "http://127.0.0.1:1")
             .env("BRIAREUS_SERVICE_TOKEN", "fixture-private-token")
             .env("RUST_MCP_DISCOVERY_ENABLED", "false")
             .env("SERVER_MOUNT_PATH", home.path().join("workspace"))
@@ -90,11 +218,15 @@ impl FixtureProcess {
                 .env("TERMINAL_CACHE_ROOT", home.path().join("cache"))
                 .env("DEPLOYMENT_ENVIRONMENT", "fixture");
         }
+        if let Some(pg) = &postgres {
+            pg.set_env(&mut command);
+        }
         let child = command.spawn().expect("start local-only real Hand");
         let origin = format!("http://127.0.0.1:{port}");
         let mut fixture = Self {
             child,
             _home: home,
+            _postgres: postgres,
             log,
             origin,
         };
@@ -303,7 +435,7 @@ async fn real_server_and_gitlab_hands_preserve_native_tools_across_gateway_resta
     let server_tools = server_tools["result"]["tools"]
         .as_array()
         .expect("Server tool catalog");
-    assert_eq!(server_tools.len(), 29);
+    assert_eq!(server_tools.len(), 31);
     assert!(
         server_tools
             .iter()

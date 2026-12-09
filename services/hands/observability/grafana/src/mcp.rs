@@ -9,10 +9,10 @@ use std::{
 
 use axum::{Router, routing::get};
 use briareus_hand_core::{
-    DiscoveryConfig, DiscoveryRegistry, HandError, PanelAccountDirectory, ServiceIdentity,
-    Telemetry, TelemetryConfig,
+    DiscoveryConfig, DiscoveryRegistry, HandError, ServiceIdentity, Telemetry, TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
+use briareus_owner_accounts::{Owner, OwnerStore, owner_accounts_router};
 use rmcp::{
     Json, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -88,7 +88,7 @@ fn output(result: Result<Value, HandError>) -> Result<Json<OutputEnvelope>, Stri
 
 #[derive(Clone)]
 pub struct GrafanaHand {
-    api: Arc<GrafanaApi<PanelAccountDirectory>>,
+    api: Arc<GrafanaApi<OwnerStore>>,
     telemetry: Telemetry,
     tool_router: ToolRouter<Self>,
     policy: crate::policy_store::PolicyStore,
@@ -97,7 +97,7 @@ pub struct GrafanaHand {
 #[tool_router(router = tool_router)]
 impl GrafanaHand {
     fn new(
-        api: GrafanaApi<PanelAccountDirectory>,
+        api: GrafanaApi<OwnerStore>,
         telemetry: Telemetry,
         policy: crate::policy_store::PolicyStore,
     ) -> Result<Self, HandError> {
@@ -3767,10 +3767,9 @@ fn router(server: GrafanaHand, settings: PrivateMcpSettings, environment: String
 
 pub async fn run() -> anyhow::Result<()> {
     // Intentionally no fallback to guest privileges or a baked-in service token.
-    let panel_url =
-        env::var("CONTROL_PANEL_URL").unwrap_or_else(|_| "http://control-panel-api:8000".into());
     let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
-    let directory = PanelAccountDirectory::new(&panel_url, &token, "grafana")?;
+    let directory = OwnerStore::from_env(Owner::Grafana).await?;
+    let owner_management = owner_accounts_router(directory.clone(), &token)?;
     // Reuse provider HTTP connection pools only after every account lookup;
     // zero disables pooling. Bounded to avoid uncontrolled per-account memory.
     let configured_capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
@@ -3817,7 +3816,8 @@ pub async fn run() -> anyhow::Result<()> {
         settings,
         env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
     )
-    .merge(management);
+    .merge(management)
+    .merge(owner_management);
     let discovery_enabled = matches!(
         env::var("RUST_MCP_DISCOVERY_ENABLED").as_deref(),
         Ok("true")
