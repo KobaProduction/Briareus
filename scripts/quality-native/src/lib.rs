@@ -314,6 +314,7 @@ pub fn verify_implementation_language(root: &Path) -> Result<()> {
 
 pub fn static_checks(root: &Path) -> Result<()> {
     verify_implementation_language(root)?;
+    rust_structure::check(root)?;
     native_checks(root, "scripts/quality-native/Cargo.toml")
 }
 const API_MANIFEST: &str = "services/control-panel/api/Cargo.toml";
@@ -517,6 +518,7 @@ fn validate_with(
 pub mod ci_plan;
 pub mod marketplace;
 pub mod native_validation;
+pub mod rust_structure;
 
 #[cfg(test)]
 mod tests;

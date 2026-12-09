@@ -1,0 +1,1229 @@
+{
+  "schema": 1,
+  "exceptions": {
+    "scripts/brand-native/src/lib.rs::build_all#0": {
+      "lines": 109,
+      "branch_score": 23,
+      "max_nesting": 3,
+      "args": 1
+    },
+    "scripts/brand-native/src/lib.rs::namespace_ids#0": {
+      "lines": 38,
+      "branch_score": 27,
+      "max_nesting": 4,
+      "args": 2
+    },
+    "scripts/brand-native/src/main.rs::run#0": {
+      "lines": 88,
+      "branch_score": 4,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "scripts/local-native/src/main.rs::run#0": {
+      "lines": 84,
+      "branch_score": 7,
+      "max_nesting": 3,
+      "args": 0
+    },
+    "scripts/quality-native/src/main.rs::main#0": {
+      "lines": 110,
+      "branch_score": 40,
+      "max_nesting": 3,
+      "args": 0
+    },
+    "services/control-panel/api/src/acceptance.rs::Fixture::start_at#0": {
+      "lines": 132,
+      "branch_score": 3,
+      "max_nesting": 1,
+      "args": 1
+    },
+    "services/control-panel/api/src/acceptance.rs::account_verification_preserves_provider_evidence_and_panel_identity#0": {
+      "lines": 84,
+      "branch_score": 2,
+      "max_nesting": 1,
+      "args": 0
+    },
+    "services/control-panel/api/src/acceptance.rs::admin_accounts_settings_audit_and_identity#0": {
+      "lines": 228,
+      "branch_score": 1,
+      "max_nesting": 1,
+      "args": 0
+    },
+    "services/control-panel/api/src/acceptance.rs::admin_hand_calls_files_coverage_and_realtime#0": {
+      "lines": 280,
+      "branch_score": 4,
+      "max_nesting": 1,
+      "args": 0
+    },
+    "services/control-panel/api/src/acceptance.rs::server_panel_wire#0": {
+      "lines": 128,
+      "branch_score": 3,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "services/control-panel/api/src/acceptance.rs::skills_admin_and_private_reader_boundary#0": {
+      "lines": 163,
+      "branch_score": 0,
+      "max_nesting": 0,
+      "args": 0
+    },
+    "services/control-panel/api/src/acceptance.rs::skills_local_editor_http_contract#0": {
+      "lines": 147,
+      "branch_score": 0,
+      "max_nesting": 0,
+      "args": 0
+    },
+    "services/control-panel/api/src/acceptance/fanout.rs::exercise_fanout#0": {
+      "lines": 82,
+      "branch_score": 1,
+      "max_nesting": 1,
+      "args": 1
+    },
+    "services/control-panel/api/src/accounts.rs::Account::normalize#0": {
+      "lines": 100,
+      "branch_score": 30,
+      "max_nesting": 2,
+      "args": 4
+    },
+    "services/control-panel/api/src/accounts.rs::Accounts::update#0": {
+      "lines": 91,
+      "branch_score": 9,
+      "max_nesting": 2,
+      "args": 5
+    },
+    "services/control-panel/api/src/accounts.rs::owner_mutation#0": {
+      "lines": 88,
+      "branch_score": 16,
+      "max_nesting": 2,
+      "args": 2
+    },
+    "services/control-panel/api/src/admin.rs::verify_candidate#0": {
+      "lines": 104,
+      "branch_score": 26,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/control-panel/api/src/admin_hands.rs::routes#0": {
+      "lines": 96,
+      "branch_score": 0,
+      "max_nesting": 0,
+      "args": 0
+    },
+    "services/control-panel/api/src/admin_settings.rs::update#0": {
+      "lines": 239,
+      "branch_score": 35,
+      "max_nesting": 3,
+      "args": 2
+    },
+    "services/control-panel/api/src/files.rs::Files::stats#0": {
+      "lines": 54,
+      "branch_score": 23,
+      "max_nesting": 4,
+      "args": 1
+    },
+    "services/control-panel/api/src/migrations.rs::pg_validate#0": {
+      "lines": 90,
+      "branch_score": 16,
+      "max_nesting": 3,
+      "args": 2
+    },
+    "services/control-panel/api/src/migrations.rs::run#0": {
+      "lines": 268,
+      "branch_score": 83,
+      "max_nesting": 6,
+      "args": 1
+    },
+    "services/control-panel/api/src/provider_verify.rs::verify#0": {
+      "lines": 132,
+      "branch_score": 34,
+      "max_nesting": 3,
+      "args": 1
+    },
+    "services/control-panel/api/src/runtime.rs::Runtime::from_env#0": {
+      "lines": 118,
+      "branch_score": 2,
+      "max_nesting": 1,
+      "args": 0
+    },
+    "services/control-panel/api/src/runtime.rs::Runtime::workers#0": {
+      "lines": 159,
+      "branch_score": 49,
+      "max_nesting": 4,
+      "args": 1
+    },
+    "services/control-panel/api/src/skills/mod.rs::SkillsClient::forward#0": {
+      "lines": 129,
+      "branch_score": 27,
+      "max_nesting": 2,
+      "args": 6
+    },
+    "services/control-panel/api/tests/native/accounts_contract.rs::exercise#0": {
+      "lines": 396,
+      "branch_score": 5,
+      "max_nesting": 1,
+      "args": 1
+    },
+    "services/control-panel/api/tests/native/audit_contract.rs::exercise#0": {
+      "lines": 225,
+      "branch_score": 5,
+      "max_nesting": 2,
+      "args": 1
+    },
+    "services/control-panel/api/tests/native/internal_contract.rs::exercise#0": {
+      "lines": 315,
+      "branch_score": 2,
+      "max_nesting": 1,
+      "args": 1
+    },
+    "services/control-panel/api/tests/native/policy_contract.rs::exercise#0": {
+      "lines": 247,
+      "branch_score": 3,
+      "max_nesting": 1,
+      "args": 1
+    },
+    "services/control-panel/api/tests/native/skills_contract.rs::delegated#0": {
+      "lines": 354,
+      "branch_score": 0,
+      "max_nesting": 0,
+      "args": 1
+    },
+    "services/control-panel/api/tests/native/skills_contract.rs::exercise#0": {
+      "lines": 206,
+      "branch_score": 1,
+      "max_nesting": 1,
+      "args": 1
+    },
+    "services/control-panel/api/tests/native_postgres.rs::postgres_baseline_fresh_adoption_and_fail_closed#0": {
+      "lines": 210,
+      "branch_score": 0,
+      "max_nesting": 0,
+      "args": 0
+    },
+    "services/gateway/src/bootstrap.rs::run#0": {
+      "lines": 146,
+      "branch_score": 7,
+      "max_nesting": 1,
+      "args": 0
+    },
+    "services/gateway/src/infrastructure/oidc_client.rs::GatewayOidcClient::complete#0": {
+      "lines": 103,
+      "branch_score": 15,
+      "max_nesting": 2,
+      "args": 4
+    },
+    "services/gateway/src/presentation/browser_sockets.rs::relay#0": {
+      "lines": 125,
+      "branch_score": 7,
+      "max_nesting": 2,
+      "args": 2
+    },
+    "services/gateway/src/presentation/browser_sockets.rs::route#0": {
+      "lines": 88,
+      "branch_score": 15,
+      "max_nesting": 2,
+      "args": 4
+    },
+    "services/gateway/src/presentation/http.rs::handle#0": {
+      "lines": 221,
+      "branch_score": 88,
+      "max_nesting": 4,
+      "args": 2
+    },
+    "services/gateway/src/presentation/mcp/audit.rs::Observer::response_chunk#0": {
+      "lines": 26,
+      "branch_score": 22,
+      "max_nesting": 5,
+      "args": 2
+    },
+    "services/gateway/src/presentation/mcp/audit.rs::Observer::sse_complete_line#0": {
+      "lines": 25,
+      "branch_score": 17,
+      "max_nesting": 5,
+      "args": 1
+    },
+    "services/gateway/src/presentation/mcp/journal.rs::AuditJournal::open#0": {
+      "lines": 85,
+      "branch_score": 23,
+      "max_nesting": 3,
+      "args": 2
+    },
+    "services/gateway/src/presentation/mcp/mod.rs::McpGateway::handle#0": {
+      "lines": 245,
+      "branch_score": 39,
+      "max_nesting": 2,
+      "args": 5
+    },
+    "services/gateway/src/presentation/mcp/tests.rs::concurrent_wire_sessions_keep_all_48_tool_calls_isolated_and_revocable#0": {
+      "lines": 163,
+      "branch_score": 5,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "services/gateway/src/presentation/mcp/tests.rs::transparent_tools_resources_prompts_and_sessions_match_direct_hands#0": {
+      "lines": 165,
+      "branch_score": 6,
+      "max_nesting": 3,
+      "args": 0
+    },
+    "services/gateway/src/presentation/proxy.rs::Proxy::forward#0": {
+      "lines": 122,
+      "branch_score": 36,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/gateway/tests/native_control_panel_runtime.rs::gateway_browser_code_pkce_session_csrf_refresh_and_logout_preserve_private_authority#0": {
+      "lines": 192,
+      "branch_score": 0,
+      "max_nesting": 0,
+      "args": 0
+    },
+    "services/gateway/tests/native_mcp_sessions.rs::authenticated_frontend_sessions_relay_real_mcp_tools_resources_prompts_and_isolate_hands#0": {
+      "lines": 201,
+      "branch_score": 7,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "services/gateway/tests/native_mcp_sessions.rs::authenticated_gateway_calls_real_appium_without_running_control_panel#0": {
+      "lines": 294,
+      "branch_score": 14,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "services/hands/analysis-g/src/catalog.rs::Catalog::new#0": {
+      "lines": 121,
+      "branch_score": 49,
+      "max_nesting": 5,
+      "args": 1
+    },
+    "services/hands/analysis-g/src/mcp.rs::tests::two_independent_mcp_services_forward_once_and_keep_concurrency#0": {
+      "lines": 168,
+      "branch_score": 0,
+      "max_nesting": 0,
+      "args": 0
+    },
+    "services/hands/analysis-g/tests/firmware_acceptance.rs::existing_firmware_acceptance#0": {
+      "lines": 363,
+      "branch_score": 56,
+      "max_nesting": 4,
+      "args": 1
+    },
+    "services/hands/analysis-g/tests/firmware_acceptance.rs::real_firmware_job#0": {
+      "lines": 179,
+      "branch_score": 20,
+      "max_nesting": 3,
+      "args": 0
+    },
+    "services/hands/analysis-g/tests/java_acceptance.rs::real_java_project_roundtrip#0": {
+      "lines": 685,
+      "branch_score": 32,
+      "max_nesting": 3,
+      "args": 0
+    },
+    "services/hands/appium/src/engine.rs::WebDriver::operation#0": {
+      "lines": 111,
+      "branch_score": 35,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/hands/appium/tests/registry.rs::profile_changes_are_live_durable_revisioned_and_never_steal_active_lease#0": {
+      "lines": 292,
+      "branch_score": 0,
+      "max_nesting": 0,
+      "args": 0
+    },
+    "services/hands/ghidra/src/catalog.rs::Catalog::with_jobs#0": {
+      "lines": 214,
+      "branch_score": 48,
+      "max_nesting": 4,
+      "args": 4
+    },
+    "services/hands/ghidra/src/catalog.rs::Catalog::with_supervisor#0": {
+      "lines": 226,
+      "branch_score": 36,
+      "max_nesting": 3,
+      "args": 5
+    },
+    "services/hands/ghidra/src/catalog.rs::native_entry#0": {
+      "lines": 56,
+      "branch_score": 21,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "services/hands/ghidra/src/catalog.rs::transfer_contract#0": {
+      "lines": 133,
+      "branch_score": 11,
+      "max_nesting": 2,
+      "args": 1
+    },
+    "services/hands/ghidra/src/catalog.rs::transfer_entries#0": {
+      "lines": 91,
+      "branch_score": 14,
+      "max_nesting": 1,
+      "args": 1
+    },
+    "services/hands/ghidra/src/dispatch.rs::NativeRequest::from_descriptor#0": {
+      "lines": 116,
+      "branch_score": 42,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/hands/ghidra/src/firmware_job.rs::import#0": {
+      "lines": 144,
+      "branch_score": 66,
+      "max_nesting": 3,
+      "args": 6
+    },
+    "services/hands/ghidra/src/firmware_job.rs::plan#0": {
+      "lines": 72,
+      "branch_score": 21,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "services/hands/ghidra/src/jobs.rs::Jobs::execute#0": {
+      "lines": 67,
+      "branch_score": 34,
+      "max_nesting": 4,
+      "args": 4
+    },
+    "services/hands/ghidra/src/jobs.rs::Jobs::run#0": {
+      "lines": 81,
+      "branch_score": 12,
+      "max_nesting": 2,
+      "args": 4
+    },
+    "services/hands/ghidra/src/jobs.rs::Jobs::start#0": {
+      "lines": 110,
+      "branch_score": 25,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "services/hands/ghidra/src/jobs.rs::Jobs::start_project_analysis_with_export#0": {
+      "lines": 117,
+      "branch_score": 47,
+      "max_nesting": 5,
+      "args": 4
+    },
+    "services/hands/ghidra/src/jobs.rs::Jobs::verify_project_analysis#0": {
+      "lines": 240,
+      "branch_score": 101,
+      "max_nesting": 5,
+      "args": 4
+    },
+    "services/hands/ghidra/src/jobs.rs::Journal::open#0": {
+      "lines": 118,
+      "branch_score": 29,
+      "max_nesting": 2,
+      "args": 1
+    },
+    "services/hands/ghidra/src/main.rs::main#0": {
+      "lines": 220,
+      "branch_score": 18,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "services/hands/ghidra/src/mcp.rs::Ghidra::invoke#0": {
+      "lines": 183,
+      "branch_score": 44,
+      "max_nesting": 4,
+      "args": 3
+    },
+    "services/hands/ghidra/src/mcp.rs::Ghidra::local#0": {
+      "lines": 470,
+      "branch_score": 60,
+      "max_nesting": 4,
+      "args": 4
+    },
+    "services/hands/ghidra/src/project_analysis.rs::ProjectAnalysisJob::validate#0": {
+      "lines": 60,
+      "branch_score": 40,
+      "max_nesting": 1,
+      "args": 1
+    },
+    "services/hands/ghidra/src/project_analysis.rs::export_program#0": {
+      "lines": 86,
+      "branch_score": 9,
+      "max_nesting": 2,
+      "args": 7
+    },
+    "services/hands/ghidra/src/project_analysis.rs::inventory#0": {
+      "lines": 79,
+      "branch_score": 30,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/hands/ghidra/src/project_analysis.rs::run#0": {
+      "lines": 696,
+      "branch_score": 227,
+      "max_nesting": 5,
+      "args": 6
+    },
+    "services/hands/ghidra/src/project_analysis.rs::semantic_candidates#0": {
+      "lines": 89,
+      "branch_score": 37,
+      "max_nesting": 2,
+      "args": 6
+    },
+    "services/hands/ghidra/src/project_export.rs::export#0": {
+      "lines": 142,
+      "branch_score": 21,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "services/hands/ghidra/src/project_export.rs::verify_complete_export#0": {
+      "lines": 102,
+      "branch_score": 52,
+      "max_nesting": 4,
+      "args": 4
+    },
+    "services/hands/ghidra/src/project_relations.rs::collect_services#0": {
+      "lines": 100,
+      "branch_score": 22,
+      "max_nesting": 2,
+      "args": 6
+    },
+    "services/hands/ghidra/src/project_relations.rs::dependency_closure#0": {
+      "lines": 162,
+      "branch_score": 73,
+      "max_nesting": 4,
+      "args": 4
+    },
+    "services/hands/ghidra/src/project_relations.rs::link_scope#0": {
+      "lines": 388,
+      "branch_score": 161,
+      "max_nesting": 5,
+      "args": 7
+    },
+    "services/hands/ghidra/src/project_resume.rs::PartialCheckpoint::load#0": {
+      "lines": 103,
+      "branch_score": 54,
+      "max_nesting": 5,
+      "args": 6
+    },
+    "services/hands/ghidra/src/projects.rs::ProjectPool::control_worker#0": {
+      "lines": 113,
+      "branch_score": 38,
+      "max_nesting": 3,
+      "args": 6
+    },
+    "services/hands/ghidra/src/projects.rs::ProjectPool::create_project#0": {
+      "lines": 89,
+      "branch_score": 20,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/hands/ghidra/src/projects.rs::ProjectPool::list_projects#0": {
+      "lines": 64,
+      "branch_score": 26,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/hands/ghidra/src/projects.rs::ProjectPool::open_project#0": {
+      "lines": 123,
+      "branch_score": 29,
+      "max_nesting": 3,
+      "args": 2
+    },
+    "services/hands/ghidra/src/transfer.rs::Transfers::export#0": {
+      "lines": 124,
+      "branch_score": 27,
+      "max_nesting": 2,
+      "args": 6
+    },
+    "services/hands/ghidra/src/transfer.rs::Transfers::import#0": {
+      "lines": 105,
+      "branch_score": 30,
+      "max_nesting": 2,
+      "args": 7
+    },
+    "services/hands/ghidra/tests/native_project_jobs.rs::setup#0": {
+      "lines": 372,
+      "branch_score": 65,
+      "max_nesting": 4,
+      "args": 1
+    },
+    "services/hands/infrastructure/coolify/src/mcp.rs::run#0": {
+      "lines": 101,
+      "branch_score": 2,
+      "max_nesting": 1,
+      "args": 0
+    },
+    "services/hands/infrastructure/coolify/src/operations.rs::Operation::execute#0": {
+      "lines": 130,
+      "branch_score": 2,
+      "max_nesting": 1,
+      "args": 2
+    },
+    "services/hands/observability/grafana/src/agento11y.rs::path#0": {
+      "lines": 169,
+      "branch_score": 32,
+      "max_nesting": 4,
+      "args": 3
+    },
+    "services/hands/observability/grafana/src/alerting.rs::GrafanaApi::alert_routing_read#0": {
+      "lines": 81,
+      "branch_score": 10,
+      "max_nesting": 2,
+      "args": 2
+    },
+    "services/hands/observability/grafana/src/alerting.rs::GrafanaApi::alert_rules_read#0": {
+      "lines": 106,
+      "branch_score": 29,
+      "max_nesting": 3,
+      "args": 2
+    },
+    "services/hands/observability/grafana/src/alerting.rs::rule_body#0": {
+      "lines": 90,
+      "branch_score": 27,
+      "max_nesting": 3,
+      "args": 1
+    },
+    "services/hands/observability/grafana/src/cloud_extra.rs::azure_metric_model#0": {
+      "lines": 47,
+      "branch_score": 22,
+      "max_nesting": 2,
+      "args": 1
+    },
+    "services/hands/observability/grafana/src/dashboard.rs::GrafanaApi::edit_dashboard#0": {
+      "lines": 103,
+      "branch_score": 25,
+      "max_nesting": 3,
+      "args": 2
+    },
+    "services/hands/observability/grafana/src/dashboard.rs::path#0": {
+      "lines": 51,
+      "branch_score": 27,
+      "max_nesting": 5,
+      "args": 1
+    },
+    "services/hands/observability/grafana/src/datasource_config.rs::GrafanaApi::update_datasource#0": {
+      "lines": 86,
+      "branch_score": 14,
+      "max_nesting": 2,
+      "args": 2
+    },
+    "services/hands/observability/grafana/src/dbo11y.rs::route#0": {
+      "lines": 121,
+      "branch_score": 32,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/hands/observability/grafana/src/docs.rs::headings#0": {
+      "lines": 39,
+      "branch_score": 23,
+      "max_nesting": 4,
+      "args": 1
+    },
+    "services/hands/observability/grafana/src/loki_analysis.rs::GrafanaApi::loki_analysis#0": {
+      "lines": 136,
+      "branch_score": 26,
+      "max_nesting": 3,
+      "args": 2
+    },
+    "services/hands/observability/grafana/src/mcp.rs::run#0": {
+      "lines": 89,
+      "branch_score": 2,
+      "max_nesting": 1,
+      "args": 0
+    },
+    "services/hands/observability/grafana/src/navigation.rs::link#0": {
+      "lines": 85,
+      "branch_score": 27,
+      "max_nesting": 3,
+      "args": 2
+    },
+    "services/hands/observability/grafana/src/search_backends.rs::GrafanaApi::elasticsearch#0": {
+      "lines": 81,
+      "branch_score": 15,
+      "max_nesting": 2,
+      "args": 2
+    },
+    "services/hands/observability/grafana/src/tempo_extra.rs::aggregate#0": {
+      "lines": 80,
+      "branch_score": 27,
+      "max_nesting": 5,
+      "args": 2
+    },
+    "services/hands/observability/grafana/src/tempo_extra.rs::spanset#0": {
+      "lines": 53,
+      "branch_score": 26,
+      "max_nesting": 4,
+      "args": 1
+    },
+    "services/hands/observability/grafana/tests/native_wire.rs::grafana_all_legacy_read_owners_preserve_provider_wire_contracts#0": {
+      "lines": 297,
+      "branch_score": 7,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "services/hands/observability/grafana/tests/native_wire.rs::grafana_all_legacy_write_owners_require_confirmation_and_validate_payloads#0": {
+      "lines": 180,
+      "branch_score": 4,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "services/hands/observability/grafana/tests/native_wire.rs::handle_mutation#0": {
+      "lines": 211,
+      "branch_score": 68,
+      "max_nesting": 3,
+      "args": 5
+    },
+    "services/hands/observability/signoz/src/mcp.rs::run#0": {
+      "lines": 87,
+      "branch_score": 2,
+      "max_nesting": 1,
+      "args": 0
+    },
+    "services/hands/observability/signoz/tests/native_mcp_contracts.rs::check_catalog_and_wire#0": {
+      "lines": 166,
+      "branch_score": 6,
+      "max_nesting": 2,
+      "args": 1
+    },
+    "services/hands/observability/signoz/tests/native_network_safety.rs::real_binary_rejects_untrusted_origins_and_bounds_provider_errors#0": {
+      "lines": 233,
+      "branch_score": 7,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "services/hands/serena/src/mcp.rs::run#0": {
+      "lines": 84,
+      "branch_score": 3,
+      "max_nesting": 1,
+      "args": 0
+    },
+    "services/hands/serena/tests/mcp_contracts.rs::real_upstream_symbols_references_and_edit#0": {
+      "lines": 176,
+      "branch_score": 6,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "services/hands/server/src/git_push.rs::Execution::hooks_match#0": {
+      "lines": 56,
+      "branch_score": 23,
+      "max_nesting": 2,
+      "args": 1
+    },
+    "services/hands/server/src/git_push.rs::PushRequest::valid_wire#0": {
+      "lines": 29,
+      "branch_score": 21,
+      "max_nesting": 0,
+      "args": 1
+    },
+    "services/hands/server/src/jobs.rs::Jobs::start_inner#0": {
+      "lines": 162,
+      "branch_score": 16,
+      "max_nesting": 4,
+      "args": 3
+    },
+    "services/hands/server/src/main.rs::main#0": {
+      "lines": 164,
+      "branch_score": 28,
+      "max_nesting": 4,
+      "args": 0
+    },
+    "services/hands/server/src/mcp.rs::Hand::sync_dispatch#0": {
+      "lines": 93,
+      "branch_score": 1,
+      "max_nesting": 1,
+      "args": 3
+    },
+    "services/hands/server/src/process.rs::ProcessRuntime::environment#0": {
+      "lines": 149,
+      "branch_score": 39,
+      "max_nesting": 4,
+      "args": 2
+    },
+    "services/hands/server/src/process.rs::ProcessRuntime::spawn_exec#0": {
+      "lines": 85,
+      "branch_score": 4,
+      "max_nesting": 1,
+      "args": 4
+    },
+    "services/hands/server/src/terminal.rs::Jobs::terminal_status#0": {
+      "lines": 81,
+      "branch_score": 25,
+      "max_nesting": 4,
+      "args": 1
+    },
+    "services/hands/server/src/toolchain.rs::route#0": {
+      "lines": 70,
+      "branch_score": 34,
+      "max_nesting": 4,
+      "args": 4
+    },
+    "services/hands/server/src/toolchain/cache_eviction.rs::Pass::inspect#0": {
+      "lines": 119,
+      "branch_score": 5,
+      "max_nesting": 2,
+      "args": 5
+    },
+    "services/hands/server/src/toolchain/cache_eviction.rs::prune_at#0": {
+      "lines": 184,
+      "branch_score": 37,
+      "max_nesting": 4,
+      "args": 6
+    },
+    "services/hands/server/src/toolchain/cache_ownership.rs::inventory#0": {
+      "lines": 92,
+      "branch_score": 40,
+      "max_nesting": 6,
+      "args": 2
+    },
+    "services/hands/server/tests/native_wire.rs::exercise_tools#0": {
+      "lines": 206,
+      "branch_score": 5,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "services/hands/skills-manager/src/main.rs::main#0": {
+      "lines": 84,
+      "branch_score": 6,
+      "max_nesting": 1,
+      "args": 0
+    },
+    "services/hands/skills-manager/src/mcp.rs::tests::private_streamable_http_lists_and_calls_read_only_tools#0": {
+      "lines": 363,
+      "branch_score": 8,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "services/hands/svc/github/src/provider.rs::create_rejection_matrix_preserves_phase_and_rate_evidence_without_replay#0": {
+      "lines": 103,
+      "branch_score": 4,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "services/hands/svc/github/src/provider/accounts.rs::GitHub::account_operation#0": {
+      "lines": 223,
+      "branch_score": 52,
+      "max_nesting": 5,
+      "args": 3
+    },
+    "services/hands/svc/github/src/provider/ci.rs::GitHub::ci_repository#0": {
+      "lines": 217,
+      "branch_score": 17,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "services/hands/svc/github/src/provider/collaboration.rs::GitHub::collaborate_repository#0": {
+      "lines": 183,
+      "branch_score": 18,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "services/hands/svc/github/src/provider/local_git.rs::GitHub::local_repository#0": {
+      "lines": 97,
+      "branch_score": 21,
+      "max_nesting": 3,
+      "args": 4
+    },
+    "services/hands/svc/github/src/provider/mutation.rs::GitHub::mutate_repository#0": {
+      "lines": 298,
+      "branch_score": 63,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/hands/svc/github/src/provider/read.rs::GitHub::read_repository#0": {
+      "lines": 192,
+      "branch_score": 24,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "services/hands/svc/github/src/provider/review.rs::GitHub::review_repository#0": {
+      "lines": 423,
+      "branch_score": 76,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/hands/svc/gitlab/src/provider.rs::provisioning_denials_and_failed_import_are_distinct_and_not_replayed#0": {
+      "lines": 113,
+      "branch_score": 2,
+      "max_nesting": 1,
+      "args": 0
+    },
+    "services/hands/svc/gitlab/src/provider/accounts.rs::GitLab::account_operation#0": {
+      "lines": 118,
+      "branch_score": 45,
+      "max_nesting": 5,
+      "args": 3
+    },
+    "services/hands/svc/gitlab/src/provider/ci.rs::GitLab::ci_repository#0": {
+      "lines": 185,
+      "branch_score": 20,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/hands/svc/gitlab/src/provider/collaboration.rs::GitLab::collaborate_repository#0": {
+      "lines": 156,
+      "branch_score": 12,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "services/hands/svc/gitlab/src/provider/local_git.rs::GitLab::local_repository#0": {
+      "lines": 92,
+      "branch_score": 17,
+      "max_nesting": 3,
+      "args": 4
+    },
+    "services/hands/svc/gitlab/src/provider/mutation.rs::GitLab::mutate_repository#0": {
+      "lines": 195,
+      "branch_score": 27,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "services/hands/svc/gitlab/src/provider/read.rs::GitLab::read_repository#0": {
+      "lines": 192,
+      "branch_score": 27,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "services/hands/svc/gitlab/src/provider/read.rs::tests::credential_scope_is_fail_closed_and_job_token_uses_job_identity#0": {
+      "lines": 217,
+      "branch_score": 16,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "services/hands/svc/gitlab/src/provider/review.rs::GitLab::review_repository#0": {
+      "lines": 408,
+      "branch_score": 63,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/hands/web/playwright/src/browser.rs::Browser::close_target_locked#0": {
+      "lines": 74,
+      "branch_score": 25,
+      "max_nesting": 3,
+      "args": 5
+    },
+    "services/hands/web/playwright/src/browser.rs::Browser::operator_clean_browser#0": {
+      "lines": 90,
+      "branch_score": 20,
+      "max_nesting": 2,
+      "args": 2
+    },
+    "services/hands/web/playwright/src/cdp.rs::run#0": {
+      "lines": 158,
+      "branch_score": 3,
+      "max_nesting": 1,
+      "args": 7
+    },
+    "services/hands/web/playwright/src/external.rs::External::connect#0": {
+      "lines": 144,
+      "branch_score": 23,
+      "max_nesting": 2,
+      "args": 1
+    },
+    "services/hands/web/playwright/src/external.rs::External::describe#0": {
+      "lines": 63,
+      "branch_score": 31,
+      "max_nesting": 4,
+      "args": 2
+    },
+    "services/hands/web/playwright/src/external.rs::External::probe#0": {
+      "lines": 184,
+      "branch_score": 18,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "services/hands/web/playwright/src/input.rs::Key::parse#0": {
+      "lines": 81,
+      "branch_score": 15,
+      "max_nesting": 2,
+      "args": 1
+    },
+    "services/hands/web/playwright/src/lifecycle.rs::Lifecycle::connect_locked#0": {
+      "lines": 102,
+      "branch_score": 22,
+      "max_nesting": 3,
+      "args": 2
+    },
+    "services/hands/web/playwright/src/main.rs::main#0": {
+      "lines": 95,
+      "branch_score": 5,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "services/hands/web/playwright/src/mcp.rs::Hand::create_via_mcp#0": {
+      "lines": 127,
+      "branch_score": 26,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/hands/web/playwright/src/mcp.rs::Hand::dispatch#0": {
+      "lines": 165,
+      "branch_score": 3,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "services/hands/web/playwright/src/mcp.rs::Hand::route#0": {
+      "lines": 83,
+      "branch_score": 25,
+      "max_nesting": 4,
+      "args": 3
+    },
+    "services/hands/web/playwright/src/mcp/adapter.rs::Adapter::dispatch_inner#0": {
+      "lines": 156,
+      "branch_score": 21,
+      "max_nesting": 2,
+      "args": 5
+    },
+    "services/hands/web/playwright/src/mcp/adapter.rs::Adapter::remap_targets#0": {
+      "lines": 29,
+      "branch_score": 17,
+      "max_nesting": 5,
+      "args": 3
+    },
+    "services/hands/web/playwright/src/mcp/adapter.rs::ax_ref#0": {
+      "lines": 76,
+      "branch_score": 49,
+      "max_nesting": 6,
+      "args": 1
+    },
+    "services/hands/web/playwright/src/operator.rs::command#0": {
+      "lines": 172,
+      "branch_score": 33,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/hands/web/playwright/src/operator.rs::operator_session#0": {
+      "lines": 165,
+      "branch_score": 71,
+      "max_nesting": 5,
+      "args": 2
+    },
+    "services/hands/web/playwright/src/page.rs::PageSession::wait#0": {
+      "lines": 69,
+      "branch_score": 22,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "services/hands/web/playwright/src/security.rs::security_summary#0": {
+      "lines": 51,
+      "branch_score": 21,
+      "max_nesting": 3,
+      "args": 1
+    },
+    "services/hands/web/playwright/src/session_policy.rs::Configuration::validate#0": {
+      "lines": 63,
+      "branch_score": 37,
+      "max_nesting": 3,
+      "args": 1
+    },
+    "services/hands/web/playwright/src/sessions.rs::Sessions::call#0": {
+      "lines": 87,
+      "branch_score": 11,
+      "max_nesting": 2,
+      "args": 5
+    },
+    "services/hands/web/playwright/src/valkey_state.rs::tests::fake_valkey#0": {
+      "lines": 91,
+      "branch_score": 40,
+      "max_nesting": 4,
+      "args": 0
+    },
+    "services/hands/web/playwright/tests/cdp_contracts.rs::native_http_mcp_and_operator_contract#0": {
+      "lines": 162,
+      "branch_score": 19,
+      "max_nesting": 3,
+      "args": 0
+    },
+    "services/hands/web/playwright/tests/cdp_contracts.rs::native_input_and_file_operations#0": {
+      "lines": 227,
+      "branch_score": 2,
+      "max_nesting": 1,
+      "args": 0
+    },
+    "services/hands/web/playwright/tests/cdp_contracts.rs::peer#0": {
+      "lines": 300,
+      "branch_score": 106,
+      "max_nesting": 6,
+      "args": 2
+    },
+    "services/hands/web/playwright/tests/cdp_contracts.rs::static_tab_gets_first_frame_and_navigation_does_not_block_stream#0": {
+      "lines": 315,
+      "branch_score": 59,
+      "max_nesting": 4,
+      "args": 0
+    },
+    "services/hands/web/playwright/tests/managed_sessions.rs::management_http_requires_token_and_rejects_stale_revisions#0": {
+      "lines": 215,
+      "branch_score": 1,
+      "max_nesting": 1,
+      "args": 0
+    },
+    "services/hands/web/playwright/tests/real_chromium.rs::real_chromium_native_interactions_and_transfers#0": {
+      "lines": 537,
+      "branch_score": 108,
+      "max_nesting": 5,
+      "args": 0
+    },
+    "shared/git/src/local_git.rs::LocalGit::checkout#0": {
+      "lines": 95,
+      "branch_score": 28,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "shared/git/src/local_git.rs::LocalGit::hook#0": {
+      "lines": 53,
+      "branch_score": 24,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "shared/git/src/local_git.rs::LocalGit::install_hook#0": {
+      "lines": 50,
+      "branch_score": 22,
+      "max_nesting": 3,
+      "args": 2
+    },
+    "shared/git/src/local_git.rs::LocalGit::push#0": {
+      "lines": 112,
+      "branch_score": 23,
+      "max_nesting": 3,
+      "args": 6
+    },
+    "shared/git/src/local_git.rs::tests::native_git_checkout_authorize_push_lease_and_guards#0": {
+      "lines": 499,
+      "branch_score": 5,
+      "max_nesting": 2,
+      "args": 0
+    },
+    "shared/git/src/mcp.rs::SourceControlMcp::call_tool#0": {
+      "lines": 93,
+      "branch_score": 23,
+      "max_nesting": 3,
+      "args": 3
+    },
+    "shared/git/src/runtime.rs::run#0": {
+      "lines": 125,
+      "branch_score": 23,
+      "max_nesting": 2,
+      "args": 2
+    },
+    "shared/git/tests/mcp_contract.rs::shared_runtime_preserves_wire_shape_and_rechecks_selected_account#0": {
+      "lines": 180,
+      "branch_score": 23,
+      "max_nesting": 3,
+      "args": 0
+    },
+    "shared/git/tests/support/replay.rs::surface#0": {
+      "lines": 190,
+      "branch_score": 3,
+      "max_nesting": 1,
+      "args": 4
+    },
+    "shared/hand-core/src/download.rs::public_ip#0": {
+      "lines": 28,
+      "branch_score": 24,
+      "max_nesting": 1,
+      "args": 1
+    },
+    "shared/hand-core/src/http.rs::JsonHttp::post_sse#0": {
+      "lines": 68,
+      "branch_score": 29,
+      "max_nesting": 5,
+      "args": 5
+    },
+    "shared/hand-core/src/telemetry.rs::Telemetry::record_outcome_core#0": {
+      "lines": 205,
+      "branch_score": 23,
+      "max_nesting": 2,
+      "args": 7
+    },
+    "shared/oidc-verifier/src/lib.rs::verified_principal#0": {
+      "lines": 137,
+      "branch_score": 30,
+      "max_nesting": 4,
+      "args": 2
+    },
+    "shared/owner-accounts/src/bin/migrate_live.rs::main#0": {
+      "lines": 135,
+      "branch_score": 14,
+      "max_nesting": 3,
+      "args": 0
+    },
+    "shared/owner-accounts/src/model.rs::AccountPublic::validate#0": {
+      "lines": 51,
+      "branch_score": 37,
+      "max_nesting": 1,
+      "args": 2
+    },
+    "shared/owner-accounts/src/store.rs::OwnerStore::upsert#0": {
+      "lines": 89,
+      "branch_score": 20,
+      "max_nesting": 2,
+      "args": 2
+    },
+    "shared/owner-accounts/src/verify.rs::verify#0": {
+      "lines": 145,
+      "branch_score": 32,
+      "max_nesting": 3,
+      "args": 2
+    },
+    "shared/owner-accounts/tests/postgres.rs::owner_handoff_durability_cas_revocation_and_namespace_isolation#0": {
+      "lines": 480,
+      "branch_score": 0,
+      "max_nesting": 0,
+      "args": 0
+    },
+    "shared/service-discovery/src/lib.rs::DiscoveryRegistry::new#0": {
+      "lines": 50,
+      "branch_score": 23,
+      "max_nesting": 1,
+      "args": 3
+    },
+    "shared/skills-registry/src/delegation.rs::DelegatedMutation::required#0": {
+      "lines": 77,
+      "branch_score": 21,
+      "max_nesting": 3,
+      "args": 1
+    },
+    "shared/skills-registry/src/editor.rs::Snapshot::apply#0": {
+      "lines": 82,
+      "branch_score": 23,
+      "max_nesting": 2,
+      "args": 2
+    },
+    "shared/skills-registry/src/editor.rs::Snapshot::validate#0": {
+      "lines": 57,
+      "branch_score": 30,
+      "max_nesting": 4,
+      "args": 1
+    },
+    "shared/skills-registry/src/export.rs::PortablePaths::insert#0": {
+      "lines": 43,
+      "branch_score": 28,
+      "max_nesting": 3,
+      "args": 2
+    },
+    "shared/skills-registry/src/import.rs::import_archive#0": {
+      "lines": 60,
+      "branch_score": 22,
+      "max_nesting": 2,
+      "args": 3
+    },
+    "shared/skills-registry/src/import.rs::import_files#0": {
+      "lines": 113,
+      "branch_score": 40,
+      "max_nesting": 4,
+      "args": 3
+    },
+    "shared/skills-registry/src/store.rs::SkillStore::edit_authorized#0": {
+      "lines": 115,
+      "branch_score": 21,
+      "max_nesting": 3,
+      "args": 5
+    },
+    "shared/skills-registry/src/store.rs::SkillStore::prepare_postgres#0": {
+      "lines": 91,
+      "branch_score": 19,
+      "max_nesting": 3,
+      "args": 1
+    },
+    "shared/telemetry/src/lib.rs::TelemetryProviders::start#0": {
+      "lines": 109,
+      "branch_score": 2,
+      "max_nesting": 1,
+      "args": 3
+    }
+  }
+}

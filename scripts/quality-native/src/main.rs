@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 use briareus_quality::{Backend, Mode, hook_paths, native_checks, require_receipt, root, validate};
-use briareus_quality::{ci_plan, marketplace, native_validation};
+use briareus_quality::{ci_plan, marketplace, native_validation, rust_structure};
 use std::io::Read;
 
 fn main() -> Result<()> {
@@ -36,6 +36,24 @@ fn main() -> Result<()> {
                     bail!("--validate-locks takes no arguments");
                 }
                 return native_validation::validate_locks(&root);
+            }
+            "--rust-structure-report" => {
+                if args.len() != 1 {
+                    bail!("--rust-structure-report takes no arguments");
+                }
+                return rust_structure::report(&root);
+            }
+            "--rust-structure-baseline" => {
+                if args.len() != 1 {
+                    bail!("--rust-structure-baseline takes no arguments");
+                }
+                return rust_structure::emit_baseline(&root);
+            }
+            "--rust-structure-check" => {
+                if args.len() != 1 {
+                    bail!("--rust-structure-check takes no arguments");
+                }
+                return rust_structure::check(&root);
             }
             "--native-only" => {
                 if args.len() != 2 {

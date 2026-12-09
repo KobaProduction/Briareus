@@ -95,3 +95,42 @@ has frozen Rust unit tests, direct MCP/provider contracts and adversarial
 network, discovery and OTLP checks. The aggregate gate and dedicated Rust
 workflow validate different boundaries. Live collector delivery, audit
 persistence and authenticated calls require separate deployment acceptance.
+
+## Native Rust structural-quality budget
+
+The existing native Quality Gate additionally checks first-party Rust function
+structure before issuing a release receipt. The check parses tracked Rust files
+under `services/`, `shared/` and `scripts/` using `syn`, with no Python tooling,
+independent quality service, new environment variable or production dependency.
+
+- Production functions: at most **80 source lines within the body**, structural
+  branch/nesting score **20**, nesting depth **4**, and **7** parameters.
+- Test functions (including `#[cfg(test)]` modules): at most **160** body lines,
+  branch/nesting score **35**, depth **5** and **7** parameters.
+- The structural score counts `if`, `match`, loops and boolean conjunctions,
+  weighted by nesting; it is a reproducible **AST heuristic**, not Clippy's
+  `cognitive_complexity` or SonarQube's metric. Macro-generated behavior is not
+  visible without expansion. Run Clippy separately for semantic lints.
+
+Existing violations are explicitly recorded in
+`scripts/quality-native/rust-structure-baseline.json`, keyed by source path and
+qualified function. The CI and local gate require the recorded figures to
+match actual code and reject **new exceptions or increased historical budgets**
+compared with the preceding Git revision. A refactor that reduces or removes
+an exception must update the baseline to the smaller actual figures; removing
+code cannot leave an obsolete whitelist entry. Ordinary small functions need
+no baseline entry. Do not regenerate the baseline to conceal new complexity.
+
+From the repository root:
+
+```sh
+cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --rust-structure-report
+cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --rust-structure-check
+```
+
+When a verified refactor *reduces* an existing exception, review the exact
+function change and regenerate the baseline through the same Rust CLI with
+`--rust-structure-baseline` redirected to its tracked JSON file. The native
+Git check and GitHub CI still reject increases relative to the prior baseline.
+`cargo fmt`, standard strict Clippy and the aggregate Rust/TypeScript tests
+remain mandatory; this AST budget complements them rather than replacing them.

@@ -58,6 +58,9 @@ jobs:
           cargo clippy --locked --all-targets --manifest-path scripts/quality-native/Cargo.toml -- -D warnings
           cargo test --locked --manifest-path scripts/quality-native/Cargo.toml
 
+      - name: Enforce native Rust function-size and nesting debt ratchet
+        run: cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --rust-structure-check
+
       - id: plan
         name: Build targeted CI plan
         env:
