@@ -48,15 +48,17 @@ export function groupedServices(
 export function servicePath(id: string): string {
   return id === "server" ? serverSectionPath("files") : `services/${encodeURIComponent(id)}`
 }
-export type ServerSection = "files" | "terminal"
+export type ServerSection = "files" | "terminal" | "cache"
 export function serverSectionPath(section: ServerSection): string {
   return `services/server/${section}`
 }
 export function serverSectionForRoute(path: string): ServerSection {
   const [root, child, section] = path.split("/")
-  return root === "terminal" || (root === "server" && child === "terminal") ||
-    (root === "services" && child === "server" && section === "terminal")
-    ? "terminal" : "files"
+  if (root === "terminal" || (root === "server" && child === "terminal") ||
+      (root === "services" && child === "server" && section === "terminal")) return "terminal"
+  if ((root === "server" && child === "cache") ||
+      (root === "services" && child === "server" && section === "cache")) return "cache"
+  return "files"
 }
 
 export function serviceConnectionUrl(

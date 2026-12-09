@@ -27,6 +27,7 @@ const { panelPinia } = await import("@/shared/state/pinia")
 const { default: VcsPolicyPanel } = await import("@/features/vcs-policy/VcsPolicyPanel.vue")
 const { default: DashboardPage } = await import("@/pages/dashboard/DashboardPage.vue")
 const { default: CallsPage } = await import("@/pages/calls/CallsPage.vue")
+const { default: ServerPage } = await import("@/pages/services/infrastructure/server/ServerPage.vue")
 const { default: ConfirmationHost } = await import("@/shared/ui/ConfirmationHost.vue")
 const deepCopy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
 let policy: SettingsState = {
@@ -38,7 +39,7 @@ let policy: SettingsState = {
   analysis: { idle_timeout_seconds: 900 }, analysis_error: "",
 } as SettingsState
 const provider = ref<"github" | "gitlab">("github")
-const sample: InvocationRecord = { id: "fixture-call", request_id: "fixture-request", module: "server", tool: "terminal_exec", account_id: "fixture-account", provider: "github", status: "success", duration_ms: 123, error_type: "", arguments_json: "{}", result_json: "{}", error_message: "", occurred_at: "2026-01-01T00:00:00Z" }
+const sample: InvocationRecord = { id: "fixture-call", request_id: "fixture-request", module: "server", tool: "terminal_exec", account_id: "fixture-account", provider: "github", status: "success", duration_ms: 123, error_type: "", arguments_json: "{}", result_json: "{}", error_message: "", occurred_at: new Date(Date.now() - 4000).toISOString() }
 const fixture = {
   saves: 0, settingsLoads: 0, calls: 0, lastSaved: {} as Record<string, unknown>,
   failSave: false, deferSave: false, releaseSave: () => undefined,
@@ -116,14 +117,14 @@ dashboardApi.workspace = async () => ({ workspace: { size_bytes: 4096, free_byte
 dashboardApi.dashboard = async () => ({ accounts: { total: 0, enabled: 0, by_provider: {} }, calls: { total: 1, errors: 0, error_rate: 0, average_duration_ms: 123 }, workspace: { size_bytes: 4096, free_bytes: 2048, files: 1 }, workspace_meta: { status: "fresh", updated_at: "2026-01-01T00:00:00Z" }, analysis: { projects: 0, active_sessions: 0, workers: 0, running_workers: 0 }, analysis_meta: { status: "fresh", updated_at: "2026-01-01T00:00:00Z" } })
 i18n.global.locale.value = "en"
 const view = new URLSearchParams(location.search).get("view")
-if (view !== "vcs" && view !== "dashboard" && view !== "calls") throw new Error("Select explicit synthetic view")
+if (view !== "vcs" && view !== "dashboard" && view !== "calls" && view !== "server-cache") throw new Error("Select explicit synthetic view")
 if (view === "dashboard") {
   fixture.failGateway = new URLSearchParams(location.search).get("state") !== "healthy"
   const catalog = useServiceCatalog()
   catalog.services = [{ id: "server", name: "Server", group: "infrastructure", connected: true, mcp_path: "/infrastructure/server/mcp" }]
 }
 if (view === "dashboard" || view === "calls") callStore.setSessionActive(true)
-const child = view === "vcs" ? () => h(VcsPolicyPanel, { provider: provider.value }) : view === "dashboard" ? () => h(DashboardPage) : () => h(CallsPage)
+const child = view === "vcs" ? () => h(VcsPolicyPanel, { provider: provider.value }) : view === "dashboard" ? () => h(DashboardPage) : view === "server-cache" ? () => h(ServerPage, { section: "cache" }) : () => h(CallsPage)
 const app = createApp({ render: () => h(ConfigProvider, null, { default: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => [h("main", { class: "p-3" }, child()), h(ConfirmationHost)] }) }) })
 app.use(i18n)
 app.use(panelPinia)

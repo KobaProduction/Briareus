@@ -99,6 +99,7 @@ describe("discovered MCP catalog", () => {
     for (const [section, aliases] of [
       ["files", ["server", "files", "server/files", "services/server", "services/server/files"]],
       ["terminal", ["terminal", "server/terminal", "services/server/terminal"]],
+      ["cache", ["server/cache", "services/server/cache"]],
     ] as const) {
       expect(serverSectionPath(section)).toBe("services/server/" + section)
       for (const path of aliases) {

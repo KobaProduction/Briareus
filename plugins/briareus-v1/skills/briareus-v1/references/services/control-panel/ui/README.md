@@ -101,9 +101,10 @@ The Virtualization and Emulation presentation group corresponds to the
 owned emulator, simulator, VM and resource-intensive build/test environment
 Hands when those exist; Appium currently supports only approved Android/iOS
 WebDriver sessions and does not provide generic VM/build operations.
-The Server page has Files and Terminal sections under `services/server/files`
-and `services/server/terminal`; the previous `server/files`, `server/terminal`,
-`files` and `terminal` routes remain supported. Internal and external browsers
+The Server page has Files, Terminal and Build caches sections under
+`services/server/files`, `services/server/terminal` and
+`services/server/cache`. The former `server/files`, `server/terminal`,
+`files` and `terminal` aliases remain supported. Internal and external browsers
 are modes of the same Playwright MCP. Ghidra owns its projects and worker controls;
 the Analysis MCP has its own independent connection. Frontend telemetry belongs
 to Interface settings and is not an MCP provider.
@@ -124,7 +125,7 @@ orchestration. The panel remains an optional administration client.
 
 ### Route transitions and preview isolation (#598)
 
-Route-backed sections (Server Files/Terminal, Settings Interface/Telemetry/MCP,
+Route-backed sections (Server Files/Terminal/Build caches, Settings Interface/Telemetry/MCP,
 Ghidra Projects/Workers and provider Accounts/Parameters) add a browser history
 entry on an actual section change. Back/Forward restores both the hash and
 selected section; route transitions keep the main shell mounted. Playwright's
@@ -216,11 +217,16 @@ free space and Workspace size. The count is reconstructed from all journal
 records on Gateway restart and increments only after an admitted record is
 synchronized. An unknown outcome has no fabricated latency. REST refresh and
 realtime metric snapshots reconcile the count without duplicating an account
-cache; request errors stay visible. The full-width MCP Calls table is restored
-under the metrics with **absolute timestamps** and a link to the complete
-paginated Gateway history. Ghidra project and integration/authentication cards
-stay in their own pages. The shared table lives under the
-`widgets/gateway-call-history` owner rather than importing another page.
+cache; request errors stay visible. Dashboard shows **one most recent MCP
+request**, not a dense 12-row table: service, tool, outcome, duration and a
+relative **seconds-ago** label refreshed every second. A link opens the
+full Gateway history in MCP Calls. Its table now uses the same relative
+seconds with a live ticker; absolute timestamps remain available only as
+accessible hover metadata. The 20/50/100-window selector sits **inside the
+average-latency card**, not in a separate row above all four metrics. Ghidra
+and integration/authentication cards remain in their own pages. The full
+Gateway history widget stays in `widgets/gateway-call-history` and is no
+longer embedded into Dashboard.
 
 MCP Calls pages through all *retained* Gateway entries using explicit byte-offset
 start IDs; batches are bounded to 100, but the history and cumulative count
@@ -231,15 +237,17 @@ Gateway's existing 256 MiB budget remains fail-closed until an independently
 approved archiving/retention design is implemented. No caller identities,
 arguments or results are revealed in the Gateway projection.
 
-When `server` is connected, Dashboard additionally shows Server-owned managed
-Cargo SSD cache size, SSD free space and safe prune eligibility. The read-only
-preview and confirmed POST use explicit `build_cache_status` /
-`build_cache_prune` Server MCP tools and `/api/terminal/build-cache[/prune]`
-administration endpoints; there is no generic user-supplied shell command. Only
-old, registered orphan Cargo intermediate directories that pass native lock,
-lease, filesystem identity and process-reference checks can be removed.
-Active worktrees, package stores, toolchains and existing projects are never
-implicitly cleaned. Unavailable cache evidence is not displayed as zero.
+Server-owned managed Cargo SSD cache size, SSD free space and safe prune
+eligibility are shown **only** on the connected Server service's **Build
+caches** tab (`services/server/cache`), not on Dashboard. That tab uses
+read-only inventory/preview and the separately confirmed
+`build_cache_status` / `build_cache_prune` Server MCP actions through the
+existing `/api/terminal/build-cache[/prune]` admin routes. There is no
+arbitrary shell input. Only registered, old orphan intermediates that pass
+native lock/lease/identity/process checks may be removed; active worktrees,
+package stores, toolchains and existing projects remain untouched. Unavailable
+cache evidence is never rendered as a fabricated zero. The move changes only
+UI routing/presentation, not the Server Hand contract or its deployment.
 
 ### Dashboard snapshot and destructive-action contracts
 

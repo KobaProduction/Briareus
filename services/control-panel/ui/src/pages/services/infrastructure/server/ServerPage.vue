@@ -10,12 +10,14 @@ defineProps<{ section: ServerSection }>()
 const { t } = useI18n()
 const FilesPage = defineAsyncComponent(() => import("./ServerFilesPage.vue"))
 const TerminalPage = defineAsyncComponent(() => import("./ServerTerminalPage.vue"))
+const CachePage = defineAsyncComponent(() => import("./ServerCachePage.vue"))
 const tabs = computed(() => [
   { id: "files", label: t("nav.files") },
   { id: "terminal", label: t("nav.terminal") },
+  { id: "cache", label: t("dashboard.cacheTab") },
 ])
 function select(value: string): void {
-  if (value === "files" || value === "terminal") navigation.navigate(serverSectionPath(value))
+  if (value === "files" || value === "terminal" || value === "cache") navigation.navigate(serverSectionPath(value))
 }
 </script>
 <template>
@@ -25,7 +27,8 @@ function select(value: string): void {
     </div>
     <SectionTabs :model-value="section" :items="tabs" label="Server" @update:model-value="select">
       <FilesPage v-if="section === 'files'" />
-      <TerminalPage v-else />
+      <TerminalPage v-else-if="section === 'terminal'" />
+      <CachePage v-else />
     </SectionTabs>
   </div>
 </template>

@@ -4,15 +4,17 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { formatDate } from "@/shared/lib/format"
 import { uiPreferences } from "@/shared/lib/preferences"
 
-const props = withDefaults(defineProps<{ value: string | Date; intervalMs?: number }>(), { intervalMs: 2000 })
+const props = withDefaults(defineProps<{ value: string | Date; intervalMs?: number; secondsOnly?: boolean }>(), { intervalMs: 2000, secondsOnly: false })
 const now = ref(Date.now())
 let timer = 0
 
 const timestamp = computed(() => props.value instanceof Date ? props.value.getTime() : new Date(props.value).getTime())
 const formatter = computed(() => new Intl.RelativeTimeFormat(uiPreferences.locale.value === "ru" ? "ru-RU" : "en-US", { numeric: "auto" }))
+const secondsFormatter = computed(() => new Intl.RelativeTimeFormat(uiPreferences.locale.value === "ru" ? "ru-RU" : "en-US", { numeric: "always" }))
 const label = computed(() => {
   if (!Number.isFinite(timestamp.value)) return "—"
   const seconds = Math.round((timestamp.value - now.value) / 1000)
+  if (props.secondsOnly) return secondsFormatter.value.format(seconds, "second")
   const absolute = Math.abs(seconds)
   if (absolute < 60) return formatter.value.format(seconds, "second")
   const minutes = Math.round(seconds / 60)
