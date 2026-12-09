@@ -43,14 +43,18 @@ struct JournalFile {
 struct IndexedCall {
     started_at: u64,
     completed_at: Option<u64>,
+    // Only admissions created in this process can still be active.
+    active: bool,
 }
 
-/// Only completed attempts get a second record. A dropped ticket intentionally
-/// retains its `started` record as an unknown outcome across restarts.
+/// An admitted call has exactly one durable terminal record on EOF or on
+/// ordinary cancellation/disconnect. After a process crash, unmatched started
+/// records are reported as interrupted on recovery (never as successful).
 pub(super) struct AuditTicket {
     journal: AuditJournal,
     id: u64,
     started: std::time::Instant,
+    finalized: bool,
 }
 
 fn now_ms() -> u128 {
@@ -163,6 +167,7 @@ impl AuditJournal {
                     calls.push(IndexedCall {
                         started_at: length,
                         completed_at: None,
+                        active: false,
                     });
                 }
                 Some("completed") => {
@@ -170,6 +175,7 @@ impl AuditJournal {
                         && let Ok(index) = calls.binary_search_by_key(&id, |c| c.started_at)
                     {
                         calls[index].completed_at = Some(length);
+                        calls[index].active = false;
                     }
                 }
                 _ => {}
@@ -228,6 +234,7 @@ impl AuditJournal {
             inner.calls.push(IndexedCall {
                 started_at: id,
                 completed_at: None,
+                active: true,
             });
             inner.pending += 1;
             drop(inner);
@@ -235,6 +242,7 @@ impl AuditJournal {
                 journal,
                 id,
                 started,
+                finalized: false,
             })
         })
         .await
@@ -320,7 +328,15 @@ impl AuditJournal {
             for call in inner.calls[first..end].iter().rev() {
                 let started = read_record(&mut reader, call.started_at)?;
                 let completed = call.completed_at.map(|offset| read_record(&mut reader, offset)).transpose()?;
+                let phase = match completed.as_ref() {
+                    Some(record) if record.get("mcp_outcome").and_then(Value::as_str) == Some("interrupted") => "interrupted",
+                    Some(_) => "finished",
+                    None if call.active => "processing",
+                    // A previous Gateway instance cannot still own an in-flight call.
+                    None => "interrupted",
+                };
                 records.push(json!({
+                    "phase":phase,
                     "id":call.started_at,
                     "service":started.get("service").and_then(Value::as_str).unwrap_or(""),
                     "occurred_at_ms":started.get("at_ms").and_then(Value::as_u64).unwrap_or(0),
@@ -360,7 +376,7 @@ impl AuditJournal {
 
 impl AuditTicket {
     pub(super) async fn complete(
-        self,
+        mut self,
         http_status: u16,
         tool: Option<ToolObservation>,
     ) -> Result<(), JournalError> {
@@ -373,23 +389,75 @@ impl AuditTicket {
             "tool":tool_name,
         });
         let id = self.id;
-        let journal = self.journal;
+        let journal = self.journal.clone();
         tokio::task::spawn_blocking(move || {
             let mut inner = journal.0.lock().map_err(|_| JournalError)?;
+            let index = inner
+                .calls
+                .binary_search_by_key(&id, |c| c.started_at)
+                .map_err(|_| JournalError)?;
+            if inner.calls[index].completed_at.is_some() {
+                return Ok(());
+            }
             let data = serialize(value)?;
             if data.len() as u64 > OUTCOME_RESERVE {
                 return Err(JournalError);
             }
             let completed_at = inner.bytes;
             inner.append(&data)?;
-            if let Ok(index) = inner.calls.binary_search_by_key(&id, |c| c.started_at) {
-                inner.calls[index].completed_at = Some(completed_at);
-            }
+            inner.calls[index].completed_at = Some(completed_at);
+            inner.calls[index].active = false;
             inner.pending = inner.pending.saturating_sub(1);
             Ok(())
         })
         .await
-        .map_err(|_| JournalError)?
+        .map_err(|_| JournalError)??;
+        self.finalized = true;
+        Ok(())
+    }
+}
+
+impl Drop for AuditTicket {
+    fn drop(&mut self) {
+        if self.finalized {
+            return;
+        }
+        // The streaming response owns this ticket. Dropping the body before EOF
+        // must not leave the UI showing an unbounded 'processing' state.
+        // The synchronized, small emergency record uses the reservation taken
+        // at admission; persistent write failure continues to poison the journal.
+        let Ok(mut inner) = self.journal.0.lock() else {
+            return;
+        };
+        let Ok(index) = inner
+            .calls
+            .binary_search_by_key(&self.id, |call| call.started_at)
+        else {
+            return;
+        };
+        if inner.calls[index].completed_at.is_some() {
+            return;
+        }
+        let event = json!({
+            "event":"completed", "id":self.id, "at_ms":now_ms(),
+            "duration_ms":self.started.elapsed().as_secs_f64()*1000.0,
+            "http_status":Value::Null, "mcp_outcome":"interrupted",
+            "tool":Value::Null,
+        });
+        let Ok(data) = serialize(event) else {
+            inner.poisoned = true;
+            return;
+        };
+        if data.len() as u64 > OUTCOME_RESERVE {
+            inner.poisoned = true;
+            return;
+        }
+        let completed_at = inner.bytes;
+        if inner.append(&data).is_ok() {
+            inner.calls[index].completed_at = Some(completed_at);
+            inner.calls[index].active = false;
+            inner.pending = inner.pending.saturating_sub(1);
+        }
     }
 }
 
@@ -419,7 +487,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn journal_persists_started_completed_and_unknown_without_panel() {
+    async fn journal_persists_started_completed_and_interruption_without_panel() {
         let path = temp();
         let journal = AuditJournal::open(&path, MAX_BYTES).unwrap();
         let done = journal
@@ -439,18 +507,27 @@ mod tests {
             .begin("ghidra", &principal(), &Method::GET)
             .await
             .unwrap();
+        let processing = journal.recent(None, 1).await.unwrap();
+        assert_eq!(processing["records"][0]["phase"], "processing");
         drop(unknown);
         let rows = journal.read_all().unwrap();
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert_eq!(rows[0]["event"], "started");
         assert_eq!(rows[1]["mcp_outcome"], "succeeded");
         assert_eq!(rows[2]["service"], "ghidra");
+        assert_eq!(rows[3]["mcp_outcome"], "interrupted");
+        let interrupted = journal.recent(None, 1).await.unwrap();
+        assert_eq!(interrupted["records"][0]["phase"], "interrupted");
         assert!(journal.page(1, 2048).await.is_err());
         assert!(journal.page(u64::MAX, 2048).await.is_err());
         assert!(journal.page(0, 1000).await.is_err());
         drop(journal);
         let reopened = AuditJournal::open(&path, MAX_BYTES).unwrap();
         assert_eq!(reopened.read_all().unwrap(), rows);
+        assert_eq!(
+            reopened.recent(None, 1).await.unwrap()["records"][0]["phase"],
+            "interrupted"
+        );
         drop(reopened);
         fs::remove_dir_all(path).unwrap();
     }
@@ -487,12 +564,15 @@ mod tests {
         let rows = recent["records"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0]["service"], "playwright");
+        assert_eq!(rows[0]["phase"], "processing");
         assert!(rows[0]["duration_ms"].is_null());
         assert_eq!(rows[1]["service"], "ghidra");
         assert_eq!(rows[1]["http_status"], 500);
+        assert_eq!(rows[1]["phase"], "finished");
         assert_eq!(rows[2]["service"], "server");
         assert_eq!(rows[2]["tool"], "terminal_exec");
         assert_eq!(rows[2]["mcp_outcome"], "succeeded");
+        assert_eq!(rows[2]["phase"], "finished");
         assert!(recent.to_string().find("fixture-user").is_none());
         assert!(recent.to_string().find("fixture-client").is_none());
         assert_eq!(
@@ -504,6 +584,10 @@ mod tests {
         );
         assert!(journal.recent(None, 0).await.is_err());
         drop(running);
+        assert_eq!(
+            journal.recent(None, 1).await.unwrap()["records"][0]["phase"],
+            "interrupted"
+        );
         drop(journal);
         fs::remove_dir_all(path).unwrap();
     }
@@ -577,6 +661,52 @@ mod tests {
             }
         }
         assert!(full);
+        drop(journal);
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn recovered_previous_process_pending_entry_is_interrupted_not_processing() {
+        let path = temp();
+        let journal = AuditJournal::open(&path, MAX_BYTES).unwrap();
+        drop(journal);
+        // Simulates a crash: the old durable admission exists without EOF,
+        // and no ticket Drop handler could append a terminal record.
+        let file = path.join("events.ndjson");
+        let record = json!({
+            "event":"started", "id":0,"at_ms":now_ms(),"service":"server",
+            "subject":"fixture-user", "client_id":"fixture-client", "http_method":"POST",
+        });
+        OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(&serialize(record).unwrap())
+            .unwrap();
+        let reopened = AuditJournal::open(&path, MAX_BYTES).unwrap();
+        let latest = reopened.recent(None, 1).await.unwrap();
+        assert_eq!(latest["records"][0]["phase"], "interrupted");
+        assert_eq!(latest["records"][0]["mcp_outcome"], Value::Null);
+        assert_eq!(latest["total_calls"], 1);
+        drop(reopened);
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn completed_http_without_observable_tool_result_is_finished_not_pending() {
+        let path = temp();
+        let journal = AuditJournal::open(&path, MAX_BYTES).unwrap();
+        journal
+            .begin("server", &principal(), &Method::POST)
+            .await
+            .unwrap()
+            .complete(200, None)
+            .await
+            .unwrap();
+        let latest = journal.recent(None, 1).await.unwrap();
+        assert_eq!(latest["records"][0]["phase"], "finished");
+        assert_eq!(latest["records"][0]["mcp_outcome"], "unknown");
+        assert_eq!(latest["records"][0]["http_status"], 200);
         drop(journal);
         fs::remove_dir_all(path).unwrap();
     }

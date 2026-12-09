@@ -57,7 +57,9 @@ export interface GatewayInvocation {
   occurred_at_ms: number
   tool: string | null
   http_status: number | null
-  mcp_outcome: "succeeded" | "tool_error" | "rpc_error" | "unknown" | null
+  mcp_outcome: "succeeded" | "tool_error" | "rpc_error" | "unknown" | "interrupted" | null
+  /** Gateway's durable admission → terminal lifecycle. Older API revisions omit this field. */
+  phase?: "processing" | "finished" | "interrupted"
   duration_ms: number | null
 }
 export interface GatewayRecentPage {

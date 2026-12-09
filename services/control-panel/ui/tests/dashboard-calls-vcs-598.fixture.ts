@@ -3,7 +3,7 @@ import { createApp, h, ref } from "vue"
 import { ConfigProvider } from "ant-design-vue"
 import { TooltipProvider } from "reka-ui"
 import type { SettingsState } from "@/shared/api/settings"
-import type { InvocationRecord } from "@/shared/api/calls"
+import type { GatewayInvocation, InvocationRecord } from "@/shared/api/calls"
 import "ant-design-vue/dist/reset.css"
 import "@/app/styles.css"
 
@@ -44,7 +44,7 @@ const fixture = {
   saves: 0, settingsLoads: 0, calls: 0, lastSaved: {} as Record<string, unknown>,
   failSave: false, deferSave: false, releaseSave: () => undefined,
   failSettings: false, deferSettings: false, releaseSettings: () => undefined,
-  failCalls: false, failGateway: false, cacheClears: 0, gatewayReads: 0,
+  failCalls: false, failGateway: false, cacheClears: 0, gatewayReads: 0, finishFirstCall: false,
   setProvider: (value: "github" | "gitlab") => { provider.value = value },
   setLocale: (locale: "en" | "ru") => { i18n.global.locale.value = locale },
   policy: () => deepCopy(policy),
@@ -84,15 +84,23 @@ callsApi.calls = async (query) => {
 gatewayCallsApi.recent = async (limit, _options, before) => {
   fixture.gatewayReads++
   if (fixture.failGateway) throw new Error("Synthetic Gateway journal unavailable")
-  const all = Array.from({ length: 225 }, (_, index) => ({
-    id: 1000 - index * 2,
-    service: index % 3 === 0 ? "server" : "playwright",
-    tool: index % 3 === 0 ? "terminal_exec" : "browser_open",
-    occurred_at_ms: Date.parse(sample.occurred_at) - index * 30000,
-    mcp_outcome: index % 13 === 0 ? "rpc_error" as const : "succeeded" as const,
-    http_status: index % 13 === 0 ? 500 : 200,
-    duration_ms: index + 10,
-  }))
+  const all: GatewayInvocation[] = Array.from({ length: 225 }, (_, index): GatewayInvocation => {
+    const ongoing = index === 0 && !fixture.finishFirstCall
+    const interrupted = index === 4
+    const httpOnly = index === 3
+    const failed = index === 2 || index === 5 || (index > 5 && index % 13 === 0)
+    const phase: GatewayInvocation["phase"] = ongoing ? "processing" : interrupted ? "interrupted" : "finished"
+    const mcp_outcome: GatewayInvocation["mcp_outcome"] = ongoing ? null : interrupted ? "interrupted" : httpOnly ? "unknown" : failed ? "tool_error" : "succeeded"
+    return {
+      id: 1000 - index * 2,
+      service: index % 3 === 0 ? "server" : "playwright",
+      tool: ongoing || interrupted ? null : index % 3 === 0 ? "terminal_exec" : "browser_open",
+      occurred_at_ms: Date.parse(sample.occurred_at) - index * 30000,
+      phase, mcp_outcome,
+      http_status: ongoing || interrupted ? null : failed ? 500 : 200,
+      duration_ms: ongoing || interrupted ? null : index + 10,
+    }
+  })
   const allPage = before === undefined ? all : all.filter(item => item.id < before)
   const records = allPage.slice(0, limit)
   return { version: 1, limit, scan_limited: false, total_calls: 147325, records,

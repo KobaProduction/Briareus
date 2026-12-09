@@ -18,7 +18,7 @@ use briareus_oidc_verifier_rs::VerifiedPrincipal;
 use briareus_service_discovery_rs::ServiceIdentity;
 use briareus_skills_contracts::{SKILLS_IDENTITY_HEADER, SkillsIdentityKey};
 use futures_util::StreamExt;
-use journal::AuditJournal;
+use journal::{AuditJournal, AuditTicket};
 use session::SessionBoundary;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::{
@@ -58,6 +58,19 @@ fn failure(status: StatusCode, reason: ProxyFailure) -> Response {
 fn status_failure(status: StatusCode, reason: ProxyFailure) -> Response {
     let mut response = status.into_response();
     response.extensions_mut().insert(reason);
+    response
+}
+
+/// Errors returned before an upstream response stream exists still have an
+/// authoritative HTTP result; do not mislabel these as client disconnects.
+async fn finish_early_response(ticket: AuditTicket, response: Response) -> Response {
+    if ticket
+        .complete(response.status().as_u16(), None)
+        .await
+        .is_err()
+    {
+        eprintln!("Gateway durable MCP audit failed to record early HTTP response");
+    }
     response
 }
 
@@ -350,39 +363,57 @@ impl McpGateway {
         }
         let result = tokio::select! {
             biased;
-            _=boundary.invalidated()=>return status_failure(StatusCode::SERVICE_UNAVAILABLE, ProxyFailure::McpBoundaryInvalidated),
+            _=boundary.invalidated()=>return finish_early_response(ticket, status_failure(StatusCode::SERVICE_UNAVAILABLE, ProxyFailure::McpBoundaryInvalidated)).await,
             result=tokio::time::timeout_at(header_deadline,outbound.send())=>result,
         };
         let upstream = match result {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
-                return failure(
-                    StatusCode::BAD_GATEWAY,
-                    if error.is_connect() {
-                        ProxyFailure::Connect
-                    } else {
-                        ProxyFailure::Transport
-                    },
-                );
+                return finish_early_response(
+                    ticket,
+                    failure(
+                        StatusCode::BAD_GATEWAY,
+                        if error.is_connect() {
+                            ProxyFailure::Connect
+                        } else {
+                            ProxyFailure::Transport
+                        },
+                    ),
+                )
+                .await;
             }
             Err(_) => {
-                return if Instant::now() >= authority_deadline {
-                    StatusCode::UNAUTHORIZED.into_response()
-                } else {
-                    failure(StatusCode::GATEWAY_TIMEOUT, ProxyFailure::Timeout)
-                };
+                return finish_early_response(
+                    ticket,
+                    if Instant::now() >= authority_deadline {
+                        StatusCode::UNAUTHORIZED.into_response()
+                    } else {
+                        failure(StatusCode::GATEWAY_TIMEOUT, ProxyFailure::Timeout)
+                    },
+                )
+                .await;
             }
         };
         if Instant::now() >= authority_deadline {
-            return StatusCode::UNAUTHORIZED.into_response();
+            return finish_early_response(ticket, StatusCode::UNAUTHORIZED.into_response()).await;
         }
         let status = upstream.status();
         if status.is_redirection() {
-            return failure(StatusCode::BAD_GATEWAY, ProxyFailure::Transport);
+            return finish_early_response(
+                ticket,
+                failure(StatusCode::BAD_GATEWAY, ProxyFailure::Transport),
+            )
+            .await;
         }
         let returned = match session::session_id(upstream.headers()) {
             Ok(id) => id,
-            Err(_) => return failure(StatusCode::BAD_GATEWAY, ProxyFailure::ResponseBuild),
+            Err(_) => {
+                return finish_early_response(
+                    ticket,
+                    failure(StatusCode::BAD_GATEWAY, ProxyFailure::ResponseBuild),
+                )
+                .await;
+            }
         };
         if returned.is_some()
             && nominated_connection_header(
@@ -390,10 +421,14 @@ impl McpGateway {
                 &HeaderName::from_static(SESSION_HEADER),
             )
         {
-            return failure(StatusCode::BAD_GATEWAY, ProxyFailure::ResponseBuild);
+            return finish_early_response(
+                ticket,
+                failure(StatusCode::BAD_GATEWAY, ProxyFailure::ResponseBuild),
+            )
+            .await;
         }
         if let Err(status) = admission.complete(status, returned.as_deref(), &method) {
-            return session_failure(status);
+            return finish_early_response(ticket, session_failure(status)).await;
         }
         if let Some(tap) = audit.as_mut() {
             tap.response(

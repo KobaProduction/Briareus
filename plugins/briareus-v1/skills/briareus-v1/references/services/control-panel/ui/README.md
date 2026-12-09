@@ -217,16 +217,30 @@ free space and Workspace size. The count is reconstructed from all journal
 records on Gateway restart and increments only after an admitted record is
 synchronized. An unknown outcome has no fabricated latency. REST refresh and
 realtime metric snapshots reconcile the count without duplicating an account
-cache; request errors stay visible. Dashboard shows **one most recent MCP
-request**, not a dense 12-row table: service, tool, outcome, duration and a
-relative **seconds-ago** label refreshed every second. A link opens the
-full Gateway history in MCP Calls. Its table now uses the same relative
-seconds with a live ticker; absolute timestamps remain available only as
-accessible hover metadata. The 20/50/100-window selector sits **inside the
-average-latency card**, not in a separate row above all four metrics. Ghidra
-and integration/authentication cards remain in their own pages. The full
-Gateway history widget stays in `widgets/gateway-call-history` and is no
-longer embedded into Dashboard.
+cache; request errors stay visible. Dashboard restores a **compact
+recent-MCP-calls table** (up to 12 of the latest Gateway admissions), with
+relative **seconds-ago** timestamps refreshed every second, service, tool,
+status, HTTP code and duration. A link opens the full cursor-paginated MCP
+Calls history; the compact preview reuses the already-fetched Dashboard
+Gateway snapshot and emits an explicit refresh rather than issuing a duplicate
+request. While Dashboard is mounted and visible, a bounded 3-second refresh
+shows processing-to-terminal transitions, stopping when the page unmounts.
+The full MCP Calls page likewise reconciles only still-processing rows from a
+bounded recent read every 3 seconds while visible, preserving loaded older
+pages and stopping on unmount; transient failures retain the previous state
+rather than falsely reporting a completed operation.
+The 20/50/100-window selector sits **inside the average-latency card**. The
+Server-owned SSD controls, Ghidra projects and integration/authentication
+cards stay in their own routes. Both recent/history tables use the same
+`widgets/gateway-call-history` presentation owner.
+
+Gateway's read model exposes transport phases explicitly: `processing` after
+durable admission, `finished` after a complete response, and `interrupted`
+after disconnect or recovered unfinished admission. A finished HTTP 2xx
+response whose exact MCP result cannot be inspected is labelled **Completed
+(HTTP)**, never falsely reported as tool success or as permanently
+`Unconfirmed`; failure, tool-success and transport interruption remain
+distinct. The passive observer never stores raw request or result bodies.
 
 MCP Calls pages through all *retained* Gateway entries using explicit byte-offset
 start IDs; batches are bounded to 100, but the history and cumulative count

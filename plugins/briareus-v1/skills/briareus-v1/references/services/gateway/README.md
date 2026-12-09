@@ -248,9 +248,16 @@ files must never be truncated or deleted under a running Gateway.
 
 Each admitted exchange synchronizes a `started` record before the first
 upstream byte is sent, and a distinct `completed` record at response EOF.
-If the connection, process or native Hand fails before completion, the
-retained `started` record documents an **unknown outcome** and is never
-silently converted into success. The bounded passive observer inspects at most
+Early upstream connect, timeout or protocol rejection writes the actual
+returned HTTP error code as a terminal record. A dropped response/transport
+ticket appends a synchronized **interrupted** terminal record; a process crash
+can prevent that write, so on restart an
+unpaired historical admission is classified **interrupted**, never live
+`processing` and never success. The private projection includes a
+`phase` field for `processing`, `finished`, or `interrupted`.
+A completed HTTP response whose exact JSON-RPC result cannot be observed is
+`finished` with an **unknown MCP tool result**; it is not misrepresented
+as successful tool execution. The bounded passive observer inspects at most
 16 KiB of a `tools/call` request and 16 KiB of a JSON result or individual
 SSE event, correlates matching JSON-RPC IDs, and differentiates `isError` and
 protocol errors. Large, incomplete and encoded results remain `unknown`.
@@ -279,7 +286,9 @@ each page includes an exact cumulative `total_calls`, `has_more`,
 outcomes. The admission counter is rebuilt from the fully validated journal
 at startup and updated only after the synchronized append; an index of small
 start/completion byte offsets enables bounded per-page disk reads without
-rescanning all entries. Interrupted calls remain unknown. No subject, client ID,
+rescanning all entries. Terminal interruptions and recovered orphaned
+admissions remain distinguishable from ongoing work and fully observed
+results. No subject, client ID,
 request body, tool arguments or response content is ever returned. The fixed
 256 MiB durable journal budget is still a hard fail-closed bound; the count is
 not a claim of infinite physical retention or an excuse to delete history.

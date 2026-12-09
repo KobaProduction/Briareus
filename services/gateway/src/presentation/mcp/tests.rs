@@ -470,6 +470,73 @@ async fn passive_tool_observation_preserves_json_rpc_request_and_sse_response_by
 }
 
 #[tokio::test]
+async fn dropped_stream_ends_processing_as_durable_interruption() {
+    const CALL: &str = r#"{"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"browser_open","arguments":{}}}"#;
+    let app = Router::new().route(
+        "/mcp",
+        any(|_req: Request<Body>| async move {
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/event-stream")
+                .body(Body::from_stream(futures_util::stream::pending::<
+                    Result<Bytes, Infallible>,
+                >()))
+                .unwrap()
+        }),
+    );
+    let (url, task) = server(app).await;
+    let audit_root = TestJournalDir::new();
+    let gateway = McpGateway::new(audit_root.path(), journal::MAX_BYTES).unwrap();
+    let response = gateway
+        .handle(
+            service(),
+            url,
+            &principal("alice", "client", 60),
+            request(Method::POST, None, CALL),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let pending = gateway.audit_recent(None, 1).await.unwrap();
+    assert_eq!(pending["records"][0]["phase"], "processing");
+    drop(response);
+    let interrupted = gateway.audit_recent(None, 1).await.unwrap();
+    assert_eq!(interrupted["records"][0]["phase"], "interrupted");
+    assert_eq!(interrupted["records"][0]["mcp_outcome"], "interrupted");
+    assert_eq!(
+        interrupted["records"][0]["http_status"],
+        serde_json::Value::Null
+    );
+    assert_eq!(interrupted["total_calls"], 1);
+    assert!(!interrupted.to_string().contains("alice"));
+    drop(gateway);
+    task.abort();
+}
+
+#[tokio::test]
+async fn upstream_connection_failure_is_recorded_as_http_error_not_interrupted() {
+    const CALL: &str = r#"{"jsonrpc":"2.0","id":65,"method":"tools/call","params":{"name":"browser_open","arguments":{}}}"#;
+    let (url, server_task) = server(Router::new()).await;
+    server_task.abort();
+    let _ = server_task.await;
+    let audit_root = TestJournalDir::new();
+    let gateway = McpGateway::new(audit_root.path(), journal::MAX_BYTES).unwrap();
+    let response = gateway
+        .handle(
+            service(),
+            url,
+            &principal("alice", "client", 60),
+            request(Method::POST, None, CALL),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let recent = gateway.audit_recent(None, 1).await.unwrap();
+    assert_eq!(recent["records"][0]["phase"], "finished");
+    assert_eq!(recent["records"][0]["http_status"], 502);
+    assert_eq!(recent["total_calls"], 1);
+    drop(gateway);
+}
+
+#[tokio::test]
 async fn owned_gateway_journal_retains_tool_outcome_with_no_panel_api() {
     const CALL: &str = r#"{"jsonrpc":"2.0","id":"42","method":"tools/call","params":{"name":"list_actions","arguments":{"sensitive":"never store"}}}"#;
     const RESULT: &str = r#"{"jsonrpc":"2.0","id":"42","result":{"isError":true,"content":[{"type":"text","text":"secret output"}]}}"#;

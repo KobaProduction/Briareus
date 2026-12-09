@@ -12,7 +12,7 @@ function button(name){const b=[...doc().querySelectorAll('button')].find(x=>visi
 function dialog(){return [...doc().querySelectorAll('[role="alertdialog"]')].find(visible)}
 function switches(){return [...doc().querySelectorAll('main [role="switch"]')].filter(visible)}
 function clicked(el){assert(el,'Missing click target');el.click()}
-async function open(view){frame.src='/tests/dashboard-calls-vcs-598.fixture.html?view='+view;await new Promise(resolve=>frame.addEventListener('load',resolve,{once:true}));await until(()=>win()?.dashboardCallsVcsFixture&&doc()?.querySelector('main'),'Fixture failed to mount '+view);return win().dashboardCallsVcsFixture}
+async function open(view){frame.src='/tests/dashboard-calls-vcs-598.fixture.html?view='+view;await until(()=>doc()?.location?.search.includes('view='+view)&&win()?.dashboardCallsVcsFixture&&doc()?.querySelector('main'),'Fixture failed to mount '+view);return win().dashboardCallsVcsFixture}
 try{
  let f=await open('vcs'); await until(()=>switches().length===3,'Missing VCS policy switches');
  assert(switches()[0].getAttribute('aria-checked')==='true','Initial GitHub policy incorrect');
@@ -49,22 +49,34 @@ try{
  f.setLocale('ru');await until(()=>doc().body.textContent.includes('GitLab')&&doc().body.textContent.includes('Параметры'),'RU VCS language switch failed');
  report('PASS VCS controls localize reactively');
  f=await open('dashboard');
- await until(()=>doc().querySelector('main [role="alert"]')?.textContent.includes('Synthetic Gateway journal unavailable'),'Dashboard Gateway error not visible');
+ await until(()=>doc().querySelector('main [role="alert"]')?.textContent.includes('Synthetic Gateway journal unavailable'),'Gateway read failure not visible');
  f.failGateway=false;
  clicked(button('Refresh'));
- await until(()=>!doc().querySelector('main [role="alert"]')&&doc().body.textContent.includes('Last MCP request'),'Dashboard retry did not recover Gateway metrics');
+ await until(()=>!doc().querySelector('main [role="alert"]')&&doc().body.textContent.includes('Recent MCP requests'),'Gateway metrics and recent table did not recover');
  assert(!doc().body.textContent.includes('Ghidra projects')&&!doc().body.textContent.includes('Enabled integrations'),'Dashboard still renders removed cards');
  assert(!doc().body.textContent.includes('Server SSD build caches'),'Server SSD controls leaked into Dashboard');
- assert(!doc().querySelector('main [role="table"]'),'Dashboard must show one last call, not full table');
- assert(doc().body.textContent.includes('147')&&doc().body.textContent.includes('325'),'Cumulative Gateway count is not displayed');
- assert(doc().body.textContent.includes('Last MCP request')&&doc().body.textContent.includes('terminal_exec'),'Last MCP call not visible');
- const time=doc().querySelector('[data-testid="dashboard-last-call-relative"]');
- assert(time&&/\d+\s+(?:seconds? ago|секунд(?:а|ы)? назад)/.test(time.textContent),'Last call relative seconds missing');
- const oldSeconds=Number(time.textContent.match(/\d+/)?.[0]);
+ assert(doc().body.textContent.includes('147')&&doc().body.textContent.includes('325'),'Cumulative Gateway count is missing');
+ assert(doc().querySelector('main [role="table"]'),'Recent MCP requests table missing');
+ const table=doc().querySelector('main [role="table"]');
+ assert(table.textContent.includes('Processing'),'In-flight call state missing');
+ assert(table.textContent.includes('Completed (HTTP)'),'Completed HTTP-only response mislabeled');
+ assert(table.textContent.includes('Interrupted'),'Interrupted call state missing');
+ assert(table.textContent.includes('Failed'),'Failed call state missing');
+ assert(table.textContent.includes('Succeeded'),'Success state missing');
+ assert(!table.textContent.includes('Unconfirmed'),'Unconfirmed label must not stand in for lifecycle states');
+ const visibleCallRows=[...table.querySelectorAll('[role="row"]')].filter(row=>row.querySelector('[role="cell"]'));
+ assert(visibleCallRows.length>=4&&visibleCallRows.length<=12,'Dashboard should show latest 12 calls, not all history');
+ const relative=table.querySelector('[role="cell"] [title]');
+ assert(relative&&/\d+\s+(?:seconds? ago|секунд(?:а|ы)? назад)/.test(relative.textContent),'Live relative time missing from recent table');
+ const secondsBefore=Number(relative.textContent.match(/\d+/)?.[0]);
  await sleep(2200);
- const newSeconds=Number(time.textContent.match(/\d+/)?.[0]);
- assert(newSeconds>oldSeconds,'Relative MCP counter did not advance every second');
- report('PASS Dashboard shows exactly last call, relative seconds tick and no Server cache');
+ const secondsAfter=Number(relative.textContent.match(/\d+/)?.[0]);
+ assert(secondsAfter>secondsBefore,'Relative seconds counter did not advance');
+ const gatewayReadsBefore=f.gatewayReads;
+ f.finishFirstCall=true;
+ await until(()=>f.gatewayReads>gatewayReadsBefore&&!table.textContent.includes('Processing'),'Call did not move from processing to a terminal state');
+ assert(table.textContent.includes('Succeeded'),'Completed in-flight call did not show success');
+ report('PASS Dashboard restored latest-call table, processing→finished lifecycle, interrupted and HTTP-only states, seconds ticker');
  const latency=doc().querySelector('[data-testid="dashboard-latency-card"]');
  assert(latency,'Missing latency card');
  const window=latency.querySelector('#dashboard-latency-window');
@@ -88,10 +100,10 @@ try{
  }
  frame.style.width='390px';
  f.setLocale('ru');
- await until(()=>doc().body.textContent.includes('Последний MCP-вызов'),'RU last-call label missing');
- assert(doc().querySelector('[data-testid="dashboard-last-call-relative"]').textContent.includes('назад'),'RU relative time missing');
+ await until(()=>doc().body.textContent.includes('Последние MCP-запросы'),'RU recent-calls table label missing');
+ assert(doc().querySelector('main [role="table"]').textContent.includes('назад'),'RU relative time missing');
  f.setLocale('en');
- report('PASS Dashboard RU/EN last-call relative localization');
+ report('PASS Dashboard RU/EN relative-call table localization');
  f=await open('server-cache');
  await until(()=>doc().body.textContent.includes('Server SSD build caches'),'Server cache route not rendered');
  assert(doc().body.textContent.includes('Allocated build cache')&&doc().body.textContent.includes('SSD free'),'Server cache cards not visible');
