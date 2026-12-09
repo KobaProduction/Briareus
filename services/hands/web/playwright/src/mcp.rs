@@ -10,7 +10,7 @@ use crate::{
     sessions::{SessionError, Sessions},
     tabs::TabError,
 };
-use briareus_hand_core::{HandError, Telemetry};
+use briareus_hand_core::{HandError, PlaywrightFlowRecord, Telemetry};
 use rmcp::{
     ErrorData, ServerHandler,
     model::*,
@@ -832,17 +832,17 @@ impl ServerHandler for Hand {
                     Some(format!("{base} Agent guidance (English): {guidance}").into());
             }
         }
-        self.telemetry.record_playwright_flow(
-            &uuid::Uuid::new_v4().simple().to_string(),
-            "catalog",
-            "",
-            "omitted",
-            "unspecified",
-            "tools/list",
-            "catalog.discover",
-            "success",
-            "catalog_published",
-        );
+        self.telemetry.record_playwright_flow(PlaywrightFlowRecord {
+            call_id: &uuid::Uuid::new_v4().simple().to_string(),
+            route: "catalog",
+            session_id: "",
+            page_target: "omitted",
+            new_tab: "unspecified",
+            tool: "tools/list",
+            stage: "catalog.discover",
+            outcome: "success",
+            detail: "catalog_published",
+        });
         Ok(ListToolsResult::with_all_items(tools))
     }
     async fn list_resources(

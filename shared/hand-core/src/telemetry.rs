@@ -76,6 +76,20 @@ pub(crate) fn provider_span(
         .flatten()
 }
 
+/// Non-sensitive, validated MCP flow attributes. Keeping them together
+/// prevents positional argument swaps between independent Hand callers.
+pub struct PlaywrightFlowRecord<'a> {
+    pub call_id: &'a str,
+    pub route: &'static str,
+    pub session_id: &'a str,
+    pub page_target: &'static str,
+    pub new_tab: &'static str,
+    pub tool: &'a str,
+    pub stage: &'static str,
+    pub outcome: &'static str,
+    pub detail: &'a str,
+}
+
 #[derive(Clone)]
 pub struct Telemetry {
     inner: Option<Arc<TelemetryInner>>,
@@ -179,18 +193,18 @@ impl Telemetry {
     /// A fixed call identifier ties short stage spans/logs together even when
     /// an upstream approval continues in a spawned task. The values contain
     /// no URL, page content, selector, request body, provider token or secret.
-    pub fn record_playwright_flow(
-        &self,
-        call_id: &str,
-        route: &'static str,
-        session_id: &str,
-        page_target: &'static str,
-        new_tab: &'static str,
-        tool: &str,
-        stage: &'static str,
-        outcome: &'static str,
-        detail: &str,
-    ) {
+    pub fn record_playwright_flow(&self, flow: PlaywrightFlowRecord<'_>) {
+        let PlaywrightFlowRecord {
+            call_id,
+            route,
+            session_id,
+            page_target,
+            new_tab,
+            tool,
+            stage,
+            outcome,
+            detail,
+        } = flow;
         let safe_text = |text: &str, max: usize| {
             !text.is_empty()
                 && text.len() <= max
@@ -207,7 +221,8 @@ impl Telemetry {
                 route,
                 "internal" | "legacy_external" | "managed" | "managed_catalog" | "catalog"
             )
-            || (session_id != "" && (!session_id.starts_with("bs_") || !safe_text(session_id, 64)))
+            || (!session_id.is_empty()
+                && (!session_id.starts_with("bs_") || !safe_text(session_id, 64)))
             || (tool != "tools/list" && !safe_text(tool, 100))
             || !safe_text(stage, 64)
             || !safe_text(outcome, 40)

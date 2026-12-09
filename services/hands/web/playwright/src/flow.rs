@@ -1,6 +1,6 @@
 //! Correlated MCP route/approval/upstream telemetry with a strict safe-field
 //! boundary. No request bodies, URLs, selectors, credentials or page contents.
-use briareus_hand_core::Telemetry;
+use briareus_hand_core::{PlaywrightFlowRecord, Telemetry};
 use rmcp::model::CallToolRequestParams;
 use std::future::Future;
 use uuid::Uuid;
@@ -87,17 +87,17 @@ pub fn capture() -> Option<Flow> {
 
 pub fn step(stage: &'static str, outcome: &'static str, detail: &str) {
     let _ = CURRENT.try_with(|flow| {
-        flow.telemetry.record_playwright_flow(
-            &flow.call_id,
-            flow.route,
-            &flow.session_id,
-            flow.page_target,
-            flow.new_tab,
-            &flow.tool,
+        flow.telemetry.record_playwright_flow(PlaywrightFlowRecord {
+            call_id: &flow.call_id,
+            route: flow.route,
+            session_id: &flow.session_id,
+            page_target: flow.page_target,
+            new_tab: flow.new_tab,
+            tool: &flow.tool,
             stage,
             outcome,
             detail,
-        );
+        });
     });
 }
 
