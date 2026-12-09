@@ -29,6 +29,8 @@ fn native_panel_api_docker_context_keeps_nested_rust_modules_and_excludes_secret
     // Docker context paths. Source-only Cargo checks cannot detect a missing
     // COPY directive at deploy time.
     for value in [
+        "COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml",
+        "COPY shared/hand-core/src/ shared/hand-core/src/",
         "COPY shared/owner-accounts/Cargo.toml shared/owner-accounts/Cargo.toml",
         "COPY shared/owner-accounts/src/ shared/owner-accounts/src/",
     ] {
@@ -38,6 +40,10 @@ fn native_panel_api_docker_context_keeps_nested_rust_modules_and_excludes_secret
         );
     }
     for value in [
+        "!shared/hand-core/",
+        "!shared/hand-core/Cargo.toml",
+        "!shared/hand-core/src/",
+        "!shared/hand-core/src/**",
         "!shared/owner-accounts/",
         "!shared/owner-accounts/Cargo.toml",
         "!shared/owner-accounts/src/",
