@@ -189,14 +189,58 @@ impl Runtime {
         let state = s.clone();
         tasks.push(tokio::spawn(async move {
             loop {
-                if let Ok(v) = admin::dashboard_value(&state).await {
-                    state.publish("system.metrics", "snapshot", v).await;
+                if let Ok((workspace, workspace_meta)) = state.snapshots.view(WORKSPACE).await {
+                    state
+                        .publish(
+                            "system.metrics",
+                            "snapshot",
+                            json!({
+                                "workspace": workspace,
+                                "workspace_meta": workspace_meta,
+                            }),
+                        )
+                        .await;
                 }
                 let v = admin_hands::browser_value(&state)
                     .await
                     .unwrap_or_else(|_| json!({"available":false,"reason":"service_unavailable"}));
                 state.publish("browser.runtime", "state", v).await;
                 tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }));
+        let state = s.clone();
+        tasks.push(tokio::spawn(async move {
+            // Exactly one bounded Gateway audit read per API node every five
+            // seconds, regardless of tab count. The Gateway never calls Panel.
+            let mut cadence = tokio::time::interval(Duration::from_secs(5));
+            cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut previous: Option<serde_json::Value> = None;
+            let mut unavailable = false;
+            loop {
+                cadence.tick().await;
+                match state.identity.audit_recent(None, 100).await {
+                    Ok(snapshot) => {
+                        if previous.as_ref() != Some(&snapshot) || unavailable {
+                            state
+                                .publish("gateway.calls", "snapshot", snapshot.clone())
+                                .await;
+                        }
+                        previous = Some(snapshot);
+                        unavailable = false;
+                    }
+                    Err(_) => {
+                        if !unavailable {
+                            state
+                                .publish(
+                                    "gateway.calls",
+                                    "unavailable",
+                                    json!({"code":"gateway_audit_unavailable"}),
+                                )
+                                .await;
+                        }
+                        unavailable = true;
+                    }
+                }
             }
         }));
         let state = s.clone();

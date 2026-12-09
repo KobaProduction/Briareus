@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from "vue"
 
 import { formatDate } from "@/shared/lib/format"
+import { subscribeClock } from "@/shared/lib/clock"
 import { uiPreferences } from "@/shared/lib/preferences"
 
 const props = withDefaults(defineProps<{ value: string | Date; intervalMs?: number; secondsOnly?: boolean }>(), { intervalMs: 2000, secondsOnly: false })
-const now = ref(Date.now())
-let timer = 0
+const now = shallowRef(Date.now())
+let unsubscribeClock: undefined | (() => void)
 
 const timestamp = computed(() => props.value instanceof Date ? props.value.getTime() : new Date(props.value).getTime())
 const formatter = computed(() => new Intl.RelativeTimeFormat(uiPreferences.locale.value === "ru" ? "ru-RU" : "en-US", { numeric: "auto" }))
@@ -24,8 +25,13 @@ const label = computed(() => {
   return formatter.value.format(Math.round(hours / 24), "day")
 })
 
-onMounted(() => { timer = window.setInterval(() => { now.value = Date.now() }, Math.max(1000, props.intervalMs)) })
-onBeforeUnmount(() => window.clearInterval(timer))
+onMounted(() => {
+  const shared = subscribeClock()
+  // Shared tick is a single 1-second schedule across every visible row.
+  const stop = watch(shared.now, value => { now.value = value }, { immediate: true })
+  unsubscribeClock = () => { stop(); shared.unsubscribe() }
+})
+onBeforeUnmount(() => unsubscribeClock?.())
 </script>
 
 <template><span :title="Number.isFinite(timestamp) ? formatDate(new Date(timestamp).toISOString()) : '—'">{{ label }}</span></template>

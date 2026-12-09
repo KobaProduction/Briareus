@@ -158,6 +158,20 @@ updates it emits `appium.profiles.updated` over the existing authenticated
 manual refresh. A missing Hand/database fails explicitly, not via a Panel
 fallback. Public MCP agents cannot edit this registry.
 
+## Shared live Gateway audit snapshots (#598)
+
+The Panel API is a read client of Gateway's protected latest-100 audit
+projection. One bounded read per node every five seconds is coalesced and
+published as `gateway.calls` snapshots on the existing authenticated realtime
+WebSocket (through the public Gateway relay). All subscribers observe the same
+node-wide event; initial subscription/reconnect uses the API event cache,
+**not** an additional per-tab Gateway request. Loss of the audit reader emits
+an explicit unavailable event while preserving the previous snapshot; the
+Gateway still executes and journals without the Panel running. Individual
+HTTP GETs are reserved for explicit older-history pagination. This is the
+bounded interim reconciliation mode of the [binding interactive administration
+rule](../../../docs/core/runtime.md#interactive-administration-and-owner-event-delivery--operator-decision-2026-12-09).
+
 ## Transitional Gateway-owned MCP audit reader (#594)
 
 The API exposes authenticated, read-only

@@ -8,7 +8,7 @@ import { frontendTelemetry } from "@/shared/telemetry/client"
 import { authenticatedSocket, invalidateIdentity } from "@/shared/auth/identity"
 import { streamEvents } from "./sse"
 
-export type EventTopic = "mcp.calls" | "system.metrics" | "system.notifications" | "browser.runtime" | "management.events" | string
+export type EventTopic = "mcp.calls" | "gateway.calls" | "system.metrics" | "system.notifications" | "browser.runtime" | "management.events" | string
 export interface BusEvent<T = unknown> { topic: EventTopic; type: string; occurredAt: string; data: T }
 type Handler = (event: BusEvent) => void
 type ConnectionStatus = "idle" | "connecting" | "connected" | "reconnecting" | "mock" | "disabled" | "error"

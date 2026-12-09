@@ -59,6 +59,51 @@ See [ADR 0004](../decisions/0004-v1-runtime-independence.md)
 and [acceptance](../operations/testing.md). Administrative API rolling
 availability remains [#588](https://github.com/KobaProduction/Briareus/issues/588).
 
+## Interactive administration and owner event delivery — operator decision 2026-12-09
+
+**Binding V1 UI/runtime contract:** the Control Panel is an automatically updating
+observer/administrator, not a polling console. Operational state updates are
+delivered to authenticated browser clients through the **existing Gateway-proxied
+`/api/realtime` WebSocket**, with topic subscription acknowledgements, snapshot
+on subscription/reconnect, bounded fanout and explicit stale/unavailable states.
+Do not add per-row, per-card, per-Hand or per-browser-tab periodic HTTP polling
+or redundant **Refresh** buttons for live measurements. Local timers may update
+relative-time labels without reading the server. An explicit one-time operation
+(such as loading older history, a failed-connection recovery action or a
+user-requested mutation) is not automatic refresh polling.
+
+The authoritative owner (Gateway for public MCP ingress/completion and Hands
+for domain operations) writes durable state **before** emitting a bounded
+change notification. The desired event backbone is owner → Valkey (when
+available) → authenticated Control Panel API event bridge → Gateway WebSocket
+relay → browser, or an equivalently authorized Gateway event surface. No MCP
+execution, audit persistence, authorization or Hand availability may depend on
+a subscriber or on either Control Panel application; event publication and
+reconciliation must have explicit loss/backpressure semantics. The Panel must
+not write another owner's data or reach Hands through ad-hoc browser sockets.
+When an owner has not yet exposed push notifications, the Panel API may perform
+**one bounded node-wide reconciliation read at a documented interval** and
+broadcast its changed snapshot to all subscribers; this is a transitional
+server-side coalescing mechanism, **not** per-view polling or a new runtime
+execution dependency. Missing events and reconnects require authoritative
+snapshot repair; no stale UI state may be silently portrayed as synchronized.
+
+For current Gateway-owned MCP activity, the Control Panel API performs one
+latest-100 **read-only Gateway journal projection** at most every five seconds,
+publishes changed `gateway.calls` snapshots through the existing authenticated
+WebSocket and sends a distinct unavailable event on source failure. The
+full Calls history is a separately authorized cursor-paginated read, requested
+only when the operator explores older entries. The old `mcp.calls` topic
+continues to mean historical Panel-owned archive and is **not** authoritative
+for new public MCP traffic. Counts distinguish all retained admissions from
+recent-window status/error breakdowns; an HTTP 2xx completion without a parsed
+MCP outcome is **not** a confirmed successful tool execution. Journal capacity
+and byte counts belong in owner diagnostics, not routine Dashboard KPIs.
+
+This section owns the cross-service rule. Owner UI details live in
+[Control Panel UI](../../services/control-panel/ui/README.md) and the
+Gateway audit ownership in [Gateway](../../services/gateway/README.md).
+
 ## Trust and routing
 
 Clients authenticate with the **external OIDC provider**. Gateway alone validates access-token issuer, audience, lifetime, node role and signatures; explicitly configured token introspection is an alternative. API uses the authenticated private identity contract. Gateway also owns browser OAuth and node-role provisioning. Gateway publishes the resource metadata and routes independently to available Hands. There is no local user/password authority, local OAuth issuer, standalone Management service, root aggregate `/mcp`, separate Files MCP, Terminal MCP, Curl MCP, or Chrome DevTools MCP.

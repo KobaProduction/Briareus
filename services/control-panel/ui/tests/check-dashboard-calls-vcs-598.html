@@ -49,10 +49,12 @@ try{
  f.setLocale('ru');await until(()=>doc().body.textContent.includes('GitLab')&&doc().body.textContent.includes('Параметры'),'RU VCS language switch failed');
  report('PASS VCS controls localize reactively');
  f=await open('dashboard');
- await until(()=>doc().querySelector('main [role="alert"]')?.textContent.includes('Synthetic Gateway journal unavailable'),'Gateway read failure not visible');
+ await until(()=>doc().querySelector('main [role="alert"]')?.textContent.includes('Gateway journal unavailable'),'Gateway read failure not visible');
  f.failGateway=false;
- clicked(button('Refresh'));
- await until(()=>!doc().querySelector('main [role="alert"]')&&doc().body.textContent.includes('Recent MCP requests'),'Gateway metrics and recent table did not recover');
+ f.broadcastGateway();
+ await until(()=>!doc().querySelector('main [role="alert"]')&&doc().body.textContent.includes('Recent MCP requests'),'Gateway event did not recover metrics and recent table');
+ assert(f.gatewayReads===0,'Dashboard used an individual latest-call GET instead of shared events');
+ assert(![...doc().querySelectorAll('main button')].some(b=>b.textContent.trim()==='Refresh'),'Dashboard has redundant Refresh controls');
  assert(!doc().body.textContent.includes('Ghidra projects')&&!doc().body.textContent.includes('Enabled integrations'),'Dashboard still renders removed cards');
  assert(!doc().body.textContent.includes('Server SSD build caches'),'Server SSD controls leaked into Dashboard');
  assert(doc().body.textContent.includes('147')&&doc().body.textContent.includes('325'),'Cumulative Gateway count is missing');
@@ -62,19 +64,24 @@ try{
  assert(table.textContent.includes('Completed (HTTP)'),'Completed HTTP-only response mislabeled');
  assert(table.textContent.includes('Interrupted'),'Interrupted call state missing');
  assert(table.textContent.includes('Failed'),'Failed call state missing');
+ assert(doc().body.textContent.includes('Failures in last 100: '),'Failure summary missing from table header');
+ assert(!doc().body.textContent.includes('Gateway journal:'),'Internal audit bytes should not be on Dashboard');
+ assert(!doc().body.textContent.includes('147 325 total'),'Cumulative call count duplicated in table header');
  assert(table.textContent.includes('Succeeded'),'Success state missing');
  assert(!table.textContent.includes('Unconfirmed'),'Unconfirmed label must not stand in for lifecycle states');
  const visibleCallRows=[...table.querySelectorAll('[role="row"]')].filter(row=>row.querySelector('[role="cell"]'));
  assert(visibleCallRows.length>=4&&visibleCallRows.length<=12,'Dashboard should show latest 12 calls, not all history');
  const relative=table.querySelector('[role="cell"] [title]');
- assert(relative&&/\d+\s+(?:seconds? ago|секунд(?:а|ы)? назад)/.test(relative.textContent),'Live relative time missing from recent table');
+ assert(relative&&/\d+\s+seconds? ago/.test(relative.textContent),'English relative time must follow the interface locale');
  const secondsBefore=Number(relative.textContent.match(/\d+/)?.[0]);
  await sleep(2200);
  const secondsAfter=Number(relative.textContent.match(/\d+/)?.[0]);
  assert(secondsAfter>secondsBefore,'Relative seconds counter did not advance');
  const gatewayReadsBefore=f.gatewayReads;
  f.finishFirstCall=true;
- await until(()=>f.gatewayReads>gatewayReadsBefore&&!table.textContent.includes('Processing'),'Call did not move from processing to a terminal state');
+ f.broadcastGateway();
+ await until(()=>!table.textContent.includes('Processing'),'Broadcast update did not move call to terminal state');
+ assert(f.gatewayReads===gatewayReadsBefore,'WS state update dispatched an individual latest-call request');
  assert(table.textContent.includes('Succeeded'),'Completed in-flight call did not show success');
  report('PASS Dashboard restored latest-call table, processing→finished lifecycle, interrupted and HTTP-only states, seconds ticker');
  const latency=doc().querySelector('[data-testid="dashboard-latency-card"]');
@@ -92,10 +99,20 @@ try{
    const grid=doc().querySelector('[aria-labelledby="dashboard-overview"] .grid');
    assert(grid,'Dashboard metric grid missing');
    const columns=getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length;
-   const expected=width>=1536?4:width>=640?2:1;
+   const expected=width>=640?2:1;
    assert(columns===expected,'Dashboard '+width+'px expected '+expected+' columns, got '+columns);
    assert(doc().documentElement.scrollWidth<=width+1,'Dashboard overflows '+width+'px viewport');
+   const tablePanel=doc().querySelector('main [role="table"]')?.closest('section');
+   assert(tablePanel,'Gateway recent calls panel missing '+width+'px');
+   if(width>=1536)assert(tablePanel.getBoundingClientRect().left>=grid.getBoundingClientRect().right-1,'Gateway table not to the right of metric cards on desktop '+width);
+   else assert(tablePanel.getBoundingClientRect().top>=grid.getBoundingClientRect().bottom-1,'Gateway table should follow metrics on narrow view '+width);
    assert(!!doc().querySelector('[data-testid="dashboard-latency-card"] #dashboard-latency-window'),'Latency control missing '+width+'px');
+   if(width<=390){
+     const markers=[...tablePanel.querySelectorAll('span')].filter(el=>/Failures in last 100:|Processing:|MCP result unavailable:/.test(el.textContent||''));
+     assert(markers.length>=2&&markers.every(el=>getComputedStyle(el).whiteSpace==='nowrap'),'Gateway status markers wrap internally at '+width+'px: '+JSON.stringify(markers.map(el=>[el.textContent?.trim(),getComputedStyle(el).whiteSpace])));
+     const openHistory=[...tablePanel.querySelectorAll('button')].find(el=>el.textContent.includes('Open history'));
+     assert(openHistory&&getComputedStyle(openHistory).whiteSpace==='nowrap','Gateway history action wraps internally at '+width+'px');
+   }
    report('PASS Dashboard responsive '+width+'px: '+columns+' columns, no overflow');
  }
  frame.style.width='390px';
@@ -103,6 +120,7 @@ try{
  await until(()=>doc().body.textContent.includes('Последние MCP-запросы'),'RU recent-calls table label missing');
  assert(doc().querySelector('main [role="table"]').textContent.includes('назад'),'RU relative time missing');
  f.setLocale('en');
+ await until(()=>doc().querySelector('main [role="table"]')?.textContent.includes('ago'),'English relative timestamps were not restored after RU→EN');
  report('PASS Dashboard RU/EN relative-call table localization');
  f=await open('server-cache');
  await until(()=>doc().body.textContent.includes('Server SSD build caches'),'Server cache route not rendered');
@@ -129,8 +147,9 @@ try{
  const displayed=doc().querySelector('main [role="row"] [role="cell"] [title]');
  assert(displayed&&/\d+\s+(?:seconds? ago|секунд(?:а|ы)? назад)/.test(displayed.textContent),'Gateway Calls relative-seconds cell missing');
  report('PASS full MCP Calls table renders live relative seconds');
- report('PASS current Gateway calls load without legacy writes');
+ report('PASS current Gateway calls stream through one shared WebSocket topic without per-tab polling');
  const priorCalls=f.gatewayReads;
+ assert(priorCalls===0,'Full Calls initiated a per-tab latest-call GET');
  button('Load older calls').click();
  await until(()=>f.gatewayReads>priorCalls,'Gateway older-history cursor was not fetched');
  report('PASS MCP Calls loads older history beyond initial 100 without truncating');

@@ -2,6 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { gatewayCallsApi, type GatewayInvocation, type GatewayRecentPage } from "@/shared/api/calls"
+import { eventBus, type BusEvent } from "@/shared/events/bus"
 import { formatDuration, formatNumber } from "@/shared/lib/format"
 import { navigation } from "@/shared/navigation/router"
 import { RelativeTime } from "@/shared/ui/relative-time"
@@ -9,20 +10,22 @@ import Button from "@/shared/ui/Button.vue"
 import { VirtualInfiniteTable, type DataTableColumn } from "@/shared/ui/table"
 
 const props = withDefaults(defineProps<{ compact?: boolean; recent?: GatewayRecentPage | null }>(), { compact: false })
-const emit = defineEmits<{ refresh: [] }>()
 const { t } = useI18n()
 const snapshot = ref<GatewayRecentPage | null>(null)
 const records = ref<GatewayInvocation[]>([])
-const loading = ref(false)
 const loadingMore = ref(false)
 const error = ref("")
 const search = ref("")
 let generation = 0
-let activityTimer: ReturnType<typeof setInterval> | undefined
-let reconciling = false
+let unsubscribeGateway: undefined | (() => void)
+const nextBefore = ref<number | null>(null)
+const hasMore = ref(false)
 const rows = computed(() => records.value.filter(record =>
   [record.service, record.tool ?? "", String(record.http_status ?? "")].some(value => value.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())),
 ))
+const recentFailures = computed(() => snapshot.value?.records.filter(record => ["failed", "interrupted"].includes(lifecycle(record))).length ?? 0)
+const recentProcessing = computed(() => snapshot.value?.records.filter(record => lifecycle(record) === "processing").length ?? 0)
+const recentHttpOnly = computed(() => snapshot.value?.records.filter(record => lifecycle(record) === "http_complete").length ?? 0)
 const columns = computed<DataTableColumn[]>(() => [
   { title: t("calls.time"), dataIndex: "occurred_at_ms", key: "time", width: 210, sortable: false },
   { title: t("calls.module"), dataIndex: "service", key: "service", width: 140, sortable: false },
@@ -47,54 +50,51 @@ function status(record: GatewayInvocation): string {
   if (state === "succeeded") return t("calls.gatewaySuccess")
   return t("calls.gatewayUnknown")
 }
-function refresh(): void { if (props.compact) emit("refresh"); else void load() }
-async function load(): Promise<void> {
+function valid(page: GatewayRecentPage | null): page is GatewayRecentPage {
+  return page?.version === 1 && Array.isArray(page.records) && Number.isSafeInteger(page.total_calls)
+}
+function accept(event: BusEvent): void {
   if (props.compact) return
-  const run = ++generation
-  loading.value = true
-  loadingMore.value = false
+  if (event.type === "unavailable") {
+    error.value = t("calls.gatewayUnavailable")
+    return
+  }
+  if (event.type !== "snapshot") return
+  const page = event.data as GatewayRecentPage | null
+  if (!valid(page)) { error.value = t("calls.gatewayInvalid"); return }
+  const existing = new Set(records.value.map(record => record.id))
+  const overlap = page.records.some(record => existing.has(record.id))
+  if (!records.value.length || !overlap) {
+    // Recover from a missed >100-call window without pretending that the
+    // previous page is still adjacent. The cursor always follows this page.
+    records.value = page.records
+    nextBefore.value = page.next_before
+    hasMore.value = page.has_more
+  } else {
+    const replacements = new Map(page.records.map(record => [record.id, record]))
+    const older = records.value.filter(record => !replacements.has(record.id))
+    records.value = [...page.records, ...older].sort((a, b) => b.id - a.id)
+    // Existing cursor/hasMore remain anchored to the oldest loaded page.
+  }
+  snapshot.value = page
   error.value = ""
-  try {
-    const next = await gatewayCallsApi.recent(100, { notifyErrors: false })
-    if (run !== generation) return
-    if (next.version !== 1 || !Array.isArray(next.records) || !Number.isSafeInteger(next.total_calls)) throw new Error(t("calls.gatewayInvalid"))
-    snapshot.value = next
-    records.value = next.records
-  } catch (caught) {
-    if (run === generation) error.value = caught instanceof Error ? caught.message : t("calls.gatewayUnavailable")
-  } finally { if (run === generation) loading.value = false }
 }
 async function loadMore(): Promise<void> {
-  if (props.compact || loadingMore.value || loading.value || !snapshot.value?.has_more || snapshot.value.next_before === null) return
+  if (props.compact || loadingMore.value || !hasMore.value || nextBefore.value === null) return
   const run = generation
   loadingMore.value = true
   error.value = ""
   try {
-    const next = await gatewayCallsApi.recent(100, { notifyErrors: false }, snapshot.value.next_before)
+    const next = await gatewayCallsApi.recent(100, { notifyErrors: false }, nextBefore.value)
     if (run !== generation) return
     if (next.version !== 1 || !Array.isArray(next.records)) throw new Error(t("calls.gatewayInvalid"))
     const existing = new Set(records.value.map(record => record.id))
     records.value = [...records.value, ...next.records.filter(record => !existing.has(record.id))]
-    snapshot.value = next
+    nextBefore.value = next.next_before
+    hasMore.value = next.has_more
   } catch (caught) {
     if (run === generation) error.value = caught instanceof Error ? caught.message : t("calls.gatewayUnavailable")
   } finally { loadingMore.value = false }
-}
-async function reconcileProcessing(): Promise<void> {
-  if (props.compact || reconciling || loading.value || loadingMore.value ||
-      !records.value.some(record => lifecycle(record) === "processing")) return
-  const run = generation
-  reconciling = true
-  try {
-    const latest = await gatewayCallsApi.recent(100, { notifyErrors: false })
-    if (run !== generation || latest.version !== 1 || !Array.isArray(latest.records)) return
-    const updates = new Map(latest.records.map(record => [record.id, record]))
-    records.value = records.value.map(record => updates.get(record.id) ?? record)
-    if (snapshot.value) snapshot.value = { ...snapshot.value, total_calls: latest.total_calls }
-  } catch {
-    // Explicit Refresh remains available. A transient reconciliation failure
-    // must not clear existing history or fabricate a terminal state.
-  } finally { reconciling = false }
 }
 watch(() => props.recent, current => {
   if (!props.compact) return
@@ -102,17 +102,19 @@ watch(() => props.recent, current => {
   records.value = current?.records.slice(0, 12) ?? []
 }, { immediate: true })
 onMounted(() => {
-  if (!props.compact) {
-    void load()
-    activityTimer = setInterval(() => {
-      if (document.visibilityState === "visible") void reconcileProcessing()
-    }, 3000)
+  if (!props.compact) unsubscribeGateway = eventBus.subscribe("gateway.calls", accept)
+})
+watch(() => eventBus.state.sessionActive, active => {
+  if (!active && !props.compact) {
+    generation++
+    snapshot.value = null
+    records.value = []
+    nextBefore.value = null
+    hasMore.value = false
+    error.value = ""
   }
 })
-onBeforeUnmount(() => {
-  generation++
-  if (activityTimer) clearInterval(activityTimer)
-})
+onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
 </script>
 
 <template>
@@ -122,26 +124,30 @@ onBeforeUnmount(() => {
         <h2 class="text-base font-semibold tracking-tight">{{ t("calls.gatewayTitle") }}</h2>
         <p class="mt-1 text-xs text-muted-foreground">{{ t(compact ? "calls.gatewayPreviewHint" : "calls.gatewayHistoryHint") }}</p>
       </div>
-      <div class="flex items-center gap-2">
-        <span v-if="snapshot" class="text-xs tabular-nums text-muted-foreground">{{ formatNumber(snapshot.total_calls) }} {{ t("calls.gatewayTotalSuffix") }}</span>
-        <Button v-if="compact" size="sm" variant="outline" @click="navigation.navigate('calls')">{{ t("calls.gatewayAll") }}</Button>
-        <Button size="sm" variant="outline" :disabled="loading || loadingMore" @click="refresh">{{ t("common.refresh") }}</Button>
+      <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+        <span v-if="snapshot" class="whitespace-nowrap text-xs tabular-nums text-destructive">{{ t('calls.recentFailures', { count: formatNumber(recentFailures) }) }}</span>
+        <span v-if="snapshot && recentProcessing" class="whitespace-nowrap text-xs tabular-nums text-amber-600 dark:text-amber-400">{{ t('calls.recentProcessing', { count: formatNumber(recentProcessing) }) }}</span>
+        <span v-if="snapshot && recentHttpOnly" class="whitespace-nowrap text-xs tabular-nums text-muted-foreground" :title="t('calls.gatewayHttpHint')">{{ t('calls.recentHttpOnly', { count: formatNumber(recentHttpOnly) }) }}</span>
+        <Button v-if="compact" size="sm" variant="outline" class="shrink-0 whitespace-nowrap" @click="navigation.navigate('calls')">{{ t("calls.gatewayHistoryAction") }}</Button>
       </div>
     </div>
     <div v-if="!compact" class="px-4 pt-3">
       <input v-model="search" type="search" class="h-9 w-full max-w-sm rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" :aria-label="t('calls.search')" :placeholder="String(t('calls.search'))" />
     </div>
     <p v-if="error" role="alert" class="mx-4 mt-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{{ error }}</p>
+    <p v-else-if="!compact && !eventBus.topicReady('gateway.calls')" role="status" class="mx-4 mt-3 text-xs text-muted-foreground">{{ t('dashboard.eventsDisconnected') }}</p>
     <VirtualInfiniteTable
       :columns="columns"
       :table-label="t('calls.gatewayTitle')"
       :data-source="rows"
-      :loading="loading"
+      :loading="!compact && !snapshot && eventBus.topicReady('gateway.calls')"
       :loading-more="loadingMore"
-      :has-more="!compact && Boolean(snapshot?.has_more)"
+      :has-more="!compact && hasMore"
       :framed="false"
       :row-key="(record: GatewayInvocation) => String(record.id)"
-      :scroll-y="compact ? 410 : 700"
+      :scroll-y="compact ? 620 : 700"
+      :virtual="!compact"
+      :auto-height="compact"
       @end-reached="loadMore"
     >
       <template #bodyCell="{ column, record, value }">
@@ -151,9 +157,9 @@ onBeforeUnmount(() => {
         <template v-else><span class="break-all">{{ value ?? '—' }}</span></template>
       </template>
     </VirtualInfiniteTable>
-    <div v-if="!compact && snapshot?.has_more" class="flex justify-center border-t border-border/60 px-4 py-3">
-      <Button size="sm" variant="outline" :disabled="loading || loadingMore" @click="loadMore">{{ t("calls.gatewayLoadMore") }}</Button>
+    <div v-if="!compact && hasMore" class="flex justify-center border-t border-border/60 px-4 py-3">
+      <Button size="sm" variant="outline" :disabled="loadingMore" @click="loadMore">{{ t("calls.gatewayLoadMore") }}</Button>
     </div>
-    <p v-if="snapshot && !records.length && !loading" class="border-t border-border/50 px-4 py-3 text-sm text-muted-foreground">{{ t("calls.gatewayEmpty") }}</p>
+    <p v-if="snapshot && !records.length" class="border-t border-border/50 px-4 py-3 text-sm text-muted-foreground">{{ t("calls.gatewayEmpty") }}</p>
   </section>
 </template>

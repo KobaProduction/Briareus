@@ -4,6 +4,12 @@
 
 ## UI
 
+Operational dashboards must follow the
+[interactive event-delivery rule](../core/runtime.md#interactive-administration-and-owner-event-delivery--operator-decision-2026-12-09):
+owner-backed snapshots over the authenticated Gateway-proxied WebSocket,
+no per-view MCP polling or redundant Refresh controls. An optional Panel outage
+cannot affect Gateway/Hand execution.
+
 The static Vue SPA is served at `/admin/*` through Gateway. It consumes the Gateway-owned browser session, keeps only the session view and request nonce in memory, and never holds provider tokens or OAuth transactions. UI preferences and telemetry have separate non-authoritative storage rules.
 
 ## API

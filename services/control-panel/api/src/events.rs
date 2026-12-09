@@ -18,6 +18,7 @@ use valkey::{Operation, Outage, Valkey};
 pub const TOPICS: &[&str] = &[
     "browser.runtime",
     "browser.sessions",
+    "gateway.calls",
     "management.events",
     "mcp.calls",
     "system.metrics",
@@ -456,6 +457,34 @@ mod tests {
             assert!(Events::playwright_change(bad.to_string().as_bytes()).is_none());
         }
     }
+    #[tokio::test]
+    async fn gateway_activity_snapshot_is_versioned_and_separate_from_legacy_audit() {
+        let bus = Events::local();
+        let mut rx = bus.subscribe();
+        let recent = serde_json::json!({"version":1,"records":[],"total_calls":143,"limit":100});
+        bus.publish("gateway.calls", "snapshot", recent.clone())
+            .await;
+        let emitted = rx.recv().await.unwrap();
+        assert_eq!(emitted.topic, "gateway.calls");
+        assert_eq!(emitted.kind, "snapshot");
+        assert_eq!(emitted.data, recent);
+        assert_eq!(bus.snapshot("gateway.calls").await.unwrap().data, recent);
+        assert!(bus.snapshot("mcp.calls").await.is_none());
+        bus.publish(
+            "gateway.calls",
+            "unavailable",
+            serde_json::json!({"code":"gateway_audit_unavailable"}),
+        )
+        .await;
+        let unavailable = rx.recv().await.unwrap();
+        assert_eq!(unavailable.kind, "unavailable");
+        assert_eq!(unavailable.data["code"], "gateway_audit_unavailable");
+        assert_eq!(
+            bus.snapshot("gateway.calls").await.unwrap().kind,
+            "unavailable"
+        );
+    }
+
     #[tokio::test]
     async fn fanout_rejects_invalid_envelopes_and_preserves_wire() {
         let bus = Events::local();

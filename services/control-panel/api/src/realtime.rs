@@ -1,6 +1,6 @@
 //! Authenticated WebSocket topics and the browser's fixed private relay.
 use crate::{
-    admin::{AdminState, dashboard_value, identity_error},
+    admin::{AdminState, identity_error},
     admin_hands::browser_value,
     events::{Envelope, TOPICS},
     identity::Principal,
@@ -99,9 +99,13 @@ async fn close(socket: &mut WebSocket, code: u16) {
     .await;
 }
 async fn snapshot(s: &AdminState, topic: &str) -> Option<Envelope> {
+    // Fan out the API's one node-wide Gateway read. A new browser must never
+    // issue its own Gateway audit request on subscription/reconnect.
+    if matches!(topic, "gateway.calls" | "system.metrics") {
+        return s.core.events.snapshot(topic).await;
+    }
     let value = match topic {
         "mcp.calls" => serde_json::to_value(s.core.audit.recent(100).await.ok()?).ok()?,
-        "system.metrics" => dashboard_value(s).await.ok()?,
         "browser.sessions" => match crate::playwright_admin::read(&s.core.token).await {
             Ok(configuration) => json!({"revision":configuration.revision}),
             Err(_) => json!({"available":false}),

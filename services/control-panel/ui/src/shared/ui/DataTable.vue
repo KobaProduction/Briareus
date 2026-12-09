@@ -28,6 +28,7 @@ const props = withDefaults(defineProps<{
   pagination?: false | Record<string, unknown>
   virtual?: boolean
   scrollY?: number
+  autoHeight?: boolean
   clickable?: boolean
   framed?: boolean
   fillHeight?: boolean
@@ -158,7 +159,7 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
       :aria-rowcount="accessibleRowCount"
       class="relative overflow-auto"
       :class="fillHeight && 'min-h-0 flex-1'"
-      :style="fillHeight ? undefined : { maxHeight: `${scrollY}px` }"
+      :style="fillHeight || autoHeight ? undefined : { maxHeight: `${scrollY}px` }"
       @scroll="onScroll"
     >
       <div

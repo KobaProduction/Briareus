@@ -22,7 +22,8 @@ const { dashboardApi } = await import("@/shared/api/dashboard")
 const { serverApi } = await import("@/shared/api/server")
 const { useServiceCatalog } = await import("@/shared/services/store")
 const { callStore } = await import("@/features/call-history")
-const { i18n } = await import("@/shared/i18n")
+const { eventBus } = await import("@/shared/events/bus")
+const { i18n, setLocale } = await import("@/shared/i18n")
 const { panelPinia } = await import("@/shared/state/pinia")
 const { default: VcsPolicyPanel } = await import("@/features/vcs-policy/VcsPolicyPanel.vue")
 const { default: DashboardPage } = await import("@/pages/dashboard/DashboardPage.vue")
@@ -45,13 +46,15 @@ const fixture = {
   failSave: false, deferSave: false, releaseSave: () => undefined,
   failSettings: false, deferSettings: false, releaseSettings: () => undefined,
   failCalls: false, failGateway: false, cacheClears: 0, gatewayReads: 0, finishFirstCall: false,
+  broadcastGateway: () => undefined as void,
+  broadcastMetrics: () => undefined as void,
   setProvider: (value: "github" | "gitlab") => { provider.value = value },
-  setLocale: (locale: "en" | "ru") => { i18n.global.locale.value = locale },
+  setLocale: (locale: "en" | "ru") => { setLocale(locale) },
   policy: () => deepCopy(policy),
   setFailCalls: (value: boolean) => { fixture.failCalls = value },
   setFailGateway: (value: boolean) => { fixture.failGateway = value },
-  endSession: () => { callStore.setSessionActive(false) },
-  startSession: () => { callStore.setSessionActive(true) },
+  endSession: () => { callStore.setSessionActive(false); eventBus.setSessionActive(false) },
+  startSession: () => { callStore.setSessionActive(true); eventBus.setSessionActive(true); setTimeout(() => { fixture.broadcastMetrics(); fixture.broadcastGateway() }, 0) },
 }
 Object.assign(window, { dashboardCallsVcsFixture: fixture })
 settingsApi.settings = async () => {
@@ -81,9 +84,7 @@ callsApi.calls = async (query) => {
   const events = matches && matchesStatus ? [deepCopy(sample)] : []
   return { events, count: events.length, total: events.length, limit: options.limit ?? 100, offset: options.offset ?? 0, next_cursor: "", has_more: false }
 }
-gatewayCallsApi.recent = async (limit, _options, before) => {
-  fixture.gatewayReads++
-  if (fixture.failGateway) throw new Error("Synthetic Gateway journal unavailable")
+const gatewayPage = (limit: number, before?: number) => {
   const all: GatewayInvocation[] = Array.from({ length: 225 }, (_, index): GatewayInvocation => {
     const ongoing = index === 0 && !fixture.finishFirstCall
     const interrupted = index === 4
@@ -107,6 +108,16 @@ gatewayCallsApi.recent = async (limit, _options, before) => {
     has_more: allPage.length > records.length, next_before: records.at(-1)?.id ?? null,
     journal_bytes: 4096, journal_limit_bytes: 256 * 1024 * 1024 }
 }
+gatewayCallsApi.recent = async (limit, _options, before) => {
+  // Pages may fetch an older cursor, but newest activity must arrive via WS.
+  if (before === undefined) throw new Error("Per-browser latest Gateway polling prohibited")
+  fixture.gatewayReads++
+  return gatewayPage(limit, before)
+}
+fixture.broadcastGateway = () => eventBus.publishMock("gateway.calls", fixture.failGateway ? "unavailable" : "snapshot",
+  fixture.failGateway ? { code: "gateway_audit_unavailable" } : gatewayPage(100))
+fixture.broadcastMetrics = () => eventBus.publishMock("system.metrics", "snapshot",
+  { workspace: { size_bytes: 4096, free_bytes: 2048, files: 1 }, workspace_meta: { status: "fresh", updated_at: "2026-01-01T00:00:00Z" } })
 serverApi.buildCache = async () => ({ entries: [
   { build_directory: "/workspace/caches/server/data/builds/cargo/ab/root1", allocated_bytes: 1073741824, owner_state: "present" },
   { build_directory: "/workspace/caches/server/data/builds/cargo/cd/root2", allocated_bytes: 524288000, owner_state: "missing" },
@@ -123,7 +134,7 @@ callsApi.clearCalls = async () => { throw new Error("Synthetic fixture does not 
 callsApi.deleteCall = async () => { throw new Error("Synthetic fixture does not delete a call") }
 dashboardApi.workspace = async () => ({ workspace: { size_bytes: 4096, free_bytes: 2048, files: 1 }, workspace_meta: { status: "fresh", updated_at: "2026-01-01T00:00:00Z" } })
 dashboardApi.dashboard = async () => ({ accounts: { total: 0, enabled: 0, by_provider: {} }, calls: { total: 1, errors: 0, error_rate: 0, average_duration_ms: 123 }, workspace: { size_bytes: 4096, free_bytes: 2048, files: 1 }, workspace_meta: { status: "fresh", updated_at: "2026-01-01T00:00:00Z" }, analysis: { projects: 0, active_sessions: 0, workers: 0, running_workers: 0 }, analysis_meta: { status: "fresh", updated_at: "2026-01-01T00:00:00Z" } })
-i18n.global.locale.value = "en"
+setLocale("en")
 const view = new URLSearchParams(location.search).get("view")
 if (view !== "vcs" && view !== "dashboard" && view !== "calls" && view !== "server-cache") throw new Error("Select explicit synthetic view")
 if (view === "dashboard") {
@@ -131,9 +142,12 @@ if (view === "dashboard") {
   const catalog = useServiceCatalog()
   catalog.services = [{ id: "server", name: "Server", group: "infrastructure", connected: true, mcp_path: "/infrastructure/server/mcp" }]
 }
-if (view === "dashboard" || view === "calls") callStore.setSessionActive(true)
+if (view === "dashboard" || view === "calls") { callStore.setSessionActive(true); eventBus.setSessionActive(true) }
 const child = view === "vcs" ? () => h(VcsPolicyPanel, { provider: provider.value }) : view === "dashboard" ? () => h(DashboardPage) : view === "server-cache" ? () => h(ServerPage, { section: "cache" }) : () => h(CallsPage)
 const app = createApp({ render: () => h(ConfigProvider, null, { default: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => [h("main", { class: "p-3" }, child()), h(ConfirmationHost)] }) }) })
 app.use(i18n)
 app.use(panelPinia)
 app.mount("#app")
+if (view === "dashboard" || view === "calls") {
+  setTimeout(() => { fixture.broadcastMetrics(); fixture.broadcastGateway() }, 0)
+}

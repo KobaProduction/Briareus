@@ -87,6 +87,7 @@ fn categories(key: &str) -> &'static [&'static str] {
         ],
         "topic" => &[
             "mcp.calls",
+            "gateway.calls",
             "management.events",
             "system.metrics",
             "system.notifications",

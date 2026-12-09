@@ -11,6 +11,8 @@ const props = withDefaults(defineProps<{
   tableLabel?: string
   rowKey?: string | ((record: any) => string)
   scrollY?: number
+  virtual?: boolean
+  autoHeight?: boolean
   clickable?: boolean
   framed?: boolean
 }>(), {
@@ -18,6 +20,8 @@ const props = withDefaults(defineProps<{
   loadingMore: false,
   hasMore: false,
   scrollY: 620,
+  virtual: true,
+  autoHeight: false,
   clickable: false,
   framed: true,
 })
@@ -42,7 +46,8 @@ function endReached(): void {
     :total-rows="hasMore ? -1 : undefined"
     :loading="loading || loadingMore"
     :row-key="rowKey"
-    virtual
+    :virtual="virtual"
+    :auto-height="autoHeight"
     :scroll-y="scrollY"
     :clickable="clickable"
       :framed="false"

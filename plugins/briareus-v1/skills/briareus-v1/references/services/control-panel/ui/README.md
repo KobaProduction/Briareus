@@ -218,30 +218,49 @@ real account credentials or ZITADEL sign-in were exercised.
 
 ### Dashboard MCP activity and Workspace (#598)
 
-Dashboard calls the dedicated, backward-compatible `/api/dashboard/workspace`
-reader so unrelated Ghidra/account snapshots are not prerequisites for its
-Workspace tiles. The older aggregate `/api/dashboard` contract remains for
-rolling upgrades and other existing consumers.
+Follow the [binding interactive administration and event-delivery rule](../../../docs/core/runtime.md#interactive-administration-and-owner-event-delivery--operator-decision-2026-12-09).
+The Dashboard and MCP Calls subscribe to one authenticated `gateway.calls`
+WebSocket topic; they do not initiate read requests on timers. The Control Panel
+API reads the Gateway recent snapshot once per node every five seconds and
+broadcasts changed state to all clients, not once per tab or table row. The
+WebSocket reconnect/subscribe snapshot reconciles missed changes, and the
+legacy `mcp.calls` archive remains separate. Only explicit older-history
+pagination sends a separate cursor GET. Ordinary live views have no Refresh
+button; relative-time labels update locally. Source unavailability is
+reported without fabricating an MCP status or clearing the last known data.
+A lost authenticated websocket marks the retained metrics/history explicitly
+stale rather than presenting them as live, and a single browser-local 1-second
+ticker updates all relative-time labels (not one interval per MCP row).
+
+Dashboard displays Workspace from the authenticated `system.metrics`
+WebSocket snapshot, no per-visitor `/api/dashboard/workspace` GET. The
+backward-compatible read endpoint and older aggregate `/api/dashboard`
+contract remain for rolling upgrades and other explicit consumers.
 
 Dashboard uses four overview cards: **cumulative Gateway MCP admissions** since
 this persistent journal began (not the last-100 row count), average latency over
 an operator-selectable window of 20, 50 or 100 recent completed calls, Workspace
 free space and Workspace size. The count is reconstructed from all journal
 records on Gateway restart and increments only after an admitted record is
-synchronized. An unknown outcome has no fabricated latency. REST refresh and
-realtime metric snapshots reconcile the count without duplicating an account
-cache; request errors stay visible. Dashboard restores a **compact
+synchronized. An unknown outcome has no fabricated latency. The authenticated
+realtime snapshot reconciles the counter and rows without a duplicate client
+cache; errors remain visible. Dashboard displays a **compact
 recent-MCP-calls table** (up to 12 of the latest Gateway admissions), with
 relative **seconds-ago** timestamps refreshed every second, service, tool,
-status, HTTP code and duration. A link opens the full cursor-paginated MCP
-Calls history; the compact preview reuses the already-fetched Dashboard
-Gateway snapshot and emits an explicit refresh rather than issuing a duplicate
-request. While Dashboard is mounted and visible, a bounded 3-second refresh
-shows processing-to-terminal transitions, stopping when the page unmounts.
-The full MCP Calls page likewise reconciles only still-processing rows from a
-bounded recent read every 3 seconds while visible, preserving loaded older
-pages and stopping on unmount; transient failures retain the previous state
-rather than falsely reporting a completed operation.
+status, HTTP code and duration. On wide desktop the cards are a compact 2×2
+block to the **left** of the recent-call table; on narrower layouts, the table
+follows below. A status summary for the latest 100 calls distinguishes errors,
+processing and unknown MCP results without duplicating the cumulative count.
+No journal-capacity debug bytes appear on the operational Dashboard. The
+compact table uses natural row height (no 410-pixel vertical clip).
+A link opens the cursor-paginated MCP Calls history. The preview reuses the
+Gateway snapshot from the same authorized realtime subscription. The
+Control Panel API provides one node-wide event source, so a last-call update
+changes the KPI and every mounted activity table together, without individual
+GET requests. The MCP Calls page preserves already-loaded older pages while
+merging newer event snapshots; a missed >100-call window resets to a fresh
+bounded page rather than displaying a misleading gap in history. Connection
+loss retains the last known values with an explicit unavailable state.
 The 20/50/100-window selector sits **inside the average-latency card**. The
 Server-owned SSD controls, Ghidra projects and integration/authentication
 cards stay in their own routes. Both recent/history tables use the same
