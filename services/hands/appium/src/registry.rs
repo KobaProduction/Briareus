@@ -19,12 +19,19 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
-use std::{env, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    env,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub const MANAGEMENT_PATH: &str = "/internal/appium/profiles";
 pub const STATUS_PATH: &str = "/internal/appium/profiles/check";
+pub const VERIFY_PATH: &str = "/internal/appium/profiles/verify";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +44,14 @@ pub struct Snapshot {
 pub struct Update {
     pub revision: i64,
     pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub verifications: Vec<Verification>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Verification {
+    pub id: String,
+    pub proof: String,
 }
 #[derive(Debug)]
 pub enum Failure {
@@ -44,6 +59,7 @@ pub enum Failure {
     Conflict,
     Busy,
     Storage,
+    NotVerified,
 }
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
@@ -56,6 +72,10 @@ impl IntoResponse for Failure {
             Self::Busy => (
                 StatusCode::CONFLICT,
                 "device has an active or uncertain reservation",
+            ),
+            Self::NotVerified => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "verify each changed Appium device before saving",
             ),
             Self::Storage => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -143,7 +163,8 @@ impl RegistryStore {
                     CREATE TABLE IF NOT EXISTS appium_hand.schema_version(version INTEGER PRIMARY KEY);
                     CREATE TABLE IF NOT EXISTS appium_hand.profile_registry(
                         id INTEGER PRIMARY KEY CHECK(id=1),
-                        revision BIGINT NOT NULL CHECK(revision>0), profiles_json TEXT NOT NULL);")
+                        revision BIGINT NOT NULL CHECK(revision>0), profiles_json TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS appium_hand.probe_reservations(device_key TEXT PRIMARY KEY);")
                     .execute(&mut *tx).await.map_err(|_| Failure::Storage)?;
                 sqlx::query("INSERT INTO appium_hand.schema_version(version) VALUES(1) ON CONFLICT DO NOTHING")
                     .execute(&mut *tx).await.map_err(|_| Failure::Storage)?;
@@ -171,7 +192,8 @@ impl RegistryStore {
                     "CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY);
                     CREATE TABLE IF NOT EXISTS profile_registry(
                         id INTEGER PRIMARY KEY CHECK(id=1),
-                        revision BIGINT NOT NULL CHECK(revision>0), profiles_json TEXT NOT NULL);",
+                        revision BIGINT NOT NULL CHECK(revision>0), profiles_json TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS probe_reservations(device_key TEXT PRIMARY KEY);",
                 )
                 .execute(&mut *tx)
                 .await
@@ -198,6 +220,68 @@ impl RegistryStore {
                 tx.commit().await.map_err(|_| Failure::Storage)
             }
         }
+    }
+    // Fail-closed durable fence: an uncertain WebDriver probe must never be
+    // silently retried for the same host/UDID after a Hand restart.
+    pub async fn probe_reserved(&self, profile: &Profile) -> Result<bool, Failure> {
+        let key = device_key(profile)?;
+        let count: i64 = match &self.backend {
+            Backend::Postgres(pool) => sqlx::query_scalar(
+                "SELECT COUNT(*) FROM appium_hand.probe_reservations WHERE device_key=$1",
+            )
+            .bind(&key)
+            .fetch_one(pool)
+            .await
+            .map_err(|_| Failure::Storage)?,
+            Backend::Sqlite(pool) => {
+                sqlx::query_scalar("SELECT COUNT(*) FROM probe_reservations WHERE device_key=?1")
+                    .bind(&key)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(|_| Failure::Storage)?
+            }
+        };
+        Ok(count != 0)
+    }
+    pub async fn reserve_probe(&self, profile: &Profile) -> Result<(), Failure> {
+        let key = device_key(profile)?;
+        let changed = match &self.backend {
+            Backend::Postgres(pool) => sqlx::query(
+                "INSERT INTO appium_hand.probe_reservations(device_key) VALUES($1) ON CONFLICT DO NOTHING")
+                .bind(&key).execute(pool).await.map_err(|_| Failure::Storage)?.rows_affected(),
+            Backend::Sqlite(pool) => sqlx::query(
+                "INSERT INTO probe_reservations(device_key) VALUES(?1) ON CONFLICT DO NOTHING")
+                .bind(&key).execute(pool).await.map_err(|_| Failure::Storage)?.rows_affected(),
+        };
+        if changed != 1 {
+            return Err(Failure::Busy);
+        }
+        Ok(())
+    }
+    pub async fn release_probe(&self, profile: &Profile) -> Result<(), Failure> {
+        let key = device_key(profile)?;
+        let deleted = match &self.backend {
+            Backend::Postgres(pool) => {
+                sqlx::query("DELETE FROM appium_hand.probe_reservations WHERE device_key=$1")
+                    .bind(&key)
+                    .execute(pool)
+                    .await
+                    .map_err(|_| Failure::Storage)?
+                    .rows_affected()
+            }
+            Backend::Sqlite(pool) => {
+                sqlx::query("DELETE FROM probe_reservations WHERE device_key=?1")
+                    .bind(&key)
+                    .execute(pool)
+                    .await
+                    .map_err(|_| Failure::Storage)?
+                    .rows_affected()
+            }
+        };
+        if deleted != 1 {
+            return Err(Failure::Storage);
+        }
+        Ok(())
     }
     pub async fn current(&self) -> Result<Snapshot, Failure> {
         let (revision, json): (i64, String) = match &self.backend {
@@ -252,12 +336,38 @@ impl RegistryStore {
     }
 }
 
+fn device_key(profile: &Profile) -> Result<String, Failure> {
+    let url = reqwest::Url::parse(&profile.server_url).map_err(|_| Failure::Invalid)?;
+    Ok(format!(
+        "{}:{}:{}",
+        url.host_str().ok_or(Failure::Invalid)?,
+        url.port_or_known_default().ok_or(Failure::Invalid)?,
+        profile.device_id
+    ))
+}
+
+#[derive(Clone)]
+struct CandidateProof {
+    revision: i64,
+    profile: Profile,
+    expiry: Instant,
+}
+
 #[derive(Clone)]
 pub struct Management {
     pub store: RegistryStore,
     pub sessions: Arc<Sessions<HttpFactory>>,
+    proofs: Arc<Mutex<BTreeMap<String, CandidateProof>>>,
 }
 impl Management {
+    pub fn new(store: RegistryStore, sessions: Arc<Sessions<HttpFactory>>) -> Self {
+        Self {
+            store,
+            sessions,
+            proofs: Arc::new(Mutex::new(BTreeMap::new())),
+        }
+    }
+
     pub fn router(self, token: &str) -> Result<Router, Failure> {
         if token.len() < 32 || token.chars().any(char::is_control) {
             return Err(Failure::Storage);
@@ -266,6 +376,7 @@ impl Management {
         Ok(Router::new()
             .route(MANAGEMENT_PATH, get(read).put(update))
             .route(STATUS_PATH, get(check))
+            .route(VERIFY_PATH, axum::routing::post(verify))
             .layer(DefaultBodyLimit::max(256 * 1024))
             .layer(middleware::from_fn_with_state(expected, authorize))
             .with_state(self))
@@ -296,10 +407,39 @@ async fn update(
 ) -> Result<Json<Snapshot>, Failure> {
     let serialized = serde_json::to_string(&update.profiles).map_err(|_| Failure::Invalid)?;
     let profiles = Profiles::parse(&serialized).map_err(|_| Failure::Invalid)?;
+    let current = manager.store.current().await?;
+    if current.revision != update.revision {
+        return Err(Failure::Conflict);
+    }
+    {
+        let verified = manager.proofs.lock().map_err(|_| Failure::Storage)?;
+        let now = Instant::now();
+        for profile in profiles.iter() {
+            if current.profiles.iter().any(|old| old == profile) {
+                continue;
+            }
+            if !update.verifications.iter().any(|v| {
+                v.id == profile.id
+                    && verified.get(&v.proof).is_some_and(|proof| {
+                        proof.revision == update.revision
+                            && proof.profile == *profile
+                            && proof.expiry > now
+                    })
+            }) {
+                return Err(Failure::NotVerified);
+            }
+        }
+    }
     let revision = manager
         .sessions
         .apply_profiles(update.revision, profiles, &manager.store)
         .await?;
+    {
+        let mut verified = manager.proofs.lock().map_err(|_| Failure::Storage)?;
+        for v in update.verifications {
+            verified.remove(&v.proof);
+        }
+    }
     manager.store.current().await.and_then(|snapshot| {
         if snapshot.revision == revision {
             Ok(Json(snapshot))
@@ -307,6 +447,62 @@ async fn update(
             Err(Failure::Storage)
         }
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifyCandidate {
+    revision: i64,
+    profile: Profile,
+}
+#[derive(Serialize)]
+struct VerifyResult {
+    ready: bool,
+    proof: Option<String>,
+}
+async fn verify(
+    State(manager): State<Management>,
+    Json(input): Json<VerifyCandidate>,
+) -> Result<Json<VerifyResult>, Failure> {
+    let candidate =
+        Profiles::parse(&serde_json::to_string(&[input.profile]).map_err(|_| Failure::Invalid)?)
+            .map_err(|_| Failure::Invalid)?
+            .items()
+            .into_iter()
+            .next()
+            .ok_or(Failure::Invalid)?;
+    let ready = manager
+        .sessions
+        .verify_candidate(input.revision, &candidate, &manager.store)
+        .await?;
+    if !ready {
+        return Ok(Json(VerifyResult {
+            ready: false,
+            proof: None,
+        }));
+    }
+    // A concurrent registry edit invalidates the probe's original revision.
+    if manager.store.current().await?.revision != input.revision {
+        return Err(Failure::Conflict);
+    }
+    let proof = Uuid::new_v4().simple().to_string();
+    let mut verified = manager.proofs.lock().map_err(|_| Failure::Storage)?;
+    verified.retain(|_, entry| entry.expiry > Instant::now());
+    if verified.len() >= 128 {
+        return Err(Failure::Busy);
+    }
+    verified.insert(
+        proof.clone(),
+        CandidateProof {
+            revision: input.revision,
+            profile: candidate,
+            expiry: Instant::now() + Duration::from_secs(120),
+        },
+    );
+    Ok(Json(VerifyResult {
+        ready: true,
+        proof: Some(proof),
+    }))
 }
 
 #[derive(Deserialize)]

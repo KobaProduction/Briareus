@@ -48,6 +48,7 @@ pub struct Sessions<F: Factory> {
     catalog: RwLock<Catalog<F::Client>>,
     factory: F,
     store: Option<StateStore>,
+    probe_registry: Option<RegistryStore>,
     /// Serializes new sessions against catalog swaps, including the DB commit.
     registry_change: Mutex<()>,
 }
@@ -61,6 +62,7 @@ impl<F: Factory> Sessions<F> {
             catalog: RwLock::new(Catalog { profiles, slots }),
             factory,
             store: None,
+            probe_registry: None,
             registry_change: Mutex::new(()),
         }
     }
@@ -85,8 +87,103 @@ impl<F: Factory> Sessions<F> {
             catalog: RwLock::new(Catalog { profiles, slots }),
             factory,
             store: Some(store),
+            probe_registry: None,
             registry_change: Mutex::new(()),
         })
+    }
+
+    pub fn with_probe_registry(mut self, store: RegistryStore) -> Self {
+        self.probe_registry = Some(store);
+        self
+    }
+
+    /// Operator-only candidate verification. No unapproved device is inserted
+    /// into the registry. A disposable W3C session must create, expose UI and
+    /// explicitly delete before a profile can be accepted by administration.
+    /// The PostgreSQL probe fence survives an ambiguous driver result.
+    pub async fn verify_candidate(
+        &self,
+        revision: i64,
+        candidate: &Profile,
+        store: &RegistryStore,
+    ) -> Result<bool, Failure> {
+        // Claim the durable fence under the local admission lock. Release it
+        // before the long WebDriver handshake so other devices stay usable.
+        {
+            let _admission = self.registry_change.lock().await;
+            let current = store.current().await?;
+            if current.revision != revision {
+                return Err(Failure::Conflict);
+            }
+            {
+                let catalog = self.catalog.read().map_err(|_| Failure::Storage)?;
+                let mut proposed = current.profiles;
+                proposed.retain(|p| p.id != candidate.id);
+                proposed.push(candidate.clone());
+                let serialized = serde_json::to_string(&proposed).map_err(|_| Failure::Invalid)?;
+                Profiles::parse(&serialized).map_err(|_| Failure::Invalid)?;
+                if let Some(slot) = catalog.slots.get(&candidate.id)
+                    && !matches!(&*slot.try_lock().map_err(|_| Failure::Busy)?, Slot::Vacant)
+                {
+                    return Err(Failure::Busy);
+                }
+                if self
+                    .store
+                    .as_ref()
+                    .map(|s| s.reserved())
+                    .transpose()
+                    .map_err(|_| Failure::Storage)?
+                    .is_some_and(|ids| ids.contains(&candidate.id))
+                {
+                    return Err(Failure::Busy);
+                }
+                // An existing profile with the same endpoint/UDID but a different ID
+                // is already rejected by Profiles::parse above.
+            }
+            store.reserve_probe(candidate).await?;
+        }
+
+        let mut client = match self.factory.start(candidate).await {
+            Ok(client) => client,
+            Err(_) => {
+                store.release_probe(candidate).await?;
+                return Ok(false);
+            }
+        };
+        let created = client
+            .call("appium_session_management", candidate.create_arguments())
+            .await;
+        match created {
+            Ok(response) if response.is_error != Some(true) => {}
+            Err(Error::Unavailable) => {
+                store.release_probe(candidate).await?;
+                return Ok(false);
+            }
+            _ => return Ok(false), // remotely ambiguous: retain durable fence
+        }
+        // A ready server without the configured device/driver is not enough.
+        // Confirm that the real device UI is accessible before deletion.
+        let ui = client
+            .call(
+                "appium_get_page_source",
+                serde_json::json!({"saveToFile":false}),
+            )
+            .await;
+        let usable = matches!(&ui, Ok(reply) if reply.is_error != Some(true));
+        let deleted = client
+            .call(
+                "appium_session_management",
+                serde_json::json!({"action":"delete"}),
+            )
+            .await;
+        if !matches!(&deleted, Ok(reply) if reply.is_error != Some(true)) {
+            return Ok(false);
+        }
+        if client.stop().await.is_err() {
+            return Ok(false);
+        }
+        store.release_probe(candidate).await?;
+        Ok(usable)
     }
 
     /// Expose approved profile IDs and platforms, never internal URLs or owners.
@@ -117,6 +214,7 @@ impl<F: Factory> Sessions<F> {
     ) -> Result<i64, Failure> {
         let _admission = self.registry_change.lock().await;
         let mut next = BTreeMap::new();
+        let mut affected = Vec::new();
         {
             let catalog = self.catalog.read().map_err(|_| Failure::Storage)?;
             let reserved = self
@@ -131,6 +229,7 @@ impl<F: Factory> Sessions<F> {
                 if unchanged {
                     continue;
                 }
+                affected.push(current.clone());
                 if reserved.contains(&current.id) {
                     return Err(Failure::Busy);
                 }
@@ -141,12 +240,22 @@ impl<F: Factory> Sessions<F> {
             }
             for p in updated.iter() {
                 let same = catalog.profiles.get(&p.id).is_ok_and(|old| old == p);
+                if !same {
+                    affected.push(p.clone());
+                }
                 let slot = if same {
                     catalog.slots.get(&p.id).ok_or(Failure::Storage)?.clone()
                 } else {
                     Arc::new(Mutex::new(Slot::Vacant))
                 };
                 next.insert(p.id.clone(), slot);
+            }
+        }
+        // An unresolved remote verification also fences registration of this
+        // endpoint/UDID, including after a Hand restart.
+        for profile in &affected {
+            if store.probe_reserved(profile).await? {
+                return Err(Failure::Busy);
             }
         }
         // No process-level consumer can start a new session until this update
@@ -170,6 +279,14 @@ impl<F: Factory> Sessions<F> {
             .profiles
             .get(id)?
             .clone();
+        if let Some(store) = &self.probe_registry
+            && store
+                .probe_reserved(&profile)
+                .await
+                .map_err(|_| Error::Uncertain)?
+        {
+            return Err(Error::Uncertain);
+        }
         let slot = self.slot(id)?;
         let mut slot = slot.try_lock().map_err(|_| Error::Busy)?;
         match &*slot {

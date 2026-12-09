@@ -93,12 +93,29 @@ or automatic session takeover. Server readiness is verified on actual
 WebDriver interaction, not inferred from registration. The node firewall
 remains the operator's enforcement boundary for reachable WebDriver hosts.
 
-Updating or deleting a profile with an active, in-flight or crash-fenced
-reservation returns HTTP 409, without freeing the lease or retargeting the
-remote session. New revisions use compare-and-swap; conflicting edits require
-reload, never blind overwrite. The complete registry may be emptied after
-existing sessions are closed. Missing/unavailable PostgreSQL denies registry
-updates and fails cold-start rather than falling back to stale file data.
+Adding and editing profiles in Control Panel use the same accessible, busy-aware
+modal editor as provider accounts. Before a new or changed profile can be saved,
+the operator explicitly runs a real W3C verification: the Hand creates a
+UiAutomator2/XCUITest session for the selected UDID/application, reads its UI,
+and confirms deletion. A mere green `/status` response is **not** enough.
+A successful verification issues a short-lived, exact-profile/revision proof;
+the protected PUT rejects a missing, expired or changed proof with HTTP 422.
+This prevents a stale frontend or direct private caller from registering an
+unverified device. Deletions and unchanged profiles do not require new proofs.
+
+The Hand serializes the reservation claim with local device admission, then
+releases unrelated devices while the remote handshake completes. It persists
+in-flight verification fences in `appium_hand.probe_reservations` (same existing
+PostgreSQL database, no new variable or container). An uncertain create/delete
+outcome retains this fence across restarts. Clearing such a fence requires
+independent confirmation of upstream cleanup; neither a retry nor a GET
+`/status` can clear it. Existing MCP reservations remain separately protected
+in the existing durable volume. Updating or deleting a profile with an active,
+in-flight or crash-fenced reservation returns HTTP 409, without freeing the
+lease or retargeting the session. New revisions use compare-and-swap; stale
+edits must reconcile with the authoritative registry, never overwrite blindly.
+Missing/unavailable PostgreSQL denies updates and fails cold-start, with no
+implicit SQLite or stale-file fallback.
 
 The Hand owns schema `appium_hand` in the existing node PostgreSQL database,
 not a separate PostgreSQL server or a Control Panel table. Configure the

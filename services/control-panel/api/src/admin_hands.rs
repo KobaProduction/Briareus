@@ -3,7 +3,8 @@ use crate::{
     admin::{AdminState, ApiError},
     appium_admin::{
         ManagementClient, Snapshot as AppiumSnapshot, Status as AppiumStatus,
-        Update as AppiumUpdate,
+        Update as AppiumUpdate, VerifyCandidate as AppiumVerifyCandidate,
+        VerifyResult as AppiumVerifyResult,
     },
     playwright_admin,
     snapshots::{self, CoverageParameters, OVERVIEW},
@@ -26,6 +27,10 @@ pub fn routes() -> Router<AdminState> {
         .route(
             "/admin/api/appium/profiles/check",
             get(check_appium_profile),
+        )
+        .route(
+            "/admin/api/appium/profiles/verify",
+            post(verify_appium_profile),
         )
         .route("/admin/api/terminal", get(terminal))
         .route("/admin/api/terminal/build-cache", get(build_cache))
@@ -809,6 +814,15 @@ async fn update_appium_profiles(
     )
     .await;
     Ok(Json(snapshot))
+}
+
+async fn verify_appium_profile(
+    State(s): State<AdminState>,
+    crate::admin::Input(input): crate::admin::Input<AppiumVerifyCandidate>,
+) -> Result<Json<AppiumVerifyResult>, ApiError> {
+    Ok(Json(
+        ManagementClient::new(&s.core.token)?.verify(input).await?,
+    ))
 }
 
 async fn check_appium_profile(

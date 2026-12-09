@@ -7,6 +7,7 @@ use std::time::Duration;
 
 const MANAGEMENT_PATH: &str = "/internal/appium/profiles";
 const STATUS_PATH: &str = "/internal/appium/profiles/check";
+const VERIFY_PATH: &str = "/internal/appium/profiles/verify";
 const ORIGIN: &str = "http://appium-mcp-hand:8000";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +31,26 @@ pub struct Snapshot {
 pub struct Update {
     pub revision: i64,
     pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub verifications: Vec<Verification>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Verification {
+    pub id: String,
+    pub proof: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyCandidate {
+    pub revision: i64,
+    pub profile: Profile,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyResult {
+    pub ready: bool,
+    pub proof: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +111,33 @@ impl ManagementClient {
             .map_err(|_| ApiError::unavailable())?;
         if !response.status().is_success() {
             return Err(ApiError::unavailable());
+        }
+        let body = response
+            .bytes()
+            .await
+            .map_err(|_| ApiError::unavailable())?;
+        if body.len() > 2048 {
+            return Err(ApiError::unavailable());
+        }
+        serde_json::from_slice(&body).map_err(|_| ApiError::unavailable())
+    }
+    pub async fn verify(&self, candidate: VerifyCandidate) -> Result<VerifyResult, ApiError> {
+        let mut url = self.url.clone();
+        url.set_path(VERIFY_PATH);
+        let response = self
+            .http
+            .post(url)
+            .timeout(Duration::from_secs(290))
+            .json(&candidate)
+            .send()
+            .await
+            .map_err(|_| ApiError::unavailable())?;
+        if !response.status().is_success() {
+            return Err(match response.status().as_u16() {
+                409 => ApiError::conflict("Appium device is reserved or registry revision changed"),
+                400 | 422 => ApiError::validation("invalid or unverified Appium device"),
+                _ => ApiError::unavailable(),
+            });
         }
         let body = response
             .bytes()
@@ -192,6 +240,16 @@ mod tests {
         Json(json!({"revision": 2, "profiles": []})).into_response()
     }
 
+    async fn verify(headers: HeaderMap, Json(body): Json<VerifyCandidate>) -> Response {
+        if !valid(&headers) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        if body.revision != 1 || body.profile.id != "android-test" {
+            return StatusCode::CONFLICT.into_response();
+        }
+        Json(json!({"ready":true, "proof":"synthetic-verified-proof"})).into_response()
+    }
+
     #[derive(Deserialize)]
     struct StatusQuery {
         profile_id: String,
@@ -207,7 +265,8 @@ mod tests {
     async fn panel_uses_existing_service_token_for_appium_management() {
         let app = Router::new()
             .route(MANAGEMENT_PATH, get(read).put(update))
-            .route(STATUS_PATH, get(status));
+            .route(STATUS_PATH, get(status))
+            .route(VERIFY_PATH, axum::routing::post(verify));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -219,7 +278,8 @@ mod tests {
             client
                 .update(Update {
                     revision: 1,
-                    profiles: vec![]
+                    profiles: vec![],
+                    verifications: vec![],
                 })
                 .await
                 .unwrap()
@@ -227,6 +287,30 @@ mod tests {
             2
         );
         assert!(client.check("android-test").await.unwrap().ready);
+        let candidate = VerifyCandidate {
+            revision: 1,
+            profile: Profile {
+                id: "android-test".into(),
+                platform: "android".into(),
+                server_url: "http://127.0.0.1:4723".into(),
+                device_id: "emulator-5554".into(),
+                device_name: "Android test".into(),
+                app_id: "com.android.settings".into(),
+                activity: Some(".Settings".into()),
+            },
+        };
+        let verified = client.verify(candidate.clone()).await.unwrap();
+        assert!(verified.ready);
+        assert_eq!(verified.proof.as_deref(), Some("synthetic-verified-proof"));
+        assert!(
+            client
+                .verify(VerifyCandidate {
+                    revision: 2,
+                    ..candidate.clone()
+                })
+                .await
+                .is_err()
+        );
 
         // The same protected endpoint rejects any other internal credential.
         let wrong = ServiceToken::new("unrelated-service-token").unwrap();
@@ -236,12 +320,14 @@ mod tests {
             unauthorized
                 .update(Update {
                     revision: 1,
-                    profiles: vec![]
+                    profiles: vec![],
+                    verifications: vec![],
                 })
                 .await
                 .is_err()
         );
         assert!(unauthorized.check("android-test").await.is_err());
+        assert!(unauthorized.verify(candidate).await.is_err());
         serving.abort();
     }
 }

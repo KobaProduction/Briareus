@@ -111,10 +111,7 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
         profiles(json!([])),
         briareus_appium::engine::HttpFactory,
     ));
-    let management = Management {
-        store: registry.clone(),
-        sessions: live.clone(),
-    };
+    let management = Management::new(registry.clone(), live.clone());
     let token = "fixture-shared-briareus-service-token-00000000001";
     let app = management.router(token).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -152,74 +149,109 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
         authorized.json::<serde_json::Value>().await.unwrap()["revision"],
         3
     );
-    let changed = http
+    // Neither a private caller nor a stale registry revision may insert a
+    // device without successful real W3C creation, UI read and deletion.
+    let unverified = http
         .put(&url)
         .bearer_auth(token)
-        .json(&json!({"revision": 3, "profiles": [configured("first", 4723)]}))
+        .json(&json!({"revision":3,"profiles":[configured("first",4723)]}))
         .send()
         .await
         .unwrap();
-    assert_eq!(changed.status().as_u16(), 200);
-    assert_eq!(live.list_profiles()["profiles"][0]["profile_id"], "first");
-    assert_eq!(
-        http.put(&url)
-            .bearer_auth(token)
-            .json(&json!({"revision": 3, "profiles": []}))
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .as_u16(),
-        409
-    );
+    assert_eq!(unverified.status().as_u16(), 422);
+    assert_eq!(registry.current().await.unwrap().revision, 3);
+
     let status_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let status_port = status_listener.local_addr().unwrap().port();
     let status_server = tokio::spawn(async move {
         axum::serve(
             status_listener,
-            axum::Router::new().route(
-                "/status",
-                axum::routing::get(|| async { axum::Json(json!({"value":{"ready":true}})) }),
-            ),
+            axum::Router::new()
+                .route(
+                    "/status",
+                    axum::routing::get(|| async { axum::Json(json!({"value":{"ready":true}})) }),
+                )
+                .route(
+                    "/session",
+                    axum::routing::post(|| async {
+                        axum::Json(
+                            json!({"value":{"sessionId":"fixture-verify-1","capabilities":{}}}),
+                        )
+                    }),
+                )
+                .route(
+                    "/session/{id}/source",
+                    axum::routing::get(|| async {
+                        axum::Json(json!({"value":"<hierarchy><node /></hierarchy>"}))
+                    }),
+                )
+                .route(
+                    "/session/{id}",
+                    axum::routing::delete(|| async { axum::Json(json!({"value":null})) }),
+                ),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
+    let candidate = configured("ready", status_port);
+    let verify_url = format!(
+        "http://{}{}",
+        url.trim_start_matches("http://").split('/').next().unwrap(),
+        briareus_appium::registry::VERIFY_PATH
+    );
+    let forbidden = http
+        .post(&verify_url)
+        .json(&json!({"revision":3,"profile":candidate}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status().as_u16(), 401);
+    let accepted = http
+        .post(&verify_url)
+        .bearer_auth(token)
+        .json(&json!({"revision":3,"profile":candidate}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status().as_u16(), 200);
+    let result: Value = accepted.json().await.unwrap();
+    assert_eq!(result["ready"], true);
+    let proof = result["proof"]
+        .as_str()
+        .expect("bounded verification proof");
+    assert!(
+        !registry
+            .probe_reserved(profiles(json!([candidate.clone()])).get("ready").unwrap())
+            .await
+            .unwrap()
+    );
+    let mut tampered = candidate.clone();
+    tampered["device_name"] = json!("different unverified name");
+    let invalid_proof = http
+        .put(&url)
+        .bearer_auth(token)
+        .json(&json!({"revision":3,"profiles":[tampered],
+            "verifications":[{"id":"ready","proof":proof}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid_proof.status().as_u16(), 422);
+    assert_eq!(registry.current().await.unwrap().revision, 3);
+    let changed = http
+        .put(&url)
+        .bearer_auth(token)
+        .json(&json!({"revision":3,"profiles":[candidate],
+            "verifications":[{"id":"ready","proof":proof}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(changed.status().as_u16(), 200);
+    assert_eq!(live.list_profiles()["profiles"][0]["profile_id"], "ready");
     let readiness_url = format!(
         "http://{}{}?profile_id=ready",
         url.trim_start_matches("http://").split('/').next().unwrap(),
         STATUS_PATH
     );
-    assert_eq!(
-        http.get(&readiness_url)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .as_u16(),
-        401
-    );
-    assert_eq!(
-        http.get(format!(
-            "{}?profile_id=unknown",
-            readiness_url.split('?').next().unwrap()
-        ))
-        .bearer_auth(token)
-        .send()
-        .await
-        .unwrap()
-        .status()
-        .as_u16(),
-        422
-    );
-    let changed = http
-        .put(&url)
-        .bearer_auth(token)
-        .json(&json!({"revision": 4, "profiles": [configured("ready", status_port)]}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(changed.status().as_u16(), 200);
     let status = http
         .get(&readiness_url)
         .bearer_auth(token)
@@ -228,9 +260,71 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
         .unwrap();
     assert_eq!(status.status().as_u16(), 200);
     assert_eq!(
-        status.json::<serde_json::Value>().await.unwrap(),
+        status.json::<Value>().await.unwrap(),
         json!({"profile_id":"ready","ready":true})
     );
+    let stale = http
+        .put(&url)
+        .bearer_auth(token)
+        .json(&json!({"revision":3,"profiles":[]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status().as_u16(), 409);
+    // A server whose /status responds but actual W3C session creation fails
+    // cannot be saved. Keep a durable device fence on an ambiguous 500.
+    let failing_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let failing_port = failing_listener.local_addr().unwrap().port();
+    let failing_server = tokio::spawn(async move {
+        axum::serve(
+            failing_listener,
+            axum::Router::new()
+                .route(
+                    "/status",
+                    axum::routing::get(|| async { axum::Json(json!({"value":{"ready":true}})) }),
+                )
+                .route(
+                    "/session",
+                    axum::routing::post(|| async {
+                        (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            axum::Json(json!({"value":{"error":"session not created"}})),
+                        )
+                    }),
+                ),
+        )
+        .await
+        .unwrap()
+    });
+    let failed = configured("failing", failing_port);
+    let fail = http
+        .post(&verify_url)
+        .bearer_auth(token)
+        .json(&json!({"revision":4,"profile":failed}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fail.status().as_u16(), 200);
+    assert_eq!(
+        fail.json::<Value>().await.unwrap(),
+        json!({"ready":false,"proof":null})
+    );
+    assert!(
+        registry
+            .probe_reserved(profiles(json!([failed.clone()])).get("failing").unwrap())
+            .await
+            .unwrap()
+    );
+    let retry = http
+        .post(&verify_url)
+        .bearer_auth(token)
+        .json(&json!({"revision":4,"profile":failed}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retry.status().as_u16(), 409);
+    assert_eq!(registry.current().await.unwrap().revision, 4);
+    failing_server.abort();
     status_server.abort();
     server.abort();
 }

@@ -116,12 +116,25 @@ Hand-owned revisioned PostgreSQL profile catalog through authenticated
 `/api/appium/profiles`. Operators may add, edit and delete approved external
 Appium Server/device pairs without restarting the Rust Hand. Changed or
 removed profiles are rejected while reserved or uncertain; stale revisions
-return a conflict that requires an explicit reload. The same saved profile
-IDs immediately appear in agent MCP reads. A manual readiness check on
-each row probes only that approved Appium Server, never a browser-supplied URL. The browser does not persist
-server addresses, lease IDs or credentials. This is administration of
-**Appium WebDriver profiles**, not generic VM management or hypervisor
-orchestration. The panel remains an optional administration client.
+return a conflict and defer reconciliation until unsaved modal edits are
+closed. Add and Edit reuse the existing `AppDialog` with busy-safe focus and
+errors, matching provider account administration. The Save button remains
+disabled until the precise draft passes the Hand's real WebDriver
+create/UI/delete probe; changing a field invalidates its short-lived proof.
+Failures stay visible in the modal without losing the draft.
+
+There is no manual Reload/Refresh or row Check button. Saved profiles are
+reconciled from the authoritative Hand through the existing authenticated
+`management.events` WebSocket topic, with reconnect reconciliation and a
+bounded fallback read if the topic is unavailable. Approved server readiness
+is probed automatically in the background without attempting a new device
+session. The same saved IDs immediately appear in agent MCP reads. The
+browser does not persist server addresses, lease IDs or credentials. This
+is **Appium WebDriver profile** administration, not generic VM lifecycle.
+The panel remains an optional administration client. The isolated browser
+`tests/check-appium-editor.html` verifies add/edit modal, invalid probe,
+proof reset, event reconciliation, RU and 320px layout; it does not simulate
+actual remote device behavior.
 
 ### Route transitions and preview isolation (#598)
 

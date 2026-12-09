@@ -144,15 +144,19 @@ Ghidra snapshot dependencies, while preserving the previous aggregate
 
 ## Appium dynamic profile administration (#558)
 
-`GET/PUT /admin/api/appium/profiles` are verified Gateway browser-session
-administration endpoints. The API forwards a bounded revisioned request to
-the fixed, authenticated Appium Hand internal management path, using the
-existing `BRIAREUS_SERVICE_TOKEN` rather than a new Appium-specific secret.
-It owns no
-Appium tables, device leases or WebDriver sessions. Only the Hand writes its
-PostgreSQL registry and applies edits live; active/fenced leases prevent
-changes to affected devices. A missing Hand or database returns an explicit
-error, not a local fallback. Public MCP agents cannot edit this registry.
+`GET/PUT /admin/api/appium/profiles` and
+`POST /admin/api/appium/profiles/verify` are verified Gateway browser-session
+administration endpoints. The API forwards bounded requests to the fixed,
+private Appium Hand management routes, using the existing
+`BRIAREUS_SERVICE_TOKEN` rather than a new Appium-specific secret. The
+verification route runs a real Hand-owned W3C create/UI/delete check; only
+a short-lived proof for the exact candidate/revision authorizes a changed
+profile in PUT. Unknown remote cleanup remains fenced by the Hand. The API
+owns no Appium tables, device leases or WebDriver sessions. On confirmed
+updates it emits `appium.profiles.updated` over the existing authenticated
+`management.events` topic; the UI reconciles authoritative revisions without
+manual refresh. A missing Hand/database fails explicitly, not via a Panel
+fallback. Public MCP agents cannot edit this registry.
 
 ## Transitional Gateway-owned MCP audit reader (#594)
 

@@ -44,18 +44,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|_| Error::Configuration)?;
     let profiles = Profiles::parse(&serde_json::to_string(&snapshot.profiles)?)?;
     let state_path = env::var_os("APPIUM_STATE_PATH").ok_or(Error::Configuration)?;
-    let sessions = Arc::new(Sessions::with_state_file(
-        profiles,
-        HttpFactory,
-        PathBuf::from(state_path),
-    )?);
+    let sessions = Arc::new(
+        Sessions::with_state_file(profiles, HttpFactory, PathBuf::from(state_path))?
+            .with_probe_registry(registry.clone()),
+    );
     let hand = Mobile::from_shared(sessions.clone());
-    let management = Management {
-        store: registry,
-        sessions,
-    }
-    .router(&env::var("BRIAREUS_SERVICE_TOKEN").map_err(|_| Error::Configuration)?)
-    .map_err(|_| Error::Configuration)?;
+    let management = Management::new(registry, sessions)
+        .router(&env::var("BRIAREUS_SERVICE_TOKEN").map_err(|_| Error::Configuration)?)
+        .map_err(|_| Error::Configuration)?;
     let port = read("PORT", "8000")
         .parse::<u16>()
         .map_err(|_| Error::Configuration)?;

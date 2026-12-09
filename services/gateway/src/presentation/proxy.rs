@@ -41,6 +41,20 @@ fn allowed_header(name: &HeaderName) -> bool {
     !FILTER_HEADERS.contains(&name.as_str())
 }
 
+// Real W3C device verification can include startup, UI acquisition and
+// confirmed cleanup. Extend only its authenticated, fixed administration
+// route: normal Panel/API traffic retains the 30-second ceiling.
+fn upstream_header_timeout(kind: ProxyKind, method: &axum::http::Method, path: &str) -> Duration {
+    if matches!(kind, ProxyKind::Api)
+        && *method == axum::http::Method::POST
+        && path == "/api/appium/profiles/verify"
+    {
+        Duration::from_secs(300)
+    } else {
+        Duration::from_secs(30)
+    }
+}
+
 impl Proxy {
     fn unavailable(&self, failure: ProxyFailure) -> Response {
         let mut response = (
@@ -203,7 +217,8 @@ impl Proxy {
             .unwrap_or_else(|| HeaderValue::from_static("http"));
         headers.insert("x-forwarded-proto", public_proto);
         outbound = outbound.headers(headers);
-        let result = match tokio::time::timeout(Duration::from_secs(30), outbound.send()).await {
+        let deadline = upstream_header_timeout(kind, &parts.method, parts.uri.path());
+        let result = match tokio::time::timeout(deadline, outbound.send()).await {
             Ok(Ok(result)) => result,
             Err(_) => return self.unavailable(ProxyFailure::Timeout),
             Ok(Err(error)) => {
@@ -283,6 +298,29 @@ impl Proxy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn appium_verification_gets_a_bounded_private_timeout_only_on_the_exact_route() {
+        use axum::http::Method;
+        assert_eq!(
+            upstream_header_timeout(ProxyKind::Api, &Method::POST, "/api/appium/profiles/verify"),
+            Duration::from_secs(300)
+        );
+        for (kind, method, path) in [
+            (ProxyKind::Api, Method::GET, "/api/appium/profiles/verify"),
+            (
+                ProxyKind::Api,
+                Method::POST,
+                "/api/appium/profiles/verify-other",
+            ),
+            (ProxyKind::Api, Method::POST, "/api/appium/profiles"),
+            (ProxyKind::Ui, Method::POST, "/api/appium/profiles/verify"),
+        ] {
+            assert_eq!(
+                upstream_header_timeout(kind, &method, path),
+                Duration::from_secs(30)
+            );
+        }
+    }
     #[test]
     fn backend_only_accepts_private_explicit_origin() {
         assert!(Proxy::new("http://127.0.0.1:8080", "api").is_ok());
