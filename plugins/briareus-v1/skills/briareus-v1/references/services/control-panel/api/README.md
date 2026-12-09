@@ -115,6 +115,16 @@ statistics and their freshness metadata. It avoids account, legacy audit and
 Ghidra snapshot dependencies, while preserving the previous aggregate
 `/admin/api/dashboard` response unchanged for compatible rolling deployments.
 
+## Appium dynamic profile administration (#558)
+
+`GET/PUT /admin/api/appium/profiles` are verified Gateway browser-session
+administration endpoints. The API forwards a bounded revisioned request to
+the fixed, authenticated Appium Hand internal management path. It owns no
+Appium tables, device leases or WebDriver sessions. Only the Hand writes its
+PostgreSQL registry and applies edits live; active/fenced leases prevent
+changes to affected devices. A missing Hand or database returns an explicit
+error, not a local fallback. Public MCP agents cannot edit this registry.
+
 ## Transitional Gateway-owned MCP audit reader (#594)
 
 The API exposes authenticated, read-only

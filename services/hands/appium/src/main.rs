@@ -1,7 +1,12 @@
 //! Private, native Rust Appium/WebDriver MCP Hand. Appium Server and mobile
 //! drivers live on the operator's Windows/macOS device hosts, never here.
 use briareus_appium::{
-    Error, engine::HttpFactory, mcp::Mobile, profiles::Profiles, sessions::Sessions,
+    Error,
+    engine::HttpFactory,
+    mcp::Mobile,
+    profiles::Profiles,
+    registry::{Management, RegistryStore},
+    sessions::Sessions,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use briareus_service_discovery_rs::{DiscoveryConfig, DiscoveryRegistry, ServiceIdentity};
@@ -21,20 +26,36 @@ fn flag(key: &str, fallback: bool) -> Result<bool, Error> {
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = env::var_os("APPIUM_PROFILES_PATH").ok_or(Error::Configuration)?;
-    let mut source = String::new();
-    std::fs::File::open(path)
-        .map_err(|_| Error::Configuration)?
-        .take(32 * 1024 + 1)
-        .read_to_string(&mut source)
+    // Optional one-time migration seed. Once committed, PostgreSQL stays the
+    // authority even when this file is removed in a future deployment.
+    let bootstrap = if let Some(path) = env::var_os("APPIUM_PROFILES_PATH") {
+        let mut source = String::new();
+        std::fs::File::open(path)
+            .map_err(|_| Error::Configuration)?
+            .take(32 * 1024 + 1)
+            .read_to_string(&mut source)
+            .map_err(|_| Error::Configuration)?;
+        Profiles::parse(&source)?
+    } else {
+        Profiles::parse("[]")?
+    };
+    let (registry, snapshot) = RegistryStore::from_env(&bootstrap)
+        .await
         .map_err(|_| Error::Configuration)?;
-    let profiles = Profiles::parse(&source)?;
+    let profiles = Profiles::parse(&serde_json::to_string(&snapshot.profiles)?)?;
     let state_path = env::var_os("APPIUM_STATE_PATH").ok_or(Error::Configuration)?;
-    let hand = Mobile::new(Sessions::with_state_file(
+    let sessions = Arc::new(Sessions::with_state_file(
         profiles,
         HttpFactory,
         PathBuf::from(state_path),
     )?);
+    let hand = Mobile::from_shared(sessions.clone());
+    let management = Management {
+        store: registry,
+        sessions,
+    }
+    .router(&env::var("APPIUM_MANAGEMENT_TOKEN").map_err(|_| Error::Configuration)?)
+    .map_err(|_| Error::Configuration)?;
     let port = read("PORT", "8000")
         .parse::<u16>()
         .map_err(|_| Error::Configuration)?;
@@ -58,7 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
         env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
     );
-    let app = private_mcp_router(hand, identity, environment, settings);
+    let app = private_mcp_router(hand, identity, environment, settings).merge(management);
     let (stop, receiver) = watch::channel(false);
     let registration = if let Some(discovery) = discovery {
         discovery.announce().await?;

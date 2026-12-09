@@ -650,6 +650,12 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
             .env("RUST_MCP_DISCOVERY_ENABLED", "false")
             .env("APPIUM_PROFILES_PATH", &profiles)
             .env("APPIUM_STATE_PATH", &reservations)
+            .env("APPIUM_DATABASE_BACKEND", "sqlite")
+            .env("APPIUM_SQLITE_PATH", home.path().join("profiles.sqlite"))
+            .env(
+                "APPIUM_MANAGEMENT_TOKEN",
+                "appium-fixture-management-token-0000000000000001",
+            )
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

@@ -1753,3 +1753,26 @@ async fn skills_grants_are_browser_only_and_operator_identity_is_not_caller_cont
         after.generation
     );
 }
+
+#[tokio::test]
+async fn appium_registry_admin_denies_external_mcp_bearers_before_private_provider_access() {
+    let fixture = Fixture::start().await;
+    for (method, path) in [
+        (reqwest::Method::GET, "/appium/profiles"),
+        (reqwest::Method::PUT, "/appium/profiles"),
+        (
+            reqwest::Method::GET,
+            "/appium/profiles/check?profile_id=android-test",
+        ),
+    ] {
+        let response = fixture
+            .http
+            .request(method, format!("{}{API}{path}", fixture.base))
+            .bearer_auth(TOKEN)
+            .header("Origin", ORIGIN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+}

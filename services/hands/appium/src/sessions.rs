@@ -1,11 +1,17 @@
 use crate::{
     Error,
     profiles::{Operation, Profile, Profiles},
+    registry::{Failure, RegistryStore},
     state::StateStore,
 };
 use rmcp::model::CallToolResult;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, future::Future, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    path::PathBuf,
+    sync::{Arc, RwLock},
+};
 use tokio::sync::Mutex;
 
 pub trait Client: Send {
@@ -30,32 +36,37 @@ enum Slot<C> {
     // occupied device after a dropped call or uncertain cleanup.
     Uncertain,
 }
-
-/// Core controller. The private facade generates each lease ID at creation.
-/// Never accept an arbitrary caller-selected owner when reserving a device.
-pub struct Sessions<F: Factory> {
+struct Catalog<C> {
     profiles: Profiles,
+    slots: BTreeMap<String, Arc<Mutex<Slot<C>>>>,
+}
+
+/// The Hand owns durable device reservations and its live, revisioned catalog.
+/// A profile may be added/removed without restarting; active/fenced profiles
+/// are immutable until their remote sessions are explicitly reconciled.
+pub struct Sessions<F: Factory> {
+    catalog: RwLock<Catalog<F::Client>>,
     factory: F,
-    slots: BTreeMap<String, Mutex<Slot<F::Client>>>,
     store: Option<StateStore>,
+    /// Serializes new sessions against catalog swaps, including the DB commit.
+    registry_change: Mutex<()>,
 }
 impl<F: Factory> Sessions<F> {
     pub fn new(profiles: Profiles, factory: F) -> Self {
         let slots = profiles
             .iter()
-            .map(|p| (p.id.clone(), Mutex::new(Slot::Vacant)))
+            .map(|p| (p.id.clone(), Arc::new(Mutex::new(Slot::Vacant))))
             .collect();
         Self {
-            profiles,
+            catalog: RwLock::new(Catalog { profiles, slots }),
             factory,
-            slots,
             store: None,
+            registry_change: Mutex::new(()),
         }
     }
 
-    /// The deployed Hand must use an independently mounted persistent file.
-    /// Reservations from an earlier process remain fenced until the operator
-    /// has independently verified remote device cleanup.
+    /// Reservations from an earlier process remain fenced until independently
+    /// verified on the device host. Never treat a Hand restart as cleanup.
     pub fn with_state_file(profiles: Profiles, factory: F, path: PathBuf) -> Result<Self, Error> {
         let store = StateStore::open(path, &profiles)?;
         let reserved = store.reserved()?;
@@ -67,45 +78,111 @@ impl<F: Factory> Sessions<F> {
                 } else {
                     Slot::Vacant
                 };
-                (p.id.clone(), Mutex::new(initial))
+                (p.id.clone(), Arc::new(Mutex::new(initial)))
             })
             .collect();
         Ok(Self {
-            profiles,
+            catalog: RwLock::new(Catalog { profiles, slots }),
             factory,
-            slots,
             store: Some(store),
+            registry_change: Mutex::new(()),
         })
     }
 
     /// Expose approved profile IDs and platforms, never internal URLs or owners.
     pub fn list_profiles(&self) -> Value {
-        json!({"profiles": self.profiles.iter().map(|p|json!({
+        let catalog = self.catalog.read().expect("catalog lock poisoned");
+        json!({"profiles": catalog.profiles.iter().map(|p| json!({
             "profile_id":p.id,"platform":p.platform
         })).collect::<Vec<_>>()})
     }
-
-    fn slot(&self, id: &str) -> Result<&Mutex<Slot<F::Client>>, Error> {
-        self.slots.get(id).ok_or(Error::UnknownProfile)
+    fn slot(&self, id: &str) -> Result<Arc<Mutex<Slot<F::Client>>>, Error> {
+        self.catalog
+            .read()
+            .map_err(|_| Error::Configuration)?
+            .slots
+            .get(id)
+            .cloned()
+            .ok_or(Error::UnknownProfile)
     }
+
+    /// Validate every changed/removed device before committing its new DB revision.
+    /// An existing lease keeps its original profile and cannot silently move
+    /// to another host or Appium server.
+    pub async fn apply_profiles(
+        &self,
+        revision: i64,
+        updated: Profiles,
+        store: &RegistryStore,
+    ) -> Result<i64, Failure> {
+        let _admission = self.registry_change.lock().await;
+        let mut next = BTreeMap::new();
+        {
+            let catalog = self.catalog.read().map_err(|_| Failure::Storage)?;
+            let reserved = self
+                .store
+                .as_ref()
+                .map(|s| s.reserved())
+                .transpose()
+                .map_err(|_| Failure::Storage)?
+                .unwrap_or_default();
+            for current in catalog.profiles.iter() {
+                let unchanged = updated.get(&current.id).is_ok_and(|new| new == current);
+                if unchanged {
+                    continue;
+                }
+                if reserved.contains(&current.id) {
+                    return Err(Failure::Busy);
+                }
+                let slot = catalog.slots.get(&current.id).ok_or(Failure::Storage)?;
+                if !matches!(&*slot.try_lock().map_err(|_| Failure::Busy)?, Slot::Vacant) {
+                    return Err(Failure::Busy);
+                }
+            }
+            for p in updated.iter() {
+                let same = catalog.profiles.get(&p.id).is_ok_and(|old| old == p);
+                let slot = if same {
+                    catalog.slots.get(&p.id).ok_or(Failure::Storage)?.clone()
+                } else {
+                    Arc::new(Mutex::new(Slot::Vacant))
+                };
+                next.insert(p.id.clone(), slot);
+            }
+        }
+        // No process-level consumer can start a new session until this update
+        // either commits or fails. Database failure cannot change the live map.
+        let next_revision = store.update(revision, &updated).await?;
+        let mut catalog = self.catalog.write().map_err(|_| Failure::Storage)?;
+        catalog.slots = next;
+        catalog.profiles = updated;
+        Ok(next_revision)
+    }
+
     pub async fn create(&self, owner: &str, id: &str) -> Result<(), Error> {
         if owner.is_empty() || owner.len() > 256 {
             return Err(Error::NotOwned);
         }
-        let profile = self.profiles.get(id)?;
-        let mut slot = self.slot(id)?.try_lock().map_err(|_| Error::Busy)?;
+        let _admission = self.registry_change.lock().await;
+        let profile = self
+            .catalog
+            .read()
+            .map_err(|_| Error::Configuration)?
+            .profiles
+            .get(id)?
+            .clone();
+        let slot = self.slot(id)?;
+        let mut slot = slot.try_lock().map_err(|_| Error::Busy)?;
         match &*slot {
             Slot::Vacant => (),
             Slot::Active { .. } => return Err(Error::Busy),
             Slot::Uncertain => return Err(Error::Uncertain),
         }
-        // Persist the reservation *before* any request can create an Appium
-        // session. Crash/redeploy does not erase possible remote ownership.
+        // Persist before any request can create the upstream Appium session.
         *slot = Slot::Uncertain;
         if let Some(store) = &self.store {
             store.reserve(id)?;
         }
-        let mut client = match self.factory.start(profile).await {
+        let mut client = match self.factory.start(&profile).await {
             Ok(c) => c,
             Err(e) => {
                 if let Some(store) = &self.store {
@@ -120,8 +197,6 @@ impl<F: Factory> Sessions<F> {
             .await
         {
             Ok(reply) => reply,
-            // A refused TCP connection cannot create a remote session.
-            // Unlike a timeout after dispatch, it can safely free the slot.
             Err(Error::Unavailable) => {
                 if let Some(store) = &self.store {
                     store.release(id)?;
@@ -132,8 +207,6 @@ impl<F: Factory> Sessions<F> {
             Err(error) => return Err(error),
         };
         if response.is_error == Some(true) {
-            // A rejected create may leave partially created remote resources.
-            // Do not assume the profile is free.
             return Err(Error::Uncertain);
         }
         *slot = Slot::Active {
@@ -142,7 +215,6 @@ impl<F: Factory> Sessions<F> {
         };
         Ok(())
     }
-
     fn take_owned(slot: &mut Slot<F::Client>, owner: &str) -> Result<F::Client, Error> {
         match slot {
             Slot::Active { owner: current, .. } if current == owner => (),
@@ -154,7 +226,6 @@ impl<F: Factory> Sessions<F> {
         };
         Ok(client)
     }
-
     pub async fn operate(
         &self,
         owner: &str,
@@ -162,7 +233,8 @@ impl<F: Factory> Sessions<F> {
         op: &Operation,
     ) -> Result<CallToolResult, Error> {
         let (tool, args) = op.upstream()?;
-        let mut slot = self.slot(id)?.try_lock().map_err(|_| Error::Busy)?;
+        let slot = self.slot(id)?;
+        let mut slot = slot.try_lock().map_err(|_| Error::Busy)?;
         let mut client = Self::take_owned(&mut slot, owner)?;
         let response = client.call(tool, args).await?;
         *slot = Slot::Active {
@@ -174,9 +246,9 @@ impl<F: Factory> Sessions<F> {
         }
         Ok(response)
     }
-
     pub async fn close(&self, owner: &str, id: &str) -> Result<(), Error> {
-        let mut slot = self.slot(id)?.try_lock().map_err(|_| Error::Busy)?;
+        let slot = self.slot(id)?;
+        let mut slot = slot.try_lock().map_err(|_| Error::Busy)?;
         let mut client = Self::take_owned(&mut slot, owner)?;
         let response = client
             .call("appium_session_management", json!({"action":"delete"}))

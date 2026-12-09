@@ -3,6 +3,7 @@
 pub mod engine;
 pub mod mcp;
 pub mod profiles;
+pub mod registry;
 pub mod sessions;
 pub mod state;
 

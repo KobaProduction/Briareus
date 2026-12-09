@@ -11,7 +11,7 @@ pub enum Platform {
     Ios,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub id: String,
@@ -94,13 +94,18 @@ impl Profile {
 
 pub struct Profiles(BTreeMap<String, Profile>);
 impl Profiles {
+    pub fn items(&self) -> Vec<Profile> {
+        self.0.values().cloned().collect()
+    }
+}
+impl Profiles {
     pub fn parse(json: &str) -> Result<Self, Error> {
-        if json.len() > 32 * 1024 {
+        if json.len() > 256 * 1024 {
             return Err(Error::Configuration);
         }
         let profiles: Vec<Profile> =
             serde_json::from_str(json).map_err(|_| Error::Configuration)?;
-        if profiles.is_empty() || profiles.len() > 16 {
+        if profiles.len() > 256 {
             return Err(Error::Configuration);
         }
         let mut result = BTreeMap::new();

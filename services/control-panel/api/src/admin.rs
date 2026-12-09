@@ -230,7 +230,7 @@ async fn admission(State(s): State<AdminState>, mut req: Request, next: Next) ->
         .split('/')
         .next()
         .unwrap_or("");
-    if section == "skills"
+    if (section == "skills" || section == "appium")
         && !crate::identity::bearer(req.headers())
             .is_ok_and(|token| token.starts_with("briareus-session."))
     {
@@ -239,6 +239,7 @@ async fn admission(State(s): State<AdminState>, mut req: Request, next: Next) ->
     let provider = match section {
         "files" | "terminal" => Some("server"),
         "browser" => Some("playwright"),
+        "appium" => Some("appium"),
         "analysis" => Some("ghidra"),
         _ => None,
     };

@@ -108,6 +108,20 @@ are modes of the same Playwright MCP. Ghidra owns its projects and worker contro
 the Analysis MCP has its own independent connection. Frontend telemetry belongs
 to Interface settings and is not an MCP provider.
 
+### Appium device registry (#558)
+
+The Appium service page under Virtualization & Emulation displays the
+Hand-owned revisioned PostgreSQL profile catalog through authenticated
+`/api/appium/profiles`. Operators may add, edit and delete approved external
+Appium Server/device pairs without restarting the Rust Hand. Changed or
+removed profiles are rejected while reserved or uncertain; stale revisions
+return a conflict that requires an explicit reload. The same saved profile
+IDs immediately appear in agent MCP reads. A manual readiness check on
+each row probes only that approved Appium Server, never a browser-supplied URL. The browser does not persist
+server addresses, lease IDs or credentials. This is administration of
+**Appium WebDriver profiles**, not generic VM management or hypervisor
+orchestration. The panel remains an optional administration client.
+
 ### Route transitions and preview isolation (#598)
 
 Route-backed sections (Server Files/Terminal, Settings Interface/Telemetry/MCP,

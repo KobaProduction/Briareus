@@ -1,4 +1,22 @@
 export default {
+  appium: {
+    title: "Appium — devices and providers",
+    description: "Connect external Appium Servers and approved Android/iOS devices without restarting the MCP Hand.",
+    add: "Add device", edit: "Edit", remove: "Remove", refresh: "Refresh",
+    check: "Check availability", checking: "Checking…", ready: "Appium Server is ready", offline: "Appium Server unavailable or not ready",
+    loading: "Loading profiles…", unavailable: "Appium registry is unavailable.",
+    count: "Configured devices: {count}", empty: "No approved devices.",
+    profileId: "Profile ID", platform: "Platform", deviceId: "Device ID / UDID",
+    deviceName: "Device name", serverUrl: "Appium Server URL", appId: "Package / Bundle ID",
+    activity: "Android activity", save: "Save", saving: "Saving…", cancel: "Cancel",
+    invalid: "Enter valid device details.", duplicate: "A profile with this ID already exists.",
+    saved: "Device saved in the Hand registry. Appium Server availability is checked when connecting.",
+    deleted: "Device removed from the Hand registry.",
+    removeConfirm: "Remove {name} from the Appium registry? An active or uncertain reservation prevents removal.",
+    reloadHint: "If the registry changed, refresh and review your changes.",
+    formHint: "The server and device ID must be operator-approved. Active devices cannot be edited.",
+    lifecycleHint: "Changes apply immediately. Existing sessions are not restarted; agents select a profile_id and use its issued lease_id.",
+  },
   skills: {
     "updateLibrary": "Update library",
     "sourceUpdated": "Library updated; the new version is active.",

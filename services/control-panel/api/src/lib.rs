@@ -7,6 +7,7 @@ pub mod accounts;
 pub mod admin;
 pub mod admin_hands;
 pub mod admin_settings;
+pub mod appium_admin;
 pub mod audit;
 pub mod dependencies;
 pub mod events;

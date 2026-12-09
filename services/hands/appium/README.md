@@ -16,11 +16,13 @@ the Hand is reachable only through the private V1 network, not host ports.
 ## Trust and access
 
 The operator, not the agent, selects each approved device and server.
-Provision `/etc/briareus/appium/profiles.json` on the deployment host as
-a protected, immutable-to-the-Hand regular file owned by the operator and
-readable by the container UID/GID 10001. This fixed bind source is needed for
-Coolify 4.7.10: the parser rejects variable interpolation in volume sources.
-The file contains a UTF-8 JSON array, for example:
+For the first migration from the earlier immutable-file release, preserve
+`/etc/briareus/appium/profiles.json` on the deployment host as a protected
+operator-owned read-only file. Its contents are **imported into the Appium-owned
+PostgreSQL schema once**. Later administrative changes persist in PostgreSQL
+and are not overwritten on restart. The fixed path is retained for migration:
+Coolify 4.7.10 rejects interpolation in volume-source paths. The original
+file contains a UTF-8 JSON array, for example:
 
 ```json
 [
@@ -69,6 +71,57 @@ operators; stricter principal-scoped grants require a separate agreed API.
 A caller can see approved profile names/platforms, but never remote server
 URLs or native Appium session identifiers.
 
+## Dynamic device and provider administration (no Hand restart)
+
+The Control Panel **Virtualization & Emulation → Appium** page edits a
+revisioned registry owned by the running Rust Hand. The Panel API forwards
+a browser-session-authorized GET/PUT to the fixed private
+`/internal/appium/profiles` endpoint using the node's existing
+`APPIUM_MANAGEMENT_TOKEN` (a dedicated Appium-owned secret, never the
+node-wide `BRIAREUS_SERVICE_TOKEN`). No arbitrary public MCP tool can edit the catalog,
+and the Hand never calls Control Panel to read its runtime profiles.
+
+Each entry selects a trusted remote Appium Server, approved device UDID,
+platform and installed test application. Up to **256** profiles can reside in
+its bounded PostgreSQL registry. Adding a device immediately makes its
+`profile_id` visible to the existing `list_mobile_profiles` MCP tool; the
+agent may then explicitly create a session. No new ChatGPT connector or
+Hand restart is required. There is no unsolicited remote-device discovery
+or automatic session takeover. Server readiness is verified on actual
+WebDriver interaction, not inferred from registration. The node firewall
+remains the operator's enforcement boundary for reachable WebDriver hosts.
+
+Updating or deleting a profile with an active, in-flight or crash-fenced
+reservation returns HTTP 409, without freeing the lease or retargeting the
+remote session. New revisions use compare-and-swap; conflicting edits require
+reload, never blind overwrite. The complete registry may be emptied after
+existing sessions are closed. Missing/unavailable PostgreSQL denies registry
+updates and fails cold-start rather than falling back to stale file data.
+
+The Hand owns schema `appium_hand` in the existing node PostgreSQL database,
+not a separate PostgreSQL server or a Control Panel table. Configure the
+existing node `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DATABASE`,
+`POSTGRES_USERNAME`, `POSTGRES_PASSWORD` and the dedicated `APPIUM_MANAGEMENT_TOKEN` on both Appium and Panel API
+Coolify resources using the same protected environment-shared reference.
+Do not reuse `BRIAREUS_SERVICE_TOKEN`: the Appium Hand must not receive it. `APPIUM_DATABASE_BACKEND` defaults
+to `postgresql`; explicit file-backed SQLite is accepted **only when
+`DEPLOYMENT_ENVIRONMENT=test`**, for disposable integration tests.
+
+**First deployment procedure:** verify the existing read-only profiles file
+and its reserved state volume, stage protected PostgreSQL and service-token
+references on Appium, validate the target database permissions, then publish
+the owner change. The Hand imports the file transactionally into an initially
+empty schema, keeps its historical reservations and announces discovery only
+after database migration succeeds. Do not remove the file or old volume prior
+to the verified import. After verified import, `APPIUM_PROFILES_PATH` may be
+omitted in a later deployment; a database restart will use only the persisted
+profiles. Subsequent deployments preserve the database and do not reimport
+a changed legacy file. Control Panel API and UI can be absent
+while agents continue to use already configured devices.
+The operator can request an explicit, short-timeout `GET /internal/appium/profiles/check?profile_id=...`
+through the panel to verify the **stored, approved** provider server responds
+`ready=true`; this does not create a session or search the network.
+
 ## Durable lifecycle
 
 The container requires `APPIUM_STATE_PATH` on a writable persistent volume
@@ -110,8 +163,8 @@ UI/API**: Appium's Compose does not inherit the generic template's
 covers only operator-approved device profiles, durable device reservations,
 private HTTP admission and optional Valkey discovery. Gateway remains the
 public OAuth and MCP audit boundary; removal of the panel is not removal of
-the Gateway or external identity provider. The operator must supply the
-profile file and ensure the node can reach the two *private* host endpoints.
+the Gateway or external identity provider. The operator must preserve the initial profile file for first migration
+and ensure the node can reach the approved *private* host endpoints.
 Coolify's
 Appium owner Watch Path is `services/hands/appium/**`; it must not trigger
 Playwright, Chromium, Gateway or other Hands.

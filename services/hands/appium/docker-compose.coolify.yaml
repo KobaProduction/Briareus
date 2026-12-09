@@ -11,11 +11,17 @@ services:
     cap_drop:
       - ALL
     environment:
+      APPIUM_MANAGEMENT_TOKEN: "${APPIUM_MANAGEMENT_TOKEN:?}"
       APPIUM_PROFILES_PATH: /etc/briareus-appium/profiles.json
       APPIUM_STATE_PATH: /var/lib/appium-hand/reservations.json
       BIND_HOST: 0.0.0.0
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       PORT: "8000"
+      POSTGRES_DATABASE: "${POSTGRES_DATABASE:-briareus}"
+      POSTGRES_HOST: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}"
+      POSTGRES_PORT: "5432"
+      POSTGRES_USERNAME: "${POSTGRES_USERNAME:-postgres}"
       PRIVATE_MCP_ALLOWED_HOSTS: "appium-mcp-hand:*,localhost:*,127.0.0.1:*"
       PRIVATE_MCP_ALLOWED_ORIGINS: "http://appium-mcp-hand:*,http://localhost:*"
       RUST_MCP_DISCOVERY_ENABLED: "true"

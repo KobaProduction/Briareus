@@ -19,6 +19,9 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 thiserror = "2"
+sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "sqlite"] }
+subtle = "2.6"
+zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"

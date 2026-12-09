@@ -29,6 +29,9 @@ impl<F: Factory> Clone for Mobile<F> {
     }
 }
 impl<F: Factory> Mobile<F> {
+    pub fn from_shared(sessions: Arc<Sessions<F>>) -> Self {
+        Self { sessions }
+    }
     pub fn new(sessions: Sessions<F>) -> Self {
         Self {
             sessions: Arc::new(sessions),

@@ -69,6 +69,9 @@ const ConnectionsPage = defineAsyncComponent(
   () => import("@/pages/connections/ConnectionsPage.vue"),
 )
 const providerPages: Record<string, ReturnType<typeof defineAsyncComponent>> = {
+  appium: defineAsyncComponent(
+    () => import("@/pages/services/virtualization/appium/AppiumPage.vue"),
+  ),
   server: defineAsyncComponent(
     () => import("@/pages/services/infrastructure/server/ServerPage.vue"),
   ),

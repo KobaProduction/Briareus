@@ -1,6 +1,10 @@
 //! Explicit administrative operations, not a generic user-controlled MCP proxy.
 use crate::{
     admin::{AdminState, ApiError},
+    appium_admin::{
+        ManagementClient, Snapshot as AppiumSnapshot, Status as AppiumStatus,
+        Update as AppiumUpdate,
+    },
     playwright_admin,
     snapshots::{self, CoverageParameters, OVERVIEW},
 };
@@ -15,6 +19,14 @@ use serde_json::{Value, json};
 
 pub fn routes() -> Router<AdminState> {
     Router::new()
+        .route(
+            "/admin/api/appium/profiles",
+            get(appium_profiles).put(update_appium_profiles),
+        )
+        .route(
+            "/admin/api/appium/profiles/check",
+            get(check_appium_profile),
+        )
         .route("/admin/api/terminal", get(terminal))
         .route("/admin/api/terminal/jobs/{id}", get(job).delete(delete_job))
         .route("/admin/api/terminal/jobs/{id}/cancel", post(cancel_job))
@@ -740,4 +752,36 @@ async fn managed_session_pages(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(playwright_admin::pages(&s.core.token, &id).await?))
+}
+
+// The panel edits Appium-owned PostgreSQL state over a fixed private bearer
+// endpoint. The Hand remains operational when both panel applications stop.
+async fn appium_profiles(State(_s): State<AdminState>) -> Result<Json<AppiumSnapshot>, ApiError> {
+    Ok(Json(ManagementClient::new()?.read().await?))
+}
+async fn update_appium_profiles(
+    State(s): State<AdminState>,
+    crate::admin::Input(update): crate::admin::Input<AppiumUpdate>,
+) -> Result<Json<AppiumSnapshot>, ApiError> {
+    let snapshot = ManagementClient::new()?.update(update).await?;
+    s.publish(
+        "management.events",
+        "appium.profiles.updated",
+        serde_json::json!({"revision":snapshot.revision}),
+    )
+    .await;
+    Ok(Json(snapshot))
+}
+
+async fn check_appium_profile(
+    State(_s): State<AdminState>,
+    axum::extract::Query(query): axum::extract::Query<AppiumProfileQuery>,
+) -> Result<Json<AppiumStatus>, ApiError> {
+    Ok(Json(
+        ManagementClient::new()?.check(&query.profile_id).await?,
+    ))
+}
+#[derive(serde::Deserialize)]
+struct AppiumProfileQuery {
+    profile_id: String,
 }
