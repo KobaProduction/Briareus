@@ -41,20 +41,7 @@ async fn main() -> Result<()> {
     let runtime = ValkeyState::from_env()?;
     let sessions = Sessions::new(store).with_runtime(runtime);
     let management = administration::router(sessions.clone(), browser.settings().clone(), &token)?;
-    let config = TelemetryConfig {
-        endpoint: read("OTEL_ENDPOINT", ""),
-        bearer_token: read("OTEL_BEARER_TOKEN", ""),
-        environment: environment.clone(),
-        service_name: read("OTEL_SERVICE_NAME", "briareus-playwright"),
-        scope: "playwright".into(),
-        namespace: read("OTEL_NAMESPACE", "briareus"),
-        metric_interval: Duration::from_millis(number(
-            "OTEL_METRIC_EXPORT_INTERVAL_MS",
-            30000,
-            1,
-            u64::MAX,
-        )?),
-    };
+    let config = telemetry_config(&environment)?;
     let telemetry = tokio::task::spawn_blocking(move || Telemetry::start(config)).await??;
     let identity = ServiceIdentity::new("playwright", "Playwright", "web")?;
     let discovery = DiscoveryRegistry::new(
@@ -99,6 +86,44 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    let (reaper, lease_reaper) = spawn_reapers(&browser, &sessions);
+    let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
+    let result = server.await;
+    reaper.abort();
+    lease_reaper.abort();
+    let _ = tokio::join!(reaper, lease_reaper);
+    browser.shutdown().await;
+    let _ = stop.send(true);
+    if let Some(registration) = registration {
+        let _ = registration.await;
+    }
+    let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
+    result?;
+    Ok(())
+}
+fn telemetry_config(environment: &str) -> Result<TelemetryConfig> {
+    Ok(TelemetryConfig {
+        endpoint: read("OTEL_ENDPOINT", ""),
+        bearer_token: read("OTEL_BEARER_TOKEN", ""),
+        environment: environment.into(),
+        service_name: read("OTEL_SERVICE_NAME", "briareus-playwright"),
+        scope: "playwright".into(),
+        namespace: read("OTEL_NAMESPACE", "briareus"),
+        metric_interval: Duration::from_millis(number(
+            "OTEL_METRIC_EXPORT_INTERVAL_MS",
+            30000,
+            1,
+            u64::MAX,
+        )?),
+    })
+}
+
+/// Reuse the existing cleanup cadence while keeping internal tab and
+/// external lease lifetimes independent.
+fn spawn_reapers(
+    browser: &Browser,
+    sessions: &Sessions,
+) -> (tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>) {
     let reaper = tokio::spawn({
         let browser = browser.clone();
         async move {
@@ -126,19 +151,7 @@ async fn main() -> Result<()> {
             }
         }
     });
-    let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
-    let result = server.await;
-    reaper.abort();
-    lease_reaper.abort();
-    let _ = tokio::join!(reaper, lease_reaper);
-    browser.shutdown().await;
-    let _ = stop.send(true);
-    if let Some(registration) = registration {
-        let _ = registration.await;
-    }
-    let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
-    result?;
-    Ok(())
+    (reaper, lease_reaper)
 }
 async fn shutdown_signal() {
     #[cfg(unix)]

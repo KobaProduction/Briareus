@@ -103,12 +103,6 @@
       "max_nesting": 3,
       "args": 3
     },
-    "services/control-panel/api/src/admin_hands.rs::routes#0": {
-      "lines": 96,
-      "branch_score": 0,
-      "max_nesting": 0,
-      "args": 0
-    },
     "services/control-panel/api/src/admin_settings.rs::update#0": {
       "lines": 239,
       "branch_score": 35,
@@ -937,12 +931,6 @@
       "max_nesting": 3,
       "args": 2
     },
-    "services/hands/web/playwright/src/main.rs::main#0": {
-      "lines": 95,
-      "branch_score": 5,
-      "max_nesting": 2,
-      "args": 0
-    },
     "services/hands/web/playwright/src/mcp.rs::Hand::create_via_mcp#0": {
       "lines": 127,
       "branch_score": 26,
@@ -1002,18 +990,6 @@
       "branch_score": 21,
       "max_nesting": 3,
       "args": 1
-    },
-    "services/hands/web/playwright/src/session_policy.rs::Configuration::validate#0": {
-      "lines": 63,
-      "branch_score": 37,
-      "max_nesting": 3,
-      "args": 1
-    },
-    "services/hands/web/playwright/src/sessions.rs::Sessions::call#0": {
-      "lines": 87,
-      "branch_score": 11,
-      "max_nesting": 2,
-      "args": 5
     },
     "services/hands/web/playwright/src/valkey_state.rs::tests::fake_valkey#0": {
       "lines": 91,

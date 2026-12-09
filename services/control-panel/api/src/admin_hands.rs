@@ -19,6 +19,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn routes() -> Router<AdminState> {
+    appium_routes()
+        .merge(terminal_analysis_routes())
+        .merge(browser_routes())
+}
+fn appium_routes() -> Router<AdminState> {
     Router::new()
         .route(
             "/admin/api/appium/profiles",
@@ -32,6 +37,9 @@ pub fn routes() -> Router<AdminState> {
             "/admin/api/appium/profiles/verify",
             post(verify_appium_profile),
         )
+}
+fn terminal_analysis_routes() -> Router<AdminState> {
+    Router::new()
         .route("/admin/api/terminal", get(terminal))
         .route("/admin/api/terminal/build-cache", get(build_cache))
         .route(
@@ -82,6 +90,9 @@ pub fn routes() -> Router<AdminState> {
             "/admin/api/analysis/workers/{index}/recover",
             post(recover_worker),
         )
+}
+fn browser_routes() -> Router<AdminState> {
+    Router::new()
         .route("/admin/api/browser/state", get(browser_state))
         .route("/admin/api/browser/theme", put(theme))
         .route("/admin/api/browser/tabs/policy", put(tabs))
@@ -122,6 +133,7 @@ pub fn routes() -> Router<AdminState> {
             get(managed_session_pages),
         )
 }
+
 fn object(v: Value) -> Result<Value, ApiError> {
     if v.is_object() {
         Ok(v)

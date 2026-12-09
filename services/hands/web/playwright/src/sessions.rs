@@ -406,26 +406,7 @@ impl Sessions {
         // inspects the full inventory and rebinds/removes the stale override.
         // This is checked even when an agent requests a different page or a
         // new tab: either could otherwise be the formerly restricted tab.
-        let guarded_inventory = if session.tabs.is_empty() {
-            None
-        } else {
-            let inventory = external
-                .unified_call("browser_pages", json!({}), settings)
-                .await?;
-            let pages = inventory
-                .structured_content
-                .as_ref()
-                .and_then(|v| v["pages"].as_array())
-                .ok_or(ExternalError::InvalidReply)?;
-            if session.tabs.iter().any(|tab| {
-                !pages
-                    .iter()
-                    .any(|page| page["page_id"] == tab.page_id && page["addressable"] == true)
-            }) {
-                return Err(SessionError::TabIdentityChanged);
-            }
-            Some(inventory)
-        };
+        let guarded_inventory = Self::guarded_inventory(session, &external, settings).await?;
 
         let mut args = args;
         if name == "browser_open"
@@ -458,23 +439,60 @@ impl Sessions {
             .insert(id.to_owned(), Instant::now());
         let reply = result?;
         if name == "browser_pages" {
-            let mut inventory = reply
-                .structured_content
-                .ok_or(ExternalError::InvalidReply)?;
-            let pages = inventory["pages"]
-                .as_array_mut()
-                .ok_or(ExternalError::InvalidReply)?;
-            pages.retain(|page| {
-                page["page_id"]
-                    .as_str()
-                    .is_some_and(|id| session.effective(Some(id)).read)
-            });
-            inventory["count"] = json!(pages.len());
-            inventory["session_id"] = json!(id);
-            return Ok(CallToolResult::structured(inventory));
+            return Self::filter_authorized_pages(id, session, reply);
         }
         Ok(reply)
     }
+
+    fn filter_authorized_pages(
+        id: &str,
+        session: &Session,
+        reply: CallToolResult,
+    ) -> Result<CallToolResult, SessionError> {
+        let mut inventory = reply
+            .structured_content
+            .ok_or(ExternalError::InvalidReply)?;
+        let pages = inventory["pages"]
+            .as_array_mut()
+            .ok_or(ExternalError::InvalidReply)?;
+        pages.retain(|page| {
+            page["page_id"]
+                .as_str()
+                .is_some_and(|id| session.effective(Some(id)).read)
+        });
+        inventory["count"] = json!(pages.len());
+        inventory["session_id"] = json!(id);
+        Ok(CallToolResult::structured(inventory))
+    }
+
+    async fn guarded_inventory(
+        session: &Session,
+        external: &External,
+        settings: &Settings,
+    ) -> Result<Option<CallToolResult>, SessionError> {
+        if session.tabs.is_empty() {
+            return Ok(None);
+        }
+        // Missing or changed handles fail closed. Another tab or a newly
+        // created tab must never bypass an existing per-tab restriction.
+        let inventory = external
+            .unified_call("browser_pages", json!({}), settings)
+            .await?;
+        let pages = inventory
+            .structured_content
+            .as_ref()
+            .and_then(|v| v["pages"].as_array())
+            .ok_or(ExternalError::InvalidReply)?;
+        if session.tabs.iter().any(|tab| {
+            !pages
+                .iter()
+                .any(|page| page["page_id"] == tab.page_id && page["addressable"] == true)
+        }) {
+            return Err(SessionError::TabIdentityChanged);
+        }
+        Ok(Some(inventory))
+    }
+
     /// Reconcile external browser leases using the operator's current stored
     /// duration. One tick does not assume the provider can ungroup Chrome tabs:
     /// without an acknowledged release, the transport is deliberately retained.
@@ -492,64 +510,72 @@ impl Sessions {
         let connections = self.connections.lock().await.clone();
         let known_ids: HashSet<_> = config.sessions.iter().map(|s| s.id.clone()).collect();
         for (id, external) in connections {
-            if !known_ids.contains(&id) {
-                continue;
+            if known_ids.contains(&id) {
+                self.reap_idle_connection(&id, &external, current, timeout)
+                    .await?;
             }
-            let lock = {
-                let mut locks = self.operation_locks.lock().await;
-                locks
-                    .entry(id.clone())
-                    .or_insert_with(|| Arc::new(Mutex::new(())))
-                    .clone()
-            };
-            let Ok(_active) = lock.try_lock() else {
-                continue; // An agent is using the group; never interrupt it.
-            };
-            let expired = self
-                .lease_activity
-                .lock()
-                .await
-                .get(&id)
-                .is_some_and(|last| {
-                    current
-                        .checked_duration_since(*last)
-                        .is_some_and(|age| age >= timeout)
-                });
-            if !expired {
-                self.release_pending.lock().await.remove(&id);
-                continue;
-            }
-            if self.release_pending.lock().await.contains(&id) {
-                continue;
-            }
-            let status = external.status().await?;
-            if status["connecting"] == true {
-                continue;
-            }
-            // The upstream transport and browser group are separate. A regular
-            // disconnect leaves a gray Chrome group; it is NOT cleanup.
-            if status["connected"] == true {
-                match external.release_owned_group().await {
-                    Ok(true) => {
-                        external.disconnect().await?;
-                        self.lease_activity.lock().await.remove(&id);
-                        self.release_pending.lock().await.remove(&id);
-                        self.notify("connection", Some(&id), None).await;
-                    }
-                    Ok(false) | Err(_) => {
-                        let inserted = self.release_pending.lock().await.insert(id.clone());
-                        if inserted {
-                            self.notify("connection", Some(&id), None).await;
-                        }
-                    }
-                }
-            } else {
-                // Transport loss does not prove a disconnected Chrome group
-                // was released; retain an explicit unresolved state.
-                let inserted = self.release_pending.lock().await.insert(id.clone());
-                if inserted {
-                    self.notify("connection", Some(&id), None).await;
-                }
+        }
+        Ok(())
+    }
+
+    async fn reap_idle_connection(
+        &self,
+        id: &str,
+        external: &External,
+        current: Instant,
+        timeout: Duration,
+    ) -> Result<(), SessionError> {
+        let lock = {
+            let mut locks = self.operation_locks.lock().await;
+            locks
+                .entry(id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let Ok(_active) = lock.try_lock() else {
+            return Ok(()); // A live agent operation must not be interrupted.
+        };
+        let expired = self
+            .lease_activity
+            .lock()
+            .await
+            .get(id)
+            .is_some_and(|last| {
+                current
+                    .checked_duration_since(*last)
+                    .is_some_and(|age| age >= timeout)
+            });
+        if !expired {
+            self.release_pending.lock().await.remove(id);
+            return Ok(());
+        }
+        if self.release_pending.lock().await.contains(id) {
+            return Ok(());
+        }
+        self.release_expired_group(id, external).await
+    }
+
+    async fn release_expired_group(
+        &self,
+        id: &str,
+        external: &External,
+    ) -> Result<(), SessionError> {
+        let status = external.status().await?;
+        if status["connecting"] == true {
+            return Ok(());
+        }
+        // Ordinary disconnect leaves gray groups; require the upstream's
+        // positive tab-preserving release acknowledgement before disconnect.
+        if status["connected"] == true && matches!(external.release_owned_group().await, Ok(true)) {
+            external.disconnect().await?;
+            self.lease_activity.lock().await.remove(id);
+            self.release_pending.lock().await.remove(id);
+            self.notify("connection", Some(id), None).await;
+        } else {
+            // Transport loss or no safe ungroup capability is not cleanup.
+            let inserted = self.release_pending.lock().await.insert(id.to_owned());
+            if inserted {
+                self.notify("connection", Some(id), None).await;
             }
         }
         Ok(())

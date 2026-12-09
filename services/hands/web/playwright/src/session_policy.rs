@@ -175,12 +175,17 @@ impl Default for Configuration {
 }
 impl Configuration {
     pub fn validate(&self) -> Result<(), StoreError> {
-        // The managed-session endpoint and the unnamed External connection
-        // policy belong to different connectors. Neither overwrites the other.
+        // Existing unnamed connector and named-session policy remain separate.
         if let Some(policy) = &self.external_runtime_policy {
             policy.validate().map_err(|_| StoreError::Invalid)?;
         }
         self.lease_policy.validate()?;
+        self.validate_metadata()?;
+        self.validate_endpoint()?;
+        self.validate_session_inventory()
+    }
+
+    fn validate_metadata(&self) -> Result<(), StoreError> {
         if self.revision < 1
             || !self.prompt_english.is_ascii()
             || self.prompt_english.trim().is_empty()
@@ -199,6 +204,10 @@ impl Configuration {
         {
             return Err(StoreError::Invalid);
         }
+        Ok(())
+    }
+
+    fn validate_endpoint(&self) -> Result<(), StoreError> {
         if !self.external_mcp_url.is_empty() {
             let url = url::Url::parse(&self.external_mcp_url).map_err(|_| StoreError::Invalid)?;
             if !matches!(url.scheme(), "http" | "https")
@@ -210,20 +219,26 @@ impl Configuration {
                 return Err(StoreError::Invalid);
             }
         }
+        Ok(())
+    }
+
+    fn valid_session_data(session: &Session) -> bool {
+        session.id.starts_with("bs_")
+            && session.id.len() <= 64
+            && session
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !session.label.trim().is_empty()
+            && session.label.len() <= 120
+            && !session.label.chars().any(char::is_control)
+            && session.tabs.len() <= 256
+    }
+
+    fn validate_session_inventory(&self) -> Result<(), StoreError> {
         let mut ids = std::collections::BTreeSet::new();
         for session in &self.sessions {
-            if !session.id.starts_with("bs_")
-                || session.id.len() > 64
-                || !session
-                    .id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                || session.label.trim().is_empty()
-                || session.label.len() > 120
-                || session.label.chars().any(char::is_control)
-                || session.tabs.len() > 256
-                || !ids.insert(session.id.as_str())
-            {
+            if !Self::valid_session_data(session) || !ids.insert(session.id.as_str()) {
                 return Err(StoreError::Invalid);
             }
             let mut tabs = std::collections::BTreeSet::new();
@@ -238,6 +253,7 @@ impl Configuration {
         }
         Ok(())
     }
+
     pub fn can_create_session(&self, now: i64) -> bool {
         self.agent_session_creation_enabled
             || self.creation_window_until.is_some_and(|until| now < until)
