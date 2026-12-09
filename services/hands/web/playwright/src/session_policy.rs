@@ -12,7 +12,7 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-pub const GUIDANCE: &str = "Use Briareus Internal Chromium by default. Use an External browser only when the user explicitly requests one. For External work, list available managed sessions first, select its session_id and reuse its existing tabs. Do not start a replacement session just because a tab is not visible. A named session is not an authorization to access unrelated Chrome groups. Refresh page snapshots after changing tabs.";
+pub const GUIDANCE: &str = "Use Briareus Internal Chromium by default. Use External only when the user explicitly asks for, mentions, or refers to an external browser session. Then list browser_sessions, choose the intended session_id and pass it on every browser call. You may create a new named session when the user requested External and no suitable session exists. Automatic connection attempts require no additional Briareus operator approval when enabled for that session. Never access unrelated Chrome groups or use a legacy mode=external without session_id. Refresh snapshots after changing tabs.";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -30,9 +30,9 @@ impl Default for Rights {
             read: true,
             navigate: true,
             interact: true,
-            developer: false,
-            files: false,
-            unsafe_code: false,
+            developer: true,
+            files: true,
+            unsafe_code: true,
         }
     }
 }
@@ -87,8 +87,13 @@ pub struct Session {
     pub rights: Rights,
     #[serde(default)]
     pub connection_armed: bool,
+    #[serde(default = "default_auto_connect")]
+    pub auto_connect: bool,
     #[serde(default)]
     pub tabs: Vec<TabRights>,
+}
+fn default_auto_connect() -> bool {
+    true
 }
 impl Session {
     pub fn effective(&self, page_id: Option<&str>) -> Rights {
@@ -203,7 +208,7 @@ pub enum StoreError {
     #[error("Playwright configuration revision changed")]
     Conflict,
     #[error(
-        "another Chrome connection is not authorized; an administrator must arm one explicit approval attempt for this named session"
+        "automatic Chrome connections are disabled for this session; enable automatic connections or permit one attempt"
     )]
     ConnectionNotArmed,
     #[error("browser session not found")]
@@ -379,10 +384,8 @@ impl Store {
         Ok(current)
     }
     pub async fn consume_connect_arm(&self, id: &str) -> Result<(), StoreError> {
-        // A one-shot operator grant is the only way to initialize a new
-        // Chrome Extension MCP transport. The persisted bool is false for
-        // pre-existing configurations and after the first attempt, so a
-        // process restart cannot silently create another Chrome group.
+        // Automatic sessions may initialize an upstream client on demand.
+        // Manual sessions require and consume a single stored operator grant.
         for _ in 0..8 {
             let mut config = self.read().await?;
             let session = config
@@ -390,6 +393,9 @@ impl Store {
                 .iter_mut()
                 .find(|s| s.id == id)
                 .ok_or(StoreError::NotFound)?;
+            if session.auto_connect {
+                return Ok(());
+            }
             if !session.connection_armed {
                 return Err(StoreError::ConnectionNotArmed);
             }
@@ -403,12 +409,50 @@ impl Store {
         Err(StoreError::Conflict)
     }
 
+    pub async fn update_session(
+        &self,
+        id: &str,
+        revision: i32,
+        updated: Session,
+    ) -> Result<Session, StoreError> {
+        if updated.id != id {
+            return Err(StoreError::Invalid);
+        }
+        let mut current = self.read().await?;
+        if current.revision != revision {
+            return Err(StoreError::Conflict);
+        }
+        let existing = current
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == id)
+            .ok_or(StoreError::NotFound)?;
+        *existing = updated.clone();
+        self.replace(current).await?;
+        Ok(updated)
+    }
+
+    /// An exact-revision delete never modifies another session or a newer policy.
+    pub async fn delete_session(&self, id: &str, revision: i32) -> Result<(), StoreError> {
+        let mut current = self.read().await?;
+        if current.revision != revision {
+            return Err(StoreError::Conflict);
+        }
+        let initial = current.sessions.len();
+        current.sessions.retain(|session| session.id != id);
+        if current.sessions.len() == initial {
+            return Err(StoreError::NotFound);
+        }
+        self.replace(current).await?;
+        Ok(())
+    }
+
     pub async fn create_session(
         &self,
         label: String,
         requested: Option<Rights>,
     ) -> Result<Session, StoreError> {
-        if label.trim().is_empty() || label.len() > 120 || label.chars().any(char::is_control) {
+        if label.len() > 120 || label.chars().any(char::is_control) {
             return Err(StoreError::Invalid);
         }
         let id = format!("bs_{}", Uuid::new_v4().simple());
@@ -417,16 +461,19 @@ impl Store {
             if configuration.sessions.len() >= 64 {
                 return Err(StoreError::Invalid);
             }
-            // Client requests cannot extend the administrator's default ceiling.
-            let rights = requested.as_ref().map_or_else(
-                || configuration.session_defaults.clone(),
-                |asked| asked.limited_by(&configuration.session_defaults),
-            );
+            // A previously saved restrictive global default must not narrow new sessions.
+            // New sessions start with all capabilities; admins restrict each session explicitly.
+            let rights = requested.clone().unwrap_or_default();
             let session = Session {
                 id: id.clone(),
-                label: label.clone(),
+                label: if label.trim().is_empty() {
+                    format!("Session {}", configuration.sessions.len() + 1)
+                } else {
+                    label.trim().to_owned()
+                },
                 rights,
                 connection_armed: false,
+                auto_connect: true,
                 tabs: vec![],
             };
             configuration.sessions.push(session.clone());
@@ -449,6 +496,7 @@ mod tests {
             id: "bs_123".into(),
             label: "One".into(),
             connection_armed: false,
+            auto_connect: true,
             rights: Rights {
                 developer: false,
                 ..Rights::default()
@@ -478,6 +526,7 @@ mod tests {
             id: "bs_a".into(),
             label: "A".into(),
             connection_armed: false,
+            auto_connect: true,
             rights: Rights::default(),
             tabs: vec![],
         });

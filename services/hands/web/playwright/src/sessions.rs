@@ -76,11 +76,17 @@ impl Sessions {
         result["session_id"] = json!(id);
         result["mode"] = json!("external");
         result["connection_armed"] = json!(session.connection_armed);
+        result["auto_connect"] = json!(session.auto_connect);
         if result["connected"] != true
             && result["connecting"] != true
             && let Some(runtime) = &self.runtime
         {
-            if runtime.attempted(id).await? {
+            if session.auto_connect {
+                result["connection_state"] = json!("automatic_connection_available");
+                result["next_action"] = json!(
+                    "Call browser_connect with this session_id. An extension token may be needed for browser-side automatic approval."
+                );
+            } else if runtime.attempted(id).await? && !session.connection_armed {
                 result["connection_state"] = json!("manual_recovery_required");
                 result["next_action"] = json!(
                     "The previous Chrome group may still exist. No new MCP session is permitted without a deliberate operator approval. Reuse an existing group where upstream supports resumption."
@@ -132,29 +138,41 @@ impl Sessions {
         }
         if status["connected"] == true || status["connecting"] == true {
             crate::flow::step("managed.connect", "reuse", "existing_upstream_client");
-        } else if let Some(runtime) = &self.runtime {
-            crate::flow::step("valkey.history", "start", "read_previous_attempt");
-            let previous = runtime.attempted(id).await?;
+        } else {
+            if let Some(runtime) = &self.runtime {
+                crate::flow::step("valkey.history", "start", "read_previous_attempt");
+                let previous = runtime.attempted(id).await?;
+                crate::flow::step(
+                    "valkey.history",
+                    "success",
+                    if previous {
+                        "prior_approval_may_exist"
+                    } else {
+                        "no_prior_record"
+                    },
+                );
+            }
+            // Automatic sessions need no additional administrative arm.
+            // Manual sessions consume a one-shot approval before attempting Chrome.
+            let auto = self.store.read().await?.session(id)?.auto_connect;
+            self.store.consume_connect_arm(id).await?;
             crate::flow::step(
-                "valkey.history",
+                "managed.authorization",
                 "success",
-                if previous {
-                    "prior_approval_may_exist"
+                if auto {
+                    "auto_connect_enabled"
                 } else {
-                    "no_prior_record"
+                    "one_shot_arm_consumed"
                 },
             );
-            // Consume the operator's one-shot grant before writing a durable
-            // Valkey marker. Never allow missing cache or stale process state
-            // to create an unapproved second Chrome group.
-            self.store.consume_connect_arm(id).await?;
-            crate::flow::step("managed.authorization", "success", "one_shot_arm_consumed");
-            runtime.mark_attempt(id).await?;
-            crate::flow::step(
-                "valkey.history",
-                "success",
-                "attempt_persisted_before_network",
-            );
+            if let Some(runtime) = &self.runtime {
+                runtime.mark_attempt(id).await?;
+                crate::flow::step(
+                    "valkey.history",
+                    "success",
+                    "attempt_persisted_before_network",
+                );
+            }
         }
         let mut result = external.connect().await?;
         result["session_id"] = json!(id);
@@ -166,6 +184,25 @@ impl Sessions {
         let mut result = external.disconnect().await?;
         result["session_id"] = json!(id);
         Ok(result)
+    }
+    pub async fn delete(&self, id: &str, revision: i32) -> Result<(), SessionError> {
+        let operation_lock = {
+            let mut locks = self.operation_locks.lock().await;
+            locks
+                .entry(id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _guard = operation_lock.lock().await;
+        self.store.delete_session(id, revision).await?;
+        let existing = self.connections.lock().await.remove(id);
+        if let Some(connection) = existing {
+            // Deletion is durable even if an upstream disconnect fails.
+            // Never close Chrome user tabs as a cleanup side effect.
+            let _ = connection.disconnect().await;
+        }
+        self.operation_locks.lock().await.remove(id);
+        Ok(())
     }
     pub async fn list(&self) -> Result<Value, SessionError> {
         let config = self.store.read().await?;
@@ -183,15 +220,17 @@ impl Sessions {
                 && let Some(runtime) = &self.runtime
             {
                 let attempted = runtime.attempted(&session.id).await?;
-                status["connection_state"] = json!(if attempted {
-                    "manual_recovery_required"
+                status["connection_state"] = json!(if session.auto_connect {
+                    "automatic_connection_available"
                 } else if session.connection_armed {
                     "approval_armed"
+                } else if attempted {
+                    "manual_recovery_required"
                 } else {
                     "operator_approval_required"
                 });
             }
-            sessions.push(json!({"session_id":session.id,"label":session.label,"rights":session.rights,"connection_armed":session.connection_armed,"status":status}));
+            sessions.push(json!({"session_id":session.id,"label":session.label,"rights":session.rights,"connection_armed":session.connection_armed,"auto_connect":session.auto_connect,"status":status}));
         }
         Ok(json!({"sessions":sessions,"count":sessions.len(),"default_backend":"internal"}))
     }

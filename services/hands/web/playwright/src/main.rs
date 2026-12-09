@@ -4,15 +4,8 @@ use briareus_hand_core::{
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use briareus_playwright::{
-    administration,
-    browser::Browser,
-    external::{External, PolicyClient},
-    mcp::Hand,
-    operator,
-    session_policy::Store,
-    sessions::Sessions,
-    settings::Settings,
-    valkey_state::ValkeyState,
+    administration, browser::Browser, mcp::Hand, operator, session_policy::Store,
+    sessions::Sessions, settings::Settings, valkey_state::ValkeyState,
 };
 use std::{env, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::watch;
@@ -40,15 +33,12 @@ fn flag(key: &str, default: bool) -> Result<bool> {
 async fn main() -> Result<()> {
     let browser = Browser::new(Settings::from_env()?)?;
     let environment = read("DEPLOYMENT_ENVIRONMENT", "");
-    let panel = read("CONTROL_PANEL_URL", "http://control-panel-api:8000");
     let token = read("BRIAREUS_SERVICE_TOKEN", "");
     ensure!(!token.is_empty(), "BRIAREUS_SERVICE_TOKEN is required");
     let store = Store::from_env().await?;
     // Existing node Valkey keeps approval-attempt history across Hand redeploys.
     // PostgreSQL still owns the durable authority to arm a new connection.
     let runtime = ValkeyState::from_env()?;
-    let external = External::new(PolicyClient::new(&panel, token.clone())?)
-        .guarded_legacy(runtime.clone(), store.clone());
     let sessions = Sessions::new(store).with_runtime(runtime);
     let management = administration::router(sessions.clone(), browser.settings().clone(), &token)?;
     let config = TelemetryConfig {
@@ -86,7 +76,6 @@ async fn main() -> Result<()> {
     let app = private_mcp_router(
         Hand {
             browser: browser.clone(),
-            external: external.clone(),
             sessions: Some(sessions.clone()),
             telemetry: telemetry.clone(),
         },
@@ -112,7 +101,6 @@ async fn main() -> Result<()> {
     };
     let reaper = tokio::spawn({
         let browser = browser.clone();
-        let external = external.clone();
         async move {
             loop {
                 tokio::time::sleep(browser.settings().idle_cleanup_interval).await;
@@ -121,7 +109,6 @@ async fn main() -> Result<()> {
                 if browser.cleanup_idle().await.is_err() {
                     eprintln!("Playwright idle cleanup failed");
                 }
-                external.reap().await;
             }
         }
     });
@@ -130,7 +117,6 @@ async fn main() -> Result<()> {
     reaper.abort();
     let _ = reaper.await;
     browser.shutdown().await;
-    let _ = external.disconnect().await;
     let _ = stop.send(true);
     if let Some(registration) = registration {
         let _ = registration.await;

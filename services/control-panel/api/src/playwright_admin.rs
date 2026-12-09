@@ -27,6 +27,9 @@ pub struct TabRights {
     pub page_id: String,
     pub rights: Rights,
 }
+fn default_auto_connect() -> bool {
+    true
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Session {
@@ -35,6 +38,8 @@ pub struct Session {
     pub rights: Rights,
     #[serde(default)]
     pub connection_armed: bool,
+    #[serde(default = "default_auto_connect")]
+    pub auto_connect: bool,
     pub tabs: Vec<TabRights>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -141,6 +146,38 @@ pub async fn update(token: &ServiceToken, input: Configuration) -> Result<Config
 pub async fn create(token: &ServiceToken, input: Create) -> Result<Session, ApiError> {
     ClientConfig::new(token)?
         .request(Method::POST, &format!("{PATH}/sessions"), Some(&input))
+        .await
+}
+pub async fn session(token: &ServiceToken, session_id: &str) -> Result<Session, ApiError> {
+    ClientConfig::new(token)?
+        .request::<_, ()>(Method::GET, &format!("{PATH}/sessions/{session_id}"), None)
+        .await
+}
+pub async fn update_session(
+    token: &ServiceToken,
+    session_id: &str,
+    revision: i32,
+    session: Session,
+) -> Result<Session, ApiError> {
+    ClientConfig::new(token)?
+        .request(
+            Method::PUT,
+            &format!("{PATH}/sessions/{session_id}"),
+            Some(&serde_json::json!({"revision":revision,"session":session})),
+        )
+        .await
+}
+pub async fn delete_session(
+    token: &ServiceToken,
+    session_id: &str,
+    revision: i32,
+) -> Result<serde_json::Value, ApiError> {
+    ClientConfig::new(token)?
+        .request(
+            Method::DELETE,
+            &format!("{PATH}/sessions/{session_id}"),
+            Some(&serde_json::json!({"revision":revision})),
+        )
         .await
 }
 pub async fn pages(token: &ServiceToken, session_id: &str) -> Result<serde_json::Value, ApiError> {

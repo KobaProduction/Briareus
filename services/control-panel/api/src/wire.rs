@@ -26,10 +26,6 @@ pub fn tool_contract(name: &str) -> Option<&'static str> {
         "browser_set_viewport" => "BrowserViewportResult",
         "browser_debug_target" => "BrowserDebugTarget",
         "browser_hard_stop" => "BrowserStopResult",
-        "browser_external_status" => "ExternalBrowserStatus",
-        "browser_external_connect" | "browser_external_disconnect" | "browser_external_reset" => {
-            "ExternalBrowserAction"
-        }
         "terminal_status" => "TerminalStatus",
         "workspace_list" => "WorkspaceList",
         "job_list" => "JobList",

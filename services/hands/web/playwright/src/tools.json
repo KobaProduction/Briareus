@@ -13,11 +13,11 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "session_id": {
           "type": "string",
-          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
+          "description": "Explicit named External session, selected from browser_sessions. Use only if the user requested External. Automatic connections are controlled per session; browser extension approval may still depend on upstream token configuration."
         }
       }
     },
@@ -49,11 +49,11 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "session_id": {
           "type": "string",
-          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
+          "description": "Explicit named External session, selected from browser_sessions. Use only if the user requested External. Automatic connections are controlled per session; browser extension approval may still depend on upstream token configuration."
         }
       }
     },
@@ -85,7 +85,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         }
       }
     },
@@ -119,7 +119,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         }
       }
     },
@@ -153,11 +153,11 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "session_id": {
           "type": "string",
-          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
+          "description": "Explicit named External session, selected from browser_sessions. Use only if the user requested External. Automatic connections are controlled per session; browser extension approval may still depend on upstream token configuration."
         }
       }
     },
@@ -178,7 +178,7 @@
   {
     "name": "browser_open",
     "title": "Browser open",
-    "description": "Use browser_pages before browser_open. With a page_id, navigate that existing tab. External mode refuses to open an additional tab when one is already available unless new_tab=true is explicitly set; this prevents accidental duplicates. With an empty group, creating its first tab needs no new_tab flag. Internal mode preserves its native behavior. Navigation changes only the target External page handle; other unchanged tabs keep theirs.",
+    "description": "Use browser_pages before browser_open. With a page_id, navigate that existing tab. For a named External session, omitting page_id explicitly creates a tab within that selected session. Pass page_id to navigate an existing tab. The legacy new_tab confirmation gate is not used. Internal preserves native behavior.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -201,11 +201,11 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "session_id": {
           "type": "string",
-          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
+          "description": "Explicit named External session, selected from browser_sessions. Use only if the user requested External. Automatic connections are controlled per session; browser extension approval may still depend on upstream token configuration."
         }
       },
       "required": [
@@ -251,7 +251,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         }
       },
       "required": [
@@ -290,7 +290,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         }
       }
     },
@@ -327,7 +327,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         }
       },
       "required": [
@@ -367,7 +367,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         }
       },
       "required": [
@@ -411,7 +411,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         }
       },
       "required": [
@@ -456,7 +456,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         }
       },
       "required": [
@@ -519,11 +519,11 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "session_id": {
           "type": "string",
-          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
+          "description": "Explicit named External session, selected from browser_sessions. Use only if the user requested External. Automatic connections are controlled per session; browser extension approval may still depend on upstream token configuration."
         }
       },
       "required": [
@@ -564,11 +564,11 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "session_id": {
           "type": "string",
-          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
+          "description": "Explicit named External session, selected from browser_sessions. Use only if the user requested External. Automatic connections are controlled per session; browser extension approval may still depend on upstream token configuration."
         }
       },
       "required": [
@@ -619,11 +619,11 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "session_id": {
           "type": "string",
-          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
+          "description": "Explicit named External session, selected from browser_sessions. Use only if the user requested External. Automatic connections are controlled per session; browser extension approval may still depend on upstream token configuration."
         }
       },
       "required": [
@@ -671,11 +671,11 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "session_id": {
           "type": "string",
-          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
+          "description": "Explicit named External session, selected from browser_sessions. Use only if the user requested External. Automatic connections are controlled per session; browser extension approval may still depend on upstream token configuration."
         }
       },
       "required": [
@@ -723,11 +723,11 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "session_id": {
           "type": "string",
-          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
+          "description": "Explicit named External session, selected from browser_sessions. Use only if the user requested External. Automatic connections are controlled per session; browser extension approval may still depend on upstream token configuration."
         }
       },
       "required": [
@@ -775,7 +775,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         }
       },
       "required": [
@@ -828,7 +828,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         }
       },
       "required": [
@@ -880,11 +880,11 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "session_id": {
           "type": "string",
-          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
+          "description": "Explicit named External session, selected from browser_sessions. Use only if the user requested External. Automatic connections are controlled per session; browser extension approval may still depend on upstream token configuration."
         }
       },
       "required": [
@@ -933,7 +933,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         }
       },
       "required": [
@@ -971,11 +971,11 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "session_id": {
           "type": "string",
-          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
+          "description": "Explicit named External session, selected from browser_sessions. Use only if the user requested External. Automatic connections are controlled per session; browser extension approval may still depend on upstream token configuration."
         }
       },
       "required": [
@@ -1015,7 +1015,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         }
       },
       "required": [
@@ -1055,11 +1055,11 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "session_id": {
           "type": "string",
-          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
+          "description": "Explicit named External session, selected from browser_sessions. Use only if the user requested External. Automatic connections are controlled per session; browser extension approval may still depend on upstream token configuration."
         }
       },
       "required": [
@@ -1094,7 +1094,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "session_id": {
           "type": "string",
@@ -1163,7 +1163,7 @@
             "internal",
             "external"
           ],
-          "description": "Explicit backend for this call. Defaults to Internal unless page_id is an opaque External handle. MCP transport is stateless: browser_connect does not change the default of later calls. For External operations without page_id, pass mode=external."
+          "description": "Internal Chromium is the default. For External operations, first list browser_sessions and supply session_id on every call; mode=external without session_id is rejected."
         },
         "page_id": {
           "type": "string"
@@ -1195,7 +1195,7 @@
         },
         "session_id": {
           "type": "string",
-          "description": "Explicit named External browser session. List browser_sessions first. No additional confirmation is required when the user explicitly requested External."
+          "description": "Explicit named External session, selected from browser_sessions. Use only if the user requested External. Automatic connections are controlled per session; browser extension approval may still depend on upstream token configuration."
         }
       },
       "required": [
@@ -1221,13 +1221,13 @@
   },
   {
     "name": "browser_session_create",
-    "description": "Create named External session metadata, optionally requesting rights bounded by administrator-managed session_defaults. Does not connect until browser_connect(session_id).",
+    "description": "Create named External session metadata. All six technical rights and automatic connection attempts are enabled by default; rights may be narrowed explicitly. Label is optional. No external connection is made until browser_connect(session_id).",
     "inputSchema": {
       "type": "object",
       "properties": {
         "label": {
           "type": "string",
-          "minLength": 1,
+          "minLength": 0,
           "maxLength": 120
         },
         "rights": {
@@ -1263,9 +1263,7 @@
           ]
         }
       },
-      "required": [
-        "label"
-      ],
+      "required": [],
       "additionalProperties": false
     },
     "annotations": {

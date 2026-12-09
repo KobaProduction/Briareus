@@ -67,16 +67,6 @@ pub fn routes() -> Router<AdminState> {
         .route("/admin/api/browser/remote-debug", post(debug))
         .route("/admin/api/browser/hard-stop", post(browser_stop))
         .route("/admin/api/browser/restart", post(browser_restart))
-        .route("/admin/api/browser/external/status", get(external_status))
-        .route(
-            "/admin/api/browser/external/connect",
-            post(external_connect),
-        )
-        .route(
-            "/admin/api/browser/external/disconnect",
-            post(external_disconnect),
-        )
-        .route("/admin/api/browser/external/reset", post(external_reset))
         .route(
             "/admin/api/browser/sessions",
             get(managed_sessions)
@@ -85,6 +75,12 @@ pub fn routes() -> Router<AdminState> {
                         .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024)),
                 )
                 .post(create_managed_session),
+        )
+        .route(
+            "/admin/api/browser/sessions/{id}",
+            get(managed_session)
+                .put(update_managed_session)
+                .delete(delete_managed_session),
         )
         .route(
             "/admin/api/browser/sessions/{id}/pages",
@@ -674,50 +670,6 @@ async fn browser_restart(State(s): State<AdminState>) -> Result<Json<Value>, Api
     )
     .await
 }
-async fn external_status(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(object(
-        s.hands
-            .call("browser", "browser_external_status", json!({}))
-            .await?,
-    )?))
-}
-async fn external_connect(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    let v = object(
-        s.hands
-            .call("browser", "browser_external_connect", json!({}))
-            .await?,
-    )?;
-    let event = match v["ok"].as_bool() {
-        Some(true) => "external.connected",
-        Some(false) => "external.connect_failed",
-        None => "external.connecting",
-    };
-    s.publish("browser.runtime", event, v.clone()).await;
-    Ok(Json(v))
-}
-async fn external_disconnect(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    change(
-        &s,
-        "browser",
-        "browser_external_disconnect",
-        json!({}),
-        "browser.runtime",
-        "external.disconnected",
-    )
-    .await
-}
-async fn external_reset(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    change(
-        &s,
-        "browser",
-        "browser_external_reset",
-        json!({}),
-        "browser.runtime",
-        "external.reset",
-    )
-    .await
-}
-
 async fn managed_sessions(
     State(s): State<AdminState>,
 ) -> Result<Json<playwright_admin::Configuration>, ApiError> {
@@ -734,6 +686,41 @@ async fn create_managed_session(
     crate::admin::Input(args): crate::admin::Input<playwright_admin::Create>,
 ) -> Result<Json<playwright_admin::Session>, ApiError> {
     Ok(Json(playwright_admin::create(&s.core.token, args).await?))
+}
+async fn managed_session(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+) -> Result<Json<playwright_admin::Session>, ApiError> {
+    Ok(Json(playwright_admin::session(&s.core.token, &id).await?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateManagedSession {
+    revision: i32,
+    session: playwright_admin::Session,
+}
+async fn update_managed_session(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+    crate::admin::Input(args): crate::admin::Input<UpdateManagedSession>,
+) -> Result<Json<playwright_admin::Session>, ApiError> {
+    Ok(Json(
+        playwright_admin::update_session(&s.core.token, &id, args.revision, args.session).await?,
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteManagedSession {
+    revision: i32,
+}
+async fn delete_managed_session(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+    crate::admin::Input(args): crate::admin::Input<DeleteManagedSession>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(
+        playwright_admin::delete_session(&s.core.token, &id, args.revision).await?,
+    ))
 }
 async fn managed_session_pages(
     State(s): State<AdminState>,

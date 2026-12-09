@@ -37,7 +37,7 @@ impl From<SessionError> for Failure {
         match e {
             SessionError::Policy(StoreError::ConnectionNotArmed) => Self(
                 StatusCode::CONFLICT,
-                "Chrome approval not armed; administrator must enable one connection attempt for this named session",
+                "Automatic Chrome connection attempts are disabled; enable automatic connections or permit one attempt in session settings",
             ),
             SessionError::State(_) => Self(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -111,6 +111,10 @@ pub fn router(sessions: Sessions, settings: Settings, token: &str) -> anyhow::Re
         .route(PATH, get(read).put(update))
         .route("/internal/playwright/administration/sessions", post(create))
         .route(
+            "/internal/playwright/administration/sessions/{id}",
+            get(session).put(update_session).delete(delete_session),
+        )
+        .route(
             "/internal/playwright/administration/sessions/{id}/pages",
             get(pages),
         )
@@ -130,6 +134,7 @@ async fn update(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Create {
+    #[serde(default)]
     label: String,
     #[serde(default)]
     rights: Option<crate::session_policy::Rights>,
@@ -142,6 +147,47 @@ async fn create(
         serde_json::to_value(admin.sessions.create(args.label, args.rights).await?)
             .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "serialization failed"))?,
     ))
+}
+async fn session(
+    State(admin): State<Admin>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    Ok(Json(
+        serde_json::to_value(admin.sessions.configuration().await?.session(&id)?)
+            .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "serialization failed"))?,
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateSession {
+    revision: i32,
+    session: crate::session_policy::Session,
+}
+async fn update_session(
+    State(admin): State<Admin>,
+    Path(id): Path<String>,
+    Json(args): Json<UpdateSession>,
+) -> Result<Json<crate::session_policy::Session>, Failure> {
+    Ok(Json(
+        admin
+            .sessions
+            .store()
+            .update_session(&id, args.revision, args.session)
+            .await?,
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteSession {
+    revision: i32,
+}
+async fn delete_session(
+    State(admin): State<Admin>,
+    Path(id): Path<String>,
+    Json(args): Json<DeleteSession>,
+) -> Result<Json<Value>, Failure> {
+    admin.sessions.delete(&id, args.revision).await?;
+    Ok(Json(json!({"deleted": true})))
 }
 async fn pages(State(admin): State<Admin>, Path(id): Path<String>) -> Result<Json<Value>, Failure> {
     Ok(Json(

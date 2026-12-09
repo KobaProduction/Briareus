@@ -2,50 +2,40 @@
 
 **Catalog:** `playwright`. **Source:** [Playwright README](../../services/hands/web/playwright/README.md). **Public MCP:** `/web/playwright/mcp`.
 
-A single Playwright MCP supports the internal Chromium dependency and an explicitly configured external Playwright upstream. External mode is a **mode of the same Hand**, not a new top-level Web MCP. The Browser Operator shares the managed persistent browser with this Hand; it is not a separate DevTools MCP deployment.
+One native Rust Hand operates its independent Internal Chromium and explicitly
+selected, named External Playwright sessions. Internal is always the default;
+External requires `session_id`, selected after the user explicitly mentions
+or requests an external browser. The English MCP instruction is editable in
+Control Panel and published as the `browser_workflow` prompt and tool descriptions.
+A user request to use External is sufficient for Briareus; additional one-shot
+administrator approval is not needed while session auto-connect is enabled.
 
-The Hand is native Rust and connects directly to Chromium's private CDP transport, without a Python/Node driver process. Browser downloads are placed in the shared Server workspace; browser profile and transient transfer volumes remain separate. Playwright holds session state and configurable connection/click deadlines; the independent Dependencies resource owns the running Chromium process and its cgroup limits. A Playwright redeploy need not restart Chromium.
+New named sessions grant Read, Navigate, Interact, Developer, Files and Unsafe
+Code by default. Operators restrict rights on individual sessions and tabs
+through an editable detail dialog in Control Panel. The sessions list is a
+table with view/edit and confirmed deletion; deletion releases Briareus's
+session connection, never the physical Chrome tabs. Automatic connections are
+enabled by default. Operators may disable them and then permit one attempt.
 
-## Unified browser contract
+Playwright owns durable session rules in the existing PostgreSQL and records
+possible Chrome group attempts in the existing Valkey. Valkey does not
+persist an upstream MCP transport, and auto-connect does not bypass Chrome
+Extension approval. For browser-side automatic approval the separately
+launched `playwright-mcp --extension` upstream must support and be configured
+with `PLAYWRIGHT_MCP_EXTENSION_TOKEN`; compatible gray-group resumption
+may additionally require `--resume-session --session-name`.
 
-The public catalog contains 29 tools regardless of external connection state. Internal
-is the default; External is an explicit routing choice, not a second catalog or a
-process-global switch. See the [tool contract and limitations](../../services/hands/web/playwright/README.md#backend-routing)
-for connection, page handles, capability discovery and backend-specific behavior.
+The old unnamed External client and Control Panel lifecycle routes are retired.
+Old serialized compatibility metadata is preserved without becoming an active
+provider or authority. A missing/stale external tab handle with a restricted
+override blocks named-session operations until administrator rebind; the
+extension does not expose immutable physical Chrome tab IDs.
 
-For named External sessions, see the [session, rights and English-prompt
-contract](../../services/hands/web/playwright/README.md#named-managed-sessions-and-english-agent-guidance).
-These sessions are selected explicitly by `session_id`, not by a global mode.
-The legacy unnamed External connector is retained for compatibility; it does
-not inherit managed-session permissions. Managed tab-specific grants keep their
-opaque page handles across verified Hand-owned navigation. If an external tab
-changes identity without proof of continuity, all agent operations in that
-named session fail closed until the administrator rebinds or removes the stale
-override. The upstream does not supply immutable physical Chrome tab IDs.
+The Hand initializes PostgreSQL lazily. Invalid policy or unavailable storage
+blocks managed sessions without disrupting Internal Chromium. SigNoz records
+bounded named-session MCP routing and attempt stages without URLs, selectors,
+credentials or page content. The Browser Operator uses native Chromium CDP;
+a Playwright redeploy does not imply restarting Chromium.
 
-The Hand initializes its existing PostgreSQL policy schema lazily when a
-named-session operation first needs it. Invalid persisted policy, unavailable
-database or failed schema migration blocks managed-session access with a
-specific error and fixed OTLP failure classification; it never broadens
-permissions. The administrator's one-shot connection approval is durable in
-PostgreSQL and the attempted Chrome connection is recorded in existing node
-Valkey. A Hand restart cannot silently mint another Chrome group: disconnected
-managed sessions need a fresh operator arm and legacy External creation is
-blocked when named sessions exist. Valkey records group history but does not
-restore the upstream MCP transport. The V1 RAM-only Valkey can lose its markers
-on its own restart, but PostgreSQL grants remain consumed and default to deny.
-No additional environment variables are introduced.
-
-SigNoz records "Playwright MCP flow" events and stage spans with a per-call
-mcp.flow.id, route (internal, managed, legacy_external), bounded session ID,
-tool name, Valkey admission, upstream initialization, catalog/tab-list stages
-and final outcomes. No page content, URL, selector or credential is exported. Internal Chromium and the legacy unnamed External connector
-remain available independently of managed policy storage. This isolates
-policy failures from basic browser availability without a separate feature
-flag or new database.
-
-## Failure classification
-
-A blocked click is a caller-action warning when another element intercepts pointer events; the Hand does not force-click through overlays. A disconnected/OOM Chromium, CDP handshake timeout, failed context or transport failure is a **real runtime error**; do not conceal it as caller misuse. Foreground and background reconnects share a single recovery task and bounded backoff; status polling does not initiate attachment. Check Chromium `memory.events` and actual cgroup state before changing timeouts or memory.
-
-See [source settings and behavior](../../services/hands/web/playwright/README.md) and [Chromium dependency](../../services/dependencies/chromium/README.md). There is no Curl MCP or separate Chrome DevTools MCP.
+See the [source contract](../../services/hands/web/playwright/README.md) for
+detailed lifecycle, provider limitations, safety and validation.

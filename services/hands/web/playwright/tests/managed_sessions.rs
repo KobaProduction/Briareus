@@ -164,6 +164,9 @@ async fn two_named_connections_have_isolated_inventory_and_mutable_rights() {
     let store = storage(&root.path().join("managed.sqlite")).await;
     let mut config = store.read().await.unwrap();
     config.external_mcp_url = upstream_url;
+    config.session_defaults.developer = false;
+    config.session_defaults.files = false;
+    config.session_defaults.unsafe_code = false;
     store.replace(config).await.unwrap();
     let sessions = Sessions::new(store.clone());
     let a = sessions.create("Agent A".into(), None).await.unwrap();
@@ -178,8 +181,10 @@ async fn two_named_connections_have_isolated_inventory_and_mutable_rights() {
         .create("Privileged request".into(), Some(elevated))
         .await
         .unwrap();
-    assert!(!bounded.rights.developer);
-    assert!(!bounded.rights.unsafe_code);
+    assert!(bounded.rights.developer);
+    assert!(bounded.rights.unsafe_code);
+    assert!(a.rights.files && a.rights.developer && a.rights.unsafe_code);
+    assert!(b.rights.files && b.rights.developer && b.rights.unsafe_code);
 
     let (a_connect, b_connect) = tokio::join!(sessions.connect(&a.id), sessions.connect(&b.id));
     assert!(a_connect.unwrap()["connecting"].as_bool().is_some());
@@ -461,5 +466,96 @@ async fn management_http_requires_token_and_rejects_stale_revisions() {
     assert_eq!(created.status(), reqwest::StatusCode::OK);
     let body: Value = created.json().await.unwrap();
     assert!(body["id"].as_str().unwrap().starts_with("bs_"));
+    assert_eq!(body["auto_connect"], true);
+    for key in [
+        "read",
+        "navigate",
+        "interact",
+        "developer",
+        "files",
+        "unsafe_code",
+    ] {
+        assert_eq!(
+            body["rights"][key], true,
+            "new session must enable {key} by default"
+        );
+    }
+    let id = body["id"].as_str().unwrap();
+    let session_url = format!("{url}/sessions/{id}");
+    assert_eq!(
+        http.get(&session_url).send().await.unwrap().status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    let fetched: Value = http
+        .get(&session_url)
+        .bearer_auth("private-test-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fetched["id"], id);
+    let current: Configuration = http
+        .get(&url)
+        .bearer_auth("private-test-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut edited = fetched.clone();
+    edited["label"] = json!("Edited session");
+    edited["auto_connect"] = json!(false);
+    edited["connection_armed"] = json!(true);
+    edited["rights"]["unsafe_code"] = json!(false);
+    let saved = http
+        .put(&session_url)
+        .bearer_auth("private-test-token")
+        .json(&json!({"revision":current.revision,"session":edited}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), reqwest::StatusCode::OK);
+    let updated: Value = saved.json().await.unwrap();
+    assert_eq!(updated["label"], "Edited session");
+    assert_eq!(updated["auto_connect"], false);
+    assert_eq!(updated["connection_armed"], true);
+    assert_eq!(updated["rights"]["unsafe_code"], false);
+    let stale = http
+        .delete(&session_url)
+        .bearer_auth("private-test-token")
+        .json(&json!({"revision":current.revision}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), reqwest::StatusCode::CONFLICT);
+    let final_rev: Configuration = http
+        .get(&url)
+        .bearer_auth("private-test-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let deleted = http
+        .delete(&session_url)
+        .bearer_auth("private-test-token")
+        .json(&json!({"revision":final_rev.revision}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        http.get(&session_url)
+            .bearer_auth("private-test-token")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
     task.abort();
 }
