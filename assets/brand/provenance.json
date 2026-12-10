@@ -53,9 +53,10 @@
     "file": "sources/ghidra.svg"
   },
   "server.svg": {
-    "source": "Repository-authored console-server.svg study, selected by user",
-    "sha256": "f3979b1e1f4f7dfb0c1cabe8e76bbc22253e18870b5a325cd8418763ac30b411",
-    "file": "sources/server.svg"
+    "source": "Repository-authored flat-color server stack with live-status lights",
+    "sha256": "7f7aac0c92411271f098b4aee9850a34fee67de95ec2c2b5367356805cd56338",
+    "file": "sources/server.svg",
+    "composition": "Three easily distinguishable rack rows in blue, teal and violet, with high-contrast status dots. Copper Briareus frame unchanged."
   },
   "serena.svg": {
     "source_url": "https://raw.githubusercontent.com/oraios/serena/ede329aaf0c824bea75455a2926f01420d7aa620/resources/serena-logo.svg",
@@ -79,9 +80,9 @@
     "build_adjustments": "Frame the unchanged original Grafana emblem; scale 1.08 and shift the slot 9 units upward for optical alignment with the other service logos. Use solely to identify the Grafana integration."
   },
   "skills-manager.svg": {
-    "source": "Repository-authored Skills Manager emblem: open instruction book and branching workflow",
+    "source": "Repository-authored two-page Skills Manager knowledge and workflow emblem",
     "file": "sources/skills-manager.svg",
-    "sha256": "a08c3dc80320addc8a163dfb359e5065a60d1310d4955c6fcc27860ff39fd640",
-    "composition": "Original vector geometry in the approved copper Briareus frame; inherit the cream symbol color."
+    "sha256": "d59f57cc21582a1894d578249d8fb37de39f5cf7b63a90aba4370b8f934a6309",
+    "composition": "Purple and teal handbook with short instruction lines and a simple branching workflow in gold and pink. Copper Briareus frame unchanged."
   }
 }

@@ -64,8 +64,7 @@
       "viewBox": "22 75 346 260"
     },
     "server": {
-      "source": "sources/server.svg",
-      "currentColor": true
+      "source": "sources/server.svg"
     },
     "analysis-r": {
       "source": "sources/radare2.svg",
@@ -126,7 +125,6 @@
     },
     "skills-manager": {
       "source": "sources/skills-manager.svg",
-      "currentColor": true,
       "scale": 1.25,
       "slot": [
         262,

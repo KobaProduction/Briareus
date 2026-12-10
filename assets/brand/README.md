@@ -1,7 +1,11 @@
 # Briareus brand assets
 
-Only the approved copper palette is built: faces/arms `#E87516`, dark field
-`#0A1928`. The outside of each icon is transparent.
+The shared Briareus frame keeps its approved copper `#E87516` and dark
+`#0A1928` palette; the outside remains transparent. Individual authored MCP
+symbols may use a few flat accent colors to distinguish their functions.
+Server uses colorful rack indicators; Skills Manager uses two book-page colors
+and branching workflow dots. Both symbols remain legible at small icon sizes,
+without text, gradients or detailed illustrations.
 
 - `base/`: four SVGs in one folder: main logo and frame in copper and monochrome (`*-marble.svg`). No PNGs or subfolders.
 - `sources/`: only source SVGs used by the builder.
