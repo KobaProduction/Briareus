@@ -124,8 +124,27 @@ use `CARGO_BUILD_BUILD_DIR=<cache>/builds/cargo/{workspace-path-hash}`.
 The native target directory and final artifacts stay at their ordinary
 project path. Workspace roots remain isolated across checkouts/worktrees.
 Explicit target/build directories, Cargo config files, unsupported versions
-or ambiguous invocation options retain native behavior. This conservative
-fallback is intentional; it does not pretend to cover every custom toolchain.
+or ambiguous invocation options do not receive managed Cargo build-dir routing.
+For supported project Cargo build/test/check/run/doc/bench/clippy/rustc commands,
+explicit `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`, an unmanaged
+`CARGO_BUILD_BUILD_DIR`, `--target-dir`, `--build-dir`, `--config`,
+unstable CLI options or Cargo configuration trigger a **one-command warning
+and confirmation handshake** rather than silently bypassing SSD intermediates.
+The first invocation exits nonzero *before* native Cargo runs, explaining
+why the cache is bypassed and how to inspect/prune the SSD cache. When a
+nonstandard build route is genuinely needed, repeat the *same* command with
+the Server-only `--server-cache-confirm` flag before the Cargo verb, e.g.
+`cargo --server-cache-confirm build --target-dir /custom`. The decorator
+prints the warning again, removes only that flag and launches native Cargo.
+Confirmation applies to **that invocation only**; a later build prompts again.
+An unavailable managed SSD cache uses the same warning/confirm flow.
+The acknowledgement is agent-supplied and is **not authenticated owner
+approval**; an operator-approval workflow, if required, is a separate
+authorization control. No global silent opt-out is introduced.
+The ordinary project-local `target` remains unchanged. Metadata/help and
+cleanup operations remain usable for diagnostics and recovery. This guard
+covers decorated Cargo invocations under Server project paths, not arbitrary
+absolute-path binaries or a privileged host process.
 Cargo's existing registry and rustup toolchain are reused. The decorator
 obtains the resolved native build directory from Cargo metadata and records
 its canonical workspace owner and last-use timestamp under the private

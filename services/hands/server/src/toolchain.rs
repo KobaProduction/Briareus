@@ -427,6 +427,82 @@ fn cargo_probe(native: &Native, args: &Args<'_>, build_dir: &Path) -> Option<Car
         .flatten()
 }
 
+// The acknowledgement belongs to this single Cargo invocation. Consume it
+// before invoking native Cargo, which does not know this Server-only option.
+// Arguments after the first "--" belong to the executed program, not Cargo.
+fn take_cache_confirmation(name: &str, argv: Vec<OsString>) -> Result<(Vec<OsString>, bool)> {
+    if name != "cargo" {
+        return Ok((argv, false));
+    }
+    let mut result = Vec::with_capacity(argv.len());
+    let mut confirmed = false;
+    let mut program_args = false;
+    for arg in argv {
+        if arg == "--" {
+            program_args = true;
+        }
+        if !program_args && arg == "--server-cache-confirm" {
+            ensure!(!confirmed, "duplicate --server-cache-confirm");
+            confirmed = true;
+        } else {
+            result.push(arg);
+        }
+    }
+    Ok((result, confirmed))
+}
+
+fn cargo_compiles(args: &Args<'_>) -> bool {
+    matches!(
+        args.verb(),
+        Some(
+            "build"
+                | "b"
+                | "check"
+                | "c"
+                | "test"
+                | "t"
+                | "run"
+                | "r"
+                | "bench"
+                | "doc"
+                | "rustdoc"
+                | "rustc"
+                | "clippy"
+        )
+    )
+}
+
+// Check when Cargo starts, before invoking its native compiler.
+// Project-local target paths remain the default. Explicit rerouting of
+// managed build intermediates requires one-command acknowledgement.
+fn forbidden_cargo_build_override(
+    args: &Args<'_>,
+    context: &Managed,
+    native: &Native,
+) -> Option<&'static str> {
+    if !context.cwd.starts_with(&context.projects) || !cargo_compiles(args) {
+        return None;
+    }
+    for key in ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"] {
+        if env::var_os(key).is_some() {
+            return Some(key);
+        }
+    }
+    let managed = context.cache.join("builds/cargo/{workspace-path-hash}");
+    if env::var_os("CARGO_BUILD_BUILD_DIR").is_some_and(|value| Path::new(&value) != managed) {
+        return Some("CARGO_BUILD_BUILD_DIR");
+    }
+    if ["--target-dir", "--build-dir", "--config"]
+        .iter()
+        .any(|flag| args.has(flag))
+        || args.has_prefix("-Z")
+        || args.has_prefix("-C")
+    {
+        return Some("Cargo command-line build/config override");
+    }
+    cargo_config_present(context, native).then_some("Cargo configuration override")
+}
+
 fn cargo_plan(native: &Native, args: &Args<'_>, context: &Managed) -> Option<CargoPlan> {
     let verb = args.verb()?;
     if !context.cwd.starts_with(&context.projects) {
@@ -651,21 +727,102 @@ fn configure_sccache(command: &mut Command, plan: &CargoPlan, context: &Managed,
         );
 }
 
+fn require_cache_or_confirm(name: &str, args: &Args<'_>, confirmed: bool) -> Result<()> {
+    if name != "cargo"
+        || !cargo_compiles(args)
+        || env::var_os("BRIAREUS_SERVER_CACHE_ROOT").is_none()
+        || !env::var_os("BRIAREUS_SERVER_WORKSPACE")
+            .map(PathBuf::from)
+            .is_some_and(|workspace| {
+                env::current_dir().is_ok_and(|cwd| cwd.starts_with(workspace.join("projects")))
+            })
+    {
+        return Ok(());
+    }
+    if !confirmed {
+        anyhow::bail!(
+            "WARNING: managed Server SSD cache is unavailable; the build has NOT started. \
+             Do not silently fall back to system NVMe. Check the SSD mount, clean only \
+             verified disposable cache data, and retry. If an exception is necessary, \
+             rerun this same Cargo command with --server-cache-confirm before the verb. \
+             Confirmation acknowledges this one build; it is not proof of owner approval."
+        );
+    }
+    eprintln!(
+        "[Server Hand] WARNING: SSD cache unavailable; --server-cache-confirm \
+         acknowledged for this invocation. Building with native Cargo paths."
+    );
+    Ok(())
+}
+
+fn warn_cargo_override(
+    args: &Args<'_>,
+    context: &Managed,
+    native: &Native,
+    confirmed: bool,
+) -> Result<()> {
+    let Some(override_source) = forbidden_cargo_build_override(args, context, native) else {
+        return Ok(());
+    };
+    if !confirmed {
+        anyhow::bail!(
+            "WARNING: Cargo build override ({override_source}) disables managed SSD \
+             build-cache routing; the build has NOT started. The project-local target \
+             is normally preserved. If the SSD is full, inspect cache-status/cache-prune \
+             and clean the designated SSD cache safely instead of moving builds to NVMe. \
+             To accept this override for ONE build, rerun the same command with \
+             --server-cache-confirm before the Cargo verb. This flag acknowledges the \
+             risk; it does not authenticate approval by the human owner."
+        );
+    }
+    eprintln!(
+        "[Server Hand] WARNING: Cargo override ({override_source}) explicitly confirmed \
+         for this invocation; native build paths remain in effect."
+    );
+    Ok(())
+}
+
+fn managed_cargo_notice(args: &Args<'_>, context: &Managed) {
+    if args.has("-q") || args.has("--quiet") || args.verb() == Some("metadata") {
+        return;
+    }
+    if args.verb() != Some("clean")
+        && let Ok(policy) = cache_ownership::RetentionPolicy::from_env()
+        && let Ok(available) = cache_ownership::available_bytes(&context.cache)
+        && policy.below_budget(available)
+    {
+        eprintln!(
+            "[Server Hand] cargo: managed build directory (native target preserved; free space {:.1} GiB below advisory {} GiB budget)",
+            available as f64 / 1073741824.0,
+            policy.soft_free_gib
+        );
+    } else {
+        eprintln!("[Server Hand] cargo: managed build directory (native target preserved)");
+    }
+}
+
+struct Invocation<'a> {
+    argv: &'a [OsString],
+    confirmed: bool,
+}
+
 fn route(
     name: &str,
-    argv: &[OsString],
+    invocation: Invocation<'_>,
     native: &Native,
     command: &mut Command,
 ) -> Result<Option<File>> {
-    let args = Args::new(argv);
+    let args = Args::new(invocation.argv);
     if args.quiet_or_help() {
         return Ok(None);
     }
     let Some(context) = Managed::current() else {
+        require_cache_or_confirm(name, &args, invocation.confirmed)?;
         return Ok(None);
     };
     if name == "cargo" {
         clear_inherited_compiler_cache(command);
+        warn_cargo_override(&args, &context, native, invocation.confirmed)?;
         if let Some(plan) = cargo_plan(native, &args, &context) {
             let guard = lease(&context.cache, &plan.lease_key, plan.exclusive)?;
             cache_ownership::record(
@@ -678,23 +835,7 @@ fn route(
                 .env("CARGO_BUILD_BUILD_DIR", &plan.build_dir)
                 .env("BRIAREUS_SERVER_CARGO_DEFAULT", &plan.build_dir);
             configure_sccache(command, &plan, &context, &args);
-            if !args.has("-q") && !args.has("--quiet") && args.verb() != Some("metadata") {
-                if args.verb() != Some("clean")
-                    && let Ok(policy) = cache_ownership::RetentionPolicy::from_env()
-                    && let Ok(available) = cache_ownership::available_bytes(&context.cache)
-                    && policy.below_budget(available)
-                {
-                    eprintln!(
-                        "[Server Hand] cargo: managed build directory (native target preserved; free space {:.1} GiB below advisory {} GiB budget)",
-                        available as f64 / 1073741824.0,
-                        policy.soft_free_gib
-                    );
-                } else {
-                    eprintln!(
-                        "[Server Hand] cargo: managed build directory (native target preserved)"
-                    );
-                }
-            }
+            managed_cargo_notice(&args, &context);
             return Ok(Some(guard));
         }
         // A nested invocation with explicit native paths/configuration
@@ -735,6 +876,7 @@ fn run() -> Result<()> {
         .and_then(OsStr::to_str)
         .context("missing tool name")?;
     let argv: Vec<OsString> = args.collect();
+    let (argv, confirmed) = take_cache_confirmation(name, argv)?;
     if name == "briareus-toolchain" && argv == [OsString::from("cache-status")] {
         let context = Managed::current().context("managed Server cache unavailable")?;
         println!(
@@ -764,7 +906,15 @@ fn run() -> Result<()> {
     ensure!(TOOLS.contains(&name), "invoke using the original tool name");
     let native = Native::resolve(name)?;
     let mut command = native.command();
-    let _guard = route(name, &argv, &native, &mut command)?;
+    let _guard = route(
+        name,
+        Invocation {
+            argv: &argv,
+            confirmed,
+        },
+        &native,
+        &mut command,
+    )?;
     // No shell interpolation, parent proxy, or stdout rewriting.
     let error = command.args(argv).exec();
     Err(error.into())

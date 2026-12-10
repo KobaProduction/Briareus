@@ -181,19 +181,135 @@ fn cargo_build_uses_native_separate_build_dir_without_redirecting_target() {
     assert!(stderr(&result).contains("managed build"));
     for args in [
         vec!["build", "--target-dir", "/custom"],
+        vec!["build", "--build-dir", "/custom"],
         vec!["build", "--config", "build.target-dir='custom'"],
-        vec!["build", "--help"],
     ] {
-        let result = f.command("cargo", &args).output().unwrap();
-        assert!(stdout(&result).starts_with("native\n"));
-        assert_eq!(stderr(&result), "");
+        let first = f.command("cargo", &args).output().unwrap();
+        assert_eq!(first.status.code(), Some(1));
+        assert!(stdout(&first).is_empty());
+        assert!(stderr(&first).contains("WARNING: Cargo build override"));
+        assert!(stderr(&first).contains("--server-cache-confirm"));
+        assert!(stderr(&first).contains("has NOT started"));
+
+        let mut confirmed_args = vec!["--server-cache-confirm"];
+        confirmed_args.extend(args.iter().copied());
+        let approved = f.command("cargo", &confirmed_args).output().unwrap();
+        assert!(approved.status.success(), "{}", stderr(&approved));
+        assert!(stdout(&approved).starts_with("native\n"));
+        assert!(stderr(&approved).contains("explicitly confirmed"));
+        assert!(!stdout(&approved).contains("--server-cache-confirm"));
     }
-    let result = f
-        .command("cargo", &["build"])
-        .env("CARGO_TARGET_DIR", "/custom")
+    let help = f.command("cargo", &["build", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    assert!(stdout(&help).starts_with("native\n"));
+    assert_eq!(stderr(&help), "");
+    for key in [
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET_DIR",
+        "CARGO_BUILD_BUILD_DIR",
+    ] {
+        let result = f
+            .command("cargo", &["build"])
+            .env(key, "/custom")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{key}");
+        assert!(stdout(&result).is_empty(), "{key}");
+        assert!(stderr(&result).contains(key), "{key}");
+        let acknowledged = f
+            .command("cargo", &["build", "--server-cache-confirm"])
+            .env(key, "/custom")
+            .output()
+            .unwrap();
+        assert!(
+            acknowledged.status.success(),
+            "{key}: {}",
+            stderr(&acknowledged)
+        );
+        let build_dir = if key == "CARGO_BUILD_BUILD_DIR" {
+            "/custom"
+        } else {
+            "native"
+        };
+        assert!(
+            stdout(&acknowledged).starts_with(&format!("{build_dir}\nbuild\n")),
+            "{key}: {}",
+            stdout(&acknowledged)
+        );
+        assert!(!stdout(&acknowledged).contains("--server-cache-confirm"));
+        assert!(stderr(&acknowledged).contains("explicitly confirmed"));
+    }
+}
+
+#[test]
+fn unavailable_ssd_cache_requires_explicit_one_command_confirmation() {
+    let f = Fixture::new();
+    f.fake_cargo();
+    fs::remove_dir_all(&f.cache).unwrap();
+    let result = f.command("cargo", &["build"]).output().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(stdout(&result).is_empty());
+    assert!(stderr(&result).contains("managed Server SSD cache is unavailable"));
+    assert!(stderr(&result).contains("has NOT started"));
+    let approved = f
+        .command("cargo", &["--server-cache-confirm", "build"])
         .output()
         .unwrap();
-    assert!(stdout(&result).starts_with("native\n"));
+    assert!(approved.status.success(), "{}", stderr(&approved));
+    assert_eq!(stdout(&approved), "native\nbuild\n");
+    assert!(stderr(&approved).contains("acknowledged"));
+    let metadata = f
+        .command("cargo", &["metadata", "--no-deps"])
+        .output()
+        .unwrap();
+    assert!(metadata.status.success());
+}
+
+#[test]
+fn confirmation_is_not_persistent_and_program_arguments_are_preserved() {
+    let f = Fixture::new();
+    f.fake_cargo();
+
+    let pass_through = f
+        .command("cargo", &["run", "--", "--server-cache-confirm"])
+        .output()
+        .unwrap();
+    assert!(pass_through.status.success(), "{}", stderr(&pass_through));
+    assert!(stdout(&pass_through).contains("run\n--\n--server-cache-confirm\n"));
+    assert!(stderr(&pass_through).contains("managed build"));
+
+    let duplicate = f
+        .command(
+            "cargo",
+            &["--server-cache-confirm", "build", "--server-cache-confirm"],
+        )
+        .output()
+        .unwrap();
+    assert_eq!(duplicate.status.code(), Some(1));
+    assert!(stderr(&duplicate).contains("duplicate --server-cache-confirm"));
+
+    let first = f
+        .command("cargo", &["build", "--target-dir", "/custom"])
+        .output()
+        .unwrap();
+    assert_eq!(first.status.code(), Some(1));
+    let second = f
+        .command(
+            "cargo",
+            &["--server-cache-confirm", "build", "--target-dir", "/custom"],
+        )
+        .output()
+        .unwrap();
+    assert!(second.status.success());
+    let third = f
+        .command("cargo", &["build", "--target-dir", "/custom"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        third.status.code(),
+        Some(1),
+        "confirmation leaked to next build"
+    );
 }
 
 #[test]
@@ -239,7 +355,7 @@ fn managed_cleanup_refuses_active_package_store() {
 }
 
 #[test]
-fn outside_workspace_and_native_config_are_not_redirected() {
+fn outside_workspace_remains_native_but_project_config_bypass_is_blocked() {
     let f = Fixture::new();
     f.fake_cargo();
     let other = f._root.path().join("outside");
@@ -257,7 +373,20 @@ fn outside_workspace_and_native_config_are_not_redirected() {
     )
     .unwrap();
     let result = f.command("cargo", &["build"]).output().unwrap();
-    assert!(stdout(&result).starts_with("native\n"));
+    assert_eq!(result.status.code(), Some(1));
+    assert!(stdout(&result).is_empty());
+    assert!(stderr(&result).contains("Cargo configuration override"));
+    let acknowledged = f
+        .command("cargo", &["--server-cache-confirm", "build"])
+        .output()
+        .unwrap();
+    assert!(acknowledged.status.success(), "{}", stderr(&acknowledged));
+    assert!(stdout(&acknowledged).starts_with("native\nbuild\n"));
+    let metadata = f
+        .command("cargo", &["metadata", "--no-deps"])
+        .output()
+        .unwrap();
+    assert!(metadata.status.success());
 }
 
 #[test]
@@ -297,7 +426,7 @@ fn explicit_managed_cache_path_cannot_bypass_active_lease() {
 }
 
 #[test]
-fn nested_cargo_explicit_paths_do_not_inherit_the_managed_default() {
+fn nested_cargo_explicit_paths_require_confirmation_without_leaking_defaults() {
     let f = Fixture::new();
     f.fake_cargo();
     let managed = f.cache.join("builds/cargo/{workspace-path-hash}");
@@ -307,8 +436,30 @@ fn nested_cargo_explicit_paths_do_not_inherit_the_managed_default() {
         .env("BRIAREUS_SERVER_CARGO_DEFAULT", &managed)
         .output()
         .unwrap();
-    assert!(result.status.success());
-    assert!(stdout(&result).starts_with("native\n"));
+    assert_eq!(result.status.code(), Some(1));
+    assert!(stdout(&result).is_empty());
+    assert!(stderr(&result).contains("WARNING: Cargo build override"));
+    let acknowledged = f
+        .command(
+            "cargo",
+            &["--server-cache-confirm", "build", "--target-dir", "/custom"],
+        )
+        .env("CARGO_BUILD_BUILD_DIR", &managed)
+        .env("BRIAREUS_SERVER_CARGO_DEFAULT", &managed)
+        .output()
+        .unwrap();
+    assert!(acknowledged.status.success(), "{}", stderr(&acknowledged));
+    assert!(stdout(&acknowledged).starts_with("native\nbuild\n"));
+    assert!(stderr(&acknowledged).contains("explicitly confirmed"));
+
+    let permitted = f
+        .command("cargo", &["build"])
+        .env("CARGO_BUILD_BUILD_DIR", &managed)
+        .env("BRIAREUS_SERVER_CARGO_DEFAULT", &managed)
+        .output()
+        .unwrap();
+    assert!(permitted.status.success(), "{}", stderr(&permitted));
+    assert!(stderr(&permitted).contains("managed build"));
 }
 
 #[test]

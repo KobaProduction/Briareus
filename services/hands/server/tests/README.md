@@ -49,8 +49,10 @@ deletion, cleanup and workspace deletion. The legacy Python runtime and its
 service-local tests have been retired; their recoverable source remains in
 Git history. The native regression suite is the Server acceptance authority.
 `native_toolchains.rs` exercises the compiled original-name decorator with
-isolated native executable fixtures: argv/exit/JSON passthrough, explicit
-overrides, managed Cargo build-dir, cleanup leases, private Files paths, native Cargo ownership records,
+isolated native executable fixtures: argv/exit/JSON passthrough, one-command
+Cargo build-path confirmation with warnings before execution, normal
+project-local Cargo target, missing-SSD confirmation behavior, managed Cargo
+build-dir, cleanup leases, private Files paths, native Cargo ownership records,
 collision refusal, missing and unregistered owners, read-only inventory,
 active lease evidence and symlink rejection.
 Real toolchain hardlink/build and container mount/group checks remain

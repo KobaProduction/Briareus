@@ -710,9 +710,9 @@
       "args": 1
     },
     "services/hands/server/src/toolchain.rs::route#0": {
-      "lines": 70,
-      "branch_score": 34,
-      "max_nesting": 4,
+      "lines": 56,
+      "branch_score": 22,
+      "max_nesting": 3,
       "args": 4
     },
     "services/hands/server/src/toolchain/cache_eviction.rs::Pass::inspect#0": {

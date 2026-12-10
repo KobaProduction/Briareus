@@ -23,8 +23,8 @@ const SKILL: &str = include_str!("skills/server-project-workflow/SKILL.md");
 const SKILL_URI: &str = "skill://server-project-workflow/SKILL.md";
 const MANIFEST_URI: &str = "skill://server-project-workflow/_manifest";
 const PROMPT_DESCRIPTION: &str =
-    "Load the locally packaged Briareus workflow, independent of external Git.";
-const INSTRUCTIONS: &str = "Use skill://server-project-workflow/SKILL.md before opening or creating a Server project. Inspect existing workspaces, remotes, Git state, branches and worktrees first. Reuse /workspace/projects/<repo>; never create dated/task-suffixed clones.";
+    "Load the Server project/worktree workflow and mandatory cache-space policy.";
+const INSTRUCTIONS: &str = "Read skill://server-project-workflow/SKILL.md before Server projects/builds. Reuse canonical /workspace/projects/<repo> and linked worktrees. Cargo build-path overrides require a WARNING then one-command cargo --server-cache-confirm acknowledgement; inspect and safely clean the SSD cache instead of silently shifting intermediates to NVMe. Confirm is not authenticated owner approval. Ordinary project-local Cargo target paths remain unchanged.";
 fn typed<T: DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).expect("static Server wire contract")
 }

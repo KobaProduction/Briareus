@@ -521,11 +521,11 @@ async fn exercise_tools(
         }};
     }
     let workflow = call!("read_project_workflow", json!({}));
-    assert!(
-        workflow["result"]
-            .as_str()
-            .is_some_and(|s| s.contains("name: server-project-workflow"))
-    );
+    assert!(workflow["result"].as_str().is_some_and(|s| {
+        s.contains("name: server-project-workflow")
+            && s.contains("--server-cache-confirm")
+            && s.contains("agent-controlled acknowledgement")
+    }));
     call!("file_status", json!({}));
     call!("workspace_list", json!({}));
     call!("workspace_create", json!({"workspace_id":"fixture"}));
