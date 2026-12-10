@@ -1,0 +1,90 @@
+//! Forward cleanup is transactional and removes only dead Panel audit state.
+#[path = "native/schema_fixture.rs"]
+mod schema_fixture;
+
+use briareus_control_panel_api::{
+    database::{Database, DatabaseSettings},
+    migrations::HEAD,
+};
+
+#[tokio::test]
+async fn fresh_and_reopened_sqlite_have_no_panel_audit_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::connect(DatabaseSettings::Sqlite(dir.path().join("test.sqlite3")))
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+    let Database::Sqlite(pool) = &db else {
+        panic!("expected disposable SQLite")
+    };
+    let version: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(version, HEAD);
+    let removed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('invocations','management_config')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(removed, 0);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn old_0007_audit_cleanup_is_atomic_and_preserves_provider_accounts() {
+    let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    let Database::Sqlite(pool) = &db else {
+        panic!("expected disposable SQLite")
+    };
+    schema_fixture::restore_retired_tables(&db).await;
+    sqlx::raw_sql("UPDATE control_panel_schema SET version='0007_signoz_alert_policy'; INSERT INTO management_config (id,logging_enabled,logging_capture_payloads,logging_retention_days,logging_max_records,maintenance_interval_minutes) VALUES (1,TRUE,FALSE,90,10000,30); INSERT INTO github_accounts (id,alias,auth_type,app_id,enabled,encrypted_credential,created_at,updated_at) VALUES ('00000000-0000-0000-0000-000000000001','keep-me','github_token','',TRUE,'opaque-encrypted-fixture','2026-01-01','2026-01-01');").execute(pool).await.unwrap();
+    sqlx::raw_sql("WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x < 10000) INSERT INTO invocations(id,request_id,module,tool,account_id,provider,status,duration_ms,error_type,arguments_json,result_json,error_message,occurred_at) SELECT printf('%d',x),'fixture','github','get_commit','','github','success',10.0,'','','','','2026-01-01' FROM seq").execute(pool).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM invocations")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 10000);
+    sqlx::query("DROP INDEX ix_invocations_tool")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        db.migrate().await.is_err(),
+        "incompatible 0007 schema must fail closed"
+    );
+    let marker: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(marker, "0007_signoz_alert_policy");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM invocations")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 10000,
+        "failed migration must not delete historic rows"
+    );
+    sqlx::query("CREATE INDEX ix_invocations_tool ON invocations(tool)")
+        .execute(pool)
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+    let absent: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('invocations','management_config','ix_invocations_tool')").fetch_one(pool).await.unwrap();
+    assert_eq!(absent, 0);
+    let active: String = sqlx::query_scalar(
+        "SELECT encrypted_credential FROM github_accounts WHERE alias='keep-me'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(active, "opaque-encrypted-fixture");
+    db.close().await;
+}

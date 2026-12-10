@@ -2,7 +2,7 @@
 
 The immutable native baseline is `0001_initial`. PostgreSQL and explicitly
 selected SQLite use dialect-specific baseline SQL and the same logical
-schema in `schema.json`. The current head is `0007_signoz_alert_policy`. Revision
+schema in `schema.json`. The current head is `0008_retire_panel_audit`. Revision
 `0002_remove_mcp_timeout` drops only the retired `mcp_runtime_settings` table.
 Revision 0003 changes the retired invocation module ID `analysis` to
 `analysis-r` without modifying IDs, timestamps, payloads or other modules.
@@ -10,7 +10,7 @@ Fresh databases apply all revisions within one transaction; the prior native
 head upgrades directly after exact schema validation. Previously recorded audit rows from the former Hand identity were
 canonicalized at the historical 0003 migration. No new Panel audit writes or
 retention occur; those tables remain unchanged for strict schema compatibility
-until a separately validated forward cutover.
+until the explicit, transactional revision 0008 cutover.
 Revision 0004 adds nullable `commit_name` and `commit_email` columns to each
 provider's runtime settings. Existing rows retain all flags and default to
 account-derived identity (both columns NULL). The preceding native schema
@@ -31,7 +31,20 @@ The additive schema extension lives in `skills-schema.json`.
 Revision 0007 validates the exact 0006 schema and adds the singleton
 SigNoz runtime-policy table with an empty grant set and revision 1.
 The schema extension lives in `signoz-policy-schema.json`. Existing
-accounts, skills, credentials and invocation history are preserved.
+accounts, skills and credentials are preserved by revision 0007.
+
+Revision 0008 validates the exact previous 0007 schema, then **atomically drops
+only `invocations` and `management_config`** and advances the version marker
+under the same PostgreSQL advisory lock or SQLite immediate transaction.
+Gateway owns all current MCP audit data; both retired Panel tables have no
+remaining runtime readers, writers, routes, retention workers or policy UI.
+On fresh installation, the historical immutable 0001 DDL is applied as part
+of the upgrade chain but the final 0008 schema has neither retired table.
+Unknown layouts, missing indexes or mismatched prior revisions fail closed
+before any deletion. Application rollback cannot recover deliberately deleted
+historic rows. Verify both nodes' databases and temporary restorable backups
+before the production cutover; remove backups only after confirming the
+new schema, live account/policy state and Gateway's independent audit.
 
 Existing native databases must match the exact baseline before that forward
 transition. Adoption of the deployed Python predecessor requires its sole
@@ -46,8 +59,8 @@ Before cutover, preserve the database and configured encryption key. Stop
 previous API writers before changing the schema. Gateway must already be on
 the independent MCP relay implementation. Rollback from revision 0003 requires a reviewed database/version restoration;
 an image rollback alone is insufficient. Rollback across revision 0002 also
-requires restoration of the retired table. The forward identity migration
-does not delete any invocation.
+requires restoration of the retired table. Only the explicitly authorized revision 0008 removes old Panel invocation
+rows; previous identity migrations still preserve them.
 Do not start a retired Python API against converted metadata. See
 [database and recovery](../../../../docs/operations/database-and-recovery.md).
 

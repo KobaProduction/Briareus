@@ -1,5 +1,7 @@
 #[path = "native/accounts_contract.rs"]
 mod accounts_contract;
+#[path = "native/schema_fixture.rs"]
+mod schema_fixture;
 
 use briareus_control_panel_api::database::{Database, DatabaseSettings};
 

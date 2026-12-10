@@ -2,7 +2,7 @@
 
 ## PostgreSQL versus SQLite
 
-Control Panel API retains historical account/configuration/audit database tables without serving or mutating the old invocation rows; current administrative snapshots remain separate. Authoritative provider accounts/policies live with their Hands, and public MCP invocation audit lives with Gateway. The API default production backend is **PostgreSQL** with SQLx and the native schema baseline. An explicit `CONTROL_PANEL_DATABASE_BACKEND=sqlite` with `CONTROL_PANEL_SQLITE_PATH` provides a supported lightweight **local/test** database through the same repository and migration layer. No implicit fallback occurs when PostgreSQL fails.
+Control Panel API retains its active administrative database tables and snapshots. Revision 0008 removes obsolete Panel-only invocation and logging tables after verifying the exact prior schema; it does not touch account credentials, authoritative owner policies or Gateway's journal. Authoritative provider accounts/policies live with their Hands, and public MCP invocation audit lives with Gateway. The API default production backend is **PostgreSQL** with SQLx and the native schema baseline. An explicit `CONTROL_PANEL_DATABASE_BACKEND=sqlite` with `CONTROL_PANEL_SQLITE_PATH` provides a supported lightweight **local/test** database through the same repository and migration layer. No implicit fallback occurs when PostgreSQL fails.
 
 Skills Manager owns the `skills_manager` schema in the existing PostgreSQL
 database, using the common node credential. Its legacy Control Panel tables
@@ -45,12 +45,14 @@ a warm Valkey cache or restarting only one Hand is insufficient proof.
 ## Retiring Panel compatibility state (#594)
 
 Gateway owns the durable public MCP invocation journal; the Panel reads it
-through its authenticated management contract. The old Panel `public.invocations`
-table is a former audit source, not a second ongoing writer. The legacy
-Calls UI and administrative read/delete/stream endpoints have been retired,
-but Panel background retention and strict schema validation still consume
-that table. **Do not remove it until those remaining consumers are retired
-and a forward migration has been tested.**
+through its authenticated management contract. The old Panel `public.invocations` table is a former audit source, not a
+second ongoing writer. All Panel readers, writers, archive UI, retention
+workers, audit settings and its legacy realtime topic have been retired.
+Version `0008_retire_panel_audit` verifies the strict `0007` schema and
+**atomically drops both `invocations` and `management_config`** with the
+existing database migration lock. A malformed schema fails closed and leaves
+both old tables intact; a healthy database upgrades once and no longer
+recreates them on fresh start or restart.
 
 Tambov acceptance on 2026-12-09 verified that the 10,000 former Panel
 invocations remained intact, exported them to a short-lived PostgreSQL
@@ -73,14 +75,15 @@ the authoritative data and access remain healthy. Never erase the only
 active copy of an account, current permissions or Gateway's audit journal.
 
 
-The historical `public.invocations` and `management_config` tables remain
-part of the existing native schema baseline in both PostgreSQL and SQLite;
-the Panel API does not expose their retired invocation audit paths, run audit
-retention or load the old logging policy. No data-deleting schema revision is
-included in this source-only retirement. A reviewed forward migration and
-secure production cutover must be tested separately on both nodes, with
-historic row preservation/backup evidence and verified Gateway audit and
-administration recovery before removing any tables or migration archives.
+The historical definitions of `invocations` and `management_config` stay
+only in the **immutable `0001_initial` source migration** so that existing
+database versions can be validated and upgraded. They are **not present** in
+the final `0008` PostgreSQL/SQLite database schema. Before allowing the
+automatic two-node API rollout of this data-deleting migration, verify both
+nodes' exact source version and authorized database backup/restore capability.
+After each node reports the new schema marker, no retired tables, healthy
+owner-account administration and independent Gateway audit, remove temporary
+backup material. Do not retain legacy archival data after the verified cutover.
 
 ## Schema updates and rollback
 
