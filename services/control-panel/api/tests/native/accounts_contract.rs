@@ -1,3 +1,5 @@
+use super::schema_fixture;
+
 use briareus_control_panel_api::{
     accounts::{AccountError, AccountPayload, Accounts, AuthType, Provider},
     crypto::CredentialCipher,
@@ -309,8 +311,7 @@ pub async fn exercise(db: Database) {
     invalid_other.commit_identity = Some(CommitIdentity::default());
     assert!(accounts.create(invalid_other).await.is_err());
 
-    // Reproduce revision 0004 exactly and preserve any former global pair
-    // in the existing account once, while new accounts start automatic.
+    // Revision 0004 copies old global pairs once; new accounts default to automatic.
     let github = accounts
         .create(payload(
             Provider::Github,
@@ -329,6 +330,7 @@ pub async fn exercise(db: Database) {
         ))
         .await
         .unwrap();
+    schema_fixture::restore_retired_tables(&db).await;
     macro_rules! previous_head {
         ($pool:expr) => {{
             for sql in ["DROP TABLE signoz_runtime_settings", "DROP TABLE skill_revisions", "DROP TABLE skill_sources", "ALTER TABLE github_accounts DROP COLUMN commit_name", "ALTER TABLE github_accounts DROP COLUMN commit_email", "ALTER TABLE gitlab_accounts DROP COLUMN commit_name", "ALTER TABLE gitlab_accounts DROP COLUMN commit_email", "UPDATE control_panel_schema SET version='0004_git_commit_identity'", "INSERT INTO github_runtime_settings(id,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled,commit_name,commit_email) VALUES(1,TRUE,TRUE,FALSE,'Legacy GH','legacy-gh@example.test') ON CONFLICT(id) DO UPDATE SET commit_name=excluded.commit_name,commit_email=excluded.commit_email", "INSERT INTO gitlab_runtime_settings(id,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled,commit_name,commit_email) VALUES(1,TRUE,TRUE,FALSE,'Legacy GL','legacy-gl@example.test') ON CONFLICT(id) DO UPDATE SET commit_name=excluded.commit_name,commit_email=excluded.commit_email"] {

@@ -8,7 +8,7 @@ cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --native
 
 This checks format, Clippy and Rust tests, including actual HTTP/MCP/WebSocket
 fixtures, SQLite schema adoption, encrypted credentials, owner policies,
-retained historical invocation row preservation,
+atomic removal of retired invocation/logging tables and active-row preservation,
 and provider wire contracts. It does not claim PostgreSQL acceptance.
 
 Production defaults to PostgreSQL. SQLite is explicitly selected with

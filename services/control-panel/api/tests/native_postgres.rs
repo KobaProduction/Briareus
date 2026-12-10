@@ -6,6 +6,8 @@ mod accounts_contract;
 mod internal_contract;
 #[path = "native/policy_contract.rs"]
 mod policy_contract;
+#[path = "native/schema_fixture.rs"]
+mod schema_fixture;
 #[path = "native/skills_contract.rs"]
 mod skills_contract;
 #[path = "native/snapshot_contract.rs"]
@@ -117,20 +119,46 @@ impl Drop for Postgres {
     }
 }
 
-async fn assert_retired_invocations_preserved(db: &Database, pool: &PgPool) {
-    sqlx::query("INSERT INTO invocations (id,request_id,module,tool,account_id,provider,status,duration_ms,error_type,arguments_json,result_json,error_message,occurred_at) VALUES ('postgres-history','fixture','github','get_commit','','github','success',10.0,'','','','',TIMESTAMP '2026-01-01 00:00:00')")
+async fn assert_retired_tables_dropped_transactionally(db: &Database, pool: &PgPool) {
+    schema_fixture::restore_retired_tables(db).await;
+    sqlx::raw_sql("UPDATE control_panel_schema SET version='0007_signoz_alert_policy'; INSERT INTO management_config (id,logging_enabled,logging_capture_payloads,logging_retention_days,logging_max_records,maintenance_interval_minutes) VALUES (1,TRUE,FALSE,90,10000,30); INSERT INTO invocations(id,request_id,module,tool,account_id,provider,status,duration_ms,error_type,arguments_json,result_json,error_message,occurred_at) SELECT gs::text,'fixture','github','get_commit','','github','success',10.0,'','','','',TIMESTAMP '2026-01-01 00:00:00' FROM generate_series(1,10000) AS gs;")
         .execute(pool).await.unwrap();
+    sqlx::query("DROP INDEX ix_invocations_tool")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        db.migrate().await.is_err(),
+        "strict prior schema validation must prevent deletion"
+    );
+    let still_exists: i64 = sqlx::query_scalar("SELECT count(*) FROM invocations")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(still_exists, 10000);
+    let unchanged: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(unchanged, "0007_signoz_alert_policy");
+    sqlx::query("CREATE INDEX ix_invocations_tool ON invocations(tool)")
+        .execute(pool)
+        .await
+        .unwrap();
     db.migrate().await.unwrap();
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM invocations WHERE id='postgres-history' AND tool='get_commit'",
+    db.migrate().await.unwrap();
+    let absent: bool = sqlx::query_scalar(
+        "SELECT to_regclass('invocations') IS NULL AND to_regclass('management_config') IS NULL",
     )
     .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!(
-        count, 1,
-        "migration validation must preserve historical audit"
-    );
+    assert!(absent, "retired tables must be physically removed");
+    let revision: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(revision, HEAD);
 }
 
 #[tokio::test]
@@ -153,7 +181,7 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(count, 17);
+    assert_eq!(count, 15);
     // Extra CHECK constraints remain incompatible on both the legacy
     // and PostgreSQL 18 NOT NULL catalog representations.
     sqlx::query(
@@ -210,7 +238,7 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
             .is_err()
     );
     db.migrate().await.unwrap();
-    assert_retired_invocations_preserved(&db, &pool).await;
+    assert_retired_tables_dropped_transactionally(&db, &pool).await;
     target.close().await;
     db.close().await;
 

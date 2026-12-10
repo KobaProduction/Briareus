@@ -16,9 +16,7 @@ The static Vue SPA is served at `/admin/*` through Gateway. It consumes the Gate
 
 The [mandatory runtime independence contract](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) makes UI/API optional administration clients. Provider credentials and invocation-time policies are owned by their Hands; public invocation audit is owned by Gateway. The Panel API retains older administrative and historical data only for migration/compatibility pending final #594 acceptance. New code must not add an operational dependency on the panel. Keep administration authenticated and owner-scoped; use the owners' management contracts, not cross-owner database access.
 
-Gateway forwards `/api/*` to Control Panel API and routes realtime and Browser Operator WebSockets. API obtains a verified identity from the private Gateway contract, checks node role and expiry, administers selected provider accounts through authenticated owner endpoints, reads Gateway-owned invocation audit, and retains its own administrative data. Historical Panel audit rows remain
-in the unchanged baseline PostgreSQL/SQLite schema only until a separate
-accepted forward migration.
+Gateway forwards `/api/*` to Control Panel API and routes realtime and Browser Operator WebSockets. API obtains a verified identity from the private Gateway contract, checks node role and expiry, administers selected provider accounts through authenticated owner endpoints, reads Gateway-owned invocation audit, and retains its own administrative data. Revision `0008_retire_panel_audit` drops the old Panel invocation and logging tables after validating the exact previous schema; other administrative data and Gateway audit remain untouched.
 
 The provider Hands are authoritative for migrated accounts, Git/GitLab/SigNoz runtime
 policies, and Grafana tool policy. Server additionally owns terminal limits;
@@ -83,8 +81,10 @@ invocation journal via `GET /admin/api/calls/gateway`. The direct Gateway
 reader requires the existing internal service credential and canonical private
 host. Records, their storage, capacity and execution admission are owned by
 Gateway. The legacy Panel Calls read/delete/SSE API routes and browser archive
-are retired. The old Panel `public.invocations` table remains inert for strict schema
-compatibility and recovery until the validated forward migration. No Panel
+are retired. The old Panel `public.invocations` and `management_config` tables are
+removed by the transactional `0008_retire_panel_audit` schema migration;
+their definitions persist solely in the immutable historical 0001 source
+needed to validate upgrades. No Panel
 audit reader, writer, retention worker, cleanup endpoint, realtime topic or
 retention-settings UI remains active. No new runtime dependency is introduced into Gateway or
 Hands; do not retain migration-only archives after verified cutover.

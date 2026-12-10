@@ -1,3 +1,5 @@
+use super::schema_fixture;
+
 use briareus_control_panel_api::{crypto::CredentialCipher, database::Database, policies::*};
 pub async fn exercise(db: Database) {
     let store = Policies::new(
@@ -28,7 +30,7 @@ pub async fn exercise(db: Database) {
         .await
         .unwrap();
     assert!(revoked.grants.is_empty());
-    // An actual exact prior-head migration, including both existing skills tables.
+    schema_fixture::restore_retired_tables(&db).await;
     match &db {
         Database::Postgres(pool) => {
             sqlx::raw_sql("DROP TABLE signoz_runtime_settings; UPDATE control_panel_schema SET version='0006_skills_registry';").execute(pool).await.unwrap();
@@ -74,8 +76,7 @@ pub async fn exercise(db: Database) {
         store.git(GitProvider::Gitlab).await.unwrap(),
         GitPolicy::default()
     );
-    // Exercise the exact preceding native schema in a disposable database.
-    // Existing flags must survive the additive migration on either engine.
+    schema_fixture::restore_retired_tables(&db).await;
     macro_rules! previous_head {
         ($pool:expr) => {{
             for sql in [

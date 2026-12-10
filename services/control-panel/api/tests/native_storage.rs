@@ -1,3 +1,6 @@
+#[path = "native/schema_fixture.rs"]
+mod schema_fixture;
+
 use briareus_control_panel_api::{
     crypto::CredentialCipher,
     database::{Database, DatabaseSettings},
@@ -246,6 +249,7 @@ async fn sqlite_skills_upgrade_from_git_identity_preserves_existing_settings() {
         unreachable!()
     };
     // Only the disposable fixture is reverted to the exact previous native head.
+    schema_fixture::restore_retired_tables(&db).await;
     sqlx::raw_sql("DROP TABLE signoz_runtime_settings; DROP TABLE skill_revisions; DROP TABLE skill_sources; UPDATE control_panel_schema SET version='0005_account_commit_identity'; UPDATE grafana_runtime_settings SET revision=41 WHERE id=1; INSERT INTO github_runtime_settings(id,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled,commit_name,commit_email) VALUES (1,TRUE,TRUE,FALSE,'Fixture Author','fixture@example.invalid') ON CONFLICT(id) DO UPDATE SET commit_name=excluded.commit_name,commit_email=excluded.commit_email;").execute(pool).await.unwrap();
     db.migrate().await.unwrap();
     db.migrate().await.unwrap();

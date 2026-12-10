@@ -116,8 +116,8 @@
       "args": 2
     },
     "services/control-panel/api/src/migrations.rs::run#0": {
-      "lines": 268,
-      "branch_score": 83,
+      "lines": 243,
+      "branch_score": 77,
       "max_nesting": 6,
       "args": 1
     },
@@ -158,7 +158,7 @@
       "args": 1
     },
     "services/control-panel/api/tests/native/policy_contract.rs::exercise#0": {
-      "lines": 238,
+      "lines": 237,
       "branch_score": 3,
       "max_nesting": 1,
       "args": 1

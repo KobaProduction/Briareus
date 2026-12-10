@@ -49,9 +49,11 @@ unbounded buffer is acceptable.
 
 **Acceptance boundary:** current production provider Hands resolve accounts and
 runtime policies from owner-local state; Gateway writes its own durable
-invocation journal and the Panel reads it as an administration client. The Panel API still retains historical account/policy/audit tables pending
-separate, verified database cutover, but the retired Panel audit has no live
-reader, writer, retention worker or realtime topic. Do not declare complete compliance until isolated
+invocation journal and the Panel reads it as an administration client. Revision
+`0008_retire_panel_audit` removes the obsolete Panel invocation/logging tables
+after strict prior-schema validation. Other historical account/policy tables
+require their own verified owner cutovers; retired Panel audit has no live reader,
+writer, retention worker or realtime topic. Do not declare complete compliance until isolated
 cold startup, authenticated reads/writes, policy enforcement, audit and
 independent recovery of every enabled Hand have passed with **both** Panel
 applications absent, including an extended outage and restoration.
@@ -114,12 +116,12 @@ The shared Valkey holds discovery leases and bounded caches, **not user authoriz
 ## Persistence and failure isolation
 
 Migrated provider account state and runtime policy are authoritative in their
-Hand-owned schemas. The Panel API retains **inert legacy** account/policy/audit tables for
-recovery and strict schema compatibility until #594 forward cleanup is accepted;
-its runtime does not read or purge the historic invocation journal; it does not own
-current provider credential resolution or Gateway invocation audit. Do not
-drop these tables while API startup, local fixtures or historical readers
-still require them. Skills Manager owns its domain data in the `skills_manager`
+Hand-owned schemas. Panel revision `0008_retire_panel_audit` deletes obsolete
+invocation and audit-logging tables after exact schema validation; immutable
+historical DDL remains available only to validate and upgrade older databases.
+Other retained Panel account/policy compatibility tables require consumer
+inventory and a separately verified cutover before removal. Panel runtime does
+not read or purge Gateway's journal or own current provider credential resolution. Skills Manager owns its domain data in the `skills_manager`
 schema of the existing PostgreSQL database, using the common node connection
 settings; the panel is its management client. Production defaults to PostgreSQL; **SQLite is an explicit lightweight local/test backend**, never an implicit production fallback or migration mechanism. See [API database tests](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/tests/README.md). Server and authorized consumers share the configured persistent workspace; Chromium's browser profile and transfer storage are separately owned. Ghidra native project data is external and does not become a shared Files directory.
 
