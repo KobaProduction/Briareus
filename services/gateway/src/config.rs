@@ -51,6 +51,21 @@ fn required_with(name: &str, read: &impl Fn(&str) -> Option<String>) -> anyhow::
     Ok(value)
 }
 
+fn optional_with(
+    name: &str,
+    read: &impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<Option<String>> {
+    read(name)
+        .map(|value| {
+            anyhow::ensure!(
+                !value.trim().is_empty() && value.trim() == value,
+                "{name} must be configured"
+            );
+            Ok(value)
+        })
+        .transpose()
+}
+
 fn external_https(value: &str) -> bool {
     url::Url::parse(value).is_ok_and(|url| {
         url.scheme() == "https"
@@ -83,8 +98,8 @@ pub struct RuntimeConfig {
     pub ip: IpAddr,
     pub port: u16,
     pub node: String,
-    pub api: String,
-    pub ui: String,
+    pub api: Option<String>,
+    pub ui: Option<String>,
 }
 
 impl RuntimeConfig {
@@ -124,8 +139,8 @@ impl RuntimeConfig {
             ip,
             port,
             node: required_with("BRIAREUS_NODE_ID", read)?,
-            api: required_with("CONTROL_PANEL_URL", read)?,
-            ui: required_with("CONTROL_PANEL_UI_URL", read)?,
+            api: optional_with("CONTROL_PANEL_URL", read)?,
+            ui: optional_with("CONTROL_PANEL_UI_URL", read)?,
         })
     }
 
@@ -173,9 +188,14 @@ impl RuntimeConfig {
                 "Public Gateway requires HTTPS public origin and issuer"
             );
             anyhow::ensure!(
-                self.api == "http://control-panel-api:8000"
-                    && self.ui == "http://control-panel-ui:8080",
-                "Public Gateway requires canonical private Control Panel endpoints"
+                self.api
+                    .as_deref()
+                    .is_none_or(|url| url == "http://control-panel-api:8000")
+                    && self
+                        .ui
+                        .as_deref()
+                        .is_none_or(|url| url == "http://control-panel-ui:8080"),
+                "Public Gateway requires canonical private Control Panel endpoints when configured"
             );
             anyhow::ensure!(
                 directory
@@ -511,6 +531,36 @@ mod tests {
     }
 
     #[test]
+    fn optional_panel_proxies_do_not_gate_local_gateway_startup() {
+        let mut env = BTreeMap::from([("GATEWAY_TEST_MODE", "true"), ("BRIAREUS_NODE_ID", "test")]);
+        let read = |vars: &BTreeMap<&str, &str>| {
+            RuntimeConfig::from_input(&[], &|name| vars.get(name).map(|v| (*v).to_owned()))
+        };
+        let without_panel = read(&env).unwrap();
+        assert_eq!(without_panel.mode, GatewayMode::Test);
+        assert!(without_panel.api.is_none());
+        assert!(without_panel.ui.is_none());
+
+        env.insert("CONTROL_PANEL_URL", "http://127.0.0.1:1");
+        env.insert("CONTROL_PANEL_UI_URL", "http://127.0.0.1:2");
+        let configured = read(&env).unwrap();
+        assert_eq!(configured.api.as_deref(), Some("http://127.0.0.1:1"));
+        assert_eq!(configured.ui.as_deref(), Some("http://127.0.0.1:2"));
+        env.remove("CONTROL_PANEL_URL");
+        let ui_only = read(&env).unwrap();
+        assert!(ui_only.api.is_none());
+        assert!(ui_only.ui.is_some());
+
+        for invalid in ["", " ", " http://127.0.0.1:1", "http://127.0.0.1:1 "] {
+            env.insert("CONTROL_PANEL_URL", invalid);
+            assert!(
+                read(&env).is_err(),
+                "accepted invalid Panel origin: {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
     fn revision_prefers_deployed_source() {
         assert_eq!(
             source_commit(|key| match key {
@@ -560,8 +610,6 @@ mod tests {
                         "BIND_HOST" => "0.0.0.0",
                         "PORT" => "8000",
                         "BRIAREUS_NODE_ID" => "fixture-node",
-                        "CONTROL_PANEL_URL" => "http://control-panel-api:8000",
-                        "CONTROL_PANEL_UI_URL" => "http://control-panel-ui:8080",
                         _ => return None,
                     }
                     .to_owned(),
@@ -585,7 +633,9 @@ mod tests {
             _ => None,
         };
         for label in ["production", "staging", "morshansk"] {
-            assert!(public_config(|key| read(key, label)).is_ok());
+            let without_panel = public_config(|key| read(key, label)).unwrap();
+            assert!(without_panel.runtime.api.is_none());
+            assert!(without_panel.runtime.ui.is_none());
             // The namespace owner, rather than a mode-specific allowlist,
             // accepts the same label and scopes the discovery reader to it.
             assert!(
@@ -615,6 +665,50 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn public_panel_origins_are_validated_only_when_configured() {
+        let base = |key: &str| match key {
+            "DEPLOYMENT_ENVIRONMENT" => Some("production".into()),
+            "OIDC_ISSUER_URL" => Some("https://auth.example".into()),
+            "SERVICE_URL_GATEWAY" => Some("https://gateway.example".into()),
+            "VALKEY_URL" => Some("redis://valkey:6379/0".into()),
+            "OIDC_CLIENT_ID" => Some("synthetic-public".into()),
+            "OIDC_PROVISIONING_TOKEN"
+            | "OIDC_AUDIENCE"
+            | "BRIAREUS_SERVICE_TOKEN"
+            | "VALKEY_PASSWORD" => Some("synthetic-value".into()),
+            _ => None,
+        };
+        let config = public_config(|key| match key {
+            "CONTROL_PANEL_URL" => Some("http://control-panel-api:8000".into()),
+            "CONTROL_PANEL_UI_URL" => Some("http://control-panel-ui:8080".into()),
+            _ => base(key),
+        })
+        .unwrap();
+        assert!(config.runtime.api.is_some());
+        assert!(config.runtime.ui.is_some());
+        assert!(
+            public_config(|key| match key {
+                "CONTROL_PANEL_UI_URL" => Some("http://outside.test:8080".into()),
+                _ => base(key),
+            })
+            .is_err()
+        );
+        for origin in [
+            "http://outside.test:8000",
+            "",
+            " http://control-panel-api:8000",
+        ] {
+            assert!(
+                public_config(|key| match key {
+                    "CONTROL_PANEL_URL" => Some(origin.into()),
+                    _ => base(key),
+                })
+                .is_err()
+            );
+        }
     }
 
     #[test]

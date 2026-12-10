@@ -89,16 +89,18 @@ impl Drop for Backend {
 
 struct GatewayProcess(Child);
 impl GatewayProcess {
-    fn start(port: u16, backend_origin: &str) -> Self {
-        let variables = [
+    fn start(port: u16, backend_origin: Option<&str>) -> Self {
+        let mut variables = vec![
             ("GATEWAY_TEST_MODE", "true".to_string()),
             ("BIND_HOST", "127.0.0.1".to_string()),
             ("PORT", port.to_string()),
             ("BRIAREUS_NODE_ID", "fixture-node".to_string()),
             ("BUILD_SHA", "fixture-sha".to_string()),
-            ("CONTROL_PANEL_URL", backend_origin.to_string()),
-            ("CONTROL_PANEL_UI_URL", backend_origin.to_string()),
         ];
+        if let Some(origin) = backend_origin {
+            variables.push(("CONTROL_PANEL_URL", origin.to_string()));
+            variables.push(("CONTROL_PANEL_UI_URL", origin.to_string()));
+        }
         let mut command = Command::new(env!("CARGO_BIN_EXE_briareus-gateway"));
         command
             .env_clear()
@@ -144,11 +146,34 @@ async fn wait_for_gateway(client: &Client, url: &str, proc: &mut GatewayProcess)
 }
 
 #[tokio::test]
+async fn gateway_serves_mcp_boundary_without_either_panel_origin() {
+    let port = unused_loopback_port();
+    let gateway = format!("http://127.0.0.1:{port}");
+    let mut process = GatewayProcess::start(port, None);
+    let client = Client::builder().no_proxy().build().unwrap();
+    assert_eq!(
+        wait_for_gateway(&client, &gateway, &mut process).await["status"],
+        "ok"
+    );
+    for path in ["/api/health", "/admin/index.html"] {
+        let response = client.get(format!("{gateway}{path}")).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+    }
+    let response = client
+        .post(format!("{gateway}/observability/signoz/mcp"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(response.headers().contains_key(header::WWW_AUTHENTICATE));
+}
+
+#[tokio::test]
 async fn native_gateway_preserves_http_proxy_wire_and_denies_unauthorized_mcp() {
     let fixture = Backend::start().await;
     let port = unused_loopback_port();
     let gateway = format!("http://127.0.0.1:{port}");
-    let mut process = GatewayProcess::start(port, &fixture.origin);
+    let mut process = GatewayProcess::start(port, Some(&fixture.origin));
     let client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())

@@ -214,8 +214,13 @@ No Preview deployment or additional public alias is required.
 - `--local`: local container mode with OIDC, service authentication,
   Valkey, and a loopback public origin.
 - `--public`: requires HTTPS issuer and public origin, an explicit named
-  deployment/discovery namespace, port 8000, canonical private API/UI/Valkey
-  endpoints and existing service authentication. Both local and public modes require the existing public PKCE client ID and provisioning service-account token; Gateway provisions the node role before readiness. Introspection uses a separate API application registration with a valid application JWT key. Verify its registration and protected key reference before deployment. See [configuration](../../docs/oidc.md).
+  deployment/discovery namespace, port 8000, canonical private Valkey
+  endpoint and existing service authentication. Control Panel API/UI origins
+  are optional: absent `CONTROL_PANEL_URL` / `CONTROL_PANEL_UI_URL` disables
+  only the corresponding administration reverse proxy (HTTP 503 and no
+  WebSocket relay for an absent API). Configured origins must be canonical
+  private endpoints. Neither administration application is required for
+  Gateway startup, MCP authorization, discovery, execution or audit. Both local and public modes require the existing public PKCE client ID and provisioning service-account token; Gateway provisions the node role before readiness. Introspection uses a separate API application registration with a valid application JWT key. Verify its registration and protected key reference before deployment. See [configuration](../../docs/oidc.md).
 
 Gateway owns the browser callback, refresh and logout, with a bounded process-local session store. API delegates verification through the authenticated internal metadata and verification routes; the matching UI has no OIDC SDK. No new Preview deployment or additional public alias is required.
 

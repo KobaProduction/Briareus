@@ -27,6 +27,12 @@ credentials remain separately owned and must not be inferred from the issuer.
 An existing saved application-local value is not automatically migrated when
 Git Compose changes; verify the Team reference exists before switching it.
 
+The Control Panel API/UI origins are optional Gateway configuration. Missing
+`CONTROL_PANEL_URL` or `CONTROL_PANEL_UI_URL` disables only that administrative
+reverse-proxy destination; configured public deployments still enforce the
+canonical private host. Gateway continues serving MCP authorization, discovery,
+execution and durable audit without the corresponding administration service.
+
 Gateway alone owns external token verification, browser sessions and node-role provisioning. API delegates verification and obtains node/public-origin metadata from its private authenticated Gateway contract. See [OIDC](../oidc.md).
 
 Provider discovery lives in shared libraries consumed by Gateway and API; it is **not another deployment**. A missing optional Hand must be distinguishable from authorization failure and must not disable other providers. Gateway never becomes a local OAuth issuer or an account integration credential store and has no root aggregate MCP Bridge endpoint.

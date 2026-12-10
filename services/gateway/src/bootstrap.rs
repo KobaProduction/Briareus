@@ -14,12 +14,16 @@ use crate::{
 };
 use std::{net::SocketAddr, time::Duration};
 
+fn panel_proxy(origin: Option<&str>, name: &'static str) -> anyhow::Result<Option<Proxy>> {
+    origin.map(|origin| Proxy::new(origin, name)).transpose()
+}
+
 pub async fn run() -> anyhow::Result<()> {
     let config = GatewayConfig::from_env()?;
     let mode = config.runtime.mode;
     let node = config.runtime.node;
-    let api = Proxy::new(&config.runtime.api, "control-panel-api")?;
-    let ui = Proxy::new(&config.runtime.ui, "control-panel-ui")?;
+    let api = panel_proxy(config.runtime.api.as_deref(), "control-panel-api")?;
+    let ui = panel_proxy(config.runtime.ui.as_deref(), "control-panel-ui")?;
     let auth = GatewayAuth::new(config.identity)?;
     if mode != GatewayMode::Test {
         anyhow::ensure!(

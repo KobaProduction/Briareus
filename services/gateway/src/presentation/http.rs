@@ -30,14 +30,21 @@ pub(crate) struct AppState {
     pub(crate) node: String,
     pub(crate) commit: String,
     pub(crate) websocket_max_bytes: usize,
-    pub(crate) api: Proxy,
-    pub(crate) ui: Proxy,
+    pub(crate) api: Option<Proxy>,
+    pub(crate) ui: Option<Proxy>,
     pub(crate) auth: GatewayAuth,
     pub(crate) identity: Option<identity_routes::IdentityRoutes>,
     pub(crate) sessions: Option<browser_sessions::BrowserSessions>,
     pub(crate) directory: GatewayDirectory,
     pub(crate) mcp: McpGateway,
     pub(crate) telemetry: GatewayTelemetry,
+}
+
+async fn forward_panel(proxy: Option<&Proxy>, request: Request<Body>, kind: ProxyKind) -> Response {
+    match proxy {
+        Some(proxy) => proxy.forward(request, kind).await,
+        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -178,13 +185,13 @@ async fn handle(State(state): State<Arc<AppState>>, mut request: Request<Body>) 
         {
             return browser_sessions::session_failure(status);
         }
-        return state.api.forward(request, ProxyKind::Api).await;
+        return forward_panel(state.api.as_ref(), request, ProxyKind::Api).await;
     }
     if path == "/admin" || path.starts_with("/admin/") {
         if let Some(sessions) = state.sessions.as_ref() {
             sessions.strip_gateway_cookies(request.headers_mut());
         }
-        return state.ui.forward(request, ProxyKind::Ui).await;
+        return forward_panel(state.ui.as_ref(), request, ProxyKind::Ui).await;
     }
     if let Some(path) = path.strip_prefix("/.well-known/oauth-protected-resource") {
         if request.method() == axum::http::Method::GET

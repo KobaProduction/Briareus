@@ -263,6 +263,10 @@ async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
     );
 }
 
+fn panel_ws_url(state: &AppState, path: &str) -> Option<url::Url> {
+    state.api.as_ref()?.internal_ws_url(path).ok()
+}
+
 async fn route(
     state: Arc<AppState>,
     upgrade: WebSocketUpgrade,
@@ -322,8 +326,8 @@ async fn route(
         };
         (token, principal, None)
     };
-    let Ok(url) = state.api.internal_ws_url(target) else {
-        return StatusCode::BAD_GATEWAY.into_response();
+    let Some(url) = panel_ws_url(&state, target) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let host = headers
         .get(header::HOST)
