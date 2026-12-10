@@ -2,12 +2,13 @@ import { expect, test } from "bun:test"
 import "vue"
 import { MemoryStorage } from "./browser-storage"
 import type { ControlPanelBootstrap } from "../src/shared/api/panel"
+import { libraryWebhookUrl, serviceConnectionUrl } from "../src/shared/services/catalog"
 
-function bootstrap(id: string): ControlPanelBootstrap {
+function bootstrap(id: string, origin = "https://fixture.localhost"): ControlPanelBootstrap {
   return {
     product: "Briareus",
     environment: "synthetic",
-    node: { id: "fixture-node", hostname: "fixture.localhost", origin: "https://fixture.localhost" },
+    node: { id: "fixture-node", hostname: "fixture.localhost", origin },
     checked_at: id,
     navigation: [],
     services: [{ id, name: id, group: "custom", connected: true, mcp_path: "/fixture/" + id }],
@@ -63,6 +64,7 @@ test("service discovery never restores another session's stale bootstrap", async
     catalog.clear()
     expect(catalog.services).toEqual([])
     expect(catalog.checkedAt).toBe("")
+    expect(catalog.publicOrigin).toBe("")
     expect(catalog.loading).toBe(false)
     expect(catalog.showUnavailable).toBe(true)
     expect(catalog.collapsedGroups).toEqual(["development"])
@@ -70,17 +72,25 @@ test("service discovery never restores another session's stale bootstrap", async
     // Account B must be able to refresh immediately, before the old response arrives.
     const fromB = catalog.refresh()
     expect(pending).toHaveLength(2)
-    pending[1]!.resolve(bootstrap("account-B"))
+    const nodeOrigin = "https://node.briareus.example"
+    pending[1]!.resolve(bootstrap("account-B", nodeOrigin))
     await fromB
     expect(catalog.services.map(service => service.id)).toEqual(["account-B"])
     expect(catalog.checkedAt).toBe("account-B")
+    expect(catalog.publicOrigin).toBe(nodeOrigin)
+    expect(catalog.publicOrigin).not.toBe(location.origin)
+    expect(serviceConnectionUrl("/knowledge/skills-manager/mcp", catalog.publicOrigin))
+      .toBe(nodeOrigin + "/knowledge/skills-manager/mcp")
+    expect(libraryWebhookUrl("/knowledge/skills-manager/mcp", "ai-agent-workflow", catalog.publicOrigin))
+      .toBe(nodeOrigin + "/knowledge/skills-manager/webhooks/github/ai-agent-workflow")
     expect(catalog.loading).toBe(false)
 
     // Even when Account A's old promise resolves, B's catalog remains authoritative.
-    pending[0]!.resolve(bootstrap("account-A"))
+    pending[0]!.resolve(bootstrap("account-A", "https://old.briareus.example"))
     await fromA
     expect(catalog.services.map(service => service.id)).toEqual(["account-B"])
     expect(catalog.checkedAt).toBe("account-B")
+    expect(catalog.publicOrigin).toBe(nodeOrigin)
     expect(catalog.loading).toBe(false)
 
     // A stale failure after a session reset must not flash an error in the next session.
@@ -98,6 +108,7 @@ test("service discovery never restores another session's stale bootstrap", async
     await fromOldRefresh
     expect(catalog.services.map(service => service.id)).toEqual(["fresh-bootstrap"])
     expect(catalog.checkedAt).toBe("fresh-bootstrap")
+    expect(catalog.publicOrigin).toBe("https://fixture.localhost")
     expect(catalog.loading).toBe(false)
 
     // A failure in the active request still reports the discovery error.

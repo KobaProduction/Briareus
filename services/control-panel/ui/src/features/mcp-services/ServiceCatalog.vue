@@ -31,7 +31,7 @@ function groupLabel(id: string): string {
   return te(`services.groups.${id}`) ? t(`services.groups.${id}`) : id
 }
 function url(service: McpServiceDescriptor): string | null {
-  return serviceConnectionUrl(service.mcp_path, location.origin)
+  return catalog.publicOrigin ? serviceConnectionUrl(service.mcp_path, catalog.publicOrigin) : null
 }
 async function copy(service: McpServiceDescriptor): Promise<void> {
   const address = url(service)

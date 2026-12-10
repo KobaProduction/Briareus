@@ -70,7 +70,7 @@ export function serviceConnectionUrl(
   const url = new URL(path, origin)
   return url.origin === origin && !url.search && !url.hash ? url.href : null
 }
-/** Reuse the same verified public MCP origin as the Connections page. */
+/** Reuse Gateway's canonical public origin from the authenticated node bootstrap, never the browser address. */
 export function libraryWebhookUrl(mcpPath: string | null | undefined, sourceId: string, origin: string): string | null {
   if (!mcpPath?.endsWith("/mcp") || mcpPath === "/mcp") return null
   if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(sourceId) || sourceId.includes("--")) return null

@@ -78,11 +78,19 @@ For an approved GitHub library, open Control Panel → Skills Manager →
 **Library → Library settings**. Specify a branch and create or paste a fresh
 signing secret. Saving first-time configuration enables automatic updates.
 The Hand uses the library's existing repository; no extra repository field or
-GitHub Actions workflow path is required.
+GitHub Actions workflow path is required. The stored secret is never returned
+to the browser: only a newly generated, unsaved value can be copied, and an
+operator may instead enter their own replacement secret. Saving clears the
+draft; the UI thereafter shows configuration status without revealing
+stored bytes. Saving a secret for an ineligible or disabled GitHub library
+keeps webhook updates disabled until the library qualifies and the operator
+explicitly enables them by saving again.
 
 The Control Panel renders the **complete HTTPS Payload URL** from the same
 source as the **Connections** screen: the discovered Skills Manager MCP path
-and the authenticated browser HTTPS origin. It changes the final `/mcp` path
+and the validated `node.origin` in the authenticated Control Panel bootstrap,
+obtained from Gateway public-origin metadata rather than the browser's
+`location.origin` or the Coolify admin hostname. It changes the final `/mcp` path
 to `/webhooks/github/{source}` using the already-selected library ID. No Coolify
 URL variable, private Hand address, editable hostname, or separate webhook
 domain is used in the UI. The URL is non-editable text with a Copy button.

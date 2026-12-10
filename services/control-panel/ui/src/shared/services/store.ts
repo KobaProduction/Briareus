@@ -12,6 +12,7 @@ const useCatalog = defineStore("mcp-service-catalog", {
   state: () => ({
     services: [] as McpServiceDescriptor[],
     checkedAt: "",
+    publicOrigin: "",
     showUnavailable: false,
     collapsedGroups: [] as string[],
     loading: false,
@@ -43,6 +44,7 @@ const useCatalog = defineStore("mcp-service-catalog", {
       this.loading = false
       this.services = Array.isArray(value.services) ? value.services : []
       this.checkedAt = value.checked_at ?? ""
+      this.publicOrigin = value.node?.origin ?? ""
       this.error = false
     },
     clear(): void {
@@ -50,6 +52,7 @@ const useCatalog = defineStore("mcp-service-catalog", {
       this.loading = false
       this.services = []
       this.checkedAt = ""
+      this.publicOrigin = ""
       this.error = false
     },
     async refresh(): Promise<void> {
