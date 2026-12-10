@@ -129,8 +129,12 @@ async fn receive(
     let Ok(config) = state.store.webhook_info(&source, &state.crypto).await else {
         return StatusCode::NOT_FOUND;
     };
-    if !config.enabled {
-        return StatusCode::NOT_FOUND;
+    if !config.configured {
+        return if config.needs_rekey {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::NOT_FOUND
+        };
     }
     let Ok(Some(secret)) = state.store.webhook_secret(&source, &state.crypto).await else {
         return StatusCode::SERVICE_UNAVAILABLE;
@@ -150,6 +154,11 @@ async fn receive(
     }
     if event_name != "push" {
         return StatusCode::NO_CONTENT;
+    }
+    if !config.enabled {
+        // A signed ping confirms the secret, but a disabled source must not
+        // enqueue a push or appear to accept automatic updates.
+        return StatusCode::CONFLICT;
     }
     let Ok(event) = serde_json::from_slice::<PushEvent>(&body) else {
         return StatusCode::BAD_REQUEST;
@@ -371,7 +380,88 @@ mod tests {
             .unwrap();
         assert_eq!(
             receive(State(state), Path("fixture".into()), request).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(store.claim_webhook().await.unwrap().is_none());
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn signed_ping_acknowledges_configured_secret_even_when_updates_are_disabled() {
+        let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+            .await
+            .unwrap();
+        db.initialize_empty().await.unwrap();
+        db.prepare_webhooks().await.unwrap();
+        let store = SkillStore::new(db.clone());
+        let info = store
+            .create(SourceSpec {
+                id: "fixture".into(),
+                kind: SourceKind::Github,
+                repository: "Example/Skills".into(),
+                marketplace_root: String::new(),
+            })
+            .await
+            .unwrap();
+        let crypto = WebhookCrypto::from_service_token("fixture-service-token").unwrap();
+        let state = WebhookState {
+            store: store.clone(),
+            crypto: crypto.clone(),
+            notify: Arc::new(Notify::new()),
+        };
+        let secret = "example-synthetic-webhook-secret-123456789";
+        let signed = |event: &str, body: &str| {
+            let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+            mac.update(body.as_bytes());
+            Request::builder()
+                .method("POST")
+                .uri("/knowledge/skills-manager/webhooks/github/fixture")
+                .header("x-github-event", event)
+                .header("x-github-delivery", "ec8cc10e-bd72-4e16-aa4b-7ec7948e0101")
+                .header(
+                    "x-hub-signature-256",
+                    format!("sha256={:x}", mac.finalize().into_bytes()),
+                )
+                .body(Body::from(body.to_owned()))
+                .unwrap()
+        };
+        let ping = r#"{"repository":{"full_name":"Example/Skills"}}"#;
+        assert_eq!(
+            receive(
+                State(state.clone()),
+                Path("fixture".into()),
+                signed("ping", ping)
+            )
+            .await,
             StatusCode::NOT_FOUND
+        );
+        store
+            .set_webhook(
+                "fixture",
+                WebhookUpdate {
+                    revision: 0,
+                    source_generation: info.generation,
+                    enabled: false,
+                    branch: "main".into(),
+                    secret: Some(secret.into()),
+                },
+                &crypto,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            receive(
+                State(state.clone()),
+                Path("fixture".into()),
+                signed("ping", ping)
+            )
+            .await,
+            StatusCode::OK
+        );
+        let push = r#"{"repository":{"full_name":"Example/Skills"},"ref":"refs/heads/main","after":"0123456789012345678901234567890123456789"}"#;
+        assert_eq!(
+            receive(State(state), Path("fixture".into()), signed("push", push)).await,
+            StatusCode::CONFLICT
         );
         assert!(store.claim_webhook().await.unwrap().is_none());
         db.close().await;

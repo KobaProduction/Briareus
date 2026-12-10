@@ -117,9 +117,16 @@ No new independent runtime container or database is introduced.
 The Hand verifies GitHub's raw-body
 `X-Hub-Signature-256` before reading event contents. It accepts only push
 events to the configured branch and existing repository; other event types
-are ignored. The signed `ping` is acknowledged.
-Authenticated operator writes and public webhook reads have separate
-authorization boundaries.
+are ignored. A signed `ping` is acknowledged with HTTP 200 when
+the source has a configured, decryptable secret, even if automatic updates
+are disabled; that check does not enable any updates. A signed `push`
+for a disabled webhook returns HTTP 409 without queuing an update.
+An unconfigured source returns HTTP 404, an invalid signature returns 401,
+and a secret requiring re-key fails closed with 503. Check the operator
+configuration status (`configured`, `enabled`, `needs_rekey`) when GitHub's
+initial `ping` fails: public route reachability alone does not prove a
+secret was saved. Authenticated operator writes and public webhook reads
+have separate authorization boundaries.
 
 An authenticated delivery is persisted before returning HTTP 202. The
 owner-local worker retries transient failures and safely reclaims interrupted

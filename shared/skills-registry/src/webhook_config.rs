@@ -263,7 +263,9 @@ impl SkillStore {
         crypto: &WebhookCrypto,
     ) -> Result<Option<Zeroizing<String>>> {
         let info = self.webhook_info(source, crypto).await?;
-        if !info.enabled {
+        // A configured secret also authenticates GitHub's initial ping while
+        // source updates are disabled. The listener still gates pushes.
+        if !info.configured {
             return Ok(None);
         }
         let Some((_, _, _, _, encrypted, _)) = self.stored_webhook(source).await? else {
@@ -385,8 +387,9 @@ mod tests {
                 .webhook_secret("fixture", &crypto)
                 .await
                 .unwrap()
-                .map(|_| true),
-            None
+                .as_deref()
+                .map(String::as_str),
+            Some("example-synthetic-webhook-secret-123456789")
         );
         let different =
             WebhookCrypto::from_service_token("different-service-token-12345678901234567890")
