@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-labelledby="title">
   <title id="title">Server stack with independent status indicators</title>
-  <rect x="7" y="7" width="50" height="15" rx="4" fill="#235FC7" stroke="#EAF8FF" stroke-width="2.3"/>
-  <rect x="7" y="25" width="50" height="14" rx="4" fill="#137D96" stroke="#EAF8FF" stroke-width="2.3"/>
-  <rect x="7" y="42" width="50" height="15" rx="4" fill="#6845BC" stroke="#EAF8FF" stroke-width="2.3"/>
-  <path d="M15 14.5h15M15 32h15M15 49.5h15" fill="none" stroke="#EAF8FF" stroke-width="3.3" stroke-linecap="round"/>
-  <circle cx="43" cy="14.5" r="3.2" fill="#83EF70"/>
-  <circle cx="51" cy="14.5" r="2.5" fill="#FFD166"/>
-  <circle cx="43" cy="32" r="3.2" fill="#69E7FF"/>
-  <circle cx="51" cy="32" r="2.5" fill="#FFD166"/>
-  <circle cx="43" cy="49.5" r="3.2" fill="#83EF70"/>
-  <circle cx="51" cy="49.5" r="2.5" fill="#69E7FF"/>
+  <rect x="7" y="7" width="50" height="15" rx="4" fill="#2454BF" stroke="#D8F4FF" stroke-width="2.3"/>
+  <rect x="7" y="25" width="50" height="14" rx="4" fill="#087EBB" stroke="#D8F4FF" stroke-width="2.3"/>
+  <rect x="7" y="42" width="50" height="15" rx="4" fill="#123E92" stroke="#D8F4FF" stroke-width="2.3"/>
+  <path d="M15 14.5h15M15 32h15M15 49.5h15" fill="none" stroke="#D8F4FF" stroke-width="3.3" stroke-linecap="round"/>
+  <circle cx="43" cy="14.5" r="3.2" fill="#5CD9FF"/>
+  <circle cx="51" cy="14.5" r="2.5" fill="#B3E8FF"/>
+  <circle cx="43" cy="32" r="3.2" fill="#6C9FFD"/>
+  <circle cx="51" cy="32" r="2.5" fill="#B3E8FF"/>
+  <circle cx="43" cy="49.5" r="3.2" fill="#5CD9FF"/>
+  <circle cx="51" cy="49.5" r="2.5" fill="#6C9FFD"/>
 </svg>

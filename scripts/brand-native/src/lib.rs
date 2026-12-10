@@ -302,6 +302,7 @@ pub struct ComposeOptions<'a> {
     pub theme: &'a str,
     pub scale: f64,
     pub frame_path: Option<&'a Path>,
+    pub frame_view_box: Option<&'a str>,
     pub slot: Option<[f64; 4]>,
     pub color: Option<&'a str>,
     pub prepared: Option<Element>,
@@ -313,6 +314,7 @@ impl Default for ComposeOptions<'_> {
             theme: "marble",
             scale: 1.0,
             frame_path: None,
+            frame_view_box: None,
             slot: None,
             color: None,
             prepared: None,
@@ -320,11 +322,21 @@ impl Default for ComposeOptions<'_> {
     }
 }
 
+fn read_fitted_frame(path: &Path, viewport: Option<&str>) -> Result<Element> {
+    let mut frame = read_svg(path)?;
+    if let Some(bounds) = viewport {
+        set(&mut frame, "viewBox", bounds);
+        view_box(&frame)?;
+    }
+    Ok(frame)
+}
+
 pub fn compose(icon: &Path, output: &Path, options: ComposeOptions<'_>) -> Result<()> {
     let ComposeOptions {
         theme,
         scale,
         frame_path,
+        frame_view_box,
         slot,
         color,
         prepared,
@@ -348,7 +360,7 @@ pub fn compose(icon: &Path, output: &Path, options: ComposeOptions<'_>) -> Resul
             "Output must not overwrite the input icon or frame"
         );
     }
-    let mut root = read_svg(&frame)?;
+    let mut root = read_fitted_frame(&frame, frame_view_box)?;
     let mut symbol = if let Some(symbol) = prepared {
         symbol
     } else {
@@ -549,6 +561,75 @@ fn slot_from(value: &Value) -> Result<[f64; 4]> {
     Ok(slot)
 }
 
+fn render_upload_pngs(
+    repository: &Path,
+    config: &Value,
+    base: &Path,
+    jobs: Vec<Value>,
+) -> Result<()> {
+    let request = json!({"png":config["png"], "jobs":jobs, "base":base});
+    let mut child = Command::new("node")
+        .arg(repository.join("scripts/brand/render.mjs"))
+        .current_dir(repository)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .context("Missing Node stdin")?
+        .write_all(serde_json::to_string(&request)?.as_bytes())?;
+    ensure!(child.wait()?.success(), "Native brand PNG renderer failed");
+    Ok(())
+}
+
+fn write_frontend_logo(base: &Path, config: &Value) -> Result<()> {
+    if let Some(name) = config["frontendLogo"].as_str() {
+        let target = base.join(name);
+        fs::create_dir_all(target.parent().context("Missing frontend logo parent")?)?;
+        ensure!(
+            !target.is_symlink(),
+            "Frontend logo output must not be a symlink"
+        );
+        fs::copy(base.join("base/briareus.svg"), &target)?;
+        println!("Frontend logo: {}", target.display());
+    }
+    Ok(())
+}
+
+fn write_frontend_favicon(base: &Path, config: &Value) -> Result<()> {
+    if let Some(favicon) = config["frontendFavicon"].as_object() {
+        let output = base.join(
+            favicon["output"]
+                .as_str()
+                .context("Missing favicon output")?,
+        );
+        let mut source = read_svg(&base.join("base/briareus.svg"))?;
+        set(
+            &mut source,
+            "viewBox",
+            favicon["viewBox"]
+                .as_str()
+                .context("Missing favicon viewBox")?,
+        );
+        set(&mut source, "width", "32");
+        set(&mut source, "height", "32");
+        write_svg(&source, &output)?;
+        println!("Frontend favicon: {}", output.display());
+    }
+    Ok(())
+}
+
+fn apply_frame_overlay(source: &Path, target: &Path, service: &Value, base: &Path) -> Result<()> {
+    if let Some(settings) = service.get("overlay")
+        && settings["coordinateSpace"].as_str() == Some("frame")
+    {
+        let mut built = read_svg(target)?;
+        overlay(source, settings, base, &mut built)?;
+        write_svg(&built, target)?;
+    }
+    Ok(())
+}
+
 pub fn build_all(config_path: &Path) -> Result<()> {
     let (base, config) = config(config_path)?;
     let root = root();
@@ -593,6 +674,7 @@ pub fn build_all(config_path: &Path) -> Result<()> {
                     frame_path: Some(
                         &base.join(palette["frame"].as_str().context("Missing theme frame")?),
                     ),
+                    frame_view_box: palette["viewBox"].as_str(),
                     slot: Some(slot),
                     color: if service["currentColor"] == true {
                         palette["symbolColor"].as_str()
@@ -602,60 +684,16 @@ pub fn build_all(config_path: &Path) -> Result<()> {
                     prepared: Some(symbol),
                 },
             )?;
-            if let Some(settings) = service.get("overlay")
-                && settings["coordinateSpace"].as_str() == Some("frame")
-            {
-                let mut built = read_svg(&target)?;
-                overlay(&source, settings, &base, &mut built)?;
-                write_svg(&built, &target)?;
-            }
+            apply_frame_overlay(&source, &target, service, &base)?;
             jobs.push(json!({"svg":target,"png":target.with_extension("png")}));
         }
     }
-    let request = json!({"png":config["png"], "jobs":jobs, "base":base});
-    let mut child = Command::new("node")
-        .arg(root.join("scripts/brand/render.mjs"))
-        .current_dir(&root)
-        .stdin(Stdio::piped())
-        .spawn()?;
-    child
-        .stdin
-        .take()
-        .context("Missing Node stdin")?
-        .write_all(serde_json::to_string(&request)?.as_bytes())?;
-    ensure!(child.wait()?.success(), "Native brand PNG renderer failed");
+    render_upload_pngs(&root, &config, &base, jobs)?;
     if config.get("frontendServices").is_some() {
         sync_frontend_services(config_path, false)?;
     }
-    if let Some(name) = config["frontendLogo"].as_str() {
-        let target = base.join(name);
-        fs::create_dir_all(target.parent().context("Missing frontend logo parent")?)?;
-        ensure!(
-            !target.is_symlink(),
-            "Frontend logo output must not be a symlink"
-        );
-        fs::copy(base.join("base/briareus.svg"), &target)?;
-        println!("Frontend logo: {}", target.display());
-    }
-    if let Some(favicon) = config["frontendFavicon"].as_object() {
-        let output = base.join(
-            favicon["output"]
-                .as_str()
-                .context("Missing favicon output")?,
-        );
-        let mut source = read_svg(&base.join("base/briareus.svg"))?;
-        set(
-            &mut source,
-            "viewBox",
-            favicon["viewBox"]
-                .as_str()
-                .context("Missing favicon viewBox")?,
-        );
-        set(&mut source, "width", "32");
-        set(&mut source, "height", "32");
-        write_svg(&source, &output)?;
-        println!("Frontend favicon: {}", output.display());
-    }
+    write_frontend_logo(&base, &config)?;
+    write_frontend_favicon(&base, &config)?;
     Ok(())
 }
 
@@ -744,6 +782,21 @@ mod tests {
         for name in ["server", "skills-manager"] {
             assert_colored_service(name, &data, &provenance);
         }
+        assert_eq!(data["themes"]["bronze"]["frame"], "base/frame.svg");
+        assert_eq!(data["themes"]["bronze"]["viewBox"], "10 12 1004 1004");
+        assert_eq!(data["png"]["background"], "#0A1928");
+        assert!(!brand().join("sources/frame-compact.svg").exists());
+        let colors = |name: &str| {
+            let root = read_svg(&brand().join(format!("sources/{name}.svg"))).unwrap();
+            elements(&root)
+                .into_iter()
+                .flat_map(|node| [attr(node, "fill"), attr(node, "stroke")])
+                .flatten()
+                .filter(|value| value.starts_with('#'))
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>()
+        };
+        assert!(colors("server").is_disjoint(&colors("skills-manager")));
     }
 
     #[test]

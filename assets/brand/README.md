@@ -1,15 +1,16 @@
 # Briareus brand assets
 
-The shared Briareus frame keeps its approved copper `#E87516` and dark
-`#0A1928` palette. The new compact service frame fills every pixel with the dark
-field (no transparent border) and uses narrow copper perimeter/corner strokes. Individual authored MCP
-symbols may use a few flat accent colors to distinguish their functions.
-Server uses colorful rack indicators; Skills Manager uses two book-page colors
-and branching workflow dots. Both symbols remain legible at small icon sizes,
-without text, gradients or detailed illustrations.
+All 14 MCP icons retain the **complete original Briareus frame** from
+`base/frame.svg`: four corner heads and eighteen hands, with their original
+vector paths and approved copper `#E87516` and dark `#0A1928` colors.
+Only the frame *viewport* is fitted tightly to the 256×256 canvas; the vector
+geometry is never replaced, clipped or simplified. The background is opaque.
+The inner service slot is larger than in the old layout, without covering the
+frame. Server has a cobalt/blue/cyan palette; Skills Manager has a separate
+gold/green/coral palette. The central symbols remain distinct at small sizes.
 
 - `base/`: four SVGs in one folder: main logo and frame in copper and monochrome (`*-marble.svg`). No PNGs or subfolders.
-- `sources/`: service source SVGs and the compact Briareus service frame.
+- `sources/`: service source SVGs; no duplicate frame source.
 - `services/`: finished framed service icons, SVG + upload PNG.
 - `build.json`: source paths, frame slot, service scales and PNG size limit.
 
@@ -30,11 +31,14 @@ Then regenerate all service SVGs and all service upload PNGs:
 cargo run --locked --manifest-path scripts/brand-native/Cargo.toml -- build
 ```
 
-Requires Rust 1.95 and Node.js 20.9+ for the pinned Sharp renderer. Each PNG is **exactly 256 × 256 pixels**, fully opaque, and at most **10,000 bytes**.
-The renderer rasterizes at 256 pixels once and first tries lossless full-color
-RGB with maximum PNG compression. If that exceeds 10 KB, it selects the largest
-palette that fits; it never lowers resolution. It fails rather
-than write an undersized or translucent logo.
+Requires Rust 1.95 and Node.js 20.9+ for the pinned Sharp renderer. Each PNG
+is **exactly 256 × 256 pixels**, fully opaque, and at most **10,000 bytes**.
+The native builder uses the untouched original frame with a configured tight
+`viewBox`. Sharp first tries lossless RGB and otherwise preserves the service
+symbol colors by quantizing only the copper/navy antialiasing of the outer
+frame, searching from eight down to three tone levels before accepting a
+lower-color whole-image fallback. Resolution never drops below 256 px and
+image content is not cropped. An output that cannot meet the budget fails.
 Actual dimensions and byte counts are printed; no manifests, archives or
 intermediate SVGs are written. Source margins and SigNoz's unwanted black
 tile and shadows are removed in memory; the original eye paths use the original orange gradient over transparency. The source SVG is unchanged.
@@ -46,11 +50,11 @@ in `build.json`:
 "my-mcp": { "source": "sources/my-mcp.svg", "scale": 1.0 }
 ```
 
-Rerun the build after changing a service source or `base/frame.svg`.
+Rerun the build after changing a service source, its frame viewport or `base/frame.svg`.
 Use `currentColor: true` for a generic monochrome source; optional `viewBox`
 trims transparent margins. PNG budget and palette options are configurable; the ChatGPT size is fixed to 256.
-The Briareus main mark and original decorative frame remain unchanged in `base/`;
-`sources/frame-compact.svg` is the separately authored minimal MCP frame.
+The Briareus main mark and the complete decorative frame remain unchanged in `base/`;
+there is no secondary compact frame.
 Generated files are ready for manual upload; the builder does not deploy them.
 
 The optional `cargo run --locked --manifest-path scripts/brand-native/Cargo.toml -- palettes` command rebuilds the copper base SVGs from `base/*-marble.svg`. If master geometry changes, update the native Rust contour definitions in `scripts/brand-native` before using that command.

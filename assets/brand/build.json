@@ -1,10 +1,10 @@
 {
   "output": "services",
   "slot": [
-    70,
-    70,
-    884,
-    884
+    176,
+    176,
+    672,
+    672
   ],
   "png": {
     "maxBytes": 10000,
@@ -29,12 +29,14 @@
       12,
       8,
       4
-    ]
+    ],
+    "background": "#0A1928"
   },
   "themes": {
     "bronze": {
-      "frame": "sources/frame-compact.svg",
-      "symbolColor": "#E8E5DD"
+      "frame": "base/frame.svg",
+      "symbolColor": "#E8E5DD",
+      "viewBox": "10 12 1004 1004"
     }
   },
   "services": {
@@ -86,10 +88,10 @@
       "scale": 1,
       "overlay": {
         "source": "sources/analysis.svg",
-        "x": 680,
-        "y": 690,
-        "width": 246,
-        "height": 184,
+        "x": 630,
+        "y": 655,
+        "width": 204,
+        "height": 153,
         "coordinateSpace": "frame"
       }
     },
@@ -101,10 +103,10 @@
       "source": "sources/ghidra.svg",
       "overlay": {
         "source": "sources/analysis.svg",
-        "x": 680,
-        "y": 690,
-        "width": 246,
-        "height": 184,
+        "x": 630,
+        "y": 655,
+        "width": 204,
+        "height": 153,
         "coordinateSpace": "frame"
       },
       "scale": 1

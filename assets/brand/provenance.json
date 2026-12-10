@@ -54,9 +54,9 @@
   },
   "server.svg": {
     "source": "Repository-authored flat-color server stack with live-status lights",
-    "sha256": "7f7aac0c92411271f098b4aee9850a34fee67de95ec2c2b5367356805cd56338",
+    "sha256": "00292c9f86e9fdd6160a98a77e50f52515afb9b4d530732f1948c45a4c13eafc",
     "file": "sources/server.svg",
-    "composition": "Three easily distinguishable rack rows in blue, teal and violet, with high-contrast status dots. Uses the compact copper Briareus MCP frame."
+    "composition": "Cobalt, ocean-blue and cyan Server rack with cool white statuses; no warm book colors; original ornate Briareus frame."
   },
   "serena.svg": {
     "source_url": "https://raw.githubusercontent.com/oraios/serena/ede329aaf0c824bea75455a2926f01420d7aa620/resources/serena-logo.svg",
@@ -82,13 +82,7 @@
   "skills-manager.svg": {
     "source": "Repository-authored two-page Skills Manager knowledge and workflow emblem",
     "file": "sources/skills-manager.svg",
-    "sha256": "d59f57cc21582a1894d578249d8fb37de39f5cf7b63a90aba4370b8f934a6309",
-    "composition": "Purple and teal handbook with short instruction lines and a simple branching workflow in gold and pink. Uses the compact copper Briareus MCP frame."
-  },
-  "frame-compact.svg": {
-    "source": "Repository-authored compact opaque Briareus MCP frame",
-    "file": "sources/frame-compact.svg",
-    "sha256": "1c5621ac68b7b779433ef11bbd9817bcc94e6e60c770334d182a20c1b4433c56",
-    "composition": "Full-bleed #0A1928 field, thin #E87516 perimeter and four restrained copper corner brackets. Replaces the large decorative frame for MCP service icons; original frame source is retained."
+    "sha256": "3863579d4a2b5b51b198e24e316df1b4f28339aff5e85d7ee454bb0faf0a7eee",
+    "composition": "Gold, green and coral Skills handbook with cream outlines; no blue/cyan rack colors; original ornate Briareus frame."
   }
 }

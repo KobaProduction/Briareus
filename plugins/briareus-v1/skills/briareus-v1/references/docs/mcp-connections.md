@@ -26,7 +26,7 @@ Gateway публикует защищённые OAuth resource metadata и MCP s
 В таблице у каждого MCP есть ссылка на его PNG. Откройте ссылку и скачайте
 исходный файл: на GitHub используйте **Download raw file**. Затем загрузите этот
 PNG в поле логотипа при добавлении MCP. Не используйте скриншот или исходник из
-`sources/`: PNG уже содержит компактную рамку и сплошной тёмный фон, имеет строго 256×256 пикселей и укладывается в 10 000 байт.
+`sources/`: PNG уже содержит полную оригинальную рамку Briareus, поджатую к краям, и сплошной тёмный фон, имеет строго 256×256 пикселей и укладывается в 10 000 байт.
 SVG рядом с PNG предназначен для использования там, где поддерживается вектор.
 
 ## Названия, описания, адреса и логотипы
@@ -73,11 +73,11 @@ SVG рядом с PNG предназначен для использования
 | Authentication | OAuth (через существующий доступ к ноде) |
 | OAuth issuer | `https://auth.koba.nexus` |
 | OAuth protected-resource metadata | `https://briareus.tmb.koba.nexus/.well-known/oauth-protected-resource/virtualization/appium/mcp` |
-| PNG для поля Icon | [appium.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.png) (256×256, 8 359 байт) |
+| PNG для поля Icon | [appium.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.png) (256×256, 9 776 байт) |
 | SVG для векторных интерфейсов | [appium.svg](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.svg) |
 
 PNG — официальный цветной знак Appium в рамке Briareus, SHA-256
-`00769f02546c1c6b4f63ad490ca3cc8132eff3c9837e35f469ac7cda335597c6`.
+`b11e3fa48ead4e816f4ce8a0ac91e901d7c9c7fb3caacb1d8de46311bc3062ce`.
 В ChatGPT загружается именно PNG, а не SVG. Не вставляйте служебные
 секреты или WebDriver URL в поля карточки подключения.
 

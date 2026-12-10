@@ -1,12 +1,6 @@
 {
   "schema": 1,
   "exceptions": {
-    "scripts/brand-native/src/lib.rs::build_all#0": {
-      "lines": 109,
-      "branch_score": 23,
-      "max_nesting": 3,
-      "args": 1
-    },
     "scripts/brand-native/src/lib.rs::namespace_ids#0": {
       "lines": 38,
       "branch_score": 27,
