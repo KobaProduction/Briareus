@@ -1,14 +1,15 @@
 # Briareus brand assets
 
 The shared Briareus frame keeps its approved copper `#E87516` and dark
-`#0A1928` palette; the outside remains transparent. Individual authored MCP
+`#0A1928` palette. The new compact service frame fills every pixel with the dark
+field (no transparent border) and uses narrow copper perimeter/corner strokes. Individual authored MCP
 symbols may use a few flat accent colors to distinguish their functions.
 Server uses colorful rack indicators; Skills Manager uses two book-page colors
 and branching workflow dots. Both symbols remain legible at small icon sizes,
 without text, gradients or detailed illustrations.
 
 - `base/`: four SVGs in one folder: main logo and frame in copper and monochrome (`*-marble.svg`). No PNGs or subfolders.
-- `sources/`: only source SVGs used by the builder.
+- `sources/`: service source SVGs and the compact Briareus service frame.
 - `services/`: finished framed service icons, SVG + upload PNG.
 - `build.json`: source paths, frame slot, service scales and PNG size limit.
 
@@ -29,9 +30,11 @@ Then regenerate all service SVGs and all service upload PNGs:
 cargo run --locked --manifest-path scripts/brand-native/Cargo.toml -- build
 ```
 
-Requires Rust 1.95 and Node.js 20.9+ for the pinned Sharp renderer. PNGs are at most **10,000 bytes**.
-The builder tries the largest configured dimension first and reduces palette
-colors, then dimensions, to fit. It fails rather than exceed the limit.
+Requires Rust 1.95 and Node.js 20.9+ for the pinned Sharp renderer. Each PNG is **exactly 256 × 256 pixels**, fully opaque, and at most **10,000 bytes**.
+The renderer rasterizes at 256 pixels once and first tries lossless full-color
+RGB with maximum PNG compression. If that exceeds 10 KB, it selects the largest
+palette that fits; it never lowers resolution. It fails rather
+than write an undersized or translucent logo.
 Actual dimensions and byte counts are printed; no manifests, archives or
 intermediate SVGs are written. Source margins and SigNoz's unwanted black
 tile and shadows are removed in memory; the original eye paths use the original orange gradient over transparency. The source SVG is unchanged.
@@ -45,8 +48,9 @@ in `build.json`:
 
 Rerun the build after changing a service source or `base/frame.svg`.
 Use `currentColor: true` for a generic monochrome source; optional `viewBox`
-trims transparent margins. PNG budget, sizes and palette options are configurable.
-The build reads the approved base artwork without replacing its geometry.
+trims transparent margins. PNG budget and palette options are configurable; the ChatGPT size is fixed to 256.
+The Briareus main mark and original decorative frame remain unchanged in `base/`;
+`sources/frame-compact.svg` is the separately authored minimal MCP frame.
 Generated files are ready for manual upload; the builder does not deploy them.
 
 The optional `cargo run --locked --manifest-path scripts/brand-native/Cargo.toml -- palettes` command rebuilds the copper base SVGs from `base/*-marble.svg`. If master geometry changes, update the native Rust contour definitions in `scripts/brand-native` before using that command.

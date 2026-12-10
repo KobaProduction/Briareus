@@ -1,43 +1,54 @@
 {
   "output": "services",
   "slot": [
-    262,
-    262,
-    500,
-    500
+    70,
+    70,
+    884,
+    884
   ],
   "png": {
     "maxBytes": 10000,
     "sizes": [
+      256
+    ],
+    "colors": [
       256,
       224,
       192,
       160,
       128,
-      96
-    ],
-    "colors": [
-      256,
-      128,
-      64
+      112,
+      96,
+      80,
+      64,
+      48,
+      40,
+      32,
+      24,
+      16,
+      12,
+      8,
+      4
     ]
   },
   "themes": {
     "bronze": {
-      "frame": "base/frame.svg",
+      "frame": "sources/frame-compact.svg",
       "symbolColor": "#E8E5DD"
     }
   },
   "services": {
     "github": {
-      "source": "sources/github-white.svg"
+      "source": "sources/github-white.svg",
+      "scale": 1
     },
     "gitlab": {
-      "source": "sources/gitlab.svg"
+      "source": "sources/gitlab.svg",
+      "scale": 1
     },
     "signoz": {
       "source": "sources/signoz.svg",
-      "scale": 1.2,
+      "scale": 1,
       "viewBox": "1 1.3 19 19",
       "removePaths": [
         "M0 0h21v22H0z"
@@ -52,58 +63,56 @@
       }
     },
     "coolify": {
-      "source": "sources/coolify.svg"
+      "source": "sources/coolify.svg",
+      "scale": 1
     },
     "appium": {
       "source": "sources/appium.svg",
-      "scale": 1.05
+      "scale": 1
     },
     "playwright": {
       "source": "sources/playwright.svg",
-      "scale": 1.1,
+      "scale": 1,
       "viewBox": "22 75 346 260"
     },
     "server": {
-      "source": "sources/server.svg"
+      "source": "sources/server.svg",
+      "scale": 1,
+      "viewBox": "4 4 56 56"
     },
     "analysis-r": {
       "source": "sources/radare2.svg",
       "viewBox": "42 134 78 53",
-      "scale": 1.05,
+      "scale": 1,
       "overlay": {
         "source": "sources/analysis.svg",
-        "x": 535.3333333333,
-        "y": 595.3333333333,
-        "width": 226.6666666667,
-        "height": 170,
+        "x": 680,
+        "y": 690,
+        "width": 246,
+        "height": 184,
         "coordinateSpace": "frame"
       }
     },
     "ghidra": {
-      "source": "sources/ghidra.svg"
+      "source": "sources/ghidra.svg",
+      "scale": 1
     },
     "analysis-g": {
       "source": "sources/ghidra.svg",
       "overlay": {
         "source": "sources/analysis.svg",
-        "x": 535.3333333333,
-        "y": 595.3333333333,
-        "width": 226.6666666667,
-        "height": 170,
+        "x": 680,
+        "y": 690,
+        "width": 246,
+        "height": 184,
         "coordinateSpace": "frame"
       },
-      "scale": 1.1
+      "scale": 1
     },
     "serena": {
       "source": "sources/serena.svg",
       "viewBox": "83.14 83.14 2020 2020",
-      "slot": [
-        262,
-        271,
-        500,
-        500
-      ],
-      "scale": 1.16,
+      "scale": 1,
       "removeClasses": [
         "str1"
       ]
@@ -111,27 +120,16 @@
     "radare2": {
       "source": "sources/radare2.svg",
       "viewBox": "42 134 78 53",
-      "scale": 1.05
+      "scale": 1
     },
     "grafana": {
       "source": "sources/grafana.svg",
-      "scale": 1.08,
-      "slot": [
-        262,
-        253,
-        500,
-        500
-      ]
+      "scale": 1
     },
     "skills-manager": {
       "source": "sources/skills-manager.svg",
-      "scale": 1.25,
-      "slot": [
-        262,
-        290,
-        500,
-        500
-      ]
+      "scale": 1,
+      "viewBox": "4 4 56 56"
     }
   },
   "frontendLogo": "../../services/control-panel/ui/public/briareus.svg",

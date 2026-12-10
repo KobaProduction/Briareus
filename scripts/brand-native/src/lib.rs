@@ -276,7 +276,13 @@ fn write_svg(root: &Element, output: &Path) -> Result<()> {
     )?;
     // The entire SVG is already validated. Never write into a symlink.
     ensure!(!output.is_symlink(), "SVG output must not be a symlink");
-    fs::write(output, bytes)?;
+    let xml = String::from_utf8(bytes)?;
+    let normalized = xml
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(output, normalized)?;
     Ok(())
 }
 
@@ -697,6 +703,7 @@ mod tests {
                 assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
                 let size = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
                 assert_eq!(size, u32::from_be_bytes(bytes[20..24].try_into().unwrap()));
+                assert_eq!(size, 256, "MCP upload icons must be full-resolution");
                 assert!(
                     data["png"]["sizes"]
                         .as_array()
@@ -719,7 +726,7 @@ mod tests {
             .find(|e| e.name == "svg" && attr(e, "id").is_some_and(|id| id.starts_with("service-")))
             .unwrap();
         assert_eq!(attr(symbol, "color"), None);
-        assert_eq!(attr(symbol, "viewBox"), Some("0 0 64 64"));
+        assert_eq!(attr(symbol, "viewBox"), Some("4 4 56 56"));
         let fills = elements(symbol)
             .into_iter()
             .filter_map(|e| attr(e, "fill"))
