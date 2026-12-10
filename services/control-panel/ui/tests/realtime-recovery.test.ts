@@ -81,24 +81,24 @@ test("unfocused open tab receives realtime and recovers silent socket failure", 
     await identity.refreshIdentity()
     const { eventBus } = await import("../src/shared/events/bus")
     const received: string[] = []
-    stop = eventBus.subscribe("mcp.calls", event => received.push(event.type))
+    stop = eventBus.subscribe("gateway.calls", event => received.push(event.type))
     deactivate = () => eventBus.setSessionActive(false)
     eventBus.setSessionActive(true)
     await flush()
     expect(sockets).toHaveLength(1)
     sockets[0].open()
-    expect(eventBus.topicReady("mcp.calls")).toBe(false)
+    expect(eventBus.topicReady("gateway.calls")).toBe(false)
     sockets[0].message({ type: "ready" })
-    expect(eventBus.topicReady("mcp.calls")).toBe(false)
-    sockets[0].message({ type: "subscribed", topics: ["mcp.calls"] })
-    expect(eventBus.topicReady("mcp.calls")).toBe(true)
-    sockets[0].message({ topic: "mcp.calls", type: "snapshot", occurred_at: "2026-01-01T00:00:00Z", data: { events: [] } })
+    expect(eventBus.topicReady("gateway.calls")).toBe(false)
+    sockets[0].message({ type: "subscribed", topics: ["gateway.calls"] })
+    expect(eventBus.topicReady("gateway.calls")).toBe(true)
+    sockets[0].message({ topic: "gateway.calls", type: "snapshot", occurred_at: "2026-01-01T00:00:00Z", data: { events: [] } })
     expect(received).toEqual(["snapshot"])
     expect(eventBus.state.status).toBe("connected")
     fixtureDocument.visibilityState = "hidden"
     fixtureDocument.dispatchEvent(new Event("visibilitychange"))
     await flush()
-    sockets[0].message({ topic: "mcp.calls", type: "batch", occurred_at: "2026-01-01T00:00:00Z", data: { events: [] } })
+    sockets[0].message({ topic: "gateway.calls", type: "batch", occurred_at: "2026-01-01T00:00:00Z", data: { events: [] } })
     expect(received).toEqual(["snapshot", "batch"])
     expect(eventBus.state.status).toBe("connected")
     await advance(15000)
@@ -113,8 +113,8 @@ test("unfocused open tab receives realtime and recovers silent socket failure", 
     expect(sockets).toHaveLength(2)
     sockets[1].open()
     sockets[1].message({ type: "ready" })
-    sockets[1].message({ type: "subscribed", topics: ["mcp.calls"] })
-    sockets[1].message({ topic: "mcp.calls", type: "snapshot", occurred_at: "2026-01-01T00:00:00Z", data: { events: [] } })
+    sockets[1].message({ type: "subscribed", topics: ["gateway.calls"] })
+    sockets[1].message({ topic: "gateway.calls", type: "snapshot", occurred_at: "2026-01-01T00:00:00Z", data: { events: [] } })
     expect(received).toEqual(["snapshot", "batch", "snapshot"])
     expect(eventBus.state.status).toBe("connected")
     fixtureDocument.dispatchEvent(new Event("freeze"))
@@ -128,65 +128,7 @@ test("unfocused open tab receives realtime and recovers silent socket failure", 
     expect(eventBus.state.resumeEpoch).toBe(1)
     await advance(0)
     expect(sockets[1].sent.some(value => JSON.parse(value).type === "ping")).toBe(true)
-    const { callStore } = await import("../src/features/call-history")
-    const { callsApi } = await import("../src/shared/api/calls")
-    const originalCalls = callsApi.calls
-    const record = (id: string) => ({
-      id, request_id: id, module: "fixture", tool: "tool", account_id: "", provider: "",
-      status: "success" as const, duration_ms: 1, error_type: "", arguments_json: "{}",
-      result_json: "{}", error_message: "", occurred_at: "2026-01-01T00:00:00Z",
-    })
-    let records = [record("first")]
-    const response = () => ({ events: records.slice(), count: records.length, total: records.length,
-      limit: 100, offset: 0, has_more: true, next_cursor: "older" })
-    let finishOlder: (() => void) | undefined
-    let deferOlder = true
-    callsApi.calls = async query => {
-      if (typeof query === "object" && query.cursor && deferOlder) {
-        const old = response()
-        return new Promise(resolve => { finishOlder = () => resolve(old) })
-      }
-      return response()
-    }
-    try {
-      callStore.start()
-      callStore.setSessionActive(true)
-      await flush()
-      const older = callStore.loadMore()
-      expect(callStore.state.loadingMore).toBe(true)
-      await callStore.refresh()
-      expect(callStore.state.loadingMore).toBe(false)
-      finishOlder?.()
-      await older
-      expect(callStore.state.loadingMore).toBe(false)
-      deferOlder = false
-      await callStore.loadMore()
-      expect(callStore.state.loadingMore).toBe(false)
-      callStore.setFollowingLive(false)
-      const second = record("second")
-      records = [second, ...records]
-      const delta = { topic: "mcp.calls", type: "batch", occurred_at: second.occurred_at, data: { events: [second] } }
-      sockets[1].message(delta)
-      sockets[1].message(delta)
-      expect(callStore.state.pending.map(item => item.id)).toEqual(["second"])
-      expect(callStore.state.total).toBe(2)
-      callStore.applyPending()
-      expect(callStore.state.rows).toHaveLength(2)
-      records = [second]
-      sockets[1].message({ ...delta, type: "calls.deleted", data: { id: "first" } })
-      await advance(25)
-      expect(callStore.state.rows.map(item => item.id)).toEqual(["second"])
-      expect(callStore.state.total).toBe(1)
-      records = []
-      sockets[1].message({ ...delta, type: "calls.cleared", data: { deleted: 1 } })
-      await advance(25)
-      expect(callStore.state.rows).toHaveLength(0)
-      expect(callStore.state.total).toBe(0)
-    } finally {
-      callStore.setSessionActive(false)
-      callStore.stop()
-      callsApi.calls = originalCalls
-    }
+    expect(eventBus.topicReady("gateway.calls")).toBe(true)
     deactivate()
     stop()
     expect(timers.size).toBe(0)

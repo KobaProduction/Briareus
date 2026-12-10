@@ -16,7 +16,6 @@ const serverCache = component("pages/services/infrastructure/server/ServerCacheP
 const gatewayHistory = component("widgets/gateway-call-history/GatewayCallsPanel.vue")
 const relativeTime = component("shared/ui/relative-time/RelativeTime.vue")
 const clock = readFileSync(fileURLToPath(new URL("../src/shared/lib/clock.ts", import.meta.url)), "utf8")
-const callStore = readFileSync(fileURLToPath(new URL("../src/features/call-history/model/call-store.ts", import.meta.url)), "utf8")
 
 describe("#598 Dashboard / Calls / VCS policy contract", () => {
   test("VCS refresh and reset require discard consent, preserve edits across provider switch", () => {
@@ -33,21 +32,15 @@ describe("#598 Dashboard / Calls / VCS policy contract", () => {
     expect(en.git.discardPolicyChanges).toBeTruthy()
     expect(ru.git.discardPolicyChanges).toBeTruthy()
   })
-  test("Calls refresh/filter/pagination failures do not leak unhandled Promise rejection", () => {
-    for (const expression of [
-      'callStore.setMode(value as CallViewMode).catch(() => undefined)',
-      'callStore.setFilters({ [key]: value }).catch(() => undefined)',
-      'callStore.setFilters({ search: searchDraft.value.trim() }).catch(() => undefined)',
-      'callStore.setPage(page).catch(() => undefined)',
-      'callStore.setPageSize(size).catch(() => undefined)',
-      'callStore.loadMore().catch(() => undefined)',
-    ]) expect(calls).toContain(expression)
-    expect(calls).toContain('v-if="error" role="alert"')
-    expect(calls).toContain('v-if="callStore.state.recentError" role="alert"')
-    expect(calls).toContain('if (!hydrated && !recentHydrated) selected.value = null')
-    expect(calls).toContain('@update:page="changePage"')
-    expect(calls).toContain('@update:page-size="changePageSize"')
-    expect(calls).toContain(':aria-label="String(t(\'common.delete\'))"')
+  test("MCP Calls no longer exposes the obsolete Panel audit explorer", () => {
+    expect(calls).toContain("<GatewayCallsPanel />")
+    expect(calls).toContain("<PageHeader :title=\"t('nav.calls')\" />")
+    expect(calls).not.toContain("gatewayHistoryHint")
+    expect(en.calls.gatewayAll).toBe("All calls")
+    expect(ru.calls.gatewayAll).toBe("Все вызовы")
+    for (const obsolete of ["callStore", "callsApi", "archiveTab", "clearAll", "deleteCall", "PaginatedTable", "CallStatus"]) {
+      expect(calls).not.toContain(obsolete)
+    }
   })
   test("Dashboard consumes shared Gateway and metrics WebSocket events without redundant polling or refresh buttons", () => {
     expect(dashboard).toContain('eventBus.subscribe("gateway.calls", acceptGateway)')
@@ -94,10 +87,10 @@ describe("#598 Dashboard / Calls / VCS policy contract", () => {
     expect(clock).toContain('timer = setInterval(')
     expect(clock).toContain('if (!listeners && timer)')
   })
-  test("Recent-call read errors are not silently dropped or leaked across sessions", () => {
-    expect(callStore).toContain('recentError: ""')
-    expect(callStore).toContain('state.recentError = caught instanceof Error ? caught.message : "Unable to load recent calls"')
-    expect(callStore).toContain('if (run === recentRun)')
-    expect(callStore).toContain('state.recentError = ""')
+  test("Gateway errors stay explicit without a Panel audit fallback", () => {
+    expect(gatewayHistory).toContain("gateway.calls")
+    expect(gatewayHistory).toContain("unavailable")
+    expect(gatewayHistory).not.toContain("callsApi.calls")
+    expect(calls).not.toContain("mcp.calls")
   })
 })

@@ -46,9 +46,11 @@ a warm Valkey cache or restarting only one Hand is insufficient proof.
 
 Gateway owns the durable public MCP invocation journal; the Panel reads it
 through its authenticated management contract. The old Panel `public.invocations`
-table is a former audit source, not a second ongoing writer. The Panel's legacy
-Calls UI/API and schema validation still consume that table: **do not remove
-it before those consumers are retired and a forward migration is tested**.
+table is a former audit source, not a second ongoing writer. The legacy
+Calls UI and administrative read/delete/stream endpoints have been retired,
+but Panel background retention and strict schema validation still consume
+that table. **Do not remove it until those remaining consumers are retired
+and a forward migration has been tested.**
 
 Tambov acceptance on 2026-12-09 verified that the 10,000 former Panel
 invocations remained intact, exported them to a short-lived PostgreSQL

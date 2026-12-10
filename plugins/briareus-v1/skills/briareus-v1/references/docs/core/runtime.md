@@ -93,9 +93,10 @@ latest-100 **read-only Gateway journal projection** at most every five seconds,
 publishes changed `gateway.calls` snapshots through the existing authenticated
 WebSocket and sends a distinct unavailable event on source failure. The
 full Calls history is a separately authorized cursor-paginated read, requested
-only when the operator explores older entries. The old `mcp.calls` topic
-continues to mean historical Panel-owned archive and is **not** authoritative
-for new public MCP traffic. Counts in the operator tool history include only recognized `tools/call`
+only when the operator explores older entries. The legacy `mcp.calls` topic is retained temporarily for Panel-owned
+background maintenance and schema compatibility only; the frontend no longer
+subscribes to it, and the old Panel Calls read/delete/SSE endpoints are retired.
+Only `gateway.calls` is authoritative for public MCP activity. Counts in the operator tool history include only recognized `tools/call`
 admissions, not protocol initialization or discovery traffic. The raw
 Gateway audit retains all transport admissions. Unverifiable MCP outcomes
 remain explicit **audit errors**, never presumed tool success. Journal capacity

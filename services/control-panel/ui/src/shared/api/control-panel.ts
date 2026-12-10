@@ -3,7 +3,6 @@
 import { panelApi } from "./panel"
 import { dashboardApi } from "./dashboard"
 import { accountsApi } from "./accounts"
-import { callsApi } from "./calls"
 import { serverApi } from "./server"
 import { analysisApi } from "./analysis"
 import { browserApi, browserManagementApi } from "./browser"
@@ -23,7 +22,6 @@ export const controlPanelApi = {
   ...panelApi,
   ...dashboardApi,
   ...accountsApi,
-  ...callsApi,
   ...serverApi,
   ...analysisApi,
   ...browserApi,

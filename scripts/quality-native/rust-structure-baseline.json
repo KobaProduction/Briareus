@@ -44,9 +44,9 @@
       "args": 0
     },
     "services/control-panel/api/src/acceptance.rs::admin_accounts_settings_audit_and_identity#0": {
-      "lines": 220,
-      "branch_score": 1,
-      "max_nesting": 1,
+      "lines": 188,
+      "branch_score": 0,
+      "max_nesting": 0,
       "args": 0
     },
     "services/control-panel/api/src/acceptance.rs::admin_hand_calls_files_coverage_and_realtime#0": {

@@ -204,7 +204,9 @@ make Gateway execution depend on this read. An additional authenticated read-onl
 forwards Gateway's bounded cursor-paginated retained history plus cumulative
 `total_calls`, without exposing client IDs, subjects, request arguments or
 response bodies. This endpoint requires the corresponding Gateway
-revision before the current-calls UI is rolled out. The legacy `/admin/api/calls`
-view and persisted history remain separate; deletion of archived Panel rows does
-not delete the Gateway journal. Read cursor refers to whole NDJSON lines, not event
+revision before the current-calls UI is rolled out. The old `/admin/api/calls`
+read/delete and `/admin/api/calls/stream` endpoints are retired with the
+obsolete browser archive. Historical `public.invocations` is still a
+migration-only table until its background maintenance and schema dependencies
+are removed, while Gateway alone owns current invocation audit. Read cursor refers to whole NDJSON lines, not event
 counts; interruption preserves unmatched `started` events as unknown.

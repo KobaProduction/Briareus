@@ -46,18 +46,14 @@ function boundValue(node: Node, name: string): string | undefined {
 }
 
 describe("shared admin accessibility contract (#598)", () => {
-  test("MCP Calls names each of the six Select comboboxes", () => {
-    const selects = elements(template("pages/calls/CallsPage.vue"), "Select")
-    expect(selects).toHaveLength(6)
-    expect(selects.every(node => attribute(node, "aria-label"))).toBe(true)
-    const expected = ["calls.viewMode", "calls.module", "calls.tool", "common.provider", "calls.account", "common.status"]
-    expect(selects.map(node => boundValue(node, "aria-label"))).toEqual(expected.map(k => "t('" + k + "')"))
-    const ids = ["calls-view-mode", "calls-filter-module", "calls-filter-tool", "calls-filter-provider", "calls-filter-account", "calls-filter-status"]
-    expect(selects.map(node => (node.props ?? []).find(p => p.name === "id")?.value?.content)).toEqual(ids)
-    const labels = elements(template("pages/calls/CallsPage.vue"), "label")
-    expect(ids.every(id => labels.some(label => (label.props ?? []).some(p => p.name === "for" && p.value?.content === id)))).toBe(true)
-    expect(ru.calls.viewMode).toBeTruthy()
-    expect(en.calls.viewMode).toBeTruthy()
+  test("MCP Calls has no retired Panel archive or filters", () => {
+    const source = template("pages/calls/CallsPage.vue")
+    expect(elements(source, "Select")).toHaveLength(0)
+    expect(elements(source, "GatewayCallsPanel")).toHaveLength(1)
+    expect(source).not.toContain("archiveTab")
+    expect(source).not.toContain("clearAll")
+    expect(ru.calls.gatewayTitle).toBeTruthy()
+    expect(en.calls.gatewayTitle).toBeTruthy()
   })
 
   test("browser address and browser-theme selector have accessible labels", () => {

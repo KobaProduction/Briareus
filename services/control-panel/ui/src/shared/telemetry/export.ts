@@ -4,7 +4,7 @@ import type { FrontendTelemetryEvent } from "./client"
 // page IDs, raw URLs, exception messages/stacks and payloads stay local.
 const names = new Set([
   "app.start", "window.error", "unhandledrejection", "api.network_error", "api.request",
-  "realtime.sse_decode", "realtime.decode",
+  "realtime.decode",
     "realtime.handler", "realtime.websocket", "navigation", "browser.connect",
   "browser.viewport_change", "browser.viewport_change_failed", "browser.theme_change", "browser.theme_change_failed",
 ])
@@ -12,7 +12,7 @@ const categories: Record<string, readonly string[]> = {
   user_agent_family: ["chromium", "other"],
   method: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
   state: ["idle", "connecting", "connected", "reconnecting", "disconnected", "error", "forbidden", "authorization_expired"],
-  topic: ["mcp.calls", "management.events", "system.metrics", "system.notifications", "browser.runtime", "browser.operator"],
+  topic: ["management.events", "system.metrics", "system.notifications", "browser.runtime", "browser.operator"],
   transport: ["websocket", "sse", "mock"],
   error_type: ["Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "DOMException", "AbortError", "ControlPanelApiError", "IdentityError", "unknown"],
   color_scheme: ["system", "light", "dark"],

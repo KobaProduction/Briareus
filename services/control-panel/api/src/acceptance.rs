@@ -393,6 +393,20 @@ async fn read_ws(
         .unwrap();
     serde_json::from_str(m.to_text().unwrap()).unwrap()
 }
+
+async fn retired_calls_routes_are_unavailable(f: &Fixture) {
+    for (method, path) in [
+        (reqwest::Method::GET, "/calls"),
+        (reqwest::Method::GET, "/calls?limit=2"),
+        (reqwest::Method::GET, "/calls/stream"),
+        (reqwest::Method::GET, "/calls/obsolete"),
+        (reqwest::Method::DELETE, "/calls"),
+        (reqwest::Method::DELETE, "/calls/obsolete"),
+    ] {
+        let response = f.req(method, path).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
 #[tokio::test]
 async fn realtime_lag_requires_reconnect_and_authoritative_snapshot() {
     let f = Fixture::start().await;
@@ -470,58 +484,6 @@ async fn frontend_telemetry_requires_authorized_principal_and_origin() {
             assert_eq!(response.json::<Value>().await.unwrap()["accepted"], 1);
         }
     }
-    f.db.close().await;
-}
-
-#[tokio::test]
-async fn audit_mutations_reach_each_calls_subscriber() {
-    let f = Fixture::start().await;
-    let mut a = f.ws(TOKEN).await;
-    let mut b = f.ws(TOKEN).await;
-    for ws in [&mut a, &mut b] {
-        assert_eq!(read_ws(ws).await["type"], "ready");
-        ws.send(Message::Text(
-            json!({"type":"subscribe","topics":["mcp.calls"]})
-                .to_string()
-                .into(),
-        ))
-        .await
-        .unwrap();
-        assert_eq!(read_ws(ws).await["type"], "subscribed");
-        assert_eq!(read_ws(ws).await["type"], "snapshot");
-    }
-    for _ in 0..2 {
-        f.seed_historical_call(
-            json!({"module":"fixture","tool":"mutation","status":"success","duration_ms":0.1}),
-        )
-        .await;
-        for ws in [&mut a, &mut b] {
-            assert_eq!(read_ws(ws).await["type"], "batch");
-        }
-    }
-    let page = f.get("/calls").await;
-    let id = page["events"][0]["id"].as_str().unwrap();
-    f.mutate(
-        reqwest::Method::DELETE,
-        &format!("/calls/{id}"),
-        json!({}),
-        StatusCode::OK,
-    )
-    .await;
-    for ws in [&mut a, &mut b] {
-        let event = read_ws(ws).await;
-        assert_eq!(event["type"], "calls.deleted");
-        assert_eq!(event["data"]["id"], id);
-    }
-    assert_eq!(f.get("/calls").await["total"], 1);
-    f.mutate(reqwest::Method::DELETE, "/calls", json!({}), StatusCode::OK)
-        .await;
-    for ws in [&mut a, &mut b] {
-        let event = read_ws(ws).await;
-        assert_eq!(event["type"], "calls.cleared");
-        assert_eq!(event["data"]["deleted"], 1);
-    }
-    assert_eq!(f.get("/calls").await["total"], 0);
     f.db.close().await;
 }
 
@@ -680,9 +642,8 @@ async fn admin_signoz_policy_is_account_scoped_and_revision_checked() {
 
 #[tokio::test]
 async fn admin_accounts_settings_audit_and_identity() {
-    let (delete, get, post, put) = (
+    let (delete, post, put) = (
         reqwest::Method::DELETE,
-        reqwest::Method::GET,
         reqwest::Method::POST,
         reqwest::Method::PUT,
     );
@@ -856,47 +817,16 @@ async fn admin_accounts_settings_audit_and_identity() {
         reset["github"]["commit_identity"],
         json!({"name":"","email":""})
     );
-    let event = json!({"module":"fixture","tool":"test","status":"success","duration_ms":42,"arguments_json":"{\"token\":\"secret-marker\"}"});
-    for _ in 0..3 {
-        f.seed_historical_call(event.clone()).await;
-    }
-    let page = f.get("/calls?limit=2").await;
-    assert_eq!(page["count"], 2);
-    assert_eq!(page["total"], 3);
-    assert!(!page.to_string().contains("secret-marker"));
-    let next = f
-        .get(&format!(
-            "/calls?limit=2&cursor={}",
-            page["next_cursor"].as_str().unwrap()
-        ))
-        .await;
-    assert_eq!(next["count"], 1);
-    assert_eq!(f.get("/dashboard").await["calls"]["total"], 3);
+    retired_calls_routes_are_unavailable(&f).await;
+    assert_eq!(f.get("/dashboard").await["calls"]["total"], 0);
     let focused = f.get("/dashboard/workspace").await;
     assert!(focused.get("workspace").is_some());
     assert!(focused.get("workspace_meta").is_some());
     assert!(focused.get("accounts").is_none());
     assert!(focused.get("analysis").is_none());
     assert!(focused.get("calls").is_none());
-    let stream = f.req(get.clone(), "/calls/stream").send().await.unwrap();
-    assert!(
-        stream.headers()["content-type"]
-            .to_str()
-            .unwrap()
-            .starts_with("text/event-stream")
-    );
-    let mut chunks = stream.bytes_stream();
-    let chunk = tokio::time::timeout(Duration::from_secs(5), chunks.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&chunk).starts_with("data:"));
-    drop(chunks);
     let telemetry=f.mutate(post.clone(),"/telemetry",json!({"events":[{"id":"fixture","name":"event","level":"info","occurredAt":"2026-01-01T00:00:00Z","route":"/test","attributes":{"password":"secret"}}]}),StatusCode::OK).await;
     assert_eq!(telemetry["accepted"], 1);
-    f.mutate(delete.clone(), "/calls", json!({}), StatusCode::OK)
-        .await;
     f.db.close().await;
 }
 

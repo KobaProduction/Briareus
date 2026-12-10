@@ -1,7 +1,7 @@
 //! Public administrative HTTP surface. Gateway remains the identity authority.
 use crate::{
     accounts::{AccountError, AccountPayload, Provider, owner_mutation},
-    audit::{AuditError, Filter, Status},
+    audit::AuditError,
     dependencies::{Directory, Hands, ProviderError},
     files::{FileError, Files},
     identity::{GatewayIdentity, IdentityError, Principal},
@@ -16,20 +16,15 @@ use axum::{
     extract::{DefaultBodyLimit, Extension, Multipart, Path, Query, Request, State},
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
-    response::{
-        IntoResponse, Response, Sse,
-        sse::{Event as SseEvent, KeepAlive},
-    },
-    routing::{delete, get, post, put},
+    response::{IntoResponse, Response},
+    routing::{get, post, put},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use briareus_owner_accounts::{Owner, OwnerAdminClient, OwnerError};
-use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    convert::Infallible,
+    collections::{HashMap, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -356,11 +351,8 @@ pub fn router(s: AdminState) -> Router {
             "/admin/api/accounts/{provider}/{account_id}/verify",
             post(verify_account),
         )
-        .route("/admin/api/calls", get(calls).delete(clear_calls))
         .route("/admin/api/calls/gateway", get(gateway_calls))
         .route("/admin/api/calls/gateway/recent", get(gateway_recent_calls))
-        .route("/admin/api/calls/{id}", delete(delete_call))
-        .route("/admin/api/calls/stream", get(calls_stream))
         .route("/admin/api/files", get(file_list).delete(file_delete))
         .route(
             "/admin/api/files/upload",
@@ -771,77 +763,6 @@ async fn verify_account(
     .await;
     Ok(Json(result))
 }
-fn default_limit() -> i64 {
-    100
-}
-#[derive(Deserialize)]
-struct CallsQuery {
-    #[serde(default = "default_limit")]
-    limit: i64,
-    #[serde(default)]
-    offset: i64,
-    #[serde(default)]
-    cursor: String,
-    #[serde(default)]
-    module: String,
-    #[serde(default)]
-    tool: String,
-    #[serde(default)]
-    provider: String,
-    #[serde(default)]
-    account_id: String,
-    status: Option<Status>,
-    #[serde(default)]
-    search: String,
-}
-async fn calls(
-    State(s): State<AdminState>,
-    Query(q): Query<CallsQuery>,
-) -> Result<Json<Value>, ApiError> {
-    let cursor = if q.cursor.is_empty() {
-        None
-    } else {
-        if q.cursor.len() > 512 {
-            return Err(ApiError::bad("invalid calls cursor"));
-        }
-        let data = URL_SAFE_NO_PAD
-            .decode(q.cursor.trim_end_matches('='))
-            .map_err(|_| ApiError::bad("invalid calls cursor"))?;
-        let (at, id): (String, String) =
-            serde_json::from_slice(&data).map_err(|_| ApiError::bad("invalid calls cursor"))?;
-        Some((parse_timestamp(&at)?, id))
-    };
-    let page = s
-        .core
-        .audit
-        .query(Filter {
-            limit: q.limit,
-            offset: q.offset,
-            cursor,
-            module: q.module.trim().into(),
-            tool: q.tool.trim().into(),
-            provider: q.provider.trim().into(),
-            account_id: q.account_id.trim().into(),
-            status: q.status,
-            search: q.search.trim().into(),
-        })
-        .await?;
-    let next = page
-        .next_cursor_at
-        .map(|at| {
-            URL_SAFE_NO_PAD.encode(
-                serde_json::to_vec(&(
-                    at.to_rfc3339_opts(SecondsFormat::AutoSi, false),
-                    page.next_cursor_id,
-                ))
-                .unwrap_or_default(),
-            )
-        })
-        .unwrap_or_default();
-    Ok(Json(
-        json!({"events":page.events,"count":page.count,"total":page.total,"limit":q.limit,"offset":q.offset,"has_more":page.has_more,"next_cursor":next}),
-    ))
-}
 #[derive(Deserialize)]
 struct GatewayCallsQuery {
     #[serde(default)]
@@ -891,50 +812,6 @@ async fn gateway_recent_calls(
     ))
 }
 
-async fn clear_calls(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    let result = json!({"deleted":s.core.audit.clear().await?});
-    s.publish("management.events", "calls.cleared", result.clone())
-        .await;
-    s.publish("mcp.calls", "calls.cleared", result.clone())
-        .await;
-    Ok(Json(result))
-}
-async fn delete_call(
-    State(s): State<AdminState>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    if !s.core.audit.delete(&id).await? {
-        return Err(ApiError::not_found("call not found"));
-    }
-    let result = json!({"id":id,"deleted":true});
-    s.publish("management.events", "calls.deleted", result.clone())
-        .await;
-    s.publish("mcp.calls", "calls.deleted", result.clone())
-        .await;
-    Ok(Json(result))
-}
-async fn calls_stream(
-    State(s): State<AdminState>,
-    Extension(p): Extension<Principal>,
-) -> impl IntoResponse {
-    let stream = async_stream::stream! {
-        let mut seen=HashSet::new();
-        while p.is_active(){
-            let Ok(latest)=s.core.audit.recent(100).await else{break;};
-            for item in latest.events.iter().rev(){
-                if !p.is_active(){return;}
-                if seen.insert(item.id.clone()) && let Ok(event)=SseEvent::default().json_data(item){yield Ok::<_,Infallible>(event);}
-            }
-            if seen.len()>5000{seen=latest.events.into_iter().map(|v|v.id).collect();}
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-    };
-    Sse::new(stream).keep_alive(
-        KeepAlive::new()
-            .interval(Duration::from_secs(1))
-            .text("keepalive"),
-    )
-}
 fn file_limit() -> usize {
     500
 }

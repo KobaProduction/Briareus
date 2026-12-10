@@ -75,7 +75,6 @@ describe("DataTable accessible semantics (#598)", () => {
     "features/accounts/AccountsPanel.vue",
     "features/mcp-services/ServiceCatalog.vue",
     "features/telemetry/TelemetryPanel.vue",
-    "pages/calls/CallsPage.vue",
     "widgets/gateway-call-history/GatewayCallsPanel.vue",
     "pages/services/analysis/ghidra/GhidraProjects.vue",
     "pages/services/infrastructure/server/ServerFilesPage.vue",

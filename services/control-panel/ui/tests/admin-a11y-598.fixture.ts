@@ -4,7 +4,6 @@ import { ConfigProvider } from "ant-design-vue"
 import { TooltipProvider } from "reka-ui"
 import { panelPinia } from "@/shared/state/pinia"
 import { setLocale, i18n } from "@/shared/i18n"
-import { callStore } from "@/features/call-history"
 import CallsPage from "@/pages/calls/CallsPage.vue"
 import ToastHost from "@/shared/notifications/ToastHost.vue"
 import { notifications } from "@/shared/notifications/bus"
@@ -23,8 +22,7 @@ window.fetch = async (input, init) => {
   }
   return originalFetch(input, init)
 }
-// Avoid unauthenticated API calls while retaining real CallsPage/Ant controls.
-callStore.ensure = async () => {}
+// All API traffic is blocked; CallsPage displays only the protected Gateway projection.
 const params = new URLSearchParams(location.search)
 setLocale(params.get("lang") === "en" ? "en" : "ru")
 const measurement = ref("not measured")
@@ -79,17 +77,9 @@ if (params.get("scenario") === "smoke") {
     try {
       await nextTick()
       await new Promise(resolve => setTimeout(resolve, 120))
-      const names = [
-        "calls.viewMode", "calls.module", "calls.tool",
-        "common.provider", "calls.account", "common.status",
-      ].map(key => String(i18n.global.t(key)))
-      const inputs = [...document.querySelectorAll<HTMLInputElement>('input[role="combobox"]')]
-      check(inputs.length === 6, "Expected six actual Ant Select inputs, got " + inputs.length)
-      for (let index = 0; index < names.length; index++) {
-        const input = inputs[index]!
-        const text = [...(input.labels ?? [])].map(label => label.textContent?.trim() || "")
-        check(text.includes(names[index]!), "Missing associated label for combobox " + names[index])
-      }
+      const history = document.querySelector("main")?.textContent ?? ""
+      check(history.includes(String(i18n.global.t("calls.gatewayTitle"))), "Gateway Calls heading missing")
+      check(document.querySelectorAll("main [role=combobox]").length === 0, "Retired Panel audit filters were rendered")
       const closeName = String(i18n.global.t("common.close"))
       for (const level of ["info", "error"] as const) {
         const title = "Synthetic " + level
@@ -106,7 +96,7 @@ if (params.get("scenario") === "smoke") {
         await nextTick()
         check(!notifications.items.value.some(item => item.id === toastId), "Dismiss must remove the exact notification")
       }
-      report.textContent = "PASS: six labelled Ant comboboxes; polite info and assertive error; named dismiss in " + i18n.global.locale.value
+      report.textContent = "PASS: Gateway-only Calls; polite info and assertive error; named dismiss in " + i18n.global.locale.value
       report.dataset.result = "pass"
     } catch (error) {
       report.textContent = "FAIL: " + String(error instanceof Error ? error.message : error)

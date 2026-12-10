@@ -6,9 +6,8 @@ import { runtimeConfig } from "@/shared/config/runtime"
 import { pageActivity } from "@/shared/lib/page-activity"
 import { frontendTelemetry } from "@/shared/telemetry/client"
 import { authenticatedSocket, invalidateIdentity } from "@/shared/auth/identity"
-import { streamEvents } from "./sse"
 
-export type EventTopic = "mcp.calls" | "gateway.calls" | "system.metrics" | "system.notifications" | "browser.runtime" | "management.events" | string
+export type EventTopic = "gateway.calls" | "system.metrics" | "system.notifications" | "browser.runtime" | "management.events" | string
 export interface BusEvent<T = unknown> { topic: EventTopic; type: string; occurredAt: string; data: T }
 type Handler = (event: BusEvent) => void
 type ConnectionStatus = "idle" | "connecting" | "connected" | "reconnecting" | "mock" | "disabled" | "error"
@@ -16,7 +15,7 @@ type ConnectionStatus = "idle" | "connecting" | "connected" | "reconnecting" | "
 const handlers = new Map<EventTopic, Set<Handler>>()
 const useState = defineStore("realtime", { state: () => ({ data: {
   status: "idle" as ConnectionStatus,
-  transport: "none" as "none" | "websocket" | "sse" | "mock",
+  transport: "none" as "none" | "websocket" | "mock",
   subscriptions: 0,
   readyTopics: [] as EventTopic[],
   lastEventAt: "",
@@ -38,7 +37,6 @@ let livenessTimer = 0
 const PING_INTERVAL_MS = 15000
 const PONG_TIMEOUT_MS = 10000
 const CONNECT_TIMEOUT_MS = 10000
-const sse = new Map<string, AbortController>()
 
 function dispatch(event: BusEvent, remote = false): void {
   state.lastEventAt = event.occurredAt
@@ -78,60 +76,11 @@ function setTopicReady(topic: EventTopic, ready: boolean): void {
     : state.readyTopics.filter(value => value !== topic)
 }
 
-function closeSse(topic: EventTopic): void {
-  const source = sse.get(topic)
-  if (!source) return
-  source.abort()
-  sse.delete(topic)
-  if (state.transport === "sse") {
-    setTopicReady(topic, false)
-    if (!sse.size) state.transport = "none"
-  }
-}
-
-function closeAllSse(): void {
-  for (const topic of [...sse.keys()]) closeSse(topic)
-}
-
-function wireSseCompat(topic: EventTopic): void {
-  if (!canConnect() || !state.active || topic !== "mcp.calls" || sse.has(topic) || state.transport === "websocket") return
-  const source = new AbortController()
-  sse.set(topic, source)
-  const opened = () => {
-    if (sse.get(topic) !== source || source.signal.aborted) return
-    if (!canConnect() || !state.active || state.transport === "websocket") return closeSse(topic)
-    state.status = "connected"
-    state.transport = "sse"
-    setTopicReady(topic, true)
-    frontendTelemetry.websocket("connected", topic, "sse")
-  }
-  const received = (data: string) => {
-    if (sse.get(topic) !== source || source.signal.aborted || !topicReady(topic)) return
-    try {
-      dispatch({ topic, type: "item", occurredAt: new Date().toISOString(), data: JSON.parse(data) as unknown }, true)
-    } catch (caught) {
-      frontendTelemetry.error("realtime.sse_decode", caught, { topic })
-    }
-  }
-  void streamEvents("/api/calls/stream", source.signal, opened, received).catch(() => {
-    // EOF and errors both require a fresh connection, unless intentionally closed.
-  }).finally(() => {
-    if (sse.get(topic) !== source) return
-    sse.delete(topic)
-    if (source.signal.aborted || !canConnect() || state.transport === "websocket") return
-    setTopicReady(topic, false)
-    state.transport = "none"
-    state.status = "reconnecting"
-    if (!socket && connecting === null && !reconnectTimer) scheduleReconnect()
-  })
-}
-
 function closeTransports(resetAttempt = true): void {
   clearTimeout(reconnectTimer)
   reconnectTimer = 0
   clearLiveness()
   connecting = null
-  closeAllSse()
   const current = socket
   socket = null
   socketGeneration += 1
@@ -167,7 +116,6 @@ function failSocket(current: WebSocket, generation: number, code = 1006): void {
   }
   if (code === 4403) {
     authorizationBlocked = true
-    closeAllSse()
     state.readyTopics = []
     state.status = "error"
     frontendTelemetry.websocket("forbidden", undefined, "websocket")
@@ -175,7 +123,6 @@ function failSocket(current: WebSocket, generation: number, code = 1006): void {
   }
   state.status = "reconnecting"
   if (code === 4401) {
-    closeAllSse()
     state.readyTopics = []
     frontendTelemetry.websocket("authorization_expired", undefined, "websocket")
     const retryGeneration = socketGeneration
@@ -185,7 +132,6 @@ function failSocket(current: WebSocket, generation: number, code = 1006): void {
     return
   }
   frontendTelemetry.websocket("reconnecting", undefined, "websocket")
-  activateCompatFallback()
   scheduleReconnect()
 }
 
@@ -207,12 +153,6 @@ function sendSubscription(type: "subscribe" | "unsubscribe", topic: EventTopic):
   if (current?.readyState !== WebSocket.OPEN || state.transport !== "websocket" || state.status !== "connected") return
   try { current.send(JSON.stringify({ type, topic })) }
   catch { failSocket(current, socketGeneration) }
-}
-
-function activateCompatFallback(): void {
-  if (!canConnect() || !state.active || runtimeConfig.events.mode !== "hybrid" || state.transport === "websocket") return
-  for (const topic of handlers.keys()) wireSseCompat(topic)
-  if (!sse.size) state.status = "reconnecting"
 }
 
 function scheduleReconnect(): void {
@@ -241,7 +181,6 @@ async function connectWebSocket(): Promise<void> {
   } catch {
     if (generation === socketGeneration && canConnect()) {
       state.status = "reconnecting"
-      activateCompatFallback()
       scheduleReconnect()
     }
     return
@@ -260,7 +199,6 @@ async function connectWebSocket(): Promise<void> {
   current.onopen = () => {
     if (!isCurrent()) return
     if (!canConnect() || !state.active) return failSocket(current, generation)
-    closeAllSse()
     state.transport = "websocket"
     state.readyTopics = []
     state.status = "connecting"
@@ -341,7 +279,6 @@ function subscribe(topic: EventTopic, handler: Handler): () => void {
   state.subscriptions = [...handlers.values()].reduce((count, listeners) => count + listeners.size, 0)
 
   if (firstForTopic && canConnect() && socket?.readyState === WebSocket.OPEN) sendSubscription("subscribe", topic)
-  if (state.transport === "sse") activateCompatFallback()
   connectTopics()
 
   return () => {
@@ -350,7 +287,6 @@ function subscribe(topic: EventTopic, handler: Handler): () => void {
     if (!current?.size) {
       handlers.delete(topic)
       setTopicReady(topic, false)
-      closeSse(topic)
       sendSubscription("unsubscribe", topic)
     }
     state.subscriptions = [...handlers.values()].reduce((count, listeners) => count + listeners.size, 0)

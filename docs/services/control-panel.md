@@ -77,7 +77,8 @@ The Panel API is an authenticated **read client** for Gateway's private MCP
 invocation journal via `GET /admin/api/calls/gateway`. The direct Gateway
 reader requires the existing internal service credential and canonical private
 host. Records, their storage, capacity and execution admission are owned by
-Gateway. This is separate from the legacy `/admin/api/calls` database and
-realtime stream; past records remain accessible while the UI/history cutover
-and duplicate reconciliation are planned. No new Panel runtime dependency is
-introduced into Gateway or Hands.
+Gateway. The legacy Panel Calls read/delete/SSE API routes and browser archive
+are retired. The old Panel `public.invocations` table remains only for
+background maintenance and strict schema compatibility until the validated
+forward migration. No new runtime dependency is introduced into Gateway or
+Hands; do not retain migration-only archives after verified cutover.

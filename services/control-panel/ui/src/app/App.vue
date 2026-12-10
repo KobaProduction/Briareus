@@ -28,7 +28,6 @@ import { setLocale } from "@/shared/i18n"
 import { runtimeConfig } from "@/shared/config/runtime"
 import { panelFailure, type PanelFailure } from "@/shared/auth/errors"
 import { accountStore } from "@/entities/provider-account"
-import { callStore } from "@/features/call-history"
 import { settingsStore } from "@/shared/settings/store"
 import { useUiPreferences } from "@/shared/lib/preferences"
 import { frontendTelemetry } from "@/shared/telemetry/client"
@@ -214,7 +213,6 @@ function rememberSession(value: SessionState): void {
   session.value = value
   eventBus.setSessionActive(value.authenticated)
   accountStore.setSessionActive(value.authenticated)
-  callStore.setSessionActive(value.authenticated)
   settingsStore.setSessionActive(value.authenticated)
 }
 function syncIdentity(): void {
@@ -325,7 +323,6 @@ function systemNotification(event: BusEvent) {
 }
 onMounted(() => {
   accountStore.start()
-  callStore.start()
   settingsStore.start()
   stopNavigation = navigation.start()
   window.addEventListener("briareus:auth-expired", expireAuth)
@@ -345,7 +342,6 @@ onBeforeUnmount(() => {
   clearSidebarHoverTimer()
   if (discoveryTimer) clearInterval(discoveryTimer)
   accountStore.stop()
-  callStore.stop()
   settingsStore.stop()
   loadRun += 1
   stopNavigation?.()

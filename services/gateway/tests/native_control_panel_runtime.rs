@@ -627,7 +627,7 @@ async fn gateway_browser_code_pkce_session_csrf_refresh_and_logout_preserve_priv
         .send()
         .await
         .unwrap();
-    assert_eq!(valid.status(), StatusCode::OK);
+    assert_eq!(valid.status(), StatusCode::NOT_FOUND);
     let ws_url = format!("ws://127.0.0.1:{}/api/realtime", fixture.gateway_port);
     let mut req = ws_url.into_client_request().unwrap();
     req.headers_mut()
