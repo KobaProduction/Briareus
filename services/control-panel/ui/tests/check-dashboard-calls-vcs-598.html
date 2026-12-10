@@ -61,7 +61,10 @@ try{
  assert(doc().querySelector('main [role="table"]'),'Recent MCP requests table missing');
  const table=doc().querySelector('main [role="table"]');
  assert(table.textContent.includes('Processing'),'In-flight call state missing');
- assert(table.textContent.includes('Completed (HTTP)'),'Completed HTTP-only response mislabeled');
+ assert([...table.querySelectorAll('[role="row"]')].some(row=>row.textContent.includes('Processing')&&row.textContent.includes('terminal_exec')),'In-flight request must identify its instrument before completion');
+ assert(table.textContent.includes('Audit error'),'Unverified result must report audit failure rather than pretend success');
+ assert(!table.textContent.includes('Completed (HTTP)'),'Misleading HTTP-complete status remains');
+ assert(![...table.querySelectorAll('[role="columnheader"]')].some(el=>el.textContent.trim()==='HTTP'),'HTTP diagnostic column must not appear in tool history');
  assert(table.textContent.includes('Interrupted'),'Interrupted call state missing');
  assert(table.textContent.includes('Failed'),'Failed call state missing');
  assert(doc().body.textContent.includes('Failures in last 100: '),'Failure summary missing from table header');
@@ -83,7 +86,7 @@ try{
  await until(()=>!table.textContent.includes('Processing'),'Broadcast update did not move call to terminal state');
  assert(f.gatewayReads===gatewayReadsBefore,'WS state update dispatched an individual latest-call request');
  assert(table.textContent.includes('Succeeded'),'Completed in-flight call did not show success');
- report('PASS Dashboard restored latest-call table, processing→finished lifecycle, interrupted and HTTP-only states, seconds ticker');
+ report('PASS Dashboard tool-only table, named processing→terminal, interrupted and explicit audit-failure states, seconds ticker');
  const latency=doc().querySelector('[data-testid="dashboard-latency-card"]');
  assert(latency,'Missing latency card');
  const window=latency.querySelector('#dashboard-latency-window');
@@ -108,7 +111,7 @@ try{
    else assert(tablePanel.getBoundingClientRect().top>=grid.getBoundingClientRect().bottom-1,'Gateway table should follow metrics on narrow view '+width);
    assert(!!doc().querySelector('[data-testid="dashboard-latency-card"] #dashboard-latency-window'),'Latency control missing '+width+'px');
    if(width<=390){
-     const markers=[...tablePanel.querySelectorAll('span')].filter(el=>/Failures in last 100:|Processing:|MCP result unavailable:/.test(el.textContent||''));
+     const markers=[...tablePanel.querySelectorAll('span')].filter(el=>/Failures in last 100:|Processing:|Audit errors:/.test(el.textContent||''));
      assert(markers.length>=2&&markers.every(el=>getComputedStyle(el).whiteSpace==='nowrap'),'Gateway status markers wrap internally at '+width+'px: '+JSON.stringify(markers.map(el=>[el.textContent?.trim(),getComputedStyle(el).whiteSpace])));
      const openHistory=[...tablePanel.querySelectorAll('button')].find(el=>el.textContent.includes('Open history'));
      assert(openHistory&&getComputedStyle(openHistory).whiteSpace==='nowrap','Gateway history action wraps internally at '+width+'px');

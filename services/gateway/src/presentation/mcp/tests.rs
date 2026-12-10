@@ -474,7 +474,8 @@ async fn dropped_stream_ends_processing_as_durable_interruption() {
     const CALL: &str = r#"{"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"browser_open","arguments":{}}}"#;
     let app = Router::new().route(
         "/mcp",
-        any(|_req: Request<Body>| async move {
+        any(|req: Request<Body>| async move {
+            let _ = to_bytes(req.into_body(), 65536).await.unwrap();
             Response::builder()
                 .status(StatusCode::OK)
                 .header("content-type", "text/event-stream")
@@ -498,6 +499,7 @@ async fn dropped_stream_ends_processing_as_durable_interruption() {
     assert_eq!(response.status(), StatusCode::OK);
     let pending = gateway.audit_recent(None, 1).await.unwrap();
     assert_eq!(pending["records"][0]["phase"], "processing");
+    assert_eq!(pending["records"][0]["tool"], "browser_open");
     drop(response);
     let interrupted = gateway.audit_recent(None, 1).await.unwrap();
     assert_eq!(interrupted["records"][0]["phase"], "interrupted");
@@ -529,10 +531,13 @@ async fn upstream_connection_failure_is_recorded_as_http_error_not_interrupted()
         )
         .await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    // A failed TCP connection never consumes the request JSON; the raw
+    // transport failure is still audited, but no tool name is invented.
     let recent = gateway.audit_recent(None, 1).await.unwrap();
-    assert_eq!(recent["records"][0]["phase"], "finished");
-    assert_eq!(recent["records"][0]["http_status"], 502);
-    assert_eq!(recent["total_calls"], 1);
+    assert_eq!(recent["records"].as_array().unwrap().len(), 0);
+    assert_eq!(recent["total_calls"], 0);
+    let raw = gateway.audit_page(0, 65536).await.unwrap();
+    assert_eq!(raw["records"][1]["http_status"], 502);
     drop(gateway);
 }
 
@@ -572,17 +577,20 @@ async fn owned_gateway_journal_retains_tool_outcome_with_no_panel_api() {
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(to_bytes(response.into_body(), 65536).await.unwrap(), RESULT);
-    // The test has no Control Panel process. Both records are synchronized.
+    // The test has no Control Panel process. Admission, tool name and
+    // completion are all synchronized before the final response is observed.
     let records = std::fs::read_to_string(root.join("events.ndjson")).unwrap();
     let records: Vec<serde_json::Value> = records
         .lines()
         .map(|s| serde_json::from_str(s).unwrap())
         .collect();
-    assert_eq!(records.len(), 2);
+    assert_eq!(records.len(), 3);
     assert_eq!(records[0]["subject"], "alice");
     assert_eq!(records[0]["service"], "github");
-    assert_eq!(records[1]["mcp_outcome"], "tool_error");
+    assert_eq!(records[1]["event"], "identified");
     assert_eq!(records[1]["tool"], "list_actions");
+    assert_eq!(records[2]["mcp_outcome"], "tool_error");
+    assert_eq!(records[2]["tool"], "list_actions");
     let encoded = serde_json::to_string(&records).unwrap();
     assert!(!encoded.contains("never store"));
     assert!(!encoded.contains("secret output"));

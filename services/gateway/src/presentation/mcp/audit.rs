@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
-const MAX_RESPONSE_BYTES: usize = 16 * 1024;
+const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_NAME_BYTES: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,11 +47,11 @@ pub(super) struct Observer {
     sse_mode: bool,
 }
 
-fn valid_name(s: &str) -> bool {
+pub(super) fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_NAME_BYTES
         && s.bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-' | b'.'))
 }
 fn valid_id(id: &Value) -> bool {
     match id {
@@ -124,6 +124,10 @@ impl Observer {
         };
         self.request_id = Some(id.clone());
         self.tool = Some(name.to_string());
+    }
+
+    pub(super) fn tool_name(&self) -> Option<String> {
+        self.tool.clone()
     }
 
     pub(super) fn response_mode(&mut self, content_type: Option<&str>) -> bool {
@@ -201,9 +205,19 @@ impl Observer {
 
     pub(super) fn finish(mut self, status: u16, completed: bool) -> Option<ToolObservation> {
         self.tool.as_ref()?;
-        if completed && status < 400 && !self.sse_mode && !self.response_overflow {
-            let body = std::mem::take(&mut self.response_json);
-            self.match_response(&body);
+        if completed && status < 400 {
+            if self.sse_mode {
+                if !self.sse_line.is_empty() {
+                    self.sse_complete_line();
+                }
+                if !self.sse_overflow && !self.sse_data.is_empty() {
+                    let body = std::mem::take(&mut self.sse_data);
+                    self.match_response(&body);
+                }
+            } else if !self.response_overflow {
+                let body = std::mem::take(&mut self.response_json);
+                self.match_response(&body);
+            }
         }
         Some(ToolObservation {
             tool: self.tool?,
@@ -387,6 +401,39 @@ mod tests {
         assert_eq!(
             probe.finish(200, false).unwrap().outcome,
             ResultKind::Unknown
+        );
+    }
+
+    #[test]
+    fn large_valid_tool_response_is_classified_without_false_unknown() {
+        let mut probe = Observer::default();
+        request(&mut probe);
+        probe.response_mode(Some("application/json"));
+        let response = format!(
+            r#"{{"jsonrpc":"2.0","id":42,"result":{{"content":[{{"type":"text","text":"{}"}}],"isError":true}}}}"#,
+            "a".repeat(32 * 1024)
+        );
+        for chunk in response.as_bytes().chunks(777) {
+            probe.response_chunk(chunk);
+        }
+        assert_eq!(
+            probe.finish(200, true).unwrap().outcome,
+            ResultKind::ToolError
+        );
+    }
+
+    #[test]
+    fn sse_result_without_trailing_blank_line_is_classified() {
+        let mut probe = Observer::default();
+        request(&mut probe);
+        probe.response_mode(Some("text/event-stream"));
+        probe.response_chunk(
+            br#"event: message
+data: {"jsonrpc":"2.0","id":42,"result":{"isError":false}}"#,
+        );
+        assert_eq!(
+            probe.finish(200, true).unwrap().outcome,
+            ResultKind::Succeeded
         );
     }
 

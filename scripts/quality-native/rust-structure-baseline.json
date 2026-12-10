@@ -235,15 +235,9 @@
       "max_nesting": 5,
       "args": 1
     },
-    "services/gateway/src/presentation/mcp/journal.rs::AuditJournal::open#0": {
-      "lines": 85,
-      "branch_score": 23,
-      "max_nesting": 3,
-      "args": 2
-    },
     "services/gateway/src/presentation/mcp/mod.rs::McpGateway::handle#0": {
-      "lines": 245,
-      "branch_score": 39,
+      "lines": 227,
+      "branch_score": 32,
       "max_nesting": 2,
       "args": 5
     },

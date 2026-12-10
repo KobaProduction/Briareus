@@ -95,9 +95,10 @@ WebSocket and sends a distinct unavailable event on source failure. The
 full Calls history is a separately authorized cursor-paginated read, requested
 only when the operator explores older entries. The old `mcp.calls` topic
 continues to mean historical Panel-owned archive and is **not** authoritative
-for new public MCP traffic. Counts distinguish all retained admissions from
-recent-window status/error breakdowns; an HTTP 2xx completion without a parsed
-MCP outcome is **not** a confirmed successful tool execution. Journal capacity
+for new public MCP traffic. Counts in the operator tool history include only recognized `tools/call`
+admissions, not protocol initialization or discovery traffic. The raw
+Gateway audit retains all transport admissions. Unverifiable MCP outcomes
+remain explicit **audit errors**, never presumed tool success. Journal capacity
 and byte counts belong in owner diagnostics, not routine Dashboard KPIs.
 
 This section owns the cross-service rule. Owner UI details live in

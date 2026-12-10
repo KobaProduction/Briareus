@@ -21,26 +21,25 @@ let unsubscribeGateway: undefined | (() => void)
 const nextBefore = ref<number | null>(null)
 const hasMore = ref(false)
 const rows = computed(() => records.value.filter(record =>
-  [record.service, record.tool ?? "", String(record.http_status ?? "")].some(value => value.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())),
+  [record.service, record.tool ?? ""].some(value => value.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())),
 ))
 const recentFailures = computed(() => snapshot.value?.records.filter(record => ["failed", "interrupted"].includes(lifecycle(record))).length ?? 0)
 const recentProcessing = computed(() => snapshot.value?.records.filter(record => lifecycle(record) === "processing").length ?? 0)
-const recentHttpOnly = computed(() => snapshot.value?.records.filter(record => lifecycle(record) === "http_complete").length ?? 0)
+const recentAuditErrors = computed(() => snapshot.value?.records.filter(record => lifecycle(record) === "audit_failure").length ?? 0)
 const columns = computed<DataTableColumn[]>(() => [
   { title: t("calls.time"), dataIndex: "occurred_at_ms", key: "time", width: 210, sortable: false },
   { title: t("calls.module"), dataIndex: "service", key: "service", width: 140, sortable: false },
   { title: t("calls.tool"), dataIndex: "tool", key: "tool", sortable: false },
   { title: t("common.status"), dataIndex: "mcp_outcome", key: "status", width: 135, sortable: false },
-  { title: "HTTP", dataIndex: "http_status", key: "http_status", width: 75, sortable: false },
   { title: t("calls.duration"), dataIndex: "duration_ms", key: "duration", width: 110, sortable: false, align: "right" },
 ])
-function lifecycle(record: GatewayInvocation): "processing" | "interrupted" | "succeeded" | "failed" | "http_complete" {
+function lifecycle(record: GatewayInvocation): "processing" | "interrupted" | "succeeded" | "failed" | "audit_failure" {
   const phase = record.phase ?? (record.duration_ms === null ? "processing" : "finished")
   if (phase === "processing") return "processing"
   if (phase === "interrupted" || record.mcp_outcome === "interrupted") return "interrupted"
   if (record.mcp_outcome === "tool_error" || record.mcp_outcome === "rpc_error" || (record.http_status !== null && record.http_status >= 400)) return "failed"
   if (record.mcp_outcome === "succeeded") return "succeeded"
-  return "http_complete"
+  return "audit_failure"
 }
 function status(record: GatewayInvocation): string {
   const state = lifecycle(record)
@@ -127,7 +126,7 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
       <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
         <span v-if="snapshot" class="whitespace-nowrap text-xs tabular-nums text-destructive">{{ t('calls.recentFailures', { count: formatNumber(recentFailures) }) }}</span>
         <span v-if="snapshot && recentProcessing" class="whitespace-nowrap text-xs tabular-nums text-amber-600 dark:text-amber-400">{{ t('calls.recentProcessing', { count: formatNumber(recentProcessing) }) }}</span>
-        <span v-if="snapshot && recentHttpOnly" class="whitespace-nowrap text-xs tabular-nums text-muted-foreground" :title="t('calls.gatewayHttpHint')">{{ t('calls.recentHttpOnly', { count: formatNumber(recentHttpOnly) }) }}</span>
+        <span v-if="snapshot && recentAuditErrors" class="whitespace-nowrap text-xs tabular-nums text-muted-foreground" :title="t('calls.gatewayHttpHint')">{{ t('calls.recentAuditErrors', { count: formatNumber(recentAuditErrors) }) }}</span>
         <Button v-if="compact" size="sm" variant="outline" class="shrink-0 whitespace-nowrap" @click="navigation.navigate('calls')">{{ t("calls.gatewayHistoryAction") }}</Button>
       </div>
     </div>
@@ -152,7 +151,7 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
     >
       <template #bodyCell="{ column, record, value }">
         <template v-if="column.key === 'time'"><RelativeTime v-if="record.occurred_at_ms > 0" class="whitespace-nowrap tabular-nums" :value="new Date(record.occurred_at_ms)" :interval-ms="1000" seconds-only /><span v-else>—</span></template>
-        <template v-else-if="column.key === 'status'"><span :class="lifecycle(record) === 'succeeded' ? 'text-emerald-600 dark:text-emerald-400' : lifecycle(record) === 'failed' || lifecycle(record) === 'interrupted' ? 'text-destructive' : lifecycle(record) === 'processing' ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'" :title="lifecycle(record) === 'http_complete' ? t('calls.gatewayHttpHint') : undefined">{{ status(record) }}</span></template>
+        <template v-else-if="column.key === 'status'"><span :class="lifecycle(record) === 'succeeded' ? 'text-emerald-600 dark:text-emerald-400' : lifecycle(record) === 'failed' || lifecycle(record) === 'interrupted' ? 'text-destructive' : lifecycle(record) === 'processing' ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'" :title="lifecycle(record) === 'audit_failure' ? t('calls.gatewayHttpHint') : undefined">{{ status(record) }}</span></template>
         <template v-else-if="column.key === 'duration'"><span class="tabular-nums">{{ record.duration_ms === null ? '—' : formatDuration(record.duration_ms) }}</span></template>
         <template v-else><span class="break-all">{{ value ?? '—' }}</span></template>
       </template>

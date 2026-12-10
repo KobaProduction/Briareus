@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use super::audit::ToolObservation;
 
 const MAX_RECORD_BYTES: usize = 2048;
-const OUTCOME_RESERVE: u64 = 512;
+const COMPLETION_RESERVE: u64 = 512;
+const IDENTIFY_RESERVE: u64 = 256;
+const OUTCOME_RESERVE: u64 = COMPLETION_RESERVE + IDENTIFY_RESERVE;
 pub(super) const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -38,11 +40,13 @@ struct JournalFile {
     pending: u64,
     poisoned: bool,
     calls: Vec<IndexedCall>,
+    tool_count: usize,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct IndexedCall {
     started_at: u64,
     completed_at: Option<u64>,
+    tool: Option<String>,
     // Only admissions created in this process can still be active.
     active: bool,
 }
@@ -71,6 +75,38 @@ fn serialize(record: Value) -> Result<Vec<u8>, JournalError> {
     bytes.push(b'\n');
     Ok(bytes)
 }
+fn replay_record(calls: &mut Vec<IndexedCall>, record: &Value, offset: u64) {
+    match record.get("event").and_then(Value::as_str) {
+        Some("started") if record.get("id").and_then(Value::as_u64) == Some(offset) => {
+            calls.push(IndexedCall {
+                started_at: offset,
+                completed_at: None,
+                tool: None,
+                active: false,
+            });
+        }
+        Some("identified" | "completed") => {
+            let Some(id) = record.get("id").and_then(Value::as_u64) else {
+                return;
+            };
+            let Ok(index) = calls.binary_search_by_key(&id, |c| c.started_at) else {
+                return;
+            };
+            if calls[index].tool.is_none()
+                && let Some(name) = record.get("tool").and_then(Value::as_str)
+                && super::audit::valid_name(name)
+            {
+                calls[index].tool = Some(name.to_string());
+            }
+            if record["event"] == "completed" {
+                calls[index].completed_at = Some(offset);
+                calls[index].active = false;
+            }
+        }
+        _ => {}
+    }
+}
+
 fn read_record(file: &mut File, offset: u64) -> Result<Value, JournalError> {
     file.seek(SeekFrom::Start(offset))
         .map_err(|_| JournalError)?;
@@ -162,24 +198,7 @@ impl AuditJournal {
                 return Err(JournalError);
             }
             let record: Value = serde_json::from_slice(&line).map_err(|_| JournalError)?;
-            match record.get("event").and_then(Value::as_str) {
-                Some("started") if record.get("id").and_then(Value::as_u64) == Some(length) => {
-                    calls.push(IndexedCall {
-                        started_at: length,
-                        completed_at: None,
-                        active: false,
-                    });
-                }
-                Some("completed") => {
-                    if let Some(id) = record.get("id").and_then(Value::as_u64)
-                        && let Ok(index) = calls.binary_search_by_key(&id, |c| c.started_at)
-                    {
-                        calls[index].completed_at = Some(length);
-                        calls[index].active = false;
-                    }
-                }
-                _ => {}
-            }
+            replay_record(&mut calls, &record, length);
             length += n as u64;
         }
         file.seek(SeekFrom::End(0)).map_err(|_| JournalError)?;
@@ -189,6 +208,7 @@ impl AuditJournal {
             cap: max_bytes,
             pending: 0,
             poisoned: false,
+            tool_count: calls.iter().filter(|entry| entry.tool.is_some()).count(),
             calls,
         }))))
     }
@@ -234,6 +254,7 @@ impl AuditJournal {
             inner.calls.push(IndexedCall {
                 started_at: id,
                 completed_at: None,
+                tool: None,
                 active: true,
             });
             inner.pending += 1;
@@ -244,6 +265,39 @@ impl AuditJournal {
                 started,
                 finalized: false,
             })
+        })
+        .await
+        .map_err(|_| JournalError)?
+    }
+
+    /// Persist only the validated tool name after the request body is parsed,
+    /// before the upstream Hand starts executing that tool. Never persist args.
+    pub(super) async fn identify(&self, id: u64, tool: String) -> Result<(), JournalError> {
+        if !super::audit::valid_name(&tool) {
+            return Err(JournalError);
+        }
+        let journal = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut inner = journal.0.lock().map_err(|_| JournalError)?;
+            let index = inner
+                .calls
+                .binary_search_by_key(&id, |c| c.started_at)
+                .map_err(|_| JournalError)?;
+            if inner.calls[index].tool.is_some() {
+                return Ok(());
+            }
+            if !inner.calls[index].active {
+                return Err(JournalError);
+            }
+            let value = json!({"event":"identified", "id":id, "tool":tool});
+            let data = serialize(value)?;
+            if data.len() as u64 > IDENTIFY_RESERVE {
+                return Err(JournalError);
+            }
+            inner.append(&data)?;
+            inner.calls[index].tool = Some(tool);
+            inner.tool_count += 1;
+            Ok(())
         })
         .await
         .map_err(|_| JournalError)?
@@ -322,10 +376,12 @@ impl AuditJournal {
             let end = before.map_or(inner.calls.len(), |cursor| {
                 inner.calls.partition_point(|entry| entry.started_at < cursor)
             });
-            let first = end.saturating_sub(limit);
+            let selected: Vec<_> = inner.calls[..end].iter().rev()
+                .filter(|call| call.tool.is_some()).take(limit + 1).collect();
+            let has_more = selected.len() > limit;
             let mut reader = inner.file.try_clone().map_err(|_| JournalError)?;
-            let mut records = Vec::with_capacity(end-first);
-            for call in inner.calls[first..end].iter().rev() {
+            let mut records = Vec::with_capacity(limit);
+            for call in selected.into_iter().take(limit) {
                 let started = read_record(&mut reader, call.started_at)?;
                 let completed = call.completed_at.map(|offset| read_record(&mut reader, offset)).transpose()?;
                 let phase = match completed.as_ref() {
@@ -340,7 +396,7 @@ impl AuditJournal {
                     "id":call.started_at,
                     "service":started.get("service").and_then(Value::as_str).unwrap_or(""),
                     "occurred_at_ms":started.get("at_ms").and_then(Value::as_u64).unwrap_or(0),
-                    "tool":completed.as_ref().and_then(|v|v.get("tool")).cloned().unwrap_or(Value::Null),
+                    "tool":call.tool,
                     "http_status":completed.as_ref().and_then(|v|v.get("http_status")).cloned().unwrap_or(Value::Null),
                     "mcp_outcome":completed.as_ref().and_then(|v|v.get("mcp_outcome")).cloned().unwrap_or(Value::Null),
                     "duration_ms":completed.as_ref().and_then(|v|v.get("duration_ms")).cloned().unwrap_or(Value::Null),
@@ -348,8 +404,8 @@ impl AuditJournal {
             }
             Ok(json!({
                 "version":1,"records":records,"limit":limit,
-                "total_calls":inner.calls.len(),
-                "has_more":first>0,
+                "total_calls":inner.tool_count,
+                "has_more":has_more,
                 "next_before":records.last().and_then(|v|v.get("id")).cloned().unwrap_or(Value::Null),
                 "journal_bytes":inner.bytes,"journal_limit_bytes":inner.cap,
                 "scan_limited":false
@@ -375,6 +431,10 @@ impl AuditJournal {
 }
 
 impl AuditTicket {
+    pub(super) fn id(&self) -> u64 {
+        self.id
+    }
+
     pub(super) async fn complete(
         mut self,
         http_status: u16,
@@ -386,7 +446,7 @@ impl AuditTicket {
             "event":"completed", "id":self.id, "at_ms":now_ms(),
             "duration_ms":self.started.elapsed().as_secs_f64()*1000.0,
             "http_status":http_status, "mcp_outcome":status,
-            "tool":tool_name,
+            "tool":tool_name.clone(),
         });
         let id = self.id;
         let journal = self.journal.clone();
@@ -400,12 +460,18 @@ impl AuditTicket {
                 return Ok(());
             }
             let data = serialize(value)?;
-            if data.len() as u64 > OUTCOME_RESERVE {
+            if data.len() as u64 > COMPLETION_RESERVE {
                 return Err(JournalError);
             }
             let completed_at = inner.bytes;
             inner.append(&data)?;
             inner.calls[index].completed_at = Some(completed_at);
+            if inner.calls[index].tool.is_none()
+                && let Some(tool) = tool_name
+            {
+                inner.calls[index].tool = Some(tool);
+                inner.tool_count += 1;
+            }
             inner.calls[index].active = false;
             inner.pending = inner.pending.saturating_sub(1);
             Ok(())
@@ -448,7 +514,7 @@ impl Drop for AuditTicket {
             inner.poisoned = true;
             return;
         };
-        if data.len() as u64 > OUTCOME_RESERVE {
+        if data.len() as u64 > COMPLETION_RESERVE {
             inner.poisoned = true;
             return;
         }
@@ -504,18 +570,24 @@ mod tests {
         .await
         .unwrap();
         let unknown = journal
-            .begin("ghidra", &principal(), &Method::GET)
+            .begin("ghidra", &principal(), &Method::POST)
+            .await
+            .unwrap();
+        journal
+            .identify(unknown.id(), "run_analysis".into())
             .await
             .unwrap();
         let processing = journal.recent(None, 1).await.unwrap();
         assert_eq!(processing["records"][0]["phase"], "processing");
+        assert_eq!(processing["records"][0]["tool"], "run_analysis");
         drop(unknown);
         let rows = journal.read_all().unwrap();
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
         assert_eq!(rows[0]["event"], "started");
         assert_eq!(rows[1]["mcp_outcome"], "succeeded");
         assert_eq!(rows[2]["service"], "ghidra");
-        assert_eq!(rows[3]["mcp_outcome"], "interrupted");
+        assert_eq!(rows[3]["tool"], "run_analysis");
+        assert_eq!(rows[4]["mcp_outcome"], "interrupted");
         let interrupted = journal.recent(None, 1).await.unwrap();
         assert_eq!(interrupted["records"][0]["phase"], "interrupted");
         assert!(journal.page(1, 2048).await.is_err());
@@ -553,11 +625,21 @@ mod tests {
             .begin("ghidra", &principal(), &Method::POST)
             .await
             .unwrap()
-            .complete(500, None)
+            .complete(
+                500,
+                Some(ToolObservation {
+                    tool: "worker_status".into(),
+                    outcome: super::super::audit::ResultKind::RpcError,
+                }),
+            )
             .await
             .unwrap();
         let running = journal
             .begin("playwright", &principal(), &Method::POST)
+            .await
+            .unwrap();
+        journal
+            .identify(running.id(), "browser_open".into())
             .await
             .unwrap();
         let recent = journal.recent(None, 3).await.unwrap();
@@ -601,7 +683,13 @@ mod tests {
                 .begin("ghidra", &principal(), &Method::POST)
                 .await
                 .unwrap()
-                .complete(200, None)
+                .complete(
+                    200,
+                    Some(ToolObservation {
+                        tool: "list_actions".into(),
+                        outcome: super::super::audit::ResultKind::Succeeded,
+                    }),
+                )
                 .await
                 .unwrap();
         }
@@ -639,6 +727,43 @@ mod tests {
         assert_eq!(
             reopened.recent(None, 100).await.unwrap()["total_calls"],
             180
+        );
+        drop(reopened);
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn protocol_requests_remain_in_raw_audit_but_not_tool_history() {
+        let path = temp();
+        let journal = AuditJournal::open(&path, MAX_BYTES).unwrap();
+        journal
+            .begin("server", &principal(), &Method::POST)
+            .await
+            .unwrap()
+            .complete(200, None)
+            .await
+            .unwrap();
+        let running = journal
+            .begin("server", &principal(), &Method::POST)
+            .await
+            .unwrap();
+        journal
+            .identify(running.id(), "list.tools".into())
+            .await
+            .unwrap();
+        let current = journal.recent(None, 100).await.unwrap();
+        assert_eq!(current["total_calls"], 1);
+        assert_eq!(current["records"].as_array().unwrap().len(), 1);
+        assert_eq!(current["records"][0]["tool"], "list.tools");
+        assert_eq!(current["records"][0]["phase"], "processing");
+        assert_eq!(journal.read_all().unwrap().len(), 4);
+        drop(running);
+        drop(journal);
+        let reopened = AuditJournal::open(&path, MAX_BYTES).unwrap();
+        assert_eq!(reopened.recent(None, 100).await.unwrap()["total_calls"], 1);
+        assert_eq!(
+            reopened.recent(None, 100).await.unwrap()["records"][0]["tool"],
+            "list.tools"
         );
         drop(reopened);
         fs::remove_dir_all(path).unwrap();
@@ -683,6 +808,13 @@ mod tests {
             .unwrap()
             .write_all(&serialize(record).unwrap())
             .unwrap();
+        let identified = json!({"event":"identified", "id":0, "tool":"terminal_exec"});
+        OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(&serialize(identified).unwrap())
+            .unwrap();
         let reopened = AuditJournal::open(&path, MAX_BYTES).unwrap();
         let latest = reopened.recent(None, 1).await.unwrap();
         assert_eq!(latest["records"][0]["phase"], "interrupted");
@@ -696,13 +828,15 @@ mod tests {
     async fn completed_http_without_observable_tool_result_is_finished_not_pending() {
         let path = temp();
         let journal = AuditJournal::open(&path, MAX_BYTES).unwrap();
-        journal
+        let pending = journal
             .begin("server", &principal(), &Method::POST)
             .await
-            .unwrap()
-            .complete(200, None)
+            .unwrap();
+        journal
+            .identify(pending.id(), "terminal_exec".into())
             .await
             .unwrap();
+        pending.complete(200, None).await.unwrap();
         let latest = journal.recent(None, 1).await.unwrap();
         assert_eq!(latest["records"][0]["phase"], "finished");
         assert_eq!(latest["records"][0]["mcp_outcome"], "unknown");

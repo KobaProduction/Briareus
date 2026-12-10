@@ -95,7 +95,7 @@ const gatewayPage = (limit: number, before?: number) => {
     return {
       id: 1000 - index * 2,
       service: index % 3 === 0 ? "server" : "playwright",
-      tool: ongoing || interrupted ? null : index % 3 === 0 ? "terminal_exec" : "browser_open",
+      tool: index % 3 === 0 ? "terminal_exec" : "browser_open",
       occurred_at_ms: Date.parse(sample.occurred_at) - index * 30000,
       phase, mcp_outcome,
       http_status: ongoing || interrupted ? null : failed ? 500 : 200,

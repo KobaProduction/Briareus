@@ -165,8 +165,8 @@ fallback. Public MCP agents cannot edit this registry.
 
 ## Shared live Gateway audit snapshots (#598)
 
-The Panel API is a read client of Gateway's protected latest-100 audit
-projection. One bounded read per node every five seconds is coalesced and
+The Panel API is a read client of Gateway's protected latest-100 **tool-call**
+audit projection; transport-only MCP requests remain in the private raw audit. One bounded read per node every five seconds is coalesced and
 published as `gateway.calls` snapshots on the existing authenticated realtime
 WebSocket (through the public Gateway relay). All subscribers observe the same
 node-wide event; initial subscription/reconnect uses the API event cache,

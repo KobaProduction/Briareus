@@ -42,7 +42,9 @@ must be recorded before dispatch. No audit mode flags, additional environment
 variables, MCP-to-MCP proxy, or Control Panel API write callbacks are used.
 
 The passive JSON-RPC/SSE observer classifies verified tool outcomes without
-rewriting upstream streams. Internal native Ghidra job and engine diagnostics
+rewriting upstream streams, and persists the tool identity before completion.
+The operator-facing projection filters out protocol-only requests; raw
+transport evidence, including HTTP codes, remains private and durable. Internal native Ghidra job and engine diagnostics
 remain Hand-owned; Hands export technical metrics and logs independently to
 OTLP. Control Panel API is a read client for Gateway's private audit, not an
 execution dependency. Historical audit rows remain preserved, but no legacy

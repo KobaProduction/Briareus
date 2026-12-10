@@ -74,6 +74,44 @@ async fn finish_early_response(ticket: AuditTicket, response: Response) -> Respo
     response
 }
 
+fn inspected_request_stream(
+    body: Body,
+    observer: Option<Arc<std::sync::Mutex<audit::Observer>>>,
+    journal: AuditJournal,
+    id: u64,
+) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Send {
+    futures_util::stream::unfold(
+        (Box::pin(body.into_data_stream()), observer, journal, id),
+        |(mut input, observer, journal, id)| async move {
+            match input.next().await {
+                Some(item) => {
+                    if let (Some(probe), Ok(bytes)) = (&observer, &item)
+                        && let Ok(mut probe) = probe.lock()
+                    {
+                        probe.request_chunk(bytes);
+                    }
+                    Some((item, (input, observer, journal, id)))
+                }
+                None => {
+                    let tool = observer.as_ref().and_then(|shared| {
+                        let mut probe = shared.lock().ok()?;
+                        probe.request_complete();
+                        probe.tool_name()
+                    });
+                    if let Some(tool) = tool
+                        && journal.identify(id, tool).await.is_err()
+                    {
+                        let error =
+                            std::io::Error::other("Gateway audit tool identification failed");
+                        return Some((Err(axum::Error::new(error)), (input, None, journal, id)));
+                    }
+                    None
+                }
+            }
+        },
+    )
+}
+
 fn session_failure(status: StatusCode) -> Response {
     match status {
         StatusCode::SERVICE_UNAVAILABLE => {
@@ -326,29 +364,11 @@ impl McpGateway {
         } else {
             None
         };
-        let request_observer = audit.as_ref().map(AuditTap::observer);
-        let request_stream = futures_util::stream::unfold(
-            (Box::pin(body.into_data_stream()), request_observer),
-            |(mut input, observer)| async move {
-                match input.next().await {
-                    Some(item) => {
-                        if let (Some(probe), Ok(bytes)) = (&observer, &item)
-                            && let Ok(mut probe) = probe.lock()
-                        {
-                            probe.request_chunk(bytes);
-                        }
-                        Some((item, (input, observer)))
-                    }
-                    None => {
-                        if let Some(probe) = observer
-                            && let Ok(mut probe) = probe.lock()
-                        {
-                            probe.request_complete();
-                        }
-                        None
-                    }
-                }
-            },
+        let request_stream = inspected_request_stream(
+            body,
+            audit.as_ref().map(AuditTap::observer),
+            self.audit_journal.clone(),
+            ticket.id(),
         );
         let mut outbound = self
             .client

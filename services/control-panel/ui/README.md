@@ -249,7 +249,8 @@ realtime snapshot reconciles the counter and rows without a duplicate client
 cache; errors remain visible. Dashboard displays a **compact
 recent-MCP-calls table** (up to 12 of the latest Gateway admissions), with
 relative **seconds-ago** timestamps refreshed every second, service, tool,
-status, HTTP code and duration. On wide desktop the cards are a compact 2×2
+status and duration. HTTP response codes remain available in the private
+Gateway audit but are not a column of the MCP tool activity view. On wide desktop the cards are a compact 2×2
 block to the **left** of the recent-call table; on narrower layouts, the table
 follows below. A status summary for the latest 100 calls distinguishes errors,
 processing and unknown MCP results without duplicating the cumulative count.
@@ -270,11 +271,11 @@ cards stay in their own routes. Both recent/history tables use the same
 
 Gateway's read model exposes transport phases explicitly: `processing` after
 durable admission, `finished` after a complete response, and `interrupted`
-after disconnect or recovered unfinished admission. A finished HTTP 2xx
-response whose exact MCP result cannot be inspected is labelled **Completed
-(HTTP)**, never falsely reported as tool success or as permanently
-`Unconfirmed`; failure, tool-success and transport interruption remain
-distinct. The passive observer never stores raw request or result bodies.
+after disconnect or recovered unfinished admission. The live tool history contains only recognized `tools/call` admissions;
+validated tool names are visible already during processing. A completed tool
+response without a verifiable JSON-RPC outcome is shown as **Audit error**,
+not as a fictitious tool success or the misleading **Completed (HTTP)**.
+Tool failure, tool success, observation errors and interruption are distinct. The passive observer never stores raw request or result bodies.
 
 MCP Calls pages through all *retained* Gateway entries using explicit byte-offset
 start IDs; batches are bounded to 100, but the history and cumulative count

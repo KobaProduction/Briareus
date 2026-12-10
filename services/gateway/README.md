@@ -247,7 +247,10 @@ must arrange owner-authorized retention/archiving before exhaustion. Journal
 files must never be truncated or deleted under a running Gateway.
 
 Each admitted exchange synchronizes a `started` record before the first
-upstream byte is sent, and a distinct `completed` record at response EOF.
+upstream byte is sent. For parsed `tools/call` JSON-RPC requests, Gateway then
+synchronizes a small `identified` record containing only the validated tool
+name as soon as the Hand consumes the request body, before execution finishes.
+The terminal `completed` record is synchronized at response EOF.
 Early upstream connect, timeout or protocol rejection writes the actual
 returned HTTP error code as a terminal record. A dropped response/transport
 ticket appends a synchronized **interrupted** terminal record; a process crash
@@ -258,9 +261,12 @@ unpaired historical admission is classified **interrupted**, never live
 A completed HTTP response whose exact JSON-RPC result cannot be observed is
 `finished` with an **unknown MCP tool result**; it is not misrepresented
 as successful tool execution. The bounded passive observer inspects at most
-16 KiB of a `tools/call` request and 16 KiB of a JSON result or individual
+16 KiB of a `tools/call` request and 64 KiB of a JSON result or individual
 SSE event, correlates matching JSON-RPC IDs, and differentiates `isError` and
-protocol errors. Large, incomplete and encoded results remain `unknown`.
+protocol errors. A matching JSON-RPC result explicitly yields success or
+error. Oversized, incomplete and encoded outputs are **audit observation
+failures**, never fabricated successes; their original transport bytes remain
+unaltered.
 Raw arguments, native output, credentials and MCP session IDs never enter the
 journal. The original HTTP stream and backpressure remain unchanged.
 
@@ -280,8 +286,10 @@ after Gateway journal acceptance; no legacy publisher remains in the final
 source or deployed runtime.
 Gateway's protected read-only projection is
 `GET /internal/audit/v1/recent?limit=<1..100>&before=<start-byte-offset>`
-(`before` optional). It paginates all retained admissions newest-first;
-each page includes an exact cumulative `total_calls`, `has_more`,
+(`before` optional). It paginates only verified `tools/call` admissions newest-first, excluding
+initialization, `tools/list` and other protocol traffic; the raw audit still
+retains every admission. Each page includes the exact cumulative number of
+identified tool calls in `total_calls`, `has_more`,
 `next_before`, journal occupied/capacity bytes and safely joined completion
 outcomes. The admission counter is rebuilt from the fully validated journal
 at startup and updated only after the synchronized append; an index of small
