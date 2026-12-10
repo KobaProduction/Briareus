@@ -1,6 +1,5 @@
 use briareus_control_panel_api::{
     accounts::Accounts,
-    audit::Audit,
     crypto::CredentialCipher,
     database::Database,
     identity::ServiceToken,
@@ -14,10 +13,6 @@ pub async fn exercise(db: Database) {
     let cipher = CredentialCipher::new(&fernet::Fernet::generate_key()).unwrap();
     let accounts = Accounts::new(db.clone(), cipher.clone());
     let policies = Policies::new(db.clone(), cipher);
-    let audit = Audit::new(db.clone(), policies.clone());
-    let audit_reader = audit.clone();
-    // Each contract shares a disposable database; normalize audit defaults.
-    policies.set_audit(Default::default()).await.unwrap();
     use briareus_control_panel_api::policies::{CommitIdentity, GitPolicy, GitProvider};
     let configured = CommitIdentity {
         name: "Fixture Agent".into(),
@@ -48,7 +43,6 @@ pub async fn exercise(db: Database) {
     let app = router(InternalState {
         accounts,
         policies,
-        audit,
         skills: briareus_control_panel_api::skills::SkillsClient::new(
             &ServiceToken::new("fixture-service-token").unwrap(),
         )
@@ -311,6 +305,5 @@ pub async fn exercise(db: Database) {
         .await
         .unwrap();
     assert_eq!(old_recent.status(), StatusCode::NOT_FOUND);
-    assert_eq!(audit_reader.recent(100).await.unwrap().count, 0);
     task.abort();
 }

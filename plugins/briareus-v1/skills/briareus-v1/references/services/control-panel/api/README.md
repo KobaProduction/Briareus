@@ -1,9 +1,9 @@
 # Briareus V1 Control Panel API
 
-Native Rust API for account administration, policy management, invocation
-audit, cached snapshots and panel HTTP/realtime contracts. In the #594
-feature branch, PostgreSQL provider account and Git/SigNoz policy management
-is delegated to the five owner Hands through fixed private typed clients.
+Native Rust API for account administration, owner policy management,
+cached snapshots and authenticated HTTP/realtime contracts. Gateway owns
+public MCP invocation audit, including durability and history. PostgreSQL provider account and Git/SigNoz policy administration are
+delegated to the five owner Hands through fixed private typed clients.
 SQLite local fixtures and historical legacy tables remain Panel-owned through SQLx and the versioned
 [native schema](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/migrations/README.md). No Python runtime is needed.
 
@@ -79,14 +79,14 @@ initially disabled.
 
 The old private Panel MCP audit ingestion routes `/internal/events`,
 `/internal/events/batch` and `/internal/events/recent` are retired: new
-invocations are recorded only by Gateway. Historical Panel Calls state
-remains a temporary compatibility reader pending its #594 forward cleanup.
+invocations are recorded only by Gateway. Historical Panel invocation rows remain inert in the existing SQL schema
+pending the reviewed #594 forward migration; no active API reader or writer
+uses them.
 
 Realtime fanout is bounded. If a WebSocket receiver falls behind its event
-queue, close it with 1013 rather than silently dropping events. A fresh
-authorized subscription obtains an authoritative persisted MCP Calls snapshot.
-Call deletion and journal clearing publish events on both the established
-management topic and the MCP Calls topic.
+queue, close it with 1013 rather than silently dropping events. Fresh
+authorized Gateway Calls subscriptions receive the cached node-wide Gateway
+snapshot; no Panel audit SSE, delete or clearing topic remains.
 
 Frontend telemetry enters through the authenticated Gateway mutation route
 `POST /api/telemetry`. The API independently requires a verified principal,
@@ -144,8 +144,9 @@ Panel remains optional for Hand operation.
 
 `GET /admin/api/dashboard/workspace` returns only the cached Server Workspace
 statistics and their freshness metadata. It avoids account, legacy audit and
-Ghidra snapshot dependencies, while preserving the previous aggregate
-`/admin/api/dashboard` response unchanged for compatible rolling deployments.
+Ghidra snapshot dependencies, The previous aggregate `/admin/api/dashboard` remains available for accounts,
+Workspace and Ghidra summaries but no longer exposes a misleading Panel-
+owned historical `calls` statistic.
 
 ## Appium dynamic profile administration (#558)
 
@@ -206,7 +207,8 @@ forwards Gateway's bounded cursor-paginated retained history plus cumulative
 response bodies. This endpoint requires the corresponding Gateway
 revision before the current-calls UI is rolled out. The old `/admin/api/calls`
 read/delete and `/admin/api/calls/stream` endpoints are retired with the
-obsolete browser archive. Historical `public.invocations` is still a
-migration-only table until its background maintenance and schema dependencies
-are removed, while Gateway alone owns current invocation audit. Read cursor refers to whole NDJSON lines, not event
+obsolete browser archive. Historical `public.invocations` and `management_config` remain inert
+migration-only tables pending the reviewed schema cutover. The Panel audit
+retention worker, source module, logging settings, cleanup endpoint and
+`mcp.calls` realtime topic are retired; Gateway alone owns current audit. Read cursor refers to whole NDJSON lines, not event
 counts; interruption preserves unmatched `started` events as unknown.

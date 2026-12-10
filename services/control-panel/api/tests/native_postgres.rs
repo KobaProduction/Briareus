@@ -2,8 +2,6 @@
 //! No external connection string or production credential is accepted.
 #[path = "native/accounts_contract.rs"]
 mod accounts_contract;
-#[path = "native/audit_contract.rs"]
-mod audit_contract;
 #[path = "native/internal_contract.rs"]
 mod internal_contract;
 #[path = "native/policy_contract.rs"]
@@ -119,6 +117,22 @@ impl Drop for Postgres {
     }
 }
 
+async fn assert_retired_invocations_preserved(db: &Database, pool: &PgPool) {
+    sqlx::query("INSERT INTO invocations (id,request_id,module,tool,account_id,provider,status,duration_ms,error_type,arguments_json,result_json,error_message,occurred_at) VALUES ('postgres-history','fixture','github','get_commit','','github','success',10.0,'','','','',TIMESTAMP '2026-01-01 00:00:00')")
+        .execute(pool).await.unwrap();
+    db.migrate().await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM invocations WHERE id='postgres-history' AND tool='get_commit'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        count, 1,
+        "migration validation must preserve historical audit"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires explicit disposable local PostgreSQL toolchain"]
 async fn postgres_baseline_fresh_adoption_and_fail_closed() {
@@ -166,7 +180,6 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
 
     accounts_contract::exercise(db.clone()).await;
     policy_contract::exercise(db.clone()).await;
-    audit_contract::exercise(db.clone()).await;
     internal_contract::exercise(db.clone()).await;
     snapshot_contract::exercise(db.clone()).await;
     let legacy = briareus_skills_registry::database::Database::Postgres(pool.clone());
@@ -197,6 +210,7 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
             .is_err()
     );
     db.migrate().await.unwrap();
+    assert_retired_invocations_preserved(&db, &pool).await;
     target.close().await;
     db.close().await;
 

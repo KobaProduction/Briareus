@@ -7,7 +7,7 @@ const flags = { local_first_guidance: true, local_git_transport_enabled: true, r
 const empty = { name: "", email: "" }
 const custom = { name: "Fixture Agent", email: "agent@example.test" }
 const state: SettingsState = {
-  revision: "fixture", management: { logging_enabled: true, logging_capture_payloads: false, logging_retention_days: 30, logging_max_records: 10000, maintenance_interval_minutes: 60 },
+  revision: "fixture",
   terminal: { max_exec_timeout_seconds: 300, max_job_runtime_seconds: 600, max_concurrent_processes: 4 },
   browser: { external_enabled: false, external_mcp_url: "", call_timeout_seconds: 300, auto_disconnect_enabled: false, idle_timeout_seconds: 300, profile_dir_name: "Default", extension_token_configured: false },
   github: { ...flags, commit_identity: custom }, gitlab: { ...flags, commit_identity: empty }, analysis: {}, analysis_error: "",
@@ -21,7 +21,7 @@ test("commit identity is a validated atomic pair, or automatic", () => {
 })
 
 test("other settings saves preserve both provider identities; explicit reset does not affect the other provider", () => {
-  const unrelated = settingsUpdatePayload(state, { logging_retention_days: 90 })
+  const unrelated = settingsUpdatePayload(state, { terminal_max_job_runtime_seconds: 900 })
   expect(unrelated.github_commit_identity).toEqual(custom)
   expect(unrelated.gitlab_commit_identity).toEqual(empty)
   const changed = settingsUpdatePayload(state, { gitlab_commit_identity: { name: "Other", email: "other@example.test" } })

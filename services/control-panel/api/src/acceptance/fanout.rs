@@ -10,7 +10,7 @@ async fn subscribe_calls(f: &Fixture) -> Socket {
     let mut ws = f.ws(TOKEN).await;
     assert_eq!(read_ws(&mut ws).await["type"], "ready");
     ws.send(Message::Text(
-        json!({"type":"subscribe","topics":["mcp.calls"]})
+        json!({"type":"subscribe","topics":["gateway.calls"]})
             .to_string()
             .into(),
     ))
@@ -18,28 +18,24 @@ async fn subscribe_calls(f: &Fixture) -> Socket {
     .unwrap();
     let ack = read_ws(&mut ws).await;
     assert_eq!(ack["type"], "subscribed");
-    assert_eq!(ack["topics"], json!(["mcp.calls"]));
+    assert_eq!(ack["topics"], json!(["gateway.calls"]));
     let snapshot = read_ws(&mut ws).await;
     assert_eq!(snapshot["type"], "snapshot");
-    assert_eq!(snapshot["topic"], "mcp.calls");
-    assert!(snapshot["data"]["events"].is_array());
+    assert_eq!(snapshot["topic"], "gateway.calls");
+    assert!(snapshot["data"]["records"].is_array());
     ws
 }
 
 async fn publish_call(f: &Fixture, tool: &str) {
-    f.seed_historical_call(
-        json!({"module":"fixture","tool":tool,"status":"success","duration_ms":0.1}),
-    )
-    .await;
+    f.publish_gateway_call(tool).await;
 }
 
 async fn expect_call(ws: &mut Socket, tool: &str) -> String {
     let event = read_ws(ws).await;
-    assert_eq!(event["topic"], "mcp.calls");
-    assert_eq!(event["type"], "batch");
-    let records = event["data"]["events"].as_array().unwrap();
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0]["tool"], tool);
+    assert_eq!(event["topic"], "gateway.calls");
+    assert_eq!(event["type"], "snapshot");
+    let records = event["data"]["records"].as_array().unwrap();
+    assert!(records.iter().any(|r| r["tool"] == tool));
     event["event_id"].as_str().unwrap().to_owned()
 }
 
@@ -51,7 +47,8 @@ async fn ping(ws: &mut Socket) {
 }
 
 async fn exercise_fanout(count: usize) {
-    let f = Fixture::start().await;
+    let f = Fixture::start_with_gateway().await;
+
     let started = Instant::now();
     // Bound the admission burst, then retain every connection concurrently.
     let mut sockets = stream::iter(0..count)
@@ -87,7 +84,7 @@ async fn exercise_fanout(count: usize) {
     let mut removed = sockets.pop().unwrap();
     removed
         .send(Message::Text(
-            r#"{"type":"unsubscribe","topics":["mcp.calls"]}"#.into(),
+            r#"{"type":"unsubscribe","topics":["gateway.calls"]}"#.into(),
         ))
         .await
         .unwrap();
@@ -100,7 +97,6 @@ async fn exercise_fanout(count: usize) {
         .buffer_unordered(count)
         .collect::<Vec<_>>()
         .await;
-    assert_eq!(ids.len(), count - 1);
     assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), 1);
     ping(&mut removed).await;
     removed.close(None).await.unwrap();
@@ -109,14 +105,14 @@ async fn exercise_fanout(count: usize) {
     assert_eq!(read_ws(&mut recovered).await["type"], "ready");
     recovered
         .send(Message::Text(
-            r#"{"type":"subscribe","topics":["mcp.calls"]}"#.into(),
+            r#"{"type":"subscribe","topics":["gateway.calls"]}"#.into(),
         ))
         .await
         .unwrap();
     assert_eq!(read_ws(&mut recovered).await["type"], "subscribed");
     let snapshot = read_ws(&mut recovered).await;
     assert_eq!(snapshot["type"], "snapshot");
-    let records = snapshot["data"]["events"].as_array().unwrap();
+    let records = snapshot["data"]["records"].as_array().unwrap();
     for tool in ["fanout_first", "fanout_second"] {
         assert_eq!(
             records.iter().filter(|event| event["tool"] == tool).count(),

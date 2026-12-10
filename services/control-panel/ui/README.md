@@ -153,7 +153,7 @@ actual remote device behavior.
 
 ### Route transitions and preview isolation (#598)
 
-Route-backed sections (Server Files/Terminal/Build caches, Settings Interface/Telemetry/MCP,
+Route-backed sections (Server Files/Terminal/Build caches, Settings Interface/Telemetry,
 Ghidra Projects/Workers and provider Accounts/Parameters) add a browser history
 entry on an actual section change. Back/Forward restores both the hash and
 selected section; route transitions keep the main shell mounted. Playwright's
@@ -299,7 +299,9 @@ Tool failure, tool success, observation errors and interruption are distinct. Th
 MCP Calls pages through all *retained* Gateway entries using explicit byte-offset
 start IDs; batches are bounded to 100, but the history and cumulative count
 are **not truncated to 100**. The obsolete Control Panel archive tab, filters and destructive operations were
-removed; Gateway history remains read-only and append-only. This is not infinite storage:
+removed; Gateway history remains read-only and append-only. The retired MCP
+logging/payload/retention settings tab is also removed: it could not control
+Gateway-owned history, and the old Panel audit cleanup endpoint is unavailable. This is not infinite storage:
 Gateway's existing 256 MiB budget remains fail-closed until an independently
 approved archiving/retention design is implemented. No caller identities,
 arguments or results are revealed in the Gateway projection.

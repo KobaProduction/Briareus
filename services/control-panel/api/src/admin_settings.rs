@@ -1,15 +1,10 @@
 use crate::{
     admin::{AdminState, ApiError},
     policies::{
-        AuditPolicy, BrowserPolicy, CommitIdentity, GitPolicy, GitProvider, SignozPolicy,
-        TerminalPolicy,
+        BrowserPolicy, CommitIdentity, GitPolicy, GitProvider, SignozPolicy, TerminalPolicy,
     },
 };
-use axum::{
-    Json, Router,
-    extract::State,
-    routing::{get, post},
-};
+use axum::{Json, Router, extract::State, routing::get};
 use briareus_owner_accounts::{GitRuntimePolicy, SignozRuntimePolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,7 +13,6 @@ use zeroize::Zeroizing;
 
 #[derive(Serialize)]
 struct Settings {
-    management: AuditPolicy,
     terminal: TerminalPolicy,
     browser: BrowserPolicy,
     github: GitPolicy,
@@ -29,7 +23,7 @@ struct Settings {
 }
 impl Settings {
     fn revision(&self) -> String {
-        let v = json!({"management":self.management,"terminal":self.terminal,"browser":self.browser,
+        let v = json!({"terminal":self.terminal,"browser":self.browser,
             "github":self.github,"gitlab":self.gitlab,"analysis_idle_timeout_seconds":self.analysis["idle_timeout_seconds"].as_f64().unwrap_or(900.0)});
         format!("{:x}", Sha256::digest(v.to_string()))
     }
@@ -72,7 +66,6 @@ fn git_projection(policy: GitRuntimePolicy) -> GitPolicy {
 
 async fn snapshot(s: &AdminState) -> Result<Settings, ApiError> {
     let p = &s.core.policies;
-    let management = p.audit().await?;
     // Server is optional on a V1 node. An absent Server must not make all
     // administrative settings unreadable; its legacy row is display-only.
     let terminal = if s.owners.is_some() && s.hands.connected("server").await {
@@ -107,7 +100,6 @@ async fn snapshot(s: &AdminState) -> Result<Settings, ApiError> {
         ),
     };
     let mut r = Settings {
-        management,
         terminal,
         browser,
         github,
@@ -124,11 +116,6 @@ async fn snapshot(s: &AdminState) -> Result<Settings, ApiError> {
 #[serde(default, deny_unknown_fields)]
 struct Payload {
     expected_revision: String,
-    logging_enabled: bool,
-    logging_capture_payloads: bool,
-    logging_retention_days: i32,
-    logging_max_records: i32,
-    maintenance_interval_minutes: i32,
     terminal_max_concurrent_processes: Option<i32>,
     terminal_max_exec_timeout_seconds: i32,
     terminal_max_job_runtime_seconds: i32,
@@ -154,11 +141,6 @@ impl Default for Payload {
     fn default() -> Self {
         Self {
             expected_revision: String::new(),
-            logging_enabled: true,
-            logging_capture_payloads: true,
-            logging_retention_days: 30,
-            logging_max_records: 10000,
-            maintenance_interval_minutes: 60,
             terminal_max_concurrent_processes: None,
             terminal_max_exec_timeout_seconds: 21600,
             terminal_max_job_runtime_seconds: 43200,
@@ -190,7 +172,6 @@ pub fn routes() -> Router<AdminState> {
             get(grafana).put(grafana_update),
         )
         .route("/admin/api/settings/signoz", get(signoz).put(signoz_update))
-        .route("/admin/api/settings/cleanup-logs", post(cleanup))
 }
 async fn settings(State(s): State<AdminState>) -> Result<Json<Settings>, ApiError> {
     Ok(Json(snapshot(&s).await?))
@@ -213,13 +194,6 @@ async fn update(
     {
         return Err(ApiError::bad("invalid settings bounds"));
     }
-    let management = AuditPolicy {
-        logging_enabled: input.logging_enabled,
-        logging_capture_payloads: input.logging_capture_payloads,
-        logging_retention_days: input.logging_retention_days,
-        logging_max_records: input.logging_max_records,
-        maintenance_interval_minutes: input.maintenance_interval_minutes,
-    };
     let terminal = TerminalPolicy {
         max_concurrent_processes: input
             .terminal_max_concurrent_processes
@@ -255,7 +229,6 @@ async fn update(
         },
     }
     .normalized()?;
-    management.validate()?;
     terminal.validate()?;
     let token = input.browser_extension_token.trim();
     if !token.is_empty() && input.browser_clear_extension_token {
@@ -296,7 +269,6 @@ async fn update(
     // Validate all local fields before issuing the independent provider mutation.
     let analysis = reverse(&s, Some(input.reverse_idle_timeout_seconds)).await?;
     let p = &s.core.policies;
-    let management = p.set_audit(management).await?;
     let terminal = if s.owners.is_some() && s.hands.connected("server").await {
         let old = crate::server_admin::read(&s.core.token).await?;
         if old.policy == terminal {
@@ -417,13 +389,7 @@ async fn update(
             p.set_git(GitProvider::Gitlab, gitlab)
         )?
     };
-    let removed = s.core.audit.cleanup().await?;
-    if removed > 0 {
-        s.publish("mcp.calls", "retention_applied", json!({"removed":removed}))
-            .await;
-    }
     let mut result = Settings {
-        management,
         terminal,
         browser,
         github,
@@ -502,19 +468,4 @@ async fn signoz_update(
         ));
     }
     Ok(Json(s.core.policies.set_signoz(p).await?))
-}
-async fn cleanup(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    let removed = s.core.audit.cleanup().await?;
-    let result = json!({"removed":removed});
-    s.publish(
-        "management.events",
-        "calls.retention_applied",
-        result.clone(),
-    )
-    .await;
-    if removed > 0 {
-        s.publish("mcp.calls", "retention_applied", result.clone())
-            .await;
-    }
-    Ok(Json(result))
 }

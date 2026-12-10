@@ -31,7 +31,7 @@ const { default: ServerPage } = await import("@/pages/services/infrastructure/se
 const { default: ConfirmationHost } = await import("@/shared/ui/ConfirmationHost.vue")
 const deepCopy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
 let policy: SettingsState = {
-  revision: "1", management: { logging_enabled: false, logging_capture_payloads: false, logging_retention_days: 7, logging_max_records: 100, maintenance_interval_minutes: 5 },
+  revision: "1",
   terminal: { max_exec_timeout_seconds: 21600, max_job_runtime_seconds: 43200, max_concurrent_processes: 16 },
   browser: { external_enabled: false, external_mcp_url: "", call_timeout_seconds: 30, auto_disconnect_enabled: false, idle_timeout_seconds: 300, profile_dir_name: "fixture" },
   github: { local_first_guidance: true, local_git_transport_enabled: true, remote_source_mutations_enabled: false },

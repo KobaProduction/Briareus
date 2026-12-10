@@ -54,7 +54,7 @@ function handle(event: BusEvent): void {
   eventEpoch += 1
   if (event.type === "settings.updated") {
     const data = event.data as Partial<SettingsState> | null
-    if (data && typeof data.revision === "string" && data.management && data.terminal && data.browser && data.github && data.gitlab && data.analysis) {
+    if (data && typeof data.revision === "string" && data.terminal && data.browser && data.github && data.gitlab && data.analysis) {
       accept(data as SettingsState, false)
       return
     }

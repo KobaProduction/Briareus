@@ -21,7 +21,7 @@ test("status labels have matching RU/EN coverage and safe unknown fallback", () 
 
 test("navigation preserves existing settings and provider routes", () => {
   expect(coreRouteForPath("settings/logging")).toBe("settings")
-  expect(settingsSection("settings/logging")).toBe("mcp")
+  expect(settingsSection("settings/logging")).toBe("interface")
   expect(settingsSection("settings/telemetry")).toBe("telemetry")
   expect(providerSection("git/github/parameters", true)).toBe("parameters")
   expect(providerSection("git/github/parameters", false)).toBe("accounts")

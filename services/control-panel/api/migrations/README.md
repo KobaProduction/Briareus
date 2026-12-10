@@ -7,8 +7,10 @@ schema in `schema.json`. The current head is `0007_signoz_alert_policy`. Revisio
 Revision 0003 changes the retired invocation module ID `analysis` to
 `analysis-r` without modifying IDs, timestamps, payloads or other modules.
 Fresh databases apply all revisions within one transaction; the prior native
-head upgrades directly after exact schema validation. Incoming audit records
-from the former Hand identity are canonicalized during a rolling deployment.
+head upgrades directly after exact schema validation. Previously recorded audit rows from the former Hand identity were
+canonicalized at the historical 0003 migration. No new Panel audit writes or
+retention occur; those tables remain unchanged for strict schema compatibility
+until a separately validated forward cutover.
 Revision 0004 adds nullable `commit_name` and `commit_email` columns to each
 provider's runtime settings. Existing rows retain all flags and default to
 account-derived identity (both columns NULL). The preceding native schema

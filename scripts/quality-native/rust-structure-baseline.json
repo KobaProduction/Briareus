@@ -32,7 +32,7 @@
       "args": 0
     },
     "services/control-panel/api/src/acceptance.rs::Fixture::start_at#0": {
-      "lines": 132,
+      "lines": 131,
       "branch_score": 3,
       "max_nesting": 1,
       "args": 1
@@ -50,7 +50,7 @@
       "args": 0
     },
     "services/control-panel/api/src/acceptance.rs::admin_hand_calls_files_coverage_and_realtime#0": {
-      "lines": 280,
+      "lines": 279,
       "branch_score": 4,
       "max_nesting": 1,
       "args": 0
@@ -104,8 +104,8 @@
       "args": 3
     },
     "services/control-panel/api/src/admin_settings.rs::update#0": {
-      "lines": 239,
-      "branch_score": 35,
+      "lines": 224,
+      "branch_score": 34,
       "max_nesting": 3,
       "args": 2
     },
@@ -134,14 +134,14 @@
       "args": 1
     },
     "services/control-panel/api/src/runtime.rs::Runtime::from_env#0": {
-      "lines": 118,
+      "lines": 115,
       "branch_score": 2,
       "max_nesting": 1,
       "args": 0
     },
     "services/control-panel/api/src/runtime.rs::Runtime::workers#0": {
-      "lines": 159,
-      "branch_score": 49,
+      "lines": 141,
+      "branch_score": 42,
       "max_nesting": 4,
       "args": 1
     },
@@ -157,20 +157,14 @@
       "max_nesting": 1,
       "args": 1
     },
-    "services/control-panel/api/tests/native/audit_contract.rs::exercise#0": {
-      "lines": 225,
-      "branch_score": 5,
-      "max_nesting": 2,
-      "args": 1
-    },
     "services/control-panel/api/tests/native/internal_contract.rs::exercise#0": {
-      "lines": 304,
+      "lines": 298,
       "branch_score": 2,
       "max_nesting": 1,
       "args": 1
     },
     "services/control-panel/api/tests/native/policy_contract.rs::exercise#0": {
-      "lines": 247,
+      "lines": 238,
       "branch_score": 3,
       "max_nesting": 1,
       "args": 1

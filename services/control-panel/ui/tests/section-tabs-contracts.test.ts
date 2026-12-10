@@ -39,7 +39,7 @@ describe("shared SectionTabs native Reka semantics (#598)", () => {
     ["pages/services/infrastructure/server/ServerPage.vue", ["FilesPage", "TerminalPage", "CachePage"]],
     ["pages/services/analysis/ghidra/GhidraPage.vue", ["GhidraProjects", "GhidraWorkers"]],
     ["pages/services/web/playwright/PlaywrightPage.vue", ["BrowserOperator", "ManagedSessions"]],
-    ["pages/settings/SettingsPage.vue", ["InterfaceSettingsPanel", "TelemetryPanel", "McpCallsSettingsPanel"]],
+    ["pages/settings/SettingsPage.vue", ["InterfaceSettingsPanel", "TelemetryPanel"]],
     ["widgets/provider-configuration/ProviderConfiguration.vue", ["AccountsPanel", "VcsPolicyPanel", "GrafanaPolicyPanel", "SignozPolicyPanel"]],
     ["pages/services/knowledge/skills-manager/SkillsManagerPage.vue", ["SkillPermissionsPanel"]],
   ]

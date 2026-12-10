@@ -21,7 +21,6 @@ pub const TOPICS: &[&str] = &[
     "browser.sessions",
     "gateway.calls",
     "management.events",
-    "mcp.calls",
     "system.metrics",
     "system.notifications",
 ];
@@ -181,7 +180,7 @@ impl Events {
     pub(crate) fn fixture_burst(&self) {
         for _ in 0..300 {
             let _ = self.sender.send(Envelope::new(
-                "mcp.calls",
+                "gateway.calls",
                 "batch",
                 serde_json::json!({"events": [], "count": 0}),
             ));
@@ -470,7 +469,6 @@ mod tests {
         assert_eq!(emitted.kind, "snapshot");
         assert_eq!(emitted.data, recent);
         assert_eq!(bus.snapshot("gateway.calls").await.unwrap().data, recent);
-        assert!(bus.snapshot("mcp.calls").await.is_none());
         bus.publish(
             "gateway.calls",
             "unavailable",
@@ -491,10 +489,11 @@ mod tests {
         let bus = Events::local();
         let mut rx = bus.subscribe();
         bus.publish("invalid", "batch", serde_json::json!({})).await;
-        bus.publish("mcp.calls", "BAD", serde_json::json!({})).await;
+        bus.publish("gateway.calls", "BAD", serde_json::json!({}))
+            .await;
         assert!(rx.try_recv().is_err());
         let payload = serde_json::json!({"events":[],"count":0});
-        bus.publish("mcp.calls", "batch", payload.clone()).await;
+        bus.publish("gateway.calls", "batch", payload.clone()).await;
         let e = rx.recv().await.unwrap();
         assert_eq!(e.data, payload);
         assert_eq!(
@@ -502,10 +501,10 @@ mod tests {
             6
         );
         assert_eq!(
-            bus.snapshot("mcp.calls").await.unwrap().event_id,
+            bus.snapshot("gateway.calls").await.unwrap().event_id,
             e.event_id
         );
-        let invalid = serde_json::json!({"version":2,"topic":"mcp.calls","type":"batch","event_id":"test","occurred_at":"2026-01-01T00:00:00Z","data":{}});
+        let invalid = serde_json::json!({"version":2,"topic":"gateway.calls","type":"batch","event_id":"test","occurred_at":"2026-01-01T00:00:00Z","data":{}});
         assert!(!serde_json::from_value::<Envelope>(invalid).unwrap().valid());
     }
     async fn read_redis_command(
@@ -641,9 +640,9 @@ mod tests {
         .unwrap();
         let mut receiver = bus.subscribe();
         for _ in 0..3 {
-            bus.publish("mcp.calls", "batch", serde_json::json!({"events":[]}))
+            bus.publish("gateway.calls", "batch", serde_json::json!({"events":[]}))
                 .await;
-            assert_eq!(receiver.recv().await.unwrap().topic, "mcp.calls");
+            assert_eq!(receiver.recv().await.unwrap().topic, "gateway.calls");
         }
         assert_eq!(publishes.load(Ordering::SeqCst), 3);
         assert_eq!(
@@ -705,11 +704,11 @@ mod tests {
         });
         let bus = valkey_fixture(port);
         let mut rx = bus.subscribe();
-        bus.publish("mcp.calls", "batch", serde_json::json!({"n":1}))
+        bus.publish("gateway.calls", "batch", serde_json::json!({"n":1}))
             .await;
         assert_eq!(rx.recv().await.unwrap().data["n"], 1);
         assert_eq!(publishes.load(Ordering::SeqCst), 1);
-        bus.publish("mcp.calls", "batch", serde_json::json!({"n":2}))
+        bus.publish("gateway.calls", "batch", serde_json::json!({"n":2}))
             .await;
         assert_eq!(rx.recv().await.unwrap().data["n"], 2);
         assert_eq!(
@@ -718,7 +717,7 @@ mod tests {
             "bounded reconnect cooldown"
         );
         tokio::time::sleep(Duration::from_millis(600)).await;
-        bus.publish("mcp.calls", "batch", serde_json::json!({"n":3}))
+        bus.publish("gateway.calls", "batch", serde_json::json!({"n":3}))
             .await;
         assert_eq!(rx.recv().await.unwrap().data["n"], 3);
         assert_eq!(

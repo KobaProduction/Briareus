@@ -2,7 +2,7 @@
 
 ## PostgreSQL versus SQLite
 
-Control Panel API retains historical account/configuration/audit data and administrative snapshots; authoritative provider accounts/policies live with their Hands, and public MCP invocation audit lives with Gateway. The API default production backend is **PostgreSQL** with SQLx and the native schema baseline. An explicit `CONTROL_PANEL_DATABASE_BACKEND=sqlite` with `CONTROL_PANEL_SQLITE_PATH` provides a supported lightweight **local/test** database through the same repository and migration layer. No implicit fallback occurs when PostgreSQL fails.
+Control Panel API retains historical account/configuration/audit database tables without serving or mutating the old invocation rows; current administrative snapshots remain separate. Authoritative provider accounts/policies live with their Hands, and public MCP invocation audit lives with Gateway. The API default production backend is **PostgreSQL** with SQLx and the native schema baseline. An explicit `CONTROL_PANEL_DATABASE_BACKEND=sqlite` with `CONTROL_PANEL_SQLITE_PATH` provides a supported lightweight **local/test** database through the same repository and migration layer. No implicit fallback occurs when PostgreSQL fails.
 
 Skills Manager owns the `skills_manager` schema in the existing PostgreSQL
 database, using the common node credential. Its legacy Control Panel tables
@@ -72,6 +72,15 @@ in progress; remove it in the same after-deploy cleanup after confirming
 the authoritative data and access remain healthy. Never erase the only
 active copy of an account, current permissions or Gateway's audit journal.
 
+
+The historical `public.invocations` and `management_config` tables remain
+part of the existing native schema baseline in both PostgreSQL and SQLite;
+the Panel API does not expose their retired invocation audit paths, run audit
+retention or load the old logging policy. No data-deleting schema revision is
+included in this source-only retirement. A reviewed forward migration and
+secure production cutover must be tested separately on both nodes, with
+historic row preservation/backup evidence and verified Gateway audit and
+administration recovery before removing any tables or migration archives.
 
 ## Schema updates and rollback
 

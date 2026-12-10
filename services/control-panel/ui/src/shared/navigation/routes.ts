@@ -16,10 +16,8 @@ export function coreRouteForPath(path: string): CoreRouteId | null {
   return coreRoutes.find(route => route.id === root)?.id ?? "dashboard"
 }
 
-export function settingsSection(path: string): "interface" | "telemetry" | "mcp" {
-  const section = path.split("/")[1]
-  if (section === "logging" || section === "mcp") return "mcp"
-  return section === "telemetry" ? "telemetry" : "interface"
+export function settingsSection(path: string): "interface" | "telemetry" {
+  return path.split("/")[1] === "telemetry" ? "telemetry" : "interface"
 }
 
 export function providerSection(path: string, parameters: boolean): "accounts" | "parameters" {

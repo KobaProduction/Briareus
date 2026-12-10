@@ -2,7 +2,6 @@ use crate::{
     accounts::Accounts,
     admin::{self, AdminState, OwnerClients},
     admin_hands,
-    audit::Audit,
     crypto::CredentialCipher,
     database::{Database, DatabaseSettings},
     dependencies::{Directory, Hands},
@@ -124,9 +123,7 @@ impl Runtime {
         let db = Database::connect(DatabaseSettings::from_env()?).await?;
         db.migrate().await?;
         let policies = Policies::new(db.clone(), cipher.clone());
-        policies.audit().await?;
         let accounts = Accounts::new(db.clone(), cipher);
-        let audit = Audit::new(db.clone(), policies.clone());
         let snapshots = Snapshots::new(db.clone());
         snapshots
             .ensure(
@@ -148,7 +145,6 @@ impl Runtime {
             InternalState {
                 accounts,
                 policies,
-                audit,
                 skills: crate::skills::SkillsClient::new(&token)?,
                 grafana_policy: crate::grafana_policy::GrafanaPolicyClient::new(&token)?,
                 token,
@@ -241,24 +237,6 @@ impl Runtime {
                         unavailable = true;
                     }
                 }
-            }
-        }));
-        let state = s.clone();
-        tasks.push(tokio::spawn(async move {
-            loop {
-                let mut interval = 3600;
-                if let Ok(config) = state.core.policies.audit().await {
-                    interval =
-                        u64::try_from(config.maintenance_interval_minutes).unwrap_or(60) * 60;
-                    if let Ok(n) = state.core.audit.cleanup().await
-                        && n > 0
-                    {
-                        state
-                            .publish("mcp.calls", "retention_applied", json!({"removed":n}))
-                            .await;
-                    }
-                }
-                tokio::time::sleep(Duration::from_secs(interval)).await;
             }
         }));
         let state = s.clone();

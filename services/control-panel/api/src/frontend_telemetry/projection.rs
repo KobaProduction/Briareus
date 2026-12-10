@@ -86,7 +86,6 @@ fn categories(key: &str) -> &'static [&'static str] {
             "authorization_expired",
         ],
         "topic" => &[
-            "mcp.calls",
             "gateway.calls",
             "management.events",
             "system.metrics",

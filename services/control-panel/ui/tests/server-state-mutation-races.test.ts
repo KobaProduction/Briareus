@@ -15,7 +15,6 @@ function settings(revision: string): SettingsState {
   const vcs = { local_first_guidance: true, local_git_transport_enabled: true, remote_source_mutations_enabled: false }
   return {
     revision,
-    management: { logging_enabled: true, logging_capture_payloads: false, logging_retention_days: 30, logging_max_records: 10000, maintenance_interval_minutes: 60 },
     terminal: { max_exec_timeout_seconds: 300, max_job_runtime_seconds: 600 },
     browser: { external_enabled: false, external_mcp_url: "", call_timeout_seconds: 300, auto_disconnect_enabled: false, idle_timeout_seconds: 300, profile_dir_name: "Default", extension_token_configured: false },
     github: vcs, gitlab: vcs, analysis: {}, analysis_error: "",

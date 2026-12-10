@@ -1,7 +1,6 @@
 //! Public administrative HTTP surface. Gateway remains the identity authority.
 use crate::{
     accounts::{AccountError, AccountPayload, Provider, owner_mutation},
-    audit::AuditError,
     dependencies::{Directory, Hands, ProviderError},
     files::{FileError, Files},
     identity::{GatewayIdentity, IdentityError, Principal},
@@ -219,14 +218,6 @@ impl From<PolicyError> for ApiError {
         }
     }
 }
-impl From<AuditError> for ApiError {
-    fn from(e: AuditError) -> Self {
-        match e {
-            AuditError::Invalid => Self::bad("invalid audit request"),
-            _ => Self::unavailable(),
-        }
-    }
-}
 impl From<ProviderError> for ApiError {
     fn from(e: ProviderError) -> Self {
         match e {
@@ -397,9 +388,8 @@ async fn account_list(
 }
 
 pub async fn dashboard_value(s: &AdminState) -> Result<Value, ApiError> {
-    let (accounts, calls, workspace, analysis) = tokio::try_join!(
+    let (accounts, workspace, analysis) = tokio::try_join!(
         account_list(s, None),
-        async { Ok::<_, ApiError>(s.core.audit.summary().await?) },
         async { Ok::<_, ApiError>(s.snapshots.view(WORKSPACE).await?) },
         async { Ok::<_, ApiError>(s.snapshots.view(OVERVIEW).await?) },
     )?;
@@ -423,7 +413,7 @@ pub async fn dashboard_value(s: &AdminState) -> Result<Value, ApiError> {
         );
     }
     Ok(
-        json!({"accounts":{"total":accounts.count,"enabled":enabled,"by_provider":by_provider},"calls":calls,"workspace":workspace.0,"workspace_meta":workspace.1,"analysis":analysis_summary(analysis.0),"analysis_meta":analysis.1}),
+        json!({"accounts":{"total":accounts.count,"enabled":enabled,"by_provider":by_provider},"workspace":workspace.0,"workspace_meta":workspace.1,"analysis":analysis_summary(analysis.0),"analysis_meta":analysis.1}),
     )
 }
 async fn workspace_dashboard(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {

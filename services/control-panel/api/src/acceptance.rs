@@ -2,7 +2,6 @@
 use crate::{
     accounts::Accounts,
     admin::AdminState,
-    audit::Audit,
     crypto::CredentialCipher,
     database::{Database, DatabaseSettings},
     dependencies::{Directory, Hands},
@@ -167,11 +166,26 @@ struct Fixture {
     active: Arc<Mutex<BTreeSet<String>>>,
     provider: ProviderFixture,
     skills_store: briareus_skills_registry::SkillStore,
+    gateway_records: Arc<Mutex<Vec<Value>>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 impl Fixture {
     async fn start() -> Self {
         Self::start_at(None).await
+    }
+    async fn start_with_gateway() -> Self {
+        let f = Self::start().await;
+        f.prime_gateway().await;
+        f
+    }
+    async fn prime_gateway(&self) {
+        self.admin
+            .publish(
+                "gateway.calls",
+                "snapshot",
+                json!({"version":1,"records":[],"total_calls":0,"limit":100}),
+            )
+            .await;
     }
     async fn start_at(server: Option<&str>) -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -209,7 +223,6 @@ impl Fixture {
         let cipher = CredentialCipher::new(&fernet::Fernet::generate_key()).unwrap();
         let accounts = Accounts::new(db.clone(), cipher.clone());
         let policies = Policies::new(db.clone(), cipher);
-        let audit = Audit::new(db.clone(), policies.clone());
         let snapshots = Snapshots::new(db.clone());
         let files = Files::new(root.path().join("workspace"), 1024 * 1024).unwrap();
         let telemetry = Telemetry::new(&briareus_telemetry::TelemetryConfig {
@@ -279,7 +292,6 @@ impl Fixture {
             InternalState {
                 accounts,
                 policies,
-                audit,
                 skills: crate::skills::SkillsClient::at(&token, &skills_origin).unwrap(),
                 grafana_policy,
                 token,
@@ -302,6 +314,7 @@ impl Fixture {
             active,
             provider,
             skills_store,
+            gateway_records: Arc::new(Mutex::new(Vec::new())),
             tasks: vec![t1, t2, t3, t4, t5],
         }
     }
@@ -356,22 +369,15 @@ impl Fixture {
         ws
     }
 
-    // Historical Panel journal fixtures are seeded directly. Production Hands
-    // no longer use Panel as an ingestion endpoint; Gateway owns new calls.
-    async fn seed_historical_call(&self, event: Value) {
-        let recorded = self
-            .admin
-            .core
-            .audit
-            .record_many(vec![serde_json::from_value(event).unwrap()])
-            .await
-            .unwrap();
-        assert_eq!(recorded.len(), 1);
-        self.admin
-            .core
-            .events
-            .publish("mcp.calls", "batch", json!({"events":recorded,"count":1}))
-            .await;
+    // The Gateways' authorized node-wide projection is synthetic here; the
+    // API must never store these events in the retired Panel audit table.
+    async fn publish_gateway_call(&self, tool: &str) {
+        let mut records = self.gateway_records.lock().await;
+        let id = (records.len() + 1) as u64;
+        records.push(json!({"id":id,"service":"fixture","tool":tool,"phase":"finished","mcp_outcome":"succeeded","http_status":200,"occurred_at_ms":1000,"duration_ms":0.1}));
+        let value = json!({"version":1,"records":records.clone(),"total_calls":id,"limit":100,"scan_limited":false,"has_more":false,"next_before":null});
+        drop(records);
+        self.admin.publish("gateway.calls", "snapshot", value).await;
     }
 }
 impl Drop for Fixture {
@@ -402,29 +408,43 @@ async fn retired_calls_routes_are_unavailable(f: &Fixture) {
         (reqwest::Method::GET, "/calls/obsolete"),
         (reqwest::Method::DELETE, "/calls"),
         (reqwest::Method::DELETE, "/calls/obsolete"),
+        (reqwest::Method::POST, "/settings/cleanup-logs"),
     ] {
         let response = f.req(method, path).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
     }
 }
 #[tokio::test]
-async fn realtime_lag_requires_reconnect_and_authoritative_snapshot() {
+async fn retired_panel_audit_topic_is_rejected() {
     let f = Fixture::start().await;
     let mut ws = f.ws(TOKEN).await;
     assert_eq!(read_ws(&mut ws).await["type"], "ready");
-    let subscribe = json!({"type":"subscribe","topics":["mcp.calls"]}).to_string();
+    ws.send(Message::Text(
+        json!({"type":"subscribe","topics":["mcp.calls"]})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(read_ws(&mut ws).await["code"], "invalid_topic");
+}
+
+#[tokio::test]
+async fn realtime_lag_requires_reconnect_and_authoritative_snapshot() {
+    let f = Fixture::start_with_gateway().await;
+    let mut ws = f.ws(TOKEN).await;
+    assert_eq!(read_ws(&mut ws).await["type"], "ready");
+    f.prime_gateway().await;
+    let subscribe = json!({"type":"subscribe","topics":["gateway.calls"]}).to_string();
     ws.send(Message::Text(subscribe.clone().into()))
         .await
         .unwrap();
     assert_eq!(read_ws(&mut ws).await["type"], "subscribed");
     assert_eq!(read_ws(&mut ws).await["type"], "snapshot");
 
-    // Persist a real invocation before forcing the bounded receiver to lag.
-    f.seed_historical_call(
-        json!({"module":"fixture","tool":"lag_recovery","status":"success","duration_ms":0.1}),
-    )
-    .await;
-    assert_eq!(read_ws(&mut ws).await["type"], "batch");
+    // Replay requires an authorized node-wide Gateway snapshot, not Panel history.
+    f.publish_gateway_call("lag_recovery").await;
+    assert_eq!(read_ws(&mut ws).await["type"], "snapshot");
     f.admin.core.events.fixture_burst();
     let message = tokio::time::timeout(Duration::from_secs(5), ws.next())
         .await
@@ -443,7 +463,7 @@ async fn realtime_lag_requires_reconnect_and_authoritative_snapshot() {
     let snapshot = read_ws(&mut recovered).await;
     assert_eq!(snapshot["type"], "snapshot");
     assert!(
-        snapshot["data"]["events"]
+        snapshot["data"]["records"]
             .as_array()
             .unwrap()
             .iter()
@@ -818,7 +838,7 @@ async fn admin_accounts_settings_audit_and_identity() {
         json!({"name":"","email":""})
     );
     retired_calls_routes_are_unavailable(&f).await;
-    assert_eq!(f.get("/dashboard").await["calls"]["total"], 0);
+    assert!(f.get("/dashboard").await.get("calls").is_none());
     let focused = f.get("/dashboard/workspace").await;
     assert!(focused.get("workspace").is_some());
     assert!(focused.get("workspace_meta").is_some());
@@ -838,7 +858,7 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
         reqwest::Method::POST,
         reqwest::Method::PUT,
     );
-    let f = Fixture::start().await;
+    let f = Fixture::start_with_gateway().await;
     let v = f.get("/terminal").await;
     assert_eq!(v["status"]["uid"], 1000);
     let v = f.get("/terminal/jobs/fixture").await;
@@ -1076,8 +1096,9 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
     .await;
     let mut ws = f.ws(TOKEN).await;
     assert_eq!(read_ws(&mut ws).await["type"], "ready");
+    f.prime_gateway().await;
     ws.send(Message::Text(
-        json!({"type":"subscribe","topics":["mcp.calls"]})
+        json!({"type":"subscribe","topics":["gateway.calls"]})
             .to_string()
             .into(),
     ))
@@ -1085,10 +1106,8 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
     .unwrap();
     assert_eq!(read_ws(&mut ws).await["type"], "subscribed");
     assert_eq!(read_ws(&mut ws).await["type"], "snapshot");
-    f.admin
-        .publish("mcp.calls", "batch", json!({"events":[],"count":0}))
-        .await;
-    assert_eq!(read_ws(&mut ws).await["type"], "batch");
+    f.prime_gateway().await;
+    assert_eq!(read_ws(&mut ws).await["type"], "snapshot");
     ws.send(Message::Text(
         json!({"type":"subscribe","topic":"invalid"})
             .to_string()

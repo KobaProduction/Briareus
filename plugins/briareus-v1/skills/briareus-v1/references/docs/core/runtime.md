@@ -7,7 +7,7 @@ Briareus V1 is a collection of independently deployed applications on one node n
 Core services:
 
 - **Control Panel UI** — static browser SPA under `/admin/*`, with Gateway-owned browser sessions.
-- **Control Panel API** — `/api/*`, authenticated administration of owner-managed accounts/policies, retained historical invocation audit, snapshots, workspace administration and discovery views. It is not on the MCP execution path.
+- **Control Panel API** — `/api/*`, authenticated administration of owner-managed accounts/policies, snapshots, workspace administration and discovery views. It is not on the MCP execution path.
 - **Gateway** — public HTTPS edge, MCP resource metadata, bearer authorization, routing and durable ownership of public MCP invocation audit.
 - **Dependencies** — private PostgreSQL, Valkey and persistent Chromium containers.
 
@@ -49,9 +49,9 @@ unbounded buffer is acceptable.
 
 **Acceptance boundary:** current production provider Hands resolve accounts and
 runtime policies from owner-local state; Gateway writes its own durable
-invocation journal and the Panel reads it as an administration client. The
-Panel API still retains historical account/policy/audit tables and legacy
-compatibility routes. Do not declare complete compliance until isolated
+invocation journal and the Panel reads it as an administration client. The Panel API still retains historical account/policy/audit tables pending
+separate, verified database cutover, but the retired Panel audit has no live
+reader, writer, retention worker or realtime topic. Do not declare complete compliance until isolated
 cold startup, authenticated reads/writes, policy enforcement, audit and
 independent recovery of every enabled Hand have passed with **both** Panel
 applications absent, including an extended outage and restoration.
@@ -93,10 +93,9 @@ latest-100 **read-only Gateway journal projection** at most every five seconds,
 publishes changed `gateway.calls` snapshots through the existing authenticated
 WebSocket and sends a distinct unavailable event on source failure. The
 full Calls history is a separately authorized cursor-paginated read, requested
-only when the operator explores older entries. The legacy `mcp.calls` topic is retained temporarily for Panel-owned
-background maintenance and schema compatibility only; the frontend no longer
-subscribes to it, and the old Panel Calls read/delete/SSE endpoints are retired.
-Only `gateway.calls` is authoritative for public MCP activity. Counts in the operator tool history include only recognized `tools/call`
+only when the operator explores older entries. The old `mcp.calls` realtime topic, Panel audit retention worker and
+Calls read/delete/SSE endpoints are retired. Only `gateway.calls` is
+authoritative for public MCP activity. Counts in the operator tool history include only recognized `tools/call`
 admissions, not protocol initialization or discovery traffic. The raw
 Gateway audit retains all transport admissions. Unverifiable MCP outcomes
 remain explicit **audit errors**, never presumed tool success. Journal capacity
@@ -115,9 +114,9 @@ The shared Valkey holds discovery leases and bounded caches, **not user authoriz
 ## Persistence and failure isolation
 
 Migrated provider account state and runtime policy are authoritative in their
-Hand-owned schemas. The Panel API retains **legacy** account/policy tables,
-administrative state and historical audit for backward compatibility and
-recovery until #594 forward cleanup is accepted; it does not own
+Hand-owned schemas. The Panel API retains **inert legacy** account/policy/audit tables for
+recovery and strict schema compatibility until #594 forward cleanup is accepted;
+its runtime does not read or purge the historic invocation journal; it does not own
 current provider credential resolution or Gateway invocation audit. Do not
 drop these tables while API startup, local fixtures or historical readers
 still require them. Skills Manager owns its domain data in the `skills_manager`

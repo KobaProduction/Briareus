@@ -2,7 +2,6 @@
 //! This router is not a second service and is not published by itself.
 use crate::{
     accounts::{AccountError, AccountPublic, Accounts, Provider},
-    audit::Audit,
     identity::ServiceToken,
     policies::{GitProvider, Policies, PolicyError},
 };
@@ -22,7 +21,6 @@ use zeroize::Zeroizing;
 pub struct InternalState {
     pub accounts: Accounts,
     pub policies: Policies,
-    pub audit: Audit,
     pub skills: crate::skills::SkillsClient,
     pub grafana_policy: crate::grafana_policy::GrafanaPolicyClient,
     pub token: ServiceToken,

@@ -287,43 +287,6 @@ pub struct BrowserLauncherPolicy {
     pub extension_token: Zeroizing<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AuditPolicy {
-    pub logging_enabled: bool,
-    pub logging_capture_payloads: bool,
-    pub logging_retention_days: i32,
-    pub logging_max_records: i32,
-    pub maintenance_interval_minutes: i32,
-}
-impl Default for AuditPolicy {
-    fn default() -> Self {
-        Self {
-            logging_enabled: true,
-            logging_capture_payloads: true,
-            logging_retention_days: 30,
-            logging_max_records: 10000,
-            maintenance_interval_minutes: 60,
-        }
-    }
-}
-impl AuditPolicy {
-    pub(crate) fn validate(&self) -> Result<(), PolicyError> {
-        require(
-            (1..=3650).contains(&self.logging_retention_days),
-            "logging_retention_days",
-        )?;
-        require(
-            (100..=1000000).contains(&self.logging_max_records),
-            "logging_max_records",
-        )?;
-        require(
-            (1..=1440).contains(&self.maintenance_interval_minutes),
-            "maintenance_interval_minutes",
-        )
-    }
-}
-
 // Both database engines use positional $NNN binds. The statements are
 // compile-time literals; only values are supplied by callers.
 macro_rules! exec {
@@ -571,43 +534,5 @@ impl Policies {
             encrypted.as_deref()
         )?;
         self.browser().await
-    }
-    pub async fn audit(&self) -> Result<AuditPolicy, PolicyError> {
-        exec!(
-            &self.db,
-            "INSERT INTO management_config(id,logging_enabled,logging_capture_payloads,logging_retention_days,logging_max_records,maintenance_interval_minutes) VALUES(1,TRUE,TRUE,30,10000,60) ON CONFLICT(id) DO NOTHING"
-        )?;
-        let (
-            logging_enabled,
-            logging_capture_payloads,
-            logging_retention_days,
-            logging_max_records,
-            maintenance_interval_minutes,
-        ) = fetch!(
-            &self.db,
-            "SELECT logging_enabled,logging_capture_payloads,logging_retention_days,logging_max_records,maintenance_interval_minutes FROM management_config WHERE id=1"
-        )?;
-        let p = AuditPolicy {
-            logging_enabled,
-            logging_capture_payloads,
-            logging_retention_days,
-            logging_max_records,
-            maintenance_interval_minutes,
-        };
-        p.validate()?;
-        Ok(p)
-    }
-    pub async fn set_audit(&self, p: AuditPolicy) -> Result<AuditPolicy, PolicyError> {
-        p.validate()?;
-        exec!(
-            &self.db,
-            "INSERT INTO management_config(id,logging_enabled,logging_capture_payloads,logging_retention_days,logging_max_records,maintenance_interval_minutes) VALUES(1,$1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET logging_enabled=excluded.logging_enabled,logging_capture_payloads=excluded.logging_capture_payloads,logging_retention_days=excluded.logging_retention_days,logging_max_records=excluded.logging_max_records,maintenance_interval_minutes=excluded.maintenance_interval_minutes",
-            p.logging_enabled,
-            p.logging_capture_payloads,
-            p.logging_retention_days,
-            p.logging_max_records,
-            p.maintenance_interval_minutes
-        )?;
-        Ok(p)
     }
 }

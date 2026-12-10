@@ -47,7 +47,6 @@ export interface VcsPolicyState {
 
 export interface SettingsState {
   revision: string
-  management: { logging_enabled: boolean; logging_capture_payloads: boolean; logging_retention_days: number; logging_max_records: number; maintenance_interval_minutes: number }
   terminal: { max_exec_timeout_seconds: number; max_job_runtime_seconds: number; max_concurrent_processes?: number }
   browser: BrowserRuntimeSettings
   github: VcsPolicyState
@@ -63,5 +62,4 @@ export const settingsApi = {
   updateGrafanaPolicy: (payload: GrafanaPolicy): Promise<GrafanaPolicySnapshot> => request("/api/settings/grafana", { method: "PUT", body: jsonBody(payload) }),
   settings: (options: RequestOptions = {}): Promise<SettingsState> => request("/api/settings", {}, options),
   updateSettings: (payload: SettingsUpdatePayload): Promise<SettingsState> => request("/api/settings", { method: "PUT", body: jsonBody(payload) }),
-  cleanupLogs: (): Promise<{ removed: number }> => request("/api/settings/cleanup-logs", { method: "POST", body: "{}" }),
 }

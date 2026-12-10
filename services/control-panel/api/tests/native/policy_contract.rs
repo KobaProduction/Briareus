@@ -236,13 +236,4 @@ pub async fn exercise(db: Database) {
             .await
             .is_err()
     );
-    assert_eq!(store.audit().await.unwrap(), AuditPolicy::default());
-    let audit = AuditPolicy {
-        logging_enabled: false,
-        logging_capture_payloads: false,
-        logging_max_records: 100,
-        ..Default::default()
-    };
-    store.set_audit(audit.clone()).await.unwrap();
-    assert_eq!(store.audit().await.unwrap(), audit);
 }
