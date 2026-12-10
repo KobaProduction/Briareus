@@ -16,18 +16,7 @@ const branch = ref("")
 const workflow = ref("")
 const secret = ref("")
 const revealSecret = ref(false)
-const webhookOrigin = ref("")
 const endpointPath = computed(() => "/webhooks/github/" + props.source.source.id)
-const payloadUrl = computed(() => {
-  try {
-    const raw = webhookOrigin.value.trim()
-    const url = new URL(raw)
-    if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) return ""
-    return url.origin + endpointPath.value
-  } catch {
-    return ""
-  }
-})
 const allowedToEnable = computed(() => props.source.settings.enabled
   && props.source.revisions.some(r => r.digest === props.source.active && r.approved && r.parent_revision === null))
 const canSave = computed(() => !!data.value && !busy.value && props.writable
@@ -51,8 +40,8 @@ async function refresh(): Promise<void> {
     if (version !== refreshVersion) return
     data.value = next
     enabled.value = next.enabled
-    branch.value = next.branch || "main"
-    workflow.value = next.workflow_path || ".github/workflows/publish-plugin-marketplace.yml"
+    branch.value = next.branch
+    workflow.value = next.workflow_path
   } catch {
     if (version === refreshVersion) error.value = t("skills.webhookLoadFailed")
   } finally {
@@ -119,29 +108,19 @@ async function save(): Promise<void> {
     <p v-if="notice" role="status" class="text-sm text-muted-foreground">{{ notice }}</p>
     <template v-if="data">
       <label class="block space-y-1 text-sm">
-        <span>{{ t("skills.repository") }}</span>
-        <input :value="data.repository" readonly class="w-full rounded-md border border-input bg-muted px-3 py-2" />
+        <span>{{ t("skills.webhookPath") }}</span>
+        <input :value="endpointPath" readonly class="w-full rounded-md border border-input bg-muted px-3 py-2 font-mono text-xs" />
       </label>
-      <p class="text-xs text-muted-foreground">{{ t("skills.webhookRepoHint") }}</p>
-      <label class="block space-y-1 text-sm">
-        <span>{{ t("skills.webhookPublicOrigin") }}</span>
-        <input v-model.trim="webhookOrigin" type="url" autocomplete="url" placeholder="https://webhooks.example.com"
-          class="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs" />
-      </label>
-      <p class="text-xs text-muted-foreground">{{ t("skills.webhookPublicOriginHint") }}</p>
-      <label class="block space-y-1 text-sm">
-        <span>{{ t("skills.webhookUrl") }}</span>
-        <input :value="payloadUrl || endpointPath" readonly class="w-full rounded-md border border-input bg-muted px-3 py-2 font-mono text-xs" />
-      </label>
-      <Button size="sm" variant="outline" :disabled="busy || !payloadUrl" @click="copy(payloadUrl)">{{ t("skills.webhookCopyUrl") }}</Button>
+      <p class="text-xs text-muted-foreground">{{ t("skills.webhookPathHint") }}</p>
+      <Button size="sm" variant="outline" :disabled="busy" @click="copy(endpointPath)">{{ t("skills.webhookCopyPath") }}</Button>
       <div class="grid gap-3 md:grid-cols-2">
         <label class="block space-y-1 text-sm">
           <span>{{ t("skills.webhookBranch") }}</span>
-          <input v-model.trim="branch" maxlength="128" :disabled="busy || !writable" class="w-full rounded-md border border-input bg-background px-3 py-2" />
+          <input v-model.trim="branch" maxlength="128" placeholder="main" :disabled="busy || !writable" class="w-full rounded-md border border-input bg-background px-3 py-2" />
         </label>
         <label class="block space-y-1 text-sm">
           <span>{{ t("skills.webhookWorkflow") }}</span>
-          <input v-model.trim="workflow" maxlength="256" :disabled="busy || !writable" class="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs" />
+          <input v-model.trim="workflow" maxlength="256" placeholder=".github/workflows/publish.yml" :disabled="busy || !writable" class="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs" />
         </label>
       </div>
       <div class="space-y-2">
@@ -167,7 +146,6 @@ async function save(): Promise<void> {
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <Button size="sm" :disabled="!canSave" @click="save">{{ t("skills.webhookSave") }}</Button>
-        <Button size="sm" variant="outline" :disabled="busy" @click="refresh">{{ t("skills.refresh") }}</Button>
         <span class="text-xs text-muted-foreground">{{ data.configured ? t("skills.webhookConfigured") : t("skills.webhookUnconfigured") }}</span>
       </div>
       <div v-if="data.last_delivery_status" class="rounded-md border border-border p-3 text-sm">

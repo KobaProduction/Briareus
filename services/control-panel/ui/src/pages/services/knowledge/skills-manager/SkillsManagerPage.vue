@@ -24,6 +24,7 @@ const m = reactive(useSkillsManager())
 const catalog = useServiceCatalog()
 const section = ref("marketplace")
 const permissionsVisited = ref(false)
+const sourceSettingsOpen = ref(false)
 watch(section, value => { if (value === "permissions") permissionsVisited.value = true })
 const expandedPackages = ref(new Set<string>())
 const checked = ref<{source: string; generation: number; commit: string} | null>(null)
@@ -59,7 +60,6 @@ const tabs = computed(() => [
   { id: "marketplace", label: t("skills.marketplace") },
   { id: "library", label: t("skills.library") },
   { id: "versions", label: t("skills.versions") },
-  ...(m.source?.source.kind === "github" ? [{ id: "webhook", label: t("skills.webhookTitle") }] : []),
   { id: "policies", label: t("skills.policies") },
   ...(!m.preview ? [{ id: "permissions", label: t("skills.permissions") }] : []),
 ])
@@ -69,9 +69,13 @@ function policyScopeLabel(scope: Applicability): string {
   return catalog.services.find(service => service.id === scope.id)?.name ?? skillLabel(scope.id)
 }
 // Retain the form text, but require explicitly reopening it after changing its target.
-watch(() => m.sourceId, () => { checked.value = null; commit.value = ""; scope.value = ""; marketplaceFilter.value = ""; expandedPackages.value = new Set(); libraryPackage.value = ""; createSkillOpen.value = false; m.filter = "" })
+watch(() => m.sourceId, () => { sourceSettingsOpen.value = false; checked.value = null; commit.value = ""; scope.value = ""; marketplaceFilter.value = ""; expandedPackages.value = new Set(); libraryPackage.value = ""; createSkillOpen.value = false; m.filter = "" })
 watch(() => m.revisionId, () => { createSkillOpen.value = false; libraryPackage.value = "" })
 watch(() => m.skill?.package, value => { if (value) expandedPackages.value = new Set([...expandedPackages.value, value]) })
+function onSourceSettingsToggle(event: Event): void {
+  const target = event.target
+  sourceSettingsOpen.value = target instanceof HTMLDetailsElement && target.open
+}
 function togglePackage(name: string): void {
   const next = new Set(expandedPackages.value)
   if (next.has(name)) next.delete(name); else next.add(name)
@@ -197,7 +201,6 @@ function removePolicy(index: number): void {
     </form>
       </AppDialog>
       <template v-if="m.source">
-        <SkillWebhookPanel v-if="section === 'webhook' && m.source.source.kind === 'github'" :source="m.source" :writable="m.writable" />
         <div v-if="section === 'marketplace'" class="space-y-3">
           <div class="flex flex-wrap items-center gap-2">
             <input v-model="marketplaceFilter" :class="inputClass + ' max-w-72'" :placeholder="t('skills.searchPackages')" :aria-label="t('skills.searchPackages')" />
@@ -238,6 +241,21 @@ function removePolicy(index: number): void {
             <Button v-if="m.source.source.kind === 'github'" size="sm" variant="outline" :disabled="!m.writable || !m.source.settings.enabled || !m.source.active" @click="m.syncSource()"><RefreshCw class="mr-1 size-4" :class="m.busy && 'animate-spin'" />{{ t('skills.updateLibrary') }}</Button>
             <Button size="sm" :disabled="!m.writable || !m.canDraft" @click="createSkillOpen = true; if (m.skill) skillDraft.package = m.skill.package"><Plus class="mr-1 size-4" />{{ t('skills.newSkill') }}</Button>
           </div>
+          <details :key="m.sourceId" class="rounded-lg border border-border p-3 text-sm" @toggle="onSourceSettingsToggle">
+            <summary class="cursor-pointer rounded py-1 font-medium focus-visible:ring-2 focus-visible:ring-ring">{{ t('skills.sourceSettings') }}</summary>
+            <div class="mt-3 space-y-3">
+              <p v-if="updateState" role="status" class="text-sm">{{ t('skills.updateState.' + updateState) }}</p>
+              <div v-if="m.source.source.repository" class="text-xs text-muted-foreground">{{ m.source.source.repository }}</div>
+              <SkillWebhookPanel v-if="sourceSettingsOpen && m.source.source.kind === 'github'" :source="m.source" :writable="m.writable" />
+              <form v-if="m.source.source.kind === 'github'" class="flex flex-wrap items-end gap-2" @submit.prevent="m.stage(commit)">
+                <label class="min-w-0 flex-1 space-y-1 text-xs"><span>{{ t('skills.commit') }}</span><input v-model.trim="commit" :class="inputClass" maxlength="40" :disabled="!m.writable" /></label>
+                <Button type="button" variant="outline" size="sm" :disabled="!m.writable" @click="checkUpstream">{{ t('skills.checkUpstream') }}</Button>
+                <Button type="submit" size="sm" :disabled="!m.writable || !/^[a-f0-9]{40}$/.test(commit) || m.source.revisions.length >= 4">{{ t('skills.stageImport') }}</Button>
+              </form>
+              <details v-if="m.revision" class="text-xs text-muted-foreground"><summary class="cursor-pointer py-1">{{ t('skills.technicalDetails') }}</summary><dl class="mt-2 space-y-1"><dt>{{ t('skills.revision') }}</dt><dd class="break-all font-mono">{{ m.revision.digest }}</dd><dt>{{ t('skills.originCommit') }}</dt><dd class="break-all font-mono">{{ m.revision.commit || t('skills.localLibrary') }}</dd><template v-if="m.revision.parent_revision"><dt>{{ t('skills.editedFrom') }}</dt><dd class="break-all font-mono">{{ m.revision.parent_revision }}</dd></template></dl></details>
+              <div class="flex flex-wrap gap-2"><Button v-if="m.revision && !m.selectedIsActive" size="sm" variant="outline" :disabled="!m.writable" @click="m.removeRevision()"><Trash2 class="mr-1 size-3.5" />{{ t('skills.removeVersion') }}</Button><Button size="sm" variant="outline" :disabled="!m.writable || m.source.settings.enabled || m.source.settings.mandatory.length > 0" @click="m.removeSource()"><Trash2 class="mr-1 size-3.5" />{{ t('skills.removeSource') }}</Button></div>
+            </div>
+          </details>
           <AppDialog :open="createSkillOpen" :busy="m.busy" :title="t('skills.newSkill')" :close-label="t('common.close')" @close="createSkillOpen = false">
           <form class="space-y-3" @submit.prevent="submitSkill">
             <div class="grid gap-2 sm:grid-cols-2">
@@ -312,20 +330,6 @@ function removePolicy(index: number): void {
             </div>
           </div>
           <p v-if="m.source.revisions.length >= 4" class="text-xs text-muted-foreground">{{ t('skills.historyLimit') }}</p>
-          <details class="rounded-lg border border-border p-3 text-sm">
-            <summary class="cursor-pointer rounded py-1 font-medium focus-visible:ring-2 focus-visible:ring-ring">{{ t('skills.sourceSettings') }}</summary>
-            <div class="mt-3 space-y-3">
-              <p v-if="updateState" role="status" class="text-sm">{{ t('skills.updateState.' + updateState) }}</p>
-              <div v-if="m.source.source.repository" class="text-xs text-muted-foreground">{{ m.source.source.repository }}</div>
-              <form v-if="m.source.source.kind === 'github'" class="flex flex-wrap items-end gap-2" @submit.prevent="m.stage(commit)">
-                <label class="min-w-0 flex-1 space-y-1 text-xs"><span>{{ t('skills.commit') }}</span><input v-model.trim="commit" :class="inputClass" maxlength="40" :disabled="!m.writable" /></label>
-                <Button type="button" variant="outline" size="sm" :disabled="!m.writable" @click="checkUpstream">{{ t('skills.checkUpstream') }}</Button>
-                <Button type="submit" size="sm" :disabled="!m.writable || !/^[a-f0-9]{40}$/.test(commit) || m.source.revisions.length >= 4">{{ t('skills.stageImport') }}</Button>
-              </form>
-              <details v-if="m.revision" class="text-xs text-muted-foreground"><summary class="cursor-pointer py-1">{{ t('skills.technicalDetails') }}</summary><dl class="mt-2 space-y-1"><dt>{{ t('skills.revision') }}</dt><dd class="break-all font-mono">{{ m.revision.digest }}</dd><dt>{{ t('skills.originCommit') }}</dt><dd class="break-all font-mono">{{ m.revision.commit || t('skills.localLibrary') }}</dd><template v-if="m.revision.parent_revision"><dt>{{ t('skills.editedFrom') }}</dt><dd class="break-all font-mono">{{ m.revision.parent_revision }}</dd></template></dl></details>
-              <div class="flex flex-wrap gap-2"><Button v-if="m.revision && !m.selectedIsActive" size="sm" variant="outline" :disabled="!m.writable" @click="m.removeRevision()"><Trash2 class="mr-1 size-3.5" />{{ t('skills.removeVersion') }}</Button><Button size="sm" variant="outline" :disabled="!m.writable || m.source.settings.enabled || m.source.settings.mandatory.length > 0" @click="m.removeSource()"><Trash2 class="mr-1 size-3.5" />{{ t('skills.removeSource') }}</Button></div>
-            </div>
-          </details>
         </section>
 
         <section v-show="section === 'policies'" class="min-w-0 space-y-3">
