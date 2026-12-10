@@ -176,7 +176,9 @@ permission boundary for the shared credential.
    retained files. Verify authenticated MCP and management calls, and
    independence from Control Panel on an isolated integration fixture.
    Reconcile all affected deployed resources. Preserve the old tables and
-   backup until explicit retirement.
+   backup until explicit retirement. On a node where Panel migration
+   `0009_retire_panel_compat` has completed, the old public tables and their
+   attached write guards are gone; owner schemas and revisions remain active.
 
 Rolling back images does not undo the transfer or remove the write guards.
 After new writes, a rollback requires reviewed recovery of the new registry
@@ -271,7 +273,9 @@ Agent mutations cannot change their own grants.
 
 On startup the Hand creates the additive owner-local `skill_delegation`
 table (version 1) if absent, leaving registry schema marker 0001, source rows,
-revisions, and legacy write fences intact. New policy starts empty; invalid
+revisions intact. Historic Panel write fences remain only while the
+previous public tables still exist; revision 0009 removes those tables
+without affecting owner grants. New policy starts empty; invalid
 stored policy fails closed. Grants are generation-checked and persisted in
 the same existing PostgreSQL/SQLite database. Grant revocation and delegated
 write authorization share a row lock; the authorized mutation and its audit

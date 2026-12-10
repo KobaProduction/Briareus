@@ -66,9 +66,12 @@ fn git_projection(policy: GitRuntimePolicy) -> GitPolicy {
 
 async fn snapshot(s: &AdminState) -> Result<Settings, ApiError> {
     let p = &s.core.policies;
-    // Server is optional on a V1 node. An absent Server must not make all
-    // administrative settings unreadable; its legacy row is display-only.
-    let terminal = if s.owners.is_some() && s.hands.connected("server").await {
+    // Never serve stale terminal limits from Panel SQL when the owner is offline.
+    // SQLite-only native fixtures use the old store to exercise historical data.
+    let terminal = if s.owners.is_some() {
+        if !s.hands.connected("server").await {
+            return Err(ApiError::unavailable());
+        }
         crate::server_admin::read(&s.core.token).await?.policy
     } else {
         p.terminal().await?
@@ -308,16 +311,9 @@ async fn update(
                 .external_runtime_policy
                 .ok_or_else(ApiError::unavailable)?
         };
-        // The launcher token is administrative legacy state, never read by
-        // Playwright's runtime policy client. Keep its ciphertext intact while
-        // the launcher and secret migration are separately retired.
+        // The retired Panel launcher-token store is never a runtime authority.
         if !token.is_empty() || input.browser_clear_extension_token {
-            p.set_browser(
-                policy.clone(),
-                (!token.is_empty()).then_some(token),
-                input.browser_clear_extension_token,
-            )
-            .await?;
+            return Err(ApiError::bad("retired browser extension token setting"));
         }
         policy
     } else {

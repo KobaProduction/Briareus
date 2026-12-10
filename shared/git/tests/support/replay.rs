@@ -10,7 +10,9 @@ use briareus_git::{
     mcp::SourceControlMcp,
     policy::PolicyClient,
 };
-use briareus_hand_core::{PanelAccountDirectory, ServiceIdentity, Telemetry, TelemetryConfig};
+use briareus_hand_core::{
+    AccountDirectory, HandError, ResolvedAccount, ServiceIdentity, Telemetry, TelemetryConfig,
+};
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use rmcp::{
     ServiceExt,
@@ -60,6 +62,35 @@ struct Fixture {
     account_enabled: AtomicBool,
     account_requests: AtomicUsize,
     audit: Mutex<Vec<Value>>,
+}
+#[derive(Clone)]
+struct OwnerFixtureDirectory(Arc<Fixture>);
+impl AccountDirectory for OwnerFixtureDirectory {
+    fn provider(&self) -> &str {
+        self.0.provider.id()
+    }
+
+    async fn sources(&self) -> Result<Value, HandError> {
+        self.0.account_requests.fetch_add(1, Ordering::SeqCst);
+        Ok(json!({"sources":[{
+            "id":"fixture", "alias":"fixture", "provider":self.provider(),
+            "auth_type":if self.0.provider == Provider::GitHub {"github_token"} else {"private_token"},
+            "base_url":self.0.origin, "enabled":true, "verify_tls":true
+        }],"count":1}))
+    }
+
+    async fn resolve(&self, selector: &str) -> Result<ResolvedAccount, HandError> {
+        self.0.account_requests.fetch_add(1, Ordering::SeqCst);
+        if selector != "fixture" {
+            return Err(HandError::AccountUnavailable);
+        }
+        serde_json::from_value(json!({
+            "id":"fixture", "alias":"fixture", "provider":self.provider(),
+            "auth_type":if self.0.provider == Provider::GitHub {"github_token"} else {"private_token"},
+            "base_url":self.0.origin, "credential":"fixture-token",
+            "enabled":self.0.account_enabled.load(Ordering::SeqCst), "verify_tls":true
+        })).map_err(|_| HandError::InvalidResponse)
+    }
 }
 fn response(
     status: u16,
@@ -111,19 +142,6 @@ async fn handler(State(s): State<Arc<Fixture>>, request: Request) -> Response {
                 .unwrap()
                 .extend(payload["events"].as_array().unwrap().iter().cloned());
             return response(204, Value::Null, &Default::default());
-        }
-        if path == "/internal/accounts" {
-            s.account_requests.fetch_add(1, Ordering::SeqCst);
-            return json_response(
-                json!({"accounts":[{"id":"fixture","alias":"fixture","provider":s.provider.id(),"auth_type":if s.provider==Provider::GitHub{"github_token"}else{"private_token"},"base_url":s.origin,"credential":"fixture-token","enabled":true,"verify_tls":true}],"count":1}),
-            );
-        }
-        if path == "/internal/accounts/fixture/resolve" {
-            s.account_requests.fetch_add(1, Ordering::SeqCst);
-            return json_response(
-                json!({"id":"fixture","alias":"fixture","provider":s.provider.id(),"auth_type":if s.provider==Provider::GitHub{"github_token"}else{"private_token"},
-                "base_url":s.origin,"credential":"fixture-token","enabled":s.account_enabled.load(Ordering::SeqCst),"verify_tls":true}),
-            );
         }
         return response(
             404,
@@ -211,8 +229,7 @@ pub async fn replay<P: SourceControlProvider + 'static>(
         });
         let router = Router::new().fallback(handler).with_state(state.clone());
         let upstream = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let directory =
-            PanelAccountDirectory::new(&origin, "fixture-panel", provider.id()).unwrap();
+        let directory = OwnerFixtureDirectory(state.clone());
         let telemetry = Telemetry::start(TelemetryConfig {
             endpoint: String::new(),
             bearer_token: String::new(),
@@ -314,11 +331,7 @@ pub async fn surface<P: SourceControlProvider + 'static>(
     })
     .unwrap();
     let mcp = SourceControlMcp::new(
-        SourceControl::new(
-            PanelAccountDirectory::new(&origin, "fixture-panel", provider.id()).unwrap(),
-            make(&origin),
-        )
-        .unwrap(),
+        SourceControl::new(OwnerFixtureDirectory(state.clone()), make(&origin)).unwrap(),
         telemetry,
     )
     .with_policy(PolicyClient::new(&origin, "fixture-panel").unwrap());

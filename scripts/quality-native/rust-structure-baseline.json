@@ -38,7 +38,7 @@
       "args": 0
     },
     "services/control-panel/api/src/acceptance.rs::admin_accounts_settings_audit_and_identity#0": {
-      "lines": 188,
+      "lines": 173,
       "branch_score": 0,
       "max_nesting": 0,
       "args": 0
@@ -98,7 +98,7 @@
       "args": 3
     },
     "services/control-panel/api/src/admin_settings.rs::update#0": {
-      "lines": 224,
+      "lines": 217,
       "branch_score": 34,
       "max_nesting": 3,
       "args": 2
@@ -116,8 +116,8 @@
       "args": 2
     },
     "services/control-panel/api/src/migrations.rs::run#0": {
-      "lines": 243,
-      "branch_score": 77,
+      "lines": 201,
+      "branch_score": 65,
       "max_nesting": 6,
       "args": 1
     },
@@ -146,19 +146,13 @@
       "args": 6
     },
     "services/control-panel/api/tests/native/accounts_contract.rs::exercise#0": {
-      "lines": 396,
+      "lines": 381,
       "branch_score": 5,
       "max_nesting": 1,
       "args": 1
     },
-    "services/control-panel/api/tests/native/internal_contract.rs::exercise#0": {
-      "lines": 298,
-      "branch_score": 2,
-      "max_nesting": 1,
-      "args": 1
-    },
     "services/control-panel/api/tests/native/policy_contract.rs::exercise#0": {
-      "lines": 237,
+      "lines": 233,
       "branch_score": 3,
       "max_nesting": 1,
       "args": 1
@@ -176,7 +170,7 @@
       "args": 1
     },
     "services/control-panel/api/tests/native_postgres.rs::postgres_baseline_fresh_adoption_and_fail_closed#0": {
-      "lines": 210,
+      "lines": 209,
       "branch_score": 0,
       "max_nesting": 0,
       "args": 0
@@ -836,8 +830,8 @@
       "args": 3
     },
     "services/hands/svc/gitlab/src/provider/read.rs::tests::credential_scope_is_fail_closed_and_job_token_uses_job_identity#0": {
-      "lines": 217,
-      "branch_score": 16,
+      "lines": 206,
+      "branch_score": 12,
       "max_nesting": 2,
       "args": 0
     },
@@ -1046,7 +1040,7 @@
       "args": 0
     },
     "shared/git/tests/support/replay.rs::surface#0": {
-      "lines": 190,
+      "lines": 186,
       "branch_score": 3,
       "max_nesting": 1,
       "args": 4
@@ -1155,7 +1149,7 @@
     },
     "shared/skills-registry/src/store.rs::SkillStore::prepare_postgres#0": {
       "lines": 91,
-      "branch_score": 19,
+      "branch_score": 17,
       "max_nesting": 3,
       "args": 1
     },

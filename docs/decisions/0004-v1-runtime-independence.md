@@ -49,9 +49,11 @@ credential/policy and audit migration requires explicit ownership, secure
 access, recovery and cold-start evidence. Do not replace migration with
 stale authorization or suppressed errors. Current runtime paths have moved
 to owner-local storage and Gateway audit;
-schema revision `0008_retire_panel_audit` retires obsolete Panel invocation
-and logging tables. Other retained Panel compatibility tables still require
-coordinated reader replacement and safe retirement under #594. The operator decided on 2026-12-09 that verified,
+schema revisions `0008_retire_panel_audit` and
+`0009_retire_panel_compat` retire Panel invocation/logging and former
+provider-account/policy/Skills compatibility tables. The migration is
+released through the shared V1 branch to every configured node; remaining
+runtime recovery evidence is tracked under #594. The operator decided on 2026-12-09 that verified,
 superseded audit and migration archives must be deleted, not retained as dead weight.
 
 Deployment isolation is a complementary requirement tracked in

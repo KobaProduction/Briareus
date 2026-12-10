@@ -829,7 +829,20 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use briareus_hand_core::PanelAccountDirectory;
+    use briareus_hand_core::ResolvedAccount;
+
+    struct OfflineDirectory;
+    impl AccountDirectory for OfflineDirectory {
+        fn provider(&self) -> &str {
+            "signoz"
+        }
+        async fn sources(&self) -> Result<Value, HandError> {
+            Err(HandError::AccountUnavailable)
+        }
+        async fn resolve(&self, _: &str) -> Result<ResolvedAccount, HandError> {
+            Err(HandError::AccountUnavailable)
+        }
+    }
     use serde_json::json;
 
     fn sse_json(body: &str) -> Value {
@@ -844,9 +857,7 @@ mod tests {
 
     #[tokio::test]
     async fn streamable_http_preserves_telemetry_and_exposes_alert_tools() {
-        let directory =
-            PanelAccountDirectory::new("http://127.0.0.1:1", "fake-service-token", "signoz")
-                .unwrap();
+        let directory = OfflineDirectory;
         let telemetry = Telemetry::start(TelemetryConfig {
             endpoint: String::new(),
             bearer_token: String::new(),

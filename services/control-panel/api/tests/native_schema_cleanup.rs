@@ -1,4 +1,4 @@
-//! Forward cleanup is transactional and removes only dead Panel audit state.
+//! Forward cleanup retires Panel-owned audit and owner-compatibility tables.
 #[path = "native/schema_fixture.rs"]
 mod schema_fixture;
 
@@ -8,7 +8,7 @@ use briareus_control_panel_api::{
 };
 
 #[tokio::test]
-async fn fresh_and_reopened_sqlite_have_no_panel_audit_tables() {
+async fn fresh_and_reopened_sqlite_have_only_active_panel_tables() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::connect(DatabaseSettings::Sqlite(dir.path().join("test.sqlite3")))
         .await
@@ -24,7 +24,7 @@ async fn fresh_and_reopened_sqlite_have_no_panel_audit_tables() {
         .unwrap();
     assert_eq!(version, HEAD);
     let removed: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM sqlite_schema WHERE name IN ('invocations','management_config')",
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('invocations','management_config','github_accounts','gitlab_accounts','coolify_accounts','grafana_accounts','signoz_accounts','runtime_settings','browser_runtime_settings','github_runtime_settings','gitlab_runtime_settings','grafana_runtime_settings','signoz_runtime_settings','skill_sources','skill_revisions')",
     )
     .fetch_one(pool)
     .await
@@ -34,7 +34,7 @@ async fn fresh_and_reopened_sqlite_have_no_panel_audit_tables() {
 }
 
 #[tokio::test]
-async fn old_0007_audit_cleanup_is_atomic_and_preserves_provider_accounts() {
+async fn old_0007_audit_cleanup_is_atomic_and_retires_legacy_accounts() {
     let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
         .await
         .unwrap();
@@ -79,12 +79,12 @@ async fn old_0007_audit_cleanup_is_atomic_and_preserves_provider_accounts() {
     db.migrate().await.unwrap();
     let absent: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('invocations','management_config','ix_invocations_tool')").fetch_one(pool).await.unwrap();
     assert_eq!(absent, 0);
-    let active: String = sqlx::query_scalar(
-        "SELECT encrypted_credential FROM github_accounts WHERE alias='keep-me'",
+    let legacy: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('github_accounts','skill_sources','runtime_settings')",
     )
     .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!(active, "opaque-encrypted-fixture");
+    assert_eq!(legacy, 0);
     db.close().await;
 }

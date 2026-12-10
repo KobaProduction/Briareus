@@ -439,7 +439,7 @@ mod tests {
         routing::get,
     };
     use briareus_git::application::SourceControl;
-    use briareus_hand_core::PanelAccountDirectory;
+    use briareus_hand_core::{AccountDirectory, ResolvedAccount};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -447,9 +447,59 @@ mod tests {
 
     #[derive(Default)]
     struct Fixture {
-        origin: String,
-        resolves: AtomicUsize,
+        resolves: Arc<AtomicUsize>,
         anonymous_reads: AtomicUsize,
+    }
+
+    #[derive(Clone)]
+    struct FixtureDirectory {
+        origin: String,
+        resolves: Arc<AtomicUsize>,
+    }
+    impl FixtureDirectory {
+        fn new(origin: &str, resolves: Arc<AtomicUsize>) -> Self {
+            Self {
+                origin: origin.into(),
+                resolves,
+            }
+        }
+    }
+    impl AccountDirectory for FixtureDirectory {
+        fn provider(&self) -> &str {
+            "gitlab"
+        }
+        async fn sources(&self) -> Result<Value, HandError> {
+            Ok(json!({"sources":[],"count":0}))
+        }
+        async fn resolve(&self, selector: &str) -> Result<ResolvedAccount, HandError> {
+            if selector == "panel-denied" {
+                return Err(HandError::Unauthorized);
+            }
+            self.resolves.fetch_add(1, Ordering::Relaxed);
+            let auth = if selector.starts_with("job") {
+                "job_token"
+            } else if selector == "bearer" {
+                "bearer"
+            } else {
+                "private_token"
+            };
+            let id = if selector == "fixture" {
+                "fixture-id"
+            } else {
+                selector
+            };
+            let credential = if selector == "fixture" {
+                "fixture-token"
+            } else {
+                selector
+            };
+            serde_json::from_value(json!({
+                "id":id, "alias":selector, "provider":"gitlab", "auth_type":auth,
+                "base_url":self.origin, "credential":credential,
+                "enabled":true, "verify_tls":true
+            }))
+            .map_err(|_| HandError::InvalidResponse)
+        }
     }
     async fn fixture(
         State(state): State<Arc<Fixture>>,
@@ -457,13 +507,6 @@ mod tests {
         headers: HeaderMap,
     ) -> Response {
         let path = uri.0.path();
-        if path == "/internal/accounts/fixture/resolve" {
-            assert_eq!(headers["authorization"], "Bearer panel-fixture");
-            assert_eq!(uri.0.query(), Some("provider=gitlab"));
-            state.resolves.fetch_add(1, Ordering::Relaxed);
-            return Json(json!({"id":"fixture-id","alias":"fixture","provider":"gitlab","auth_type":"private_token",
-                "base_url":state.origin,"credential":"fixture-token","enabled":true,"verify_tls":true})).into_response();
-        }
         let auth = headers.get("private-token").and_then(|v| v.to_str().ok());
         if auth.is_none() {
             state.anonymous_reads.fetch_add(1, Ordering::Relaxed);
@@ -602,24 +645,13 @@ mod tests {
 
     #[tokio::test]
     async fn credential_scope_is_fail_closed_and_job_token_uses_job_identity() {
-        use axum::{extract::Path, routing::any};
+        use axum::routing::any;
         use briareus_git::policy::CommitIdentity;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let accounts_origin = origin.clone();
         let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let requests = calls.clone();
         let router = Router::new()
-            .route("/internal/accounts/{selector}/resolve", get(move |Path(selector): Path<String>| {
-                let origin = accounts_origin.clone();
-                async move {
-                    if selector == "panel-denied" {
-                        return (StatusCode::UNAUTHORIZED, Json(json!({"message":"service denied"}))).into_response();
-                    }
-                    let auth = if selector.starts_with("job") { "job_token" } else if selector == "bearer" { "bearer" } else { "private_token" };
-                    Json(json!({"id":selector,"alias":selector,"provider":"gitlab","auth_type":auth,"base_url":origin,"credential":selector,"enabled":true,"verify_tls":true})).into_response()
-                }
-            }))
             .fallback(any(move |uri: OriginalUri, headers: HeaderMap| {
                 let requests = requests.clone();
                 async move {
@@ -658,7 +690,7 @@ mod tests {
             }));
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let app = SourceControl::new(
-            PanelAccountDirectory::new(&origin, "panel-fixture", "gitlab").unwrap(),
+            FixtureDirectory::new(&origin, Arc::new(AtomicUsize::new(0))),
             GitLab::default(),
         )
         .unwrap();
@@ -823,15 +855,12 @@ mod tests {
     async fn existing_panel_identity_and_native_reads_preserve_pagination_and_public_fallback() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let state = Arc::new(Fixture {
-            origin: origin.clone(),
-            ..Fixture::default()
-        });
+        let state = Arc::new(Fixture::default());
         let router = Router::new()
             .fallback(get(fixture))
             .with_state(state.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let directory = PanelAccountDirectory::new(&origin, "panel-fixture", "gitlab").unwrap();
+        let directory = FixtureDirectory::new(&origin, state.resolves.clone());
         let app = SourceControl::new(directory, GitLab::default()).unwrap();
         let p = "team/sub/repo";
         let projects = app

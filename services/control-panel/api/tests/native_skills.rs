@@ -1,3 +1,5 @@
+#[path = "native/schema_fixture.rs"]
+mod schema_fixture;
 #[path = "native/skills_contract.rs"]
 mod skills_contract;
 use briareus_control_panel_api::database::{Database, DatabaseSettings};
@@ -11,6 +13,7 @@ async fn sqlite_skills_registry() {
         .await
         .unwrap();
     db.migrate().await.unwrap();
+    schema_fixture::restore_compat_tables(&db).await;
     let Database::Sqlite(pool) = &db else {
         unreachable!()
     };
@@ -35,6 +38,7 @@ async fn corrupt_legacy_copy_rolls_back_destination() {
     .await
     .unwrap();
     db.migrate().await.unwrap();
+    schema_fixture::restore_compat_tables(&db).await;
     let Database::Sqlite(pool) = &db else {
         unreachable!()
     };

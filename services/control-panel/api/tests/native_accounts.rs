@@ -12,6 +12,7 @@ async fn sqlite_accounts_contract() {
         .await
         .unwrap();
     db.migrate().await.unwrap();
+    schema_fixture::restore_compat_tables(&db).await;
     accounts_contract::exercise(db.clone()).await;
     db.close().await;
 }

@@ -13,7 +13,7 @@ mod skills_contract;
 #[path = "native/snapshot_contract.rs"]
 mod snapshot_contract;
 
-use briareus_control_panel_api::{crypto::CredentialCipher, database::Database, migrations::HEAD};
+use briareus_control_panel_api::{database::Database, migrations::HEAD};
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -161,6 +161,17 @@ async fn assert_retired_tables_dropped_transactionally(db: &Database, pool: &PgP
     assert_eq!(revision, HEAD);
 }
 
+async fn require_owner_fixture_for_account_upgrade(db: &Database, pool: &PgPool) {
+    // Refuse to discard the sole historical credential before owner cutover.
+    assert!(db.migrate().await.is_err());
+    let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM github_accounts")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(retained, 1);
+    schema_fixture::seed_owner_account_coverage(db).await;
+}
+
 #[tokio::test]
 #[ignore = "requires explicit disposable local PostgreSQL toolchain"]
 async fn postgres_baseline_fresh_adoption_and_fail_closed() {
@@ -181,30 +192,35 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(count, 15);
+    assert_eq!(
+        count, 2,
+        "0009 must retain only Panel snapshots and schema metadata"
+    );
     // Extra CHECK constraints remain incompatible on both the legacy
     // and PostgreSQL 18 NOT NULL catalog representations.
     sqlx::query(
-        "ALTER TABLE github_accounts ADD CONSTRAINT fixture_extra_check CHECK (length(alias)>0)",
+        "ALTER TABLE cached_snapshots ADD CONSTRAINT fixture_extra_check CHECK (length(category)>0)",
     )
     .execute(&pool)
     .await
     .unwrap();
     assert!(db.migrate().await.is_err());
-    sqlx::query("ALTER TABLE github_accounts DROP CONSTRAINT fixture_extra_check")
+    sqlx::query("ALTER TABLE cached_snapshots DROP CONSTRAINT fixture_extra_check")
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("ALTER TABLE github_accounts ALTER COLUMN alias DROP NOT NULL")
+    sqlx::query("ALTER TABLE cached_snapshots ALTER COLUMN category DROP NOT NULL")
         .execute(&pool)
         .await
         .unwrap();
     assert!(db.migrate().await.is_err());
-    sqlx::query("ALTER TABLE github_accounts ALTER COLUMN alias SET NOT NULL")
+    sqlx::query("ALTER TABLE cached_snapshots ALTER COLUMN category SET NOT NULL")
         .execute(&pool)
         .await
         .unwrap();
     db.migrate().await.unwrap();
+    // Old account/policy readers exist only in disposable compatibility tests.
+    schema_fixture::restore_compat_tables(&db).await;
 
     accounts_contract::exercise(db.clone()).await;
     policy_contract::exercise(db.clone()).await;
@@ -237,7 +253,8 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
             .await
             .is_err()
     );
-    db.migrate().await.unwrap();
+    // Temporary legacy test tables intentionally make the 0009 final shape
+    // invalid until reconstructed as an exact older revision for upgrade.
     assert_retired_tables_dropped_transactionally(&db, &pool).await;
     target.close().await;
     db.close().await;
@@ -250,14 +267,13 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
     sqlx::raw_sql("CREATE TABLE alembic_version(version_num VARCHAR(32) NOT NULL PRIMARY KEY); INSERT INTO alembic_version VALUES ('0004_grafana_policy');").execute(&pool).await.unwrap();
     let vector: serde_json::Value =
         serde_json::from_str(include_str!("native/fernet_fixture.json")).unwrap();
-    let cipher = CredentialCipher::new(vector["key"].as_str().unwrap()).unwrap();
     let token = vector["token"].as_str().unwrap();
     sqlx::query("INSERT INTO github_accounts (id,alias,auth_type,app_id,enabled,encrypted_credential,created_at,updated_at) VALUES ('00000000-0000-0000-0000-000000000001','fixture','github_token','',TRUE,$1,NOW(),NOW())").bind(token).execute(&pool).await.unwrap();
     sqlx::query("UPDATE grafana_runtime_settings SET writes_enabled=TRUE, revision=17")
         .execute(&pool)
         .await
         .unwrap();
-    let oid: i64 = sqlx::query_scalar("SELECT 'github_accounts'::regclass::oid::bigint")
+    let oid: i64 = sqlx::query_scalar("SELECT 'cached_snapshots'::regclass::oid::bigint")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -286,6 +302,7 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
         .execute(&pool)
         .await
         .unwrap();
+    require_owner_fixture_for_account_upgrade(&db, &pool).await;
     let (a, b) = tokio::join!(db.migrate(), db.migrate());
     a.unwrap();
     b.unwrap();
@@ -300,28 +317,21 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
         .await
         .unwrap();
     assert_eq!(version, HEAD);
-    let new_oid: i64 = sqlx::query_scalar("SELECT 'github_accounts'::regclass::oid::bigint")
+    let new_oid: i64 = sqlx::query_scalar("SELECT 'cached_snapshots'::regclass::oid::bigint")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(oid, new_oid);
-    let retained: String = sqlx::query_scalar(
-        "SELECT encrypted_credential FROM github_accounts WHERE alias='fixture'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(retained, token);
     assert_eq!(
-        &**cipher.decrypt(&retained).unwrap(),
-        vector["plaintext"].as_str().unwrap()
+        oid, new_oid,
+        "active Panel cache survives historical adoption"
     );
-    let policy: (bool, i32) =
-        sqlx::query_as("SELECT writes_enabled,revision FROM grafana_runtime_settings WHERE id=1")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(policy, (true, 17));
+    let retired: bool = sqlx::query_scalar(
+        "SELECT to_regclass('github_accounts') IS NULL AND to_regclass('grafana_runtime_settings') IS NULL",
+    ).fetch_one(&pool).await.unwrap();
+    assert!(
+        retired,
+        "obsolete credential and runtime-policy copies are removed"
+    );
     let old: bool = sqlx::query_scalar("SELECT to_regclass('alembic_version') IS NOT NULL")
         .fetch_one(&pool)
         .await
@@ -365,11 +375,11 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
         .await
         .unwrap();
     assert_eq!(version, HEAD);
-    let retained: (bool, i32) =
-        sqlx::query_as("SELECT writes_enabled,revision FROM grafana_runtime_settings WHERE id=1")
+    let retired_policy: bool =
+        sqlx::query_scalar("SELECT to_regclass('grafana_runtime_settings') IS NULL")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(retained, (true, 17));
+    assert!(retired_policy);
     db.close().await;
 }

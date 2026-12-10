@@ -2,12 +2,13 @@
 
 ## PostgreSQL versus SQLite
 
-Control Panel API retains its active administrative database tables and snapshots. Revision 0008 removes obsolete Panel-only invocation and logging tables after verifying the exact prior schema; it does not touch account credentials, authoritative owner policies or Gateway's journal. Authoritative provider accounts/policies live with their Hands, and public MCP invocation audit lives with Gateway. The API default production backend is **PostgreSQL** with SQLx and the native schema baseline. An explicit `CONTROL_PANEL_DATABASE_BACKEND=sqlite` with `CONTROL_PANEL_SQLITE_PATH` provides a supported lightweight **local/test** database through the same repository and migration layer. No implicit fallback occurs when PostgreSQL fails.
+Control Panel API retains active administrative snapshots and schema metadata. Revision 0008 removes old invocation/logging tables and revision 0009 retires historical account/policy/Skills copies after exact prior-schema validation. The owner-local credentials and policies, independent Skills Manager registry and Gateway journal are unaffected. Authoritative provider accounts/policies live with their Hands, and public MCP invocation audit lives with Gateway. The API default production backend is **PostgreSQL** with SQLx and the native schema baseline. An explicit `CONTROL_PANEL_DATABASE_BACKEND=sqlite` with `CONTROL_PANEL_SQLITE_PATH` provides a supported lightweight **local/test** database through the same repository and migration layer. No implicit fallback occurs when PostgreSQL fails.
 
 Skills Manager owns the `skills_manager` schema in the existing PostgreSQL
-database, using the common node credential. Its legacy Control Panel tables
-remain a read-only recovery source after the atomic transfer; do not drop
-them or reopen legacy writes during the cutover. Follow the [Hand-owned migration procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
+database, using the common node credential. Previously migrated Panel
+`public.skill_sources` and `public.skill_revisions` were write-fenced until
+the audited 0009 retirement, which removes these old tables and their triggers
+without changing owner-managed revisions. Follow the [Hand-owned migration procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
 The existing PostgreSQL backing service is reused; no additional database
 container is introduced.
 
@@ -75,15 +76,19 @@ the authoritative data and access remain healthy. Never erase the only
 active copy of an account, current permissions or Gateway's audit journal.
 
 
-The historical definitions of `invocations` and `management_config` stay
-only in the **immutable `0001_initial` source migration** so that existing
-database versions can be validated and upgraded. They are **not present** in
-the final `0008` PostgreSQL/SQLite database schema. Before allowing the
-automatic two-node API rollout of this data-deleting migration, verify both
-nodes' exact source version and authorized database backup/restore capability.
-After each node reports the new schema marker, no retired tables, healthy
-owner-account administration and independent Gateway audit, remove temporary
-backup material. Do not retain legacy archival data after the verified cutover.
+The original schema definitions remain only in immutable source migrations,
+which validate older databases before forward-only upgrades. Version
+`0009_retire_panel_compat` transactionally removes five old provider-account
+copies, six obsolete policy rows/tables and two Skills-registry tables.
+The Panel retains `cached_snapshots` and `control_panel_schema`; authoritative
+owners retain their own schemas, credentials, policy and current audit.
+This revision follows the ordinary shared `v1` release and auto-deployment
+on every configured node. Before publication, verify authoritative owner-local
+account, policy and Skills state on all participating nodes. The PostgreSQL
+cutover also fails closed if any retained account ID or Skills source is not
+present in its active owner registry. Physical deletion is verified by
+PostgreSQL schema readback, not source tests or deploy status alone.
+Do not retain unneeded legacy archives after the accepted cutover.
 
 ## Schema updates and rollback
 

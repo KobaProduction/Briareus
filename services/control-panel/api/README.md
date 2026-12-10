@@ -5,7 +5,7 @@ cached snapshots and authenticated HTTP/realtime contracts. Gateway owns
 public MCP invocation audit, including durability and history. PostgreSQL provider account and Git/SigNoz policy administration are
 delegated to the five owner Hands through fixed private typed clients.
 SQLite local fixtures and active administration tables are Panel-owned through SQLx and the versioned
-[native schema](migrations/README.md); revision 0008 removes obsolete Panel audit and logging tables. No Python runtime is needed.
+[native schema](migrations/README.md); revisions 0008–0009 retire Panel audit and historical owner-compatibility tables. No Python runtime is needed.
 
 The [Skills Manager Hand](../../hands/skills-manager/README.md) owns staged
 GitHub imports, revision approval, configuration and persisted snapshots.
@@ -79,10 +79,12 @@ initially disabled.
 
 The old private Panel MCP audit ingestion routes `/internal/events`,
 `/internal/events/batch` and `/internal/events/recent` are retired: new
-invocations are recorded only by Gateway. The reviewed #594 revision 0008 deletes obsolete `invocations` and
-`management_config` transactionally when the upgraded API starts, with
-strict validation of the previous schema. No active API reader or writer
-uses those tables.
+invocations are recorded only by Gateway. Revision 0008 deletes obsolete
+`invocations` and `management_config` transactionally. Revision 0009 also
+deletes the previous Panel account/policy/Skills copies after validating
+the exact 0008 schema. Neither production reader nor writer uses the
+retired private `/internal/accounts*` or `/internal/runtime-settings/*`
+routes; authenticated Skills Manager reader proxies remain available.
 
 Realtime fanout is bounded. If a WebSocket receiver falls behind its event
 queue, close it with 1013 rather than silently dropping events. Fresh
@@ -209,8 +211,9 @@ response bodies. This endpoint requires the corresponding Gateway
 revision before the current-calls UI is rolled out. The old `/admin/api/calls`
 read/delete and `/admin/api/calls/stream` endpoints are retired with the
 obsolete browser archive. Historical `public.invocations` and `management_config` are removed by
-revision 0008 after exact prior-schema validation, without touching
-Gateway's independent journal or owner-local account/policy state. The Panel audit
+revision 0008. Revision 0009 removes 13 additional old Panel account,
+policy and Skills-registry tables, preserving `cached_snapshots`,
+the authenticated administrative API and owner-local account/policy state. The Panel audit
 retention worker, source module, logging settings, cleanup endpoint and
 `mcp.calls` realtime topic are retired; Gateway alone owns current audit. Read cursor refers to whole NDJSON lines, not event
 counts; interruption preserves unmatched `started` events as unknown.

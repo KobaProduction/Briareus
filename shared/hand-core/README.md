@@ -5,7 +5,6 @@ This directory is a **reusable library**, not a new MCP service or a persistence
 The crate `briareus-hand-core` provides Rust contracts for:
 
 - `AccountDirectory`: asynchronous provider-scoped account listing and single-account resolution; clients depend on this interface rather than a Control Panel database.
-- `PanelAccountDirectory`: retained private HTTP compatibility fixture for the legacy `/internal/accounts` API; deployed owner-backed Git, Coolify, Grafana and SigNoz Hands use their own PostgreSQL account stores instead.
 - `ResolvedAccount`: typed provider account with a **safe public projection**. Credential fields never enter ordinary MCP responses.
 - `JsonHttp`: bounded HTTP/JSON requests with configurable TLS validation, CA trust, request deadlines, an 8 MiB response ceiling and **redirects disabled** (preventing API keys from following untrusted 3xx locations).
 - `HandError`: stable caller-facing error categories that do not interpolate upstream bodies or API credentials.
@@ -23,12 +22,12 @@ The crate `briareus-hand-core` provides Rust contracts for:
   with Python-compatible inventory and expiring service leases, without
   maintaining a second user authority or caching grants.
 - `ProviderHttpCache`: reusable bounded LRU of per-account, per-provider HTTP
-  connection pools. Each caller must **first** re-resolve the Control Panel
+  connection pools. Each caller must **first** re-resolve the Hand-owned
   account; revision, credential, endpoint and TLS changes invalidate the pool.
   Zero-capacity mode disables reuse; no authorizations or encrypted account
   databases are persisted by this component.
 
-Native Hands should reuse this crate and implement their provider-specific API in their own source directory. They must **not** duplicate account databases, token issuance, identity authority or global session state. Reuse is limited to actual consumers; no parallel implementation is automatically routed by Gateway.
+Native Hands reuse the shared account contract while owning their provider credentials and policies in their own schema. They must **not** recreate a second account authority, token issuer, global session state or mandatory Panel callback. Reuse is limited to actual consumers; no parallel implementation is automatically routed by Gateway.
 
 **Acceptance boundary:** Gateway-owned durable invocation-audit admission, pre-dispatch
 rejection coverage, real OpenTelemetry collector delivery and propagated

@@ -24,10 +24,22 @@ async fn sqlite_fresh_idempotent_and_concurrent() {
         .await
         .unwrap();
     assert_eq!(rev, HEAD);
-    let policy:(String,bool,i32)=sqlx::query_as("SELECT enabled_categories_json,writes_enabled,revision FROM grafana_runtime_settings WHERE id=1").fetch_one(pool).await.unwrap();
-    assert!(policy.0.contains("Dashboard"));
-    assert!(!policy.1);
-    assert_eq!(policy.2, 1);
+    let legacy: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_schema WHERE name='grafana_runtime_settings'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        legacy, 0,
+        "fresh schema must not recreate legacy Grafana policy"
+    );
+    let active: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sqlite_schema WHERE name='cached_snapshots'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(active, 1);
     db.migrate().await.unwrap();
 }
 
@@ -76,7 +88,7 @@ async fn sqlite_rejects_schema_drift_at_existing_head() {
     let Database::Sqlite(pool) = &db else {
         unreachable!()
     };
-    sqlx::query("DROP INDEX ix_github_accounts_alias")
+    sqlx::query("DROP INDEX ix_cached_snapshots_category")
         .execute(pool)
         .await
         .unwrap();
@@ -106,13 +118,13 @@ async fn sqlite_baseline_adoption_preserves_retained_tables() {
         .await
         .unwrap();
     let root: i64 =
-        sqlx::query_scalar("SELECT rootpage FROM sqlite_schema WHERE name='github_accounts'")
+        sqlx::query_scalar("SELECT rootpage FROM sqlite_schema WHERE name='cached_snapshots'")
             .fetch_one(pool)
             .await
             .unwrap();
     db.migrate().await.unwrap();
     let new_root: i64 =
-        sqlx::query_scalar("SELECT rootpage FROM sqlite_schema WHERE name='github_accounts'")
+        sqlx::query_scalar("SELECT rootpage FROM sqlite_schema WHERE name='cached_snapshots'")
             .fetch_one(pool)
             .await
             .unwrap();
@@ -128,12 +140,13 @@ async fn sqlite_baseline_adoption_preserves_retained_tables() {
             .await
             .unwrap();
     assert_eq!(legacy, 0);
-    let policy: (bool, i32) =
-        sqlx::query_as("SELECT writes_enabled,revision FROM grafana_runtime_settings WHERE id=1")
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    assert_eq!(policy, (true, 17));
+    let retired: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('grafana_runtime_settings','github_accounts')",
+    ).fetch_one(pool).await.unwrap();
+    assert_eq!(
+        retired, 0,
+        "former Panel account/policy tables must be retired"
+    );
     db.migrate().await.unwrap();
 }
 
@@ -226,12 +239,13 @@ async fn sqlite_native_upgrade_retires_only_global_timeout() {
             .await
             .unwrap();
     assert_eq!(retired, 0);
-    let policy: (bool, i32) =
-        sqlx::query_as("SELECT writes_enabled,revision FROM grafana_runtime_settings WHERE id=1")
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    assert_eq!(policy, (true, 17));
+    let retired: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('grafana_runtime_settings','github_accounts')",
+    ).fetch_one(pool).await.unwrap();
+    assert_eq!(
+        retired, 0,
+        "former Panel account/policy tables must be retired"
+    );
     let version: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
         .fetch_one(pool)
         .await
@@ -258,27 +272,15 @@ async fn sqlite_skills_upgrade_from_git_identity_preserves_existing_settings() {
         .await
         .unwrap();
     assert_eq!(version, HEAD);
-    let revision: i32 =
-        sqlx::query_scalar("SELECT revision FROM grafana_runtime_settings WHERE id=1")
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    assert_eq!(revision, 41);
-    let identity: (Option<String>, Option<String>) =
-        sqlx::query_as("SELECT commit_name,commit_email FROM github_runtime_settings WHERE id=1")
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        identity,
-        (
-            Some("Fixture Author".into()),
-            Some("fixture@example.invalid".into())
-        )
-    );
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM skill_sources")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 0);
+    let retired: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('grafana_runtime_settings','github_runtime_settings')",
+    ).fetch_one(pool).await.unwrap();
+    assert_eq!(retired, 0, "former Panel policies must be retired");
+    let absent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('skill_sources','skill_revisions')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(absent, 0);
 }

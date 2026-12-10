@@ -14,18 +14,18 @@ The static Vue SPA is served at `/admin/*` through Gateway. It consumes the Gate
 
 ## API
 
-The [mandatory runtime independence contract](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) makes UI/API optional administration clients. Provider credentials and invocation-time policies are owned by their Hands; public invocation audit is owned by Gateway. The Panel API retains older administrative and historical data only for migration/compatibility pending final #594 acceptance. New code must not add an operational dependency on the panel. Keep administration authenticated and owner-scoped; use the owners' management contracts, not cross-owner database access.
+The [mandatory runtime independence contract](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) makes UI/API optional administration clients. Provider credentials and invocation-time policies are owned by their Hands; public invocation audit is owned by Gateway. The Panel API owns active administrative snapshots; historical provider, policy, Skills and audit copies are retired in schema revisions 0008–0009. New code must not add an operational dependency on the panel. Keep administration authenticated and owner-scoped; use the owners' management contracts, not cross-owner database access.
 
-Gateway forwards `/api/*` to Control Panel API and routes realtime and Browser Operator WebSockets. API obtains a verified identity from the private Gateway contract, checks node role and expiry, administers selected provider accounts through authenticated owner endpoints, reads Gateway-owned invocation audit, and retains its own administrative data. Revision `0008_retire_panel_audit` drops the old Panel invocation and logging tables after validating the exact previous schema; other administrative data and Gateway audit remain untouched.
+Gateway forwards `/api/*` to Control Panel API and routes realtime and Browser Operator WebSockets. API obtains a verified identity from the private Gateway contract, checks node role and expiry, administers selected provider accounts through authenticated owner endpoints, reads Gateway-owned invocation audit, and retains its own administrative data. Revisions `0008_retire_panel_audit` and `0009_retire_panel_compat` retire only obsolete Panel audit and owner-compatibility tables, preserving active administrative snapshots and independent Gateway audit.
 
 The provider Hands are authoritative for migrated accounts, Git/GitLab/SigNoz runtime
 policies, and Grafana tool policy. Server additionally owns terminal limits;
 Playwright owns external-browser runtime policy and managed sessions. The Panel
 is an administrative HTTP client of those owners; a Panel outage does not
 authorize cached or default write permissions for their runtime operations.
-Server is optional per node. On a node without a connected Server, the
-legacy terminal configuration is shown only for compatibility; the settings
-endpoint cannot write it as if the missing owner had accepted the change.
+Server is optional per node. When it is unavailable the Panel reports
+terminal settings as unavailable rather than displaying or modifying an
+obsolete Panel policy row.
 The API **defaults to PostgreSQL**, with SQLx and the native schema baseline. SQLite can be **explicitly selected for local/test** with its own migration path; it is not a silent fallback in production. Failed migrations must not silently drop or reset application tables. See [database and tests](../../services/control-panel/api/tests/README.md).
 
 API/Gateway read the shared `BRIAREUS_SERVICE_TOKEN` for private service communication. Gateway alone owns OIDC and provisioning. API obtains node and public-origin metadata from Gateway and has no provider configuration. A Hand obtains explicitly selected provider access from its encrypted owner-local PostgreSQL state; it neither calls the Panel to resolve credentials nor accesses the Panel legacy schema.
@@ -41,13 +41,11 @@ independently rejects disallowed calls before reaching Grafana. Stale updates re
 omitting the exclusions cannot clear them. The owner policy is common to all Grafana connections on the node; no
 per-account grant is fabricated.
 
-The legacy panel policy row is a neutralized, write-fenced compatibility
-reader after the owner migration; no new legacy storage revision is required.
-Follow the [Grafana owner cutover contract](../../services/hands/observability/grafana/README.md#existing-policy-cutover).
-Provider account resolution is owner-local. The historical Panel invocation
-rows are no longer exposed through API, WebSocket, settings or background
-retention; their database tables remain inert until the verified #594 schema
-cutover. Temporary migration archives are deleted only after verification.
+Grafana's Hand-owned policy is authoritative; the previous Panel policy
+row is removed by revision 0009. Follow the
+[Grafana owner cutover contract](../../services/hands/observability/grafana/README.md#existing-policy-cutover).
+Provider credential resolution is owner-local; obsolete Panel account and
+audit rows are neither exposed nor retained in the final schema.
 
 ## SigNoz alert policy
 

@@ -1,6 +1,18 @@
 use super::schema_fixture;
 
 use briareus_control_panel_api::{crypto::CredentialCipher, database::Database, policies::*};
+
+async fn migrate_and_restore(db: &Database) {
+    db.migrate().await.unwrap();
+    schema_fixture::restore_compat_tables(db).await;
+}
+
+async fn assert_default_git_policies(store: &Policies) {
+    for provider in [GitProvider::Github, GitProvider::Gitlab] {
+        assert_eq!(store.git(provider).await.unwrap(), GitPolicy::default());
+    }
+}
+
 pub async fn exercise(db: Database) {
     let store = Policies::new(
         db.clone(),
@@ -39,7 +51,7 @@ pub async fn exercise(db: Database) {
             sqlx::raw_sql("DROP TABLE signoz_runtime_settings; UPDATE control_panel_schema SET version='0006_skills_registry';").execute(pool).await.unwrap();
         }
     }
-    db.migrate().await.unwrap();
+    migrate_and_restore(&db).await;
     assert_eq!(store.signoz().await.unwrap(), initial_signoz);
     assert_eq!(store.terminal().await.unwrap(), TerminalPolicy::default());
     let custom = TerminalPolicy {
@@ -102,12 +114,8 @@ pub async fn exercise(db: Database) {
         Database::Sqlite(pool) => previous_head!(pool),
     }
     db.migrate().await.unwrap();
-    db.migrate().await.unwrap();
-    assert_eq!(store.git(GitProvider::Github).await.unwrap(), policy);
-    assert_eq!(
-        store.git(GitProvider::Gitlab).await.unwrap(),
-        GitPolicy::default()
-    );
+    migrate_and_restore(&db).await;
+    assert_default_git_policies(&store).await;
     let configured = CommitIdentity {
         name: "Fixture Agent".into(),
         email: "agent@example.test".into(),

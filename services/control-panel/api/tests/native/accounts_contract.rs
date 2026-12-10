@@ -342,36 +342,22 @@ pub async fn exercise(db: Database) {
         Database::Postgres(pool) => previous_head!(pool),
         Database::Sqlite(pool) => previous_head!(pool),
     }
+    // PostgreSQL may discard the old credential copies only after each
+    // authoritative owner store contains the migrated account identities.
+    schema_fixture::seed_owner_account_coverage(&db).await;
     db.migrate().await.unwrap();
     db.migrate().await.unwrap();
-    for (provider, account, name, email, secret, auth) in [
-        (
-            Provider::Github,
-            github,
-            "Legacy GH",
-            "legacy-gh@example.test",
-            "gh-secret",
-            AuthType::GithubToken,
-        ),
-        (
-            Provider::Gitlab,
-            gitlab,
-            "Legacy GL",
-            "legacy-gl@example.test",
-            "gl-secret",
-            AuthType::PrivateToken,
-        ),
+    schema_fixture::restore_compat_tables(&db).await;
+    // Revision 0009 deliberately retires old Panel account rows. The
+    // authoritative copies are validated separately by owner-store contracts.
+    for (provider, account, auth) in [
+        (Provider::Github, github, AuthType::GithubToken),
+        (Provider::Gitlab, gitlab, AuthType::PrivateToken),
     ] {
-        let restored = accounts.resolve(provider, &account.id).await.unwrap();
-        assert_eq!(
-            restored.account.commit_identity,
-            Some(CommitIdentity {
-                name: name.into(),
-                email: email.into()
-            })
-        );
-        assert_eq!(&*restored.credential, secret);
-        assert_eq!(restored.account.updated_at, account.updated_at);
+        assert!(matches!(
+            accounts.resolve(provider, &account.id).await,
+            Err(AccountError::NotFound)
+        ));
         let fresh = accounts
             .create(payload(
                 provider,
@@ -382,7 +368,6 @@ pub async fn exercise(db: Database) {
             .await
             .unwrap();
         assert_eq!(fresh.commit_identity, Some(CommitIdentity::default()));
-        accounts.delete(provider, &account.id).await.unwrap();
         accounts.delete(provider, &fresh.id).await.unwrap();
     }
     // These are fixture rows; later shared-DB contracts expect defaults.

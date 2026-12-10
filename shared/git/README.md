@@ -13,8 +13,8 @@ Cargo locks remain independent; there is no cross-provider source dependency.
 - `local_git.rs`: checkout, account/remote-bound authorization, protected branches,
   publication and bounded credential refresh signaling. Git remains the local transport.
 - `policy.rs`: deployed GitHub/GitLab read current policy directly from their
-  revisioned owner-local PostgreSQL tables; legacy Panel HTTP remains only
-  for explicit loopback-only test fixtures.
+  revisioned owner-local PostgreSQL tables; account directory fixtures are
+  in-process, while historical Panel policy HTTP appears only in isolated tests.
 - `mcp.rs`, `workflow.rs`, `runtime.rs`: native MCP handlers, embedded resources/prompts,
   explicit local/private launch and shared discovery, audit and telemetry composition.
 

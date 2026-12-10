@@ -359,7 +359,7 @@ mod tests {
         routing::get,
     };
     use briareus_git::application::SourceControl;
-    use briareus_hand_core::PanelAccountDirectory;
+    use briareus_hand_core::{AccountDirectory, ResolvedAccount};
     use std::{
         collections::BTreeSet,
         sync::{
@@ -372,6 +372,31 @@ mod tests {
     struct Fixture {
         resolves: AtomicUsize,
         reads: AtomicUsize,
+    }
+
+    #[derive(Clone)]
+    struct FixtureDirectory(Arc<Fixture>);
+    impl AccountDirectory for FixtureDirectory {
+        fn provider(&self) -> &str {
+            "github"
+        }
+        async fn sources(&self) -> Result<Value, HandError> {
+            Ok(json!({"sources":[],"count":0}))
+        }
+        async fn resolve(&self, selector: &str) -> Result<ResolvedAccount, HandError> {
+            self.0.resolves.fetch_add(1, Ordering::Relaxed);
+            let id = if selector == "reader" {
+                "reader"
+            } else {
+                "fixture"
+            };
+            serde_json::from_value(json!({
+                "id":id, "alias":id, "provider":"github", "auth_type":"github_token",
+                "base_url":"https://api.github.com", "credential":format!("{id}-token"),
+                "enabled":true, "verify_tls":true
+            }))
+            .map_err(|_| HandError::InvalidResponse)
+        }
     }
 
     fn commit() -> Value {
@@ -390,22 +415,6 @@ mod tests {
     ) -> Response {
         let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
         let path = uri.0.path();
-        if path.starts_with("/internal/accounts/") {
-            assert_eq!(auth, Some("Bearer panel-fixture"));
-            assert_eq!(uri.0.query(), Some("provider=github"));
-            state.resolves.fetch_add(1, Ordering::Relaxed);
-            let id = if path.contains("/reader/") {
-                "reader"
-            } else {
-                "fixture"
-            };
-            return Json(
-                json!({"id":id,"alias":id,"provider":"github","auth_type":"github_token",
-                "base_url":"https://api.github.com","credential":format!("{id}-token"),
-                "enabled":true,"verify_tls":true}),
-            )
-            .into_response();
-        }
         state.reads.fetch_add(1, Ordering::Relaxed);
         if path == "/repos/upstream/repo" || path == "/repos/upstream/private" {
             assert!(auth.is_none() || auth == Some("Bearer reader-token"));
@@ -478,7 +487,7 @@ mod tests {
             .fallback(get(fixture))
             .with_state(state.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let directory = PanelAccountDirectory::new(&origin, "panel-fixture", "github").unwrap();
+        let directory = FixtureDirectory(state.clone());
         let provider = GitHub {
             origin: origin.clone(),
             ..GitHub::default()
@@ -557,7 +566,7 @@ mod tests {
         assert!(matches!(app.read("search_code",json!({"account_id":"public","repository":"upstream/repo","query":"repo:upstream/private needle"})).await,
             Err(HandError::Forbidden)));
         assert_eq!(state.resolves.load(Ordering::Relaxed), 7);
-        let directory = PanelAccountDirectory::new(&origin, "panel-fixture", "github").unwrap();
+        let directory = FixtureDirectory(state.clone());
         let app = SourceControl::new(
             directory,
             GitHub {

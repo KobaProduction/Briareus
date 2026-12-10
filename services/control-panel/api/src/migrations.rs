@@ -14,7 +14,9 @@ const PROVIDER_COMMIT_IDENTITY: &str = "0004_git_commit_identity";
 const ACCOUNT_IDENTITY: &str = "0005_account_commit_identity";
 const SKILLS_REGISTRY: &str = "0006_skills_registry";
 const SIGNOZ_POLICY: &str = "0007_signoz_alert_policy";
-pub const HEAD: &str = "0008_retire_panel_audit";
+const AUDIT_HEAD: &str = "0008_retire_panel_audit";
+pub const HEAD: &str = "0009_retire_panel_compat";
+const RETIRE_COMPAT: &str = include_str!("../migrations/0009_retire_panel_compat.sql");
 const RETIRE_AUDIT: &str = include_str!("../migrations/0008_retire_panel_audit.sql");
 const CREATE_SIGNOZ_POLICY: &str = include_str!("../migrations/0007_signoz_alert_policy.sql");
 const CREATE_SKILLS: &str = include_str!("../migrations/0006_skills_registry.sql");
@@ -296,6 +298,96 @@ async fn retire_sqlite(conn: &mut SqliteConnection, old: &[Table], new: &[Table]
     sqlite_validate(conn, new).await
 }
 
+// Static source/owner identifiers only. No caller-controlled SQL names.
+const ACCOUNT_CUTOVERS: &[(&str, &str)] = &[
+    ("github_accounts", "github_hand"),
+    ("gitlab_accounts", "gitlab_hand"),
+    ("coolify_accounts", "coolify_hand"),
+    ("grafana_accounts", "grafana_hand"),
+    ("signoz_accounts", "signoz_hand"),
+];
+
+async fn require_owner_accounts(conn: &mut PgConnection, legacy: &str, owner: &str) -> Result<()> {
+    let count_sql = format!("SELECT count(*) FROM public.{legacy}");
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql.as_str()))
+        .fetch_one(&mut *conn)
+        .await?;
+    if count == 0 {
+        return Ok(());
+    }
+    let table = format!("{owner}.owner_accounts");
+    let state = format!("{owner}.account_ownership_state");
+    let present: bool =
+        sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL")
+            .bind(&table)
+            .bind(&state)
+            .fetch_one(&mut *conn)
+            .await?;
+    ensure!(present, "account ownership is not migrated: {owner}");
+    let active_sql = format!("SELECT active FROM {state} WHERE id=1");
+    let active: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(active_sql.as_str()))
+        .fetch_optional(&mut *conn)
+        .await?;
+    ensure!(
+        active == Some(true),
+        "account ownership is inactive: {owner}"
+    );
+    let missing_sql = format!(
+        "SELECT count(*) FROM public.{legacy} p LEFT JOIN {table} o ON p.id=o.id WHERE o.id IS NULL"
+    );
+    let missing: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(missing_sql.as_str()))
+        .fetch_one(&mut *conn)
+        .await?;
+    ensure!(missing == 0, "unmigrated legacy accounts remain: {legacy}");
+    Ok(())
+}
+
+async fn require_skills_owner(conn: &mut PgConnection) -> Result<()> {
+    let old_count: i64 = sqlx::query_scalar("SELECT count(*) FROM public.skill_sources")
+        .fetch_one(&mut *conn)
+        .await?;
+    if old_count == 0 {
+        return Ok(());
+    }
+    let present: bool = sqlx::query_scalar(
+        "SELECT to_regclass('skills_manager.skill_sources') IS NOT NULL AND to_regclass('skills_manager.skills_manager_schema') IS NOT NULL",
+    ).fetch_one(&mut *conn).await?;
+    ensure!(present, "Skills Manager owner schema is not migrated");
+    let versions: Vec<String> =
+        sqlx::query_scalar("SELECT version FROM skills_manager.skills_manager_schema")
+            .fetch_all(&mut *conn)
+            .await?;
+    ensure!(
+        versions == ["0001_registry"],
+        "Skills Manager owner schema is invalid"
+    );
+    let missing: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.skill_sources p LEFT JOIN skills_manager.skill_sources o ON p.id=o.id WHERE o.id IS NULL",
+    ).fetch_one(&mut *conn).await?;
+    ensure!(missing == 0, "unmigrated Skills Manager sources remain");
+    Ok(())
+}
+
+async fn require_owner_cutovers(conn: &mut PgConnection) -> Result<()> {
+    for &(legacy, owner) in ACCOUNT_CUTOVERS {
+        require_owner_accounts(conn, legacy, owner).await?;
+    }
+    require_skills_owner(conn).await
+}
+
+async fn compat_pg(conn: &mut PgConnection, old: &[Table], new: &[Table]) -> Result<()> {
+    pg_validate(conn, old).await?;
+    require_owner_cutovers(conn).await?;
+    sqlx::raw_sql(RETIRE_COMPAT).execute(&mut *conn).await?;
+    pg_validate(conn, new).await
+}
+
+async fn compat_sqlite(conn: &mut SqliteConnection, old: &[Table], new: &[Table]) -> Result<()> {
+    sqlite_validate(conn, old).await?;
+    sqlx::raw_sql(RETIRE_COMPAT).execute(&mut *conn).await?;
+    sqlite_validate(conn, new).await
+}
+
 fn expected_with(marker_table: Table) -> Result<Vec<Table>> {
     let mut tables = schema()?;
     tables.push(marker_table);
@@ -310,8 +402,28 @@ struct SchemaStates {
     account_identity: Vec<Table>,
     skills: Vec<Table>,
     signoz: Vec<Table>,
+    audit: Vec<Table>,
     current: Vec<Table>,
     predecessor: Vec<Table>,
+}
+
+fn retired_compat_table(name: &str) -> bool {
+    matches!(
+        name,
+        "browser_runtime_settings"
+            | "coolify_accounts"
+            | "github_accounts"
+            | "github_runtime_settings"
+            | "gitlab_accounts"
+            | "gitlab_runtime_settings"
+            | "grafana_accounts"
+            | "grafana_runtime_settings"
+            | "runtime_settings"
+            | "signoz_accounts"
+            | "signoz_runtime_settings"
+            | "skill_sources"
+            | "skill_revisions"
+    )
 }
 
 fn schema_states() -> Result<SchemaStates> {
@@ -373,6 +485,8 @@ fn schema_states() -> Result<SchemaStates> {
     current.sort_by(|a, b| a.name.cmp(&b.name));
     let signoz = current.clone();
     current.retain(|table| !matches!(table.name.as_str(), "invocations" | "management_config"));
+    let audit = current.clone();
+    current.retain(|table| !retired_compat_table(&table.name));
     let predecessor = expected_with(marker(PREVIOUS_MARKER, "version_num"))?;
     Ok(SchemaStates {
         baseline,
@@ -381,9 +495,82 @@ fn schema_states() -> Result<SchemaStates> {
         account_identity,
         skills,
         signoz,
+        audit,
         current,
         predecessor,
     })
+}
+
+// Fast paths for databases already at native 0006–0009. Keep owner
+// transition validation and version update inside the caller's transaction.
+async fn settle_pg(
+    conn: &mut PgConnection,
+    versions: &[String],
+    skills: &[Table],
+    signoz: &[Table],
+    audit: &[Table],
+    current: &[Table],
+) -> Result<bool> {
+    if versions == [HEAD] {
+        pg_validate(conn, current).await?;
+        return Ok(true);
+    }
+    if versions == [AUDIT_HEAD] {
+        compat_pg(conn, audit, current).await?;
+    } else if versions == [SIGNOZ_POLICY] {
+        retire_pg(conn, signoz, audit).await?;
+        compat_pg(conn, audit, current).await?;
+    } else if versions == [SKILLS_REGISTRY] {
+        pg_validate(conn, skills).await?;
+        sqlx::raw_sql(CREATE_SIGNOZ_POLICY)
+            .execute(&mut *conn)
+            .await?;
+        retire_pg(conn, signoz, audit).await?;
+        compat_pg(conn, audit, current).await?;
+    } else {
+        return Ok(false);
+    }
+    sqlx::query("UPDATE control_panel_schema SET version=$1")
+        .bind(HEAD)
+        .execute(&mut *conn)
+        .await?;
+    pg_validate(conn, current).await?;
+    Ok(true)
+}
+
+async fn settle_sqlite(
+    conn: &mut SqliteConnection,
+    versions: &[String],
+    skills: &[Table],
+    signoz: &[Table],
+    audit: &[Table],
+    current: &[Table],
+) -> Result<bool> {
+    if versions == [HEAD] {
+        sqlite_validate(conn, current).await?;
+        return Ok(true);
+    }
+    if versions == [AUDIT_HEAD] {
+        compat_sqlite(conn, audit, current).await?;
+    } else if versions == [SIGNOZ_POLICY] {
+        retire_sqlite(conn, signoz, audit).await?;
+        compat_sqlite(conn, audit, current).await?;
+    } else if versions == [SKILLS_REGISTRY] {
+        sqlite_validate(conn, skills).await?;
+        sqlx::raw_sql(CREATE_SIGNOZ_POLICY)
+            .execute(&mut *conn)
+            .await?;
+        retire_sqlite(conn, signoz, audit).await?;
+        compat_sqlite(conn, audit, current).await?;
+    } else {
+        return Ok(false);
+    }
+    sqlx::query("UPDATE control_panel_schema SET version=?")
+        .bind(HEAD)
+        .execute(&mut *conn)
+        .await?;
+    sqlite_validate(conn, current).await?;
+    Ok(true)
 }
 
 pub async fn run(db: &Database) -> Result<()> {
@@ -394,6 +581,7 @@ pub async fn run(db: &Database) -> Result<()> {
         account_identity,
         skills,
         signoz,
+        audit,
         current,
         predecessor,
     } = schema_states()?;
@@ -412,31 +600,8 @@ pub async fn run(db: &Database) -> Result<()> {
                             sqlx::query_scalar("SELECT version FROM control_panel_schema")
                                 .fetch_all(&mut *tx)
                                 .await?;
-                        if versions.as_slice() == [HEAD] {
-                            pg_validate(&mut tx, &current).await?;
-                            tx.commit().await?;
-                            return Ok(());
-                        }
-                        if versions.as_slice() == [SIGNOZ_POLICY] {
-                            retire_pg(&mut tx, &signoz, &current).await?;
-                            sqlx::query("UPDATE control_panel_schema SET version=$1")
-                                .bind(HEAD)
-                                .execute(&mut *tx)
-                                .await?;
-                            tx.commit().await?;
-                            return Ok(());
-                        }
-                        if versions.as_slice() == [SKILLS_REGISTRY] {
-                            pg_validate(&mut tx, &skills).await?;
-                            sqlx::raw_sql(CREATE_SIGNOZ_POLICY)
-                                .execute(&mut *tx)
-                                .await?;
-                            retire_pg(&mut tx, &signoz, &current).await?;
-                            sqlx::query("UPDATE control_panel_schema SET version=$1")
-                                .bind(HEAD)
-                                .execute(&mut *tx)
-                                .await?;
-                            pg_validate(&mut tx, &current).await?;
+                        if settle_pg(&mut tx, &versions, &skills, &signoz, &audit, &current).await?
+                        {
                             tx.commit().await?;
                             return Ok(());
                         }
@@ -506,7 +671,8 @@ pub async fn run(db: &Database) -> Result<()> {
             sqlx::raw_sql(CREATE_SIGNOZ_POLICY)
                 .execute(&mut *tx)
                 .await?;
-            retire_pg(&mut tx, &signoz, &current).await?;
+            retire_pg(&mut tx, &signoz, &audit).await?;
+            compat_pg(&mut tx, &audit, &current).await?;
             sqlx::query("UPDATE control_panel_schema SET version=$1")
                 .bind(HEAD)
                 .execute(&mut *tx)
@@ -526,31 +692,9 @@ pub async fn run(db: &Database) -> Result<()> {
                             sqlx::query_scalar("SELECT version FROM control_panel_schema")
                                 .fetch_all(&mut *tx)
                                 .await?;
-                        if versions.as_slice() == [HEAD] {
-                            sqlite_validate(&mut tx, &current).await?;
-                            tx.commit().await?;
-                            return Ok(());
-                        }
-                        if versions.as_slice() == [SIGNOZ_POLICY] {
-                            retire_sqlite(&mut tx, &signoz, &current).await?;
-                            sqlx::query("UPDATE control_panel_schema SET version=?")
-                                .bind(HEAD)
-                                .execute(&mut *tx)
-                                .await?;
-                            tx.commit().await?;
-                            return Ok(());
-                        }
-                        if versions.as_slice() == [SKILLS_REGISTRY] {
-                            sqlite_validate(&mut tx, &skills).await?;
-                            sqlx::raw_sql(CREATE_SIGNOZ_POLICY)
-                                .execute(&mut *tx)
-                                .await?;
-                            retire_sqlite(&mut tx, &signoz, &current).await?;
-                            sqlx::query("UPDATE control_panel_schema SET version=?")
-                                .bind(HEAD)
-                                .execute(&mut *tx)
-                                .await?;
-                            sqlite_validate(&mut tx, &current).await?;
+                        if settle_sqlite(&mut tx, &versions, &skills, &signoz, &audit, &current)
+                            .await?
+                        {
                             tx.commit().await?;
                             return Ok(());
                         }
@@ -618,7 +762,8 @@ pub async fn run(db: &Database) -> Result<()> {
             sqlx::raw_sql(CREATE_SIGNOZ_POLICY)
                 .execute(&mut *tx)
                 .await?;
-            retire_sqlite(&mut tx, &signoz, &current).await?;
+            retire_sqlite(&mut tx, &signoz, &audit).await?;
+            compat_sqlite(&mut tx, &audit, &current).await?;
             sqlx::query("UPDATE control_panel_schema SET version=?")
                 .bind(HEAD)
                 .execute(&mut *tx)

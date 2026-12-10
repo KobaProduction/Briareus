@@ -454,10 +454,10 @@ impl SkillStore {
                 .map_err(|_| SkillError::Integrity)?;
             return Ok(());
         }
-        let (sources_exist, revisions_exist, panel_exists): (bool,bool,bool) = sqlx::query_as(
-            "SELECT to_regclass('public.skill_sources') IS NOT NULL, to_regclass('public.skill_revisions') IS NOT NULL, to_regclass('public.control_panel_schema') IS NOT NULL"
+        let (sources_exist, revisions_exist): (bool,bool) = sqlx::query_as(
+            "SELECT to_regclass('public.skill_sources') IS NOT NULL, to_regclass('public.skill_revisions') IS NOT NULL"
         ).fetch_one(&mut *tx).await.map_err(storage)?;
-        if sources_exist != revisions_exist || (panel_exists && !sources_exist) {
+        if sources_exist != revisions_exist {
             return Err(SkillError::Integrity);
         }
         if sources_exist {

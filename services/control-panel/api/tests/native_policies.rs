@@ -10,6 +10,7 @@ async fn sqlite_runtime_policy_contract() {
         .await
         .unwrap();
     db.migrate().await.unwrap();
+    schema_fixture::restore_compat_tables(&db).await;
     policy_contract::exercise(db.clone()).await;
     db.close().await;
 }

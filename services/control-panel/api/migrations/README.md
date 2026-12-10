@@ -2,7 +2,7 @@
 
 The immutable native baseline is `0001_initial`. PostgreSQL and explicitly
 selected SQLite use dialect-specific baseline SQL and the same logical
-schema in `schema.json`. The current head is `0008_retire_panel_audit`. Revision
+schema in `schema.json`. The current head is `0009_retire_panel_compat`. Revision
 `0002_remove_mcp_timeout` drops only the retired `mcp_runtime_settings` table.
 Revision 0003 changes the retired invocation module ID `analysis` to
 `analysis-r` without modifying IDs, timestamps, payloads or other modules.
@@ -42,9 +42,26 @@ On fresh installation, the historical immutable 0001 DDL is applied as part
 of the upgrade chain but the final 0008 schema has neither retired table.
 Unknown layouts, missing indexes or mismatched prior revisions fail closed
 before any deletion. Application rollback cannot recover deliberately deleted
-historic rows. Verify both nodes' databases and temporary restorable backups
-before the production cutover; remove backups only after confirming the
-new schema, live account/policy state and Gateway's independent audit.
+historic rows. Verify each configured node's authoritative owner stores,
+policies, Skills registry and native PostgreSQL cutover before publishing to
+the shared `v1` auto-deploy branch.
+
+Revision 0009 validates exact 0008 and atomically removes **five historic
+provider account tables**, **six old Panel runtime-policy tables**, and
+**two legacy Skills Manager registry tables**, preserving `cached_snapshots`
+and `control_panel_schema`. PostgreSQL first checks that populated legacy
+account tables have an active owner schema containing every former account ID,
+and that a populated legacy Skills registry has a corresponding owner registry
+containing every source ID. A missing owner or unmatched ID aborts the same
+transaction before destructive DDL. This one-time cutover check does not
+replace independent policy and credential-read acceptance. Private `/internal/accounts*` and
+`/internal/runtime-settings/*` legacy routes no longer serve old copies.
+Provider credentials and current policies remain in Hand-owned schemas;
+Skills Manager has its independent `skills_manager` schema. The immutable
+0001 migration and disposable compatibility tests retain original DDL only
+for upgrade verification. A fresh database finishes at 0009 without legacy
+tables. Older API binaries cannot serve the upgraded schema; restore or
+forward-fix explicitly, never downgrade just the version marker.
 
 Existing native databases must match the exact baseline before that forward
 transition. Adoption of the deployed Python predecessor requires its sole

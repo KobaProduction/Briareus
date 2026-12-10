@@ -39,6 +39,9 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
+#[path = "../tests/native/schema_fixture.rs"]
+mod schema_fixture;
+
 const ORIGIN: &str = "https://panel.fixture.test";
 const TOKEN: &str = "fixture-user";
 const SKILL_PANEL_TOKEN: &str = "briareus-session.fixture";
@@ -169,6 +172,12 @@ struct Fixture {
     gateway_records: Arc<Mutex<Vec<Value>>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
+
+async fn migrate_fixture_schema(db: &Database) {
+    db.migrate().await.unwrap();
+    schema_fixture::restore_compat_tables(db).await;
+}
+
 impl Fixture {
     async fn start() -> Self {
         Self::start_at(None).await
@@ -192,7 +201,7 @@ impl Fixture {
         let db = Database::connect(DatabaseSettings::Sqlite(root.path().join("db.sqlite")))
             .await
             .unwrap();
-        db.migrate().await.unwrap();
+        migrate_fixture_schema(&db).await;
         let (authority, t1) = serve(
             Router::new()
                 .route("/internal/identity/v1/metadata", get(metadata))
@@ -660,6 +669,22 @@ async fn admin_signoz_policy_is_account_scoped_and_revision_checked() {
     assert_eq!(f.get("/settings/signoz").await, revoked);
 }
 
+async fn assert_retired_private_routes_absent(f: &Fixture) {
+    for old in [
+        "/internal/accounts/renamed/resolve?provider=github",
+        "/internal/runtime-settings/github?include_commit_identity=true&account_id=renamed",
+    ] {
+        let response = f
+            .http
+            .get(format!("{}{old}", f.base))
+            .bearer_auth(SERVICE)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{old}");
+    }
+}
+
 #[tokio::test]
 async fn admin_accounts_settings_audit_and_identity() {
     let (delete, post, put) = (
@@ -730,36 +755,21 @@ async fn admin_accounts_settings_audit_and_identity() {
     assert_eq!(saved["commit_identity"], commit_identity);
     f.mutate(put.clone(), &path, update, StatusCode::CONFLICT)
         .await;
-    let r = f
-        .http
-        .get(format!(
-            "{}/internal/accounts/renamed/resolve?provider=github",
-            f.base
-        ))
-        .bearer_auth(SERVICE)
-        .send()
+    // The local SQLite fixture can still inspect its account directly, but
+    // retired Panel private HTTP account and policy readers must stay absent.
+    let resolved = f
+        .admin
+        .core
+        .accounts
+        .resolve(crate::accounts::Provider::Github, "renamed")
         .await
         .unwrap();
-    let resolved = r.json::<Value>().await.unwrap();
-    assert_eq!(resolved["credential"], "fixture-secret");
-    assert_eq!(resolved["commit_identity"], commit_identity);
-    let scoped: Value = f
-        .http
-        .get(format!(
-            "{}/internal/runtime-settings/github?include_commit_identity=true&account_id=renamed",
-            f.base
-        ))
-        .bearer_auth(SERVICE)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    assert_eq!(resolved.credential.as_str(), "fixture-secret");
     assert_eq!(
-        scoped["commit_identity"],
-        json!({"name":"Fixture User","email":"commit@example.test","account_id":id})
+        serde_json::to_value(resolved.account.commit_identity).unwrap(),
+        commit_identity
     );
+    assert_retired_private_routes_absent(&f).await;
     f.mutate(delete.clone(), &path, json!({}), StatusCode::OK)
         .await;
     assert_eq!(f.get("/accounts").await["count"], 0);
