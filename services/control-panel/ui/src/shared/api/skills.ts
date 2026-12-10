@@ -64,6 +64,28 @@ export interface ExportRequest {
   allow_private: boolean
 }
 export interface UpstreamCommit { generation: number; commit: string }
+export interface SkillWebhookInfo {
+  source: string
+  repository: string
+  revision: number
+  configured: boolean
+  enabled: boolean
+  needs_rekey: boolean
+  branch: string
+  workflow_path: string
+  updated_at: number
+  last_delivery_status: string | null
+  last_delivery_error: string | null
+  last_delivery_at: number | null
+}
+export interface SkillWebhookUpdate {
+  revision: number
+  source_generation: number
+  enabled: boolean
+  branch: string
+  workflow_path: string
+  secret: string | null
+}
 export type SkillPermission = "review" | "edit" | "import" | "activate" | "configure" | "policy" | "delete" | "export"
 export interface GrantScope { source: string | null; package: string | null; skill: string | null }
 export interface SkillGrant { permission: SkillPermission; scope: GrantScope }
@@ -97,6 +119,10 @@ export const skillsApi = {
   ),
   sync: (source: SourceInfo) => request<SourceInfo>(sourcePath(source.source.id) + "/sync", {
     method: "POST", body: jsonBody({ generation: source.generation }),
+  }, quiet),
+  webhook: (source: string) => request<SkillWebhookInfo>(sourcePath(source) + "/webhook", {}, quiet),
+  configureWebhook: (source: string, input: SkillWebhookUpdate) => request<SkillWebhookInfo>(sourcePath(source) + "/webhook", {
+    method: "PUT", body: jsonBody(input),
   }, quiet),
   stage: (source: SourceInfo, commit: string) => request<SourceInfo>(sourcePath(source.source.id) + "/stage", {
     method: "POST", body: jsonBody({ generation: source.generation, commit }),

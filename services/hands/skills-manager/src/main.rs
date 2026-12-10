@@ -1,12 +1,13 @@
 //! Skills Manager composition root; Gateway remains the public authorization owner.
 mod config;
 mod mcp;
+mod webhook;
 
 use std::sync::Arc;
 
-use axum::routing::get;
-use briareus_hand_core::{DiscoveryRegistry, Telemetry};
-use briareus_mcp_runtime::private_mcp_router;
+use axum::{Router, routing::get};
+use briareus_hand_core::{DiscoveryRegistry, ServiceIdentity, Telemetry};
+use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -15,6 +16,24 @@ use briareus_skills_registry::{
     SkillStore,
     database::{Database, DatabaseSettings},
 };
+
+fn hand_router(
+    handler: SkillsManager,
+    store: SkillStore,
+    identity: ServiceIdentity,
+    environment: String,
+    private_http: PrivateMcpSettings,
+    service_token: &str,
+    otel_enabled: bool,
+) -> anyhow::Result<Router> {
+    let webhook_router = webhook::router(store.clone(), service_token)?;
+    Ok(private_mcp_router(handler, identity, environment, private_http)
+        .merge(briareus_skills_registry::routes::router(store, service_token)?)
+        .merge(webhook_router)
+        .route("/health/observability", get(move || async move {
+            axum::Json(serde_json::json!({"otel_enabled": otel_enabled, "audit_owner": "gateway", "enabled": false, "queued_events": 0, "accepted_events": 0, "accepted_batches": 0, "failed_batches": 0, "dropped_events": 0}))
+        })))
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -51,6 +70,7 @@ async fn main() -> anyhow::Result<()> {
     }
     db.require_ready().await?;
     db.prepare_delegation().await?;
+    db.prepare_webhooks().await?;
     let store = SkillStore::new(db.clone());
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(config.telemetry)).await??;
@@ -59,23 +79,15 @@ async fn main() -> anyhow::Result<()> {
         &config.discovery.environment,
     );
     let handler = SkillsManager::new(store.clone(), telemetry.clone()).with_identity(identity_key);
-    let otel_enabled = telemetry.enabled();
-    let app = private_mcp_router(
+    let app = hand_router(
         handler,
+        store,
         config.identity.clone(),
         config.discovery.environment.clone(),
         config.private_http,
-    )
-    .merge(briareus_skills_registry::routes::router(
-        store,
         &config.service_token,
-    )?)
-    .route(
-        "/health/observability",
-        get(move || async move {
-            axum::Json(serde_json::json!({"otel_enabled": otel_enabled, "audit_owner": "gateway", "enabled": false, "queued_events": 0, "accepted_events": 0, "accepted_batches": 0, "failed_batches": 0, "dropped_events": 0}))
-        }),
-    );
+        telemetry.enabled(),
+    )?;
     let discovery = DiscoveryRegistry::new(
         config.discovery,
         &config.identity,

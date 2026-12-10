@@ -22,6 +22,10 @@ pub(crate) fn admin_routes() -> Router<AdminState> {
         )
         .route("/admin/api/skills/sources/{source}/stage", post(admin))
         .route("/admin/api/skills/sources/{source}/sync", post(admin))
+        .route(
+            "/admin/api/skills/sources/{source}/webhook",
+            get(admin).put(admin),
+        )
         .route("/admin/api/skills/sources/{source}/upstream", get(admin))
         .route("/admin/api/skills/sources/{source}/export", post(admin))
         .route("/admin/api/skills/sources/{source}/draft", post(admin))
@@ -61,7 +65,9 @@ async fn relay(
         .await
         .map_err(|_| ApiError::validation("invalid request body"))?;
     let operator = if from == "/admin/api/skills/"
-        && (suffix.starts_with("permissions/") || suffix.ends_with("/sync"))
+        && (suffix.starts_with("permissions/")
+            || suffix.ends_with("/sync")
+            || (parts.method == axum::http::Method::PUT && suffix.ends_with("/webhook")))
     {
         let principal = parts
             .extensions

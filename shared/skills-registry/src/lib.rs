@@ -8,6 +8,8 @@ mod import;
 mod registry;
 pub mod routes;
 mod store;
+pub mod webhook_config;
+pub mod webhook_queue;
 
 pub use briareus_skills_contracts::*;
 pub use delegation::{DelegatedAction, DelegatedMutation};

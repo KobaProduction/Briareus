@@ -745,12 +745,6 @@
       "max_nesting": 2,
       "args": 3
     },
-    "services/hands/skills-manager/src/main.rs::main#0": {
-      "lines": 84,
-      "branch_score": 6,
-      "max_nesting": 1,
-      "args": 0
-    },
     "services/hands/skills-manager/src/mcp.rs::tests::private_streamable_http_lists_and_calls_read_only_tools#0": {
       "lines": 363,
       "branch_score": 8,

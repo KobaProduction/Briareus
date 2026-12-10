@@ -14,8 +14,8 @@ type ActiveRow = (i64, String, String, Option<String>);
 
 #[derive(Clone)]
 pub struct SkillStore {
-    db: Database,
-    writes: Arc<Mutex<()>>,
+    pub(crate) db: Database,
+    pub(crate) writes: Arc<Mutex<()>>,
     imports: Arc<Semaphore>,
     reads: Arc<Semaphore>,
     exports: Arc<Semaphore>,
@@ -282,6 +282,34 @@ impl SkillStore {
         actor: Option<VerifiedSkillClient>,
         operator: Option<String>,
     ) -> Result<SourceInfo> {
+        self.sync_github_with_commit(source, expected, actor, operator, None)
+            .await
+    }
+
+    /// The webhook may only activate the exact commit verified by the
+    /// configured GitHub publication workflow. A later unverified HEAD fails closed.
+    pub async fn sync_github_verified(
+        &self,
+        source: &str,
+        expected: u64,
+        commit: &str,
+        operator: String,
+    ) -> Result<SourceInfo> {
+        if !git_commit(commit) {
+            return Err(SkillError::InvalidSource);
+        }
+        self.sync_github_with_commit(source, expected, None, Some(operator), Some(commit))
+            .await
+    }
+
+    async fn sync_github_with_commit(
+        &self,
+        source: &str,
+        expected: u64,
+        actor: Option<VerifiedSkillClient>,
+        operator: Option<String>,
+        pinned_commit: Option<&str>,
+    ) -> Result<SourceInfo> {
         if actor.is_some() == operator.is_some()
             || operator.as_ref().is_some_and(|id| !valid_principal_key(id))
         {
@@ -322,6 +350,9 @@ impl SkillStore {
         }
 
         let commit = super::import::fetch_github_head(&before.source).await?;
+        if pinned_commit.is_some_and(|pinned| pinned != commit) {
+            return Err(SkillError::Conflict);
+        }
         if current.commit.as_deref() == Some(commit.as_str()) {
             // No source mutation, but still reject a revoked client or a
             // stale generation after the potentially slow remote request.

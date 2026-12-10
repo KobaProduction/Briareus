@@ -14,7 +14,7 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 #[derive(Debug)]
-struct ApiError(SkillError);
+pub(crate) struct ApiError(SkillError);
 impl From<SkillError> for ApiError {
     fn from(e: SkillError) -> Self {
         Self(e)
@@ -69,6 +69,7 @@ pub fn router(store: SkillStore, token: &str) -> anyhow::Result<Router> {
     header::HeaderValue::from_str(&token).map_err(|_| anyhow::anyhow!("invalid registry token"))?;
     Ok(admin_routes()
         .merge(internal_routes())
+        .merge(super::webhook_config::admin_routes(store.clone(), &token)?)
         .layer(middleware::from_fn_with_state(token, authorize))
         .with_state(store))
 }

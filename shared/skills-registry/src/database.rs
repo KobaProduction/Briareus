@@ -104,6 +104,7 @@ impl Database {
                     .filename(path)
                     .in_memory(memory)
                     .create_if_missing(true)
+                    .foreign_keys(true)
                     .busy_timeout(Duration::from_secs(15));
                 Ok(Self::Sqlite(
                     SqlitePoolOptions::new()
@@ -131,6 +132,10 @@ impl Database {
                     .execute(&mut *tx)
                     .await
                     .map_err(|_| anyhow!("Skills Manager schema initialization failed"))?;
+                sqlx::raw_sql(include_str!("webhook.sql"))
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| anyhow!("Skills Manager webhook schema initialization failed"))?;
                 tx.commit().await?;
             }};
         }
@@ -166,6 +171,33 @@ impl Database {
             }
             .map_err(|_| anyhow!("Skills Manager registry schema unavailable"))?;
         }
+        Ok(())
+    }
+
+    /// Additive, locked webhook-inbox migration; no registry snapshot changes.
+    pub async fn prepare_webhooks(&self) -> Result<()> {
+        match self {
+            Self::Postgres(pool) => {
+                let mut tx = pool.begin().await?;
+                sqlx::query("SELECT pg_advisory_xact_lock(1831647271, 736005)")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::raw_sql(include_str!("webhook.sql"))
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
+            Self::Sqlite(pool) => {
+                sqlx::raw_sql(include_str!("webhook.sql"))
+                    .execute(pool)
+                    .await?;
+            }
+        }
+        let query = "SELECT count(*) FROM skill_webhook_deliveries";
+        let _: i64 = match self {
+            Self::Postgres(pool) => sqlx::query_scalar(query).fetch_one(pool).await?,
+            Self::Sqlite(pool) => sqlx::query_scalar(query).fetch_one(pool).await?,
+        };
         Ok(())
     }
 

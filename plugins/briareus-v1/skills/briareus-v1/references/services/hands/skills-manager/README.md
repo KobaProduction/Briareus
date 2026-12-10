@@ -19,7 +19,16 @@ public flag is publication intent, not an anonymous access grant.
 ## Operator lifecycle
 
 The Hand exposes a service-token-protected administrative contract at
-`/private/skills/sources`. Gateway never publishes this route. Control Panel
+`/private/skills/sources`. The operator can manage GitHub webhook settings with
+`GET/PUT /private/skills/sources/{source}/webhook` through the authenticated
+Control Panel API. The Hand stores the webhook secret as Fernet ciphertext in
+its own PostgreSQL registry, with a domain-separated key derived from the
+existing node service credential; it never exposes the secret in API responses
+and requires **no new webhook ENV, Compose secret, or Panel runtime dependency**.
+When the existing service credential rotates without re-sealing stored secrets,
+automatic delivery fails closed and the UI requires a new webhook secret.
+The GitHub repository comes from the operator-owned source specification, not
+a fixed name in the Hand. Gateway never publishes this route. Control Panel
 preserves the existing authenticated `/admin/api/skills/sources` proxy
 (browser path `/api/skills/sources`) and admits the operator through a verified Gateway browser-session ticket before forwarding. Ordinary MCP access bearers cannot use the Skills Manager administrative HTTP API.
 The private reader endpoints are under `/private/skills/readers/sources`;
@@ -62,6 +71,41 @@ entries, standalone skill imports and other source adapters are not supported
 yet. Plugin metadata and the original skill directory tree are retained;
 supporting files outside an individual skill directory are not implicitly
 included.
+
+### GitHub webhook lifecycle
+
+After creating and approving a GitHub source, use Control Panel → Skills
+Manager → **GitHub Webhook** for that source. Configure the branch, workflow
+file path and a fresh random secret, save, then copy the per-source Payload URL
+`https://<gateway-origin>/knowledge/skills-manager/webhooks/github/{source}`
+into GitHub repository Settings → Webhooks. Select `application/json`, enabled
+TLS verification, and **Workflow runs** only. The previously shown generic
+`/webhooks/github` URL is not the final per-source endpoint.
+
+The public Gateway allows only the exact POST prefix and safe source ID,
+checks its canonical Host/Origin policy, strips cookies/credentials and
+forwards to the discovered Hand. The Hand verifies GitHub's raw-body
+`X-Hub-Signature-256` before reading event contents. It allows only success
+on the selected branch and exact workflow file with the same repository;
+other event types are ignored. The signed `ping` is acknowledged.
+Authenticated operator writes and public webhook reads have separate
+authorization boundaries.
+
+An authenticated delivery is persisted before returning HTTP 202. The
+owner-local worker retries transient failures and safely reclaims interrupted
+leases without Control Panel or external polling. It confirms the event's
+40-hex commit still matches GitHub HEAD before invoking the existing atomic
+`sync_github` update logic. If the publication workflow itself pushes a new
+generated commit *after* its starting SHA, that run does **not** authorize
+the changed HEAD; the delivery stops with a visible policy conflict until
+the final published revision is independently verified. Automatic updates
+preserve the existing four-revision cap; reaching that cap requires deliberate
+operator cleanup. Never silently prune rollback history.
+
+Metadata exposes the latest delivery's state and bounded error category,
+never the payload, signature or secret. Control Panel fetches this metadata
+as a management client; an operator Refresh is a one-time read, not an
+independent runtime dependency. No periodic GitHub polling is introduced.
 
 Registry data lives in the Hand-owned `skills_manager` schema of the
 existing PostgreSQL database (or explicitly selected SQLite for local tests).

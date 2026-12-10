@@ -32,6 +32,12 @@ bytes at the Gateway boundary; they do not justify weakening core contracts.
 
 ## Runtime implementation
 
+- An explicit unauthenticated-by-OIDC GitHub webhook route
+  `POST /knowledge/skills-manager/webhooks/github/{source}` with the same
+  canonical Host/Origin admission. Gateway strips caller credentials and
+  forwards to the fixed, discovered Skills Manager only; the Hand authenticates
+  GitHub through HMAC-SHA256 and controls all source updates. This is not an
+  MCP or a public route to the private administration API.
 - HTTP reverse proxies for `/admin/*` (UI) and `/api/*` (Control Panel API),
   preserving body, query, auth headers, cookies, streaming, redirects and
   forwarded headers. Separate `Set-Cookie` fields are preserved.

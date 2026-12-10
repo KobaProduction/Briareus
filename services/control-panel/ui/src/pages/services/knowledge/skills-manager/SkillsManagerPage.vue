@@ -13,6 +13,7 @@ import SectionTabs from "@/shared/ui/SectionTabs.vue"
 import { useSkillsManager } from "./useSkillsManager"
 import SkillPermissionsPanel from "./SkillPermissionsPanel.vue"
 import SkillPackagePreview from "./SkillPackagePreview.vue"
+import SkillWebhookPanel from "./SkillWebhookPanel.vue"
 import Tooltip from "@/shared/ui/Tooltip.vue"
 import AppDialog from "@/shared/ui/AppDialog.vue"
 import { skillLabel, normalizeSkillSearch, versionKind, versionPosition, upstreamStatus } from "./skill-presentation"
@@ -58,6 +59,7 @@ const tabs = computed(() => [
   { id: "marketplace", label: t("skills.marketplace") },
   { id: "library", label: t("skills.library") },
   { id: "versions", label: t("skills.versions") },
+  ...(m.source?.source.kind === "github" ? [{ id: "webhook", label: t("skills.webhookTitle") }] : []),
   { id: "policies", label: t("skills.policies") },
   ...(!m.preview ? [{ id: "permissions", label: t("skills.permissions") }] : []),
 ])
@@ -195,6 +197,7 @@ function removePolicy(index: number): void {
     </form>
       </AppDialog>
       <template v-if="m.source">
+        <SkillWebhookPanel v-if="section === 'webhook' && m.source.source.kind === 'github'" :source="m.source" :writable="m.writable" />
         <div v-if="section === 'marketplace'" class="space-y-3">
           <div class="flex flex-wrap items-center gap-2">
             <input v-model="marketplaceFilter" :class="inputClass + ' max-w-72'" :placeholder="t('skills.searchPackages')" :aria-label="t('skills.searchPackages')" />

@@ -8,6 +8,8 @@ publish = false
 [dependencies]
 anyhow = "1"
 axum = "0.8"
+fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
+hmac = "0.12"
 base64 = "0.22"
 briareus-skills-contracts = { path = "../contracts/skills" }
 flate2 = "1"

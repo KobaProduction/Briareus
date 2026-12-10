@@ -8,7 +8,7 @@ This is an **ownership map**, not a copy of real Coolify variable values.
 | Gateway only | `OIDC_CLIENT_ID` | Existing public PKCE client, no secret |
 | Gateway only | `MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL` | Project Shared Variable for the common API application JSON key; runtime-only references; independent of public client and provisioning |
 | Gateway only | `OIDC_PROVISIONING_TOKEN` | Project-scoped protected service-account token when shared by both nodes; preserve node-specific credentials when genuinely distinct |
-| Internal services | `BRIAREUS_SERVICE_TOKEN` | Separate shared private credential; recreate consumers after rotation |
+| Internal services | `BRIAREUS_SERVICE_TOKEN` | Separate shared private credential; recreate consumers after rotation. Skills Manager derives a separate encryption purpose from this existing credential for webhook secrets stored in its own registry. Re-seal webhook credentials before rotating the service token; there is no per-webhook ENV key. |
 | Dependencies + API + Skills Manager + owner-backed GitHub, GitLab, Coolify, Grafana and SigNoz Hands | `POSTGRES_DATABASE`, `POSTGRES_USERNAME`, `POSTGRES_PASSWORD` | Existing node PostgreSQL database and node Shared password; the operator deliberately reuses `postgres` across all Hands, with separate logical schemas but not separate database access grants |
 | Dependencies + consumers | Valkey ACL credentials and private URLs | Cache/discovery, not user authority |
 | Dependencies | `CHROMIUM_MEMORY_LIMIT`, `CHROMIUM_SHM_SIZE` (default `4g`) and configured swap policy | Container cgroup memory limit and shared-memory tmpfs capacity; live changes require separate verification |
