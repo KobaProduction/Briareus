@@ -42,6 +42,32 @@ unless notification-driven rediscovery has been proven for that client.
 The [Grafana owner contract](../../services/hands/observability/grafana/README.md#runtime-policy-and-safety)
 defines the first managed exposure implementation.
 
+## Mandatory MCP tool result contract
+
+All Briareus-owned Hands must use the **standard MCP JSON-RPC `tools/call`
+result contract** from their Rust `rmcp` SDK, not a bespoke status field,
+special tool-name handling or HTTP status as the business result. Successful
+operations return `CallToolResponse::Complete(CallToolResult::success(...))`
+or `CallToolResult::structured(...)` (equivalent complete result with
+`isError=false`). An executed tool that fails returns a complete
+`CallToolResult::error(...)` with `isError=true`; true protocol failures
+use JSON-RPC `error` with a correlated request `id`. Other result states
+must use their standard protocol discriminator rather than silently claiming
+completion. The Hand must not report a business failure solely as text inside
+an otherwise successful result. This applies equally to large images, files,
+nested structured payloads, and small responses.
+
+Gateway is the independent enforcement/observation boundary: it correlates
+the standard `id`, `resultType` and `isError` / `error` without inspecting
+or retaining provider content, using a resource-bounded streaming decoder.
+Neither owners nor agents should introduce extra `success` or `error`
+response fields, special-case names, or new callback dependencies on the
+Control Panel. Every new or changed tool must have tests for successful
+and failed standard MCP envelopes, including large and streaming results
+where the tool supports them. Audit errors mean the **envelope could not be
+verified**, not that the tool itself failed; do not convert them to successes
+without evidence.
+
 ## Validation
 
 Compare actual source, deployed and client catalogs; report disabled or

@@ -3,6 +3,7 @@
 //! tool call envelopes is separate from the byte-preserving relay.
 mod audit;
 mod journal;
+mod result_stream;
 mod session;
 use crate::{
     application::mcp_session::{SessionOwner, token_deadline},
@@ -108,6 +109,81 @@ fn inspected_request_stream(
                     None
                 }
             }
+        },
+    )
+}
+
+async fn relay_inspection(
+    chunk: &Option<Result<axum::body::Bytes, reqwest::Error>>,
+    audit: &mut Option<AuditTap>,
+    boundary: &SessionBoundary,
+    deadline: Instant,
+) -> bool {
+    let Some(tap) = audit.as_mut() else {
+        return true;
+    };
+    match chunk {
+        Some(item) => tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => false,
+            _ = boundary.invalidated() => false,
+            _ = tap.observe(item) => true,
+        },
+        None => {
+            tap.completed();
+            true
+        }
+    }
+}
+
+async fn finish_relay_audit(
+    ticket: Option<AuditTicket>,
+    audit: &mut Option<AuditTap>,
+    status: StatusCode,
+) {
+    let Some(ticket) = ticket else { return };
+    let observation = match audit.as_mut() {
+        Some(tap) => tap.snapshot().await,
+        None => None,
+    };
+    if ticket.complete(status.as_u16(), observation).await.is_err() {
+        eprintln!(
+            "Gateway durable MCP audit completion failed; subsequent writes may be unavailable"
+        );
+    }
+}
+
+fn observed_response_stream(
+    upstream: reqwest::Response,
+    boundary: Arc<SessionBoundary>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    audit: Option<AuditTap>,
+    ticket: AuditTicket,
+    deadline: Instant,
+    status: StatusCode,
+) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, reqwest::Error>> + Send {
+    futures_util::stream::unfold(
+        (
+            Box::pin(upstream.bytes_stream()),
+            boundary,
+            permit,
+            audit,
+            Some(ticket),
+        ),
+        move |(mut input, boundary, permit, mut audit, mut ticket)| async move {
+            let chunk = tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(deadline) => return None,
+                _ = boundary.invalidated() => return None,
+                chunk = input.next() => chunk,
+            };
+            if !relay_inspection(&chunk, &mut audit, &boundary, deadline).await {
+                return None;
+            }
+            if chunk.is_none() {
+                finish_relay_audit(ticket.take(), &mut audit, status).await;
+            }
+            chunk.map(|value| (value, (input, boundary, permit, audit, ticket)))
         },
     )
 }
@@ -461,41 +537,16 @@ impl McpGateway {
             );
         }
         let headers = transport_headers(upstream.headers());
-        // Owning the semaphore and transport in the response stream bounds
-        // concurrent streams, propagates backpressure and drops on disconnect.
-        let stream = futures_util::stream::unfold(
-            (
-                Box::pin(upstream.bytes_stream()),
-                boundary,
-                permit,
-                audit,
-                Some(ticket),
-            ),
-            move |(mut stream, boundary, permit, mut audit, mut ticket)| async move {
-                let chunk = tokio::select! {
-                    biased;
-                    _=tokio::time::sleep_until(request_deadline)=>return None,
-                    _=boundary.invalidated()=>return None,
-                    chunk=stream.next()=>chunk,
-                };
-                if let Some(tap) = audit.as_mut() {
-                    match &chunk {
-                        Some(item) => tap.observe(item),
-                        None => tap.completed(),
-                    }
-                }
-                if chunk.is_none()
-                    && let Some(ticket) = ticket.take()
-                {
-                    let observation = audit.as_ref().and_then(AuditTap::snapshot);
-                    if ticket.complete(status.as_u16(), observation).await.is_err() {
-                        eprintln!(
-                            "Gateway durable MCP audit completion failed; subsequent writes may be unavailable"
-                        );
-                    }
-                }
-                chunk.map(|chunk| (chunk, (stream, boundary, permit, audit, ticket)))
-            },
+        // The relay owns its admission permit, byte-preserving transport,
+        // deadline and independent durable audit through EOF or disconnect.
+        let stream = observed_response_stream(
+            upstream,
+            boundary,
+            permit,
+            audit,
+            ticket,
+            request_deadline,
+            status,
         );
         let mut response = Response::new(Body::from_stream(stream));
         *response.status_mut() = status;

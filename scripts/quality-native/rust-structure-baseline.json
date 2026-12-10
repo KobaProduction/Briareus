@@ -223,21 +223,9 @@
       "max_nesting": 4,
       "args": 2
     },
-    "services/gateway/src/presentation/mcp/audit.rs::Observer::response_chunk#0": {
-      "lines": 26,
-      "branch_score": 22,
-      "max_nesting": 5,
-      "args": 2
-    },
-    "services/gateway/src/presentation/mcp/audit.rs::Observer::sse_complete_line#0": {
-      "lines": 25,
-      "branch_score": 17,
-      "max_nesting": 5,
-      "args": 1
-    },
     "services/gateway/src/presentation/mcp/mod.rs::McpGateway::handle#0": {
-      "lines": 227,
-      "branch_score": 32,
+      "lines": 202,
+      "branch_score": 25,
       "max_nesting": 2,
       "args": 5
     },
@@ -272,8 +260,8 @@
       "args": 0
     },
     "services/gateway/tests/native_mcp_sessions.rs::authenticated_gateway_calls_real_appium_without_running_control_panel#0": {
-      "lines": 294,
-      "branch_score": 14,
+      "lines": 289,
+      "branch_score": 11,
       "max_nesting": 2,
       "args": 0
     },

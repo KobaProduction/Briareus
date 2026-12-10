@@ -566,6 +566,21 @@ async fn authenticated_frontend_sessions_relay_real_mcp_tools_resources_prompts_
     );
 }
 
+fn has_successful_audit_completion(
+    records: &[Value],
+    started_ids: &HashSet<u64>,
+    tool: &str,
+) -> bool {
+    records.iter().any(|record| {
+        record["event"] == "completed"
+            && record["tool"] == tool
+            && record["mcp_outcome"] == "succeeded"
+            && record["id"]
+                .as_u64()
+                .is_some_and(|id| started_ids.contains(&id))
+    })
+}
+
 #[tokio::test]
 #[ignore = "requires BRIAREUS_APPIUM_BIN built from the Appium owner"]
 async fn authenticated_gateway_calls_real_appium_without_running_control_panel() {
@@ -837,15 +852,10 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
             .collect::<HashSet<_>>();
         // Completion intentionally omits subject/service; the durable ID
         // correlates its sanitized outcome with the authenticated admission.
-        let completed = records.iter().any(|entry| {
-            entry["event"] == "completed"
-                && entry["tool"] == "close_mobile_session"
-                && entry["mcp_outcome"] == "succeeded"
-                && entry["id"]
-                    .as_u64()
-                    .is_some_and(|id| started_ids.contains(&id))
-        });
-        if !started_ids.is_empty() && completed {
+        let both_succeeded = ["close_mobile_session", "get_mobile_screenshot"]
+            .iter()
+            .all(|tool| has_successful_audit_completion(&records, &started_ids, tool));
+        if !started_ids.is_empty() && both_succeeded {
             assert!(!audit.contains("fixture-1") && !audit.contains("button-1"));
             break;
         }

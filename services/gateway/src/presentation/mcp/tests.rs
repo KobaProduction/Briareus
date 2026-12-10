@@ -599,6 +599,69 @@ async fn owned_gateway_journal_retains_tool_outcome_with_no_panel_api() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+#[tokio::test]
+async fn large_native_tool_results_reach_client_and_audit_with_exact_outcomes() {
+    let dir = TestJournalDir::new();
+    let app = Router::new().route("/mcp", any(|request: Request<Body>| async move {
+        let bytes = to_bytes(request.into_body(), 65536).await.unwrap();
+        let rpc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let tool = rpc["params"]["name"].as_str().unwrap();
+        let result = if tool == "coolify_list_applications" {
+            let apps = vec![serde_json::json!({"name":"fixture","status":"running","details":"x".repeat(900)}); 80];
+            serde_json::json!({"content":[{"type":"text","text":serde_json::to_string(&apps).unwrap()}],
+                "structuredContent":{"result":apps},"isError":false})
+        } else {
+            assert_eq!(tool, "get_mobile_screenshot");
+            serde_json::json!({"content":[{"type":"image","data":"A".repeat(2*1024*1024),
+                "mimeType":"image/png"}],"isError":false})
+        };
+        let body = serde_json::json!({"jsonrpc":"2.0","id":rpc["id"],"result":result}).to_string();
+        Response::builder().header("content-type","application/json")
+            .body(Body::from(body)).unwrap()
+    }));
+    let (backend, task) = server(app).await;
+    let gateway = McpGateway::new(dir.path(), journal::MAX_BYTES).unwrap();
+    for (number, name) in ["coolify_list_applications", "get_mobile_screenshot"]
+        .iter()
+        .enumerate()
+    {
+        let call = serde_json::json!({"jsonrpc":"2.0","id":number + 1,
+            "method":"tools/call","params":{"name":name,"arguments":{}}})
+        .to_string();
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/svc/github/mcp")
+            .header("content-type", "application/json")
+            .body(Body::from(call))
+            .unwrap();
+        let response = gateway
+            .handle(
+                service(),
+                backend.clone(),
+                &principal("alice", "fixture-client", 60),
+                request,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(body.len() > 100_000);
+        let rpc: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(rpc["result"]["isError"], false);
+    }
+    let recent = gateway.audit_recent(None, 2).await.unwrap();
+    assert_eq!(recent["total_calls"], 2);
+    assert_eq!(recent["records"][0]["tool"], "get_mobile_screenshot");
+    assert_eq!(recent["records"][0]["mcp_outcome"], "succeeded");
+    assert_eq!(recent["records"][1]["tool"], "coolify_list_applications");
+    assert_eq!(recent["records"][1]["mcp_outcome"], "succeeded");
+    let raw = std::fs::read_to_string(dir.path().join("events.ndjson")).unwrap();
+    assert!(raw.len() < 4096, "audit must not retain output bytes");
+    drop(gateway);
+    task.abort();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn full_gateway_audit_refuses_dispatch_before_native_call() {

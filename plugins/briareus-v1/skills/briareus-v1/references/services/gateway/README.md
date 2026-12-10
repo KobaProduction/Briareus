@@ -265,13 +265,18 @@ unpaired historical admission is classified **interrupted**, never live
 `phase` field for `processing`, `finished`, or `interrupted`.
 A completed HTTP response whose exact JSON-RPC result cannot be observed is
 `finished` with an **unknown MCP tool result**; it is not misrepresented
-as successful tool execution. The bounded passive observer inspects at most
-16 KiB of a `tools/call` request and 64 KiB of a JSON result or individual
-SSE event, correlates matching JSON-RPC IDs, and differentiates `isError` and
-protocol errors. A matching JSON-RPC result explicitly yields success or
-error. Oversized, incomplete and encoded outputs are **audit observation
-failures**, never fabricated successes; their original transport bytes remain
-unaltered.
+as successful tool execution. Request identity inspection remains bounded to
+16 KiB. Response classification now reads the **standard JSON-RPC outcome
+envelope incrementally**: `jsonrpc`, correlated `id`, final `resultType`,
+`result.isError` or protocol `error`. The reader skips image Base64,
+`content`, `structuredContent` and other provider payloads without buffering
+them, including across JSON and SSE chunks. One 8-entry queue of at most
+32-KiB chunks per request and 64 concurrent parsers bound Gateway memory and
+execution; queue backpressure is interruptible by the admitting token's expiry.
+A complete large Coolify list or inline Appium PNG is classified by its
+envelope, **not by a 64-KiB payload threshold**. Corrupt/incomplete, encoded
+or nonconforming envelopes remain explicit audit failures, never successes.
+Original streaming response bytes and private provider data are unchanged.
 Raw arguments, native output, credentials and MCP session IDs never enter the
 journal. The original HTTP stream and backpressure remain unchanged.
 
