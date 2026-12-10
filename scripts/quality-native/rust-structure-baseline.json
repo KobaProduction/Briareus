@@ -1149,8 +1149,8 @@
     },
     "shared/skills-registry/src/store.rs::SkillStore::edit_authorized#0": {
       "lines": 115,
-      "branch_score": 21,
-      "max_nesting": 3,
+      "branch_score": 15,
+      "max_nesting": 2,
       "args": 5
     },
     "shared/skills-registry/src/store.rs::SkillStore::prepare_postgres#0": {

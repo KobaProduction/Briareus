@@ -29,7 +29,6 @@ watch(section, value => { if (value === "permissions") permissionsVisited.value 
 const expandedPackages = ref(new Set<string>())
 const checked = ref<{source: string; generation: number; commit: string} | null>(null)
 const updateState = computed(() => checked.value && m.source && checked.value.source === m.sourceId && checked.value.generation === m.source.generation ? upstreamStatus(m.source, checked.value.commit) : null)
-const existingUpdate = computed(() => updateState.value === "ready" && checked.value ? m.source?.revisions.find(r => r.commit === checked.value?.commit && r.parent_revision === null) : undefined)
 const nativeHelp = ref(false)
 const marketplaceFilter = ref("")
 const libraryPackage = ref("")
@@ -59,7 +58,7 @@ const marketplacePackages = computed(() => {
 const tabs = computed(() => [
   { id: "marketplace", label: t("skills.marketplace") },
   { id: "library", label: t("skills.library") },
-  { id: "versions", label: t("skills.versions") },
+  ...(m.source?.source.kind === "local" ? [{ id: "versions", label: t("skills.versions") }] : []),
   { id: "policies", label: t("skills.policies") },
   ...(!m.preview ? [{ id: "permissions", label: t("skills.permissions") }] : []),
 ])
@@ -69,7 +68,7 @@ function policyScopeLabel(scope: Applicability): string {
   return catalog.services.find(service => service.id === scope.id)?.name ?? skillLabel(scope.id)
 }
 // Retain the form text, but require explicitly reopening it after changing its target.
-watch(() => m.sourceId, () => { sourceSettingsOpen.value = false; checked.value = null; commit.value = ""; scope.value = ""; marketplaceFilter.value = ""; expandedPackages.value = new Set(); libraryPackage.value = ""; createSkillOpen.value = false; m.filter = "" })
+watch(() => m.sourceId, () => { if (section.value === "versions" && m.source?.source.kind === "github") section.value = "library"; sourceSettingsOpen.value = false; checked.value = null; commit.value = ""; scope.value = ""; marketplaceFilter.value = ""; expandedPackages.value = new Set(); libraryPackage.value = ""; createSkillOpen.value = false; m.filter = "" })
 watch(() => m.revisionId, () => { createSkillOpen.value = false; libraryPackage.value = "" })
 watch(() => m.skill?.package, value => { if (value) expandedPackages.value = new Set([...expandedPackages.value, value]) })
 function onSourceSettingsToggle(event: Event): void {
@@ -97,19 +96,6 @@ async function changePolicySkill(event: Event): Promise<void> {
   await m.selectSkill(target.value)
   target.value = m.skillId
 }
-async function importUpdate(): Promise<void> {
-  if (!checked.value || !m.source || !m.writable) return
-  if (updateState.value === "ready" && existingUpdate.value) {
-    const digest = existingUpdate.value.digest
-    await m.selectRevision(digest)
-    if (m.revisionId === digest) section.value = "versions"
-  } else if (updateState.value === "available" && m.source.revisions.length < 4) {
-    const old = m.revisionId
-    await m.stage(checked.value.commit)
-    if (!m.error && m.revisionId !== old) section.value = "versions"
-  }
-}
-
 async function checkUpstream(): Promise<void> {
   checked.value = null
   const source = m.source
@@ -179,7 +165,7 @@ function removePolicy(index: number): void {
         <Tooltip :label="t('skills.addSource')"><Button size="icon" variant="outline" :aria-label="t('skills.addSource')" :disabled="!m.writable" @click="createSourceOpen = true"><Plus class="size-4" /></Button></Tooltip>
         <template v-if="m.source">
           <label class="flex min-h-9 items-center gap-2 text-xs"><Switch :model-value="m.source.settings.enabled" :disabled="!m.writable || !m.source.active" :aria-label="t('skills.enableSource')" @update:model-value="setSourceEnabled" />{{ t(m.source.settings.enabled ? 'skills.enabled' : 'skills.disabled') }}</label>
-          <div class="ml-auto flex min-w-0 flex-wrap items-center gap-2" v-if="m.source.revisions.length">
+          <div class="ml-auto flex min-w-0 flex-wrap items-center gap-2" v-if="m.source.source.kind === 'local' && m.source.revisions.length">
             <span class="text-xs text-muted-foreground">{{ m.selectedIsActive ? t('skills.active') : m.revision ? versionLabel(m.revision) : t('skills.versions') }}</span>
             <Button size="sm" variant="outline" :disabled="m.busy" @click="section = 'versions'">{{ t('skills.versions') }}</Button>
           </div>
@@ -205,13 +191,13 @@ function removePolicy(index: number): void {
           <div class="flex flex-wrap items-center gap-2">
             <input v-model="marketplaceFilter" :class="inputClass + ' max-w-72'" :placeholder="t('skills.searchPackages')" :aria-label="t('skills.searchPackages')" />
             <Button v-if="m.source.source.kind === 'github'" size="sm" variant="outline" :disabled="!m.writable" @click="checkUpstream"><RefreshCw class="mr-1.5 size-3.5" />{{ t('skills.checkUpstream') }}</Button>
-            <Button v-if="updateState === 'available' || updateState === 'ready'" size="sm" :disabled="!m.writable || (updateState === 'available' && m.source.revisions.length >= 4)" @click="importUpdate">{{ t(updateState === 'ready' ? 'skills.reviewUpdate' : 'skills.importUpdate') }}</Button>
+            <Button v-if="updateState === 'available' || updateState === 'ready'" size="sm" :disabled="!m.writable || !m.source.settings.enabled || !m.source.active" @click="m.syncSource()">{{ t('skills.updateLibrary') }}</Button>
             <div class="ml-auto flex items-center gap-1">
               <Tooltip :label="t('skills.exportMarketplace')"><Button size="icon" variant="outline" :aria-label="t('skills.exportMarketplace')" :disabled="!m.canExport({ kind: 'marketplace' })" @click="m.exportArchive({ kind: 'marketplace' })"><Download class="size-4" /></Button></Tooltip>
               <Tooltip :label="t('skills.nativeInstall')"><Button size="icon" variant="ghost" :aria-label="t('skills.nativeInstall')" @click="nativeHelp = true"><Info class="size-4" /></Button></Tooltip>
             </div>
           </div>
-          <p v-if="updateState" role="status" class="text-sm" :class="updateState === 'current' ? 'text-muted-foreground' : 'font-medium'">{{ t('skills.updateState.' + updateState) }}<span v-if="updateState === 'available' && m.source.revisions.length >= 4" class="block text-xs text-muted-foreground">{{ t('skills.historyLimit') }}</span></p>
+          <p v-if="updateState" role="status" class="text-sm" :class="updateState === 'current' ? 'text-muted-foreground' : 'font-medium'">{{ t('skills.updateState.' + updateState) }}</p>
           <p v-if="!m.selectedIsActive && m.revision" class="text-xs text-muted-foreground">{{ t('skills.exportRequiresActive') }}</p>
           <div v-if="!marketplacePackages.length && !m.busy" class="rounded-lg border border-dashed border-border p-5 text-sm text-muted-foreground">{{ t(m.source.revisions.length ? 'skills.emptySkills' : m.source.source.kind === 'github' ? 'skills.importFirst' : 'skills.createFirstSkill') }}</div>
           <div class="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -239,21 +225,15 @@ function removePolicy(index: number): void {
             <input v-model="m.filter" :class="inputClass + ' max-w-72'" :placeholder="t('skills.search')" :aria-label="t('skills.search')" />
             <Button v-if="libraryPackage" size="sm" variant="ghost" @click="libraryPackage = ''">{{ skillLabel(libraryPackage) }} · {{ t('skills.showAllPackages') }}</Button>
             <Button v-if="m.source.source.kind === 'github'" size="sm" variant="outline" :disabled="!m.writable || !m.source.settings.enabled || !m.source.active" @click="m.syncSource()"><RefreshCw class="mr-1 size-4" :class="m.busy && 'animate-spin'" />{{ t('skills.updateLibrary') }}</Button>
-            <Button size="sm" :disabled="!m.writable || !m.canDraft" @click="createSkillOpen = true; if (m.skill) skillDraft.package = m.skill.package"><Plus class="mr-1 size-4" />{{ t('skills.newSkill') }}</Button>
+            <Button v-if="m.source.source.kind === 'local'" size="sm" :disabled="!m.writable || !m.canDraft" @click="createSkillOpen = true; if (m.skill) skillDraft.package = m.skill.package"><Plus class="mr-1 size-4" />{{ t('skills.newSkill') }}</Button>
           </div>
           <details :key="m.sourceId" class="rounded-lg border border-border p-3 text-sm" @toggle="onSourceSettingsToggle">
             <summary class="cursor-pointer rounded py-1 font-medium focus-visible:ring-2 focus-visible:ring-ring">{{ t('skills.sourceSettings') }}</summary>
             <div class="mt-3 space-y-3">
               <p v-if="updateState" role="status" class="text-sm">{{ t('skills.updateState.' + updateState) }}</p>
-              <div v-if="m.source.source.repository" class="text-xs text-muted-foreground">{{ m.source.source.repository }}</div>
               <SkillWebhookPanel v-if="sourceSettingsOpen && m.source.source.kind === 'github'" :source="m.source" :writable="m.writable" />
-              <form v-if="m.source.source.kind === 'github'" class="flex flex-wrap items-end gap-2" @submit.prevent="m.stage(commit)">
-                <label class="min-w-0 flex-1 space-y-1 text-xs"><span>{{ t('skills.commit') }}</span><input v-model.trim="commit" :class="inputClass" maxlength="40" :disabled="!m.writable" /></label>
-                <Button type="button" variant="outline" size="sm" :disabled="!m.writable" @click="checkUpstream">{{ t('skills.checkUpstream') }}</Button>
-                <Button type="submit" size="sm" :disabled="!m.writable || !/^[a-f0-9]{40}$/.test(commit) || m.source.revisions.length >= 4">{{ t('skills.stageImport') }}</Button>
-              </form>
-              <details v-if="m.revision" class="text-xs text-muted-foreground"><summary class="cursor-pointer py-1">{{ t('skills.technicalDetails') }}</summary><dl class="mt-2 space-y-1"><dt>{{ t('skills.revision') }}</dt><dd class="break-all font-mono">{{ m.revision.digest }}</dd><dt>{{ t('skills.originCommit') }}</dt><dd class="break-all font-mono">{{ m.revision.commit || t('skills.localLibrary') }}</dd><template v-if="m.revision.parent_revision"><dt>{{ t('skills.editedFrom') }}</dt><dd class="break-all font-mono">{{ m.revision.parent_revision }}</dd></template></dl></details>
-              <div class="flex flex-wrap gap-2"><Button v-if="m.revision && !m.selectedIsActive" size="sm" variant="outline" :disabled="!m.writable" @click="m.removeRevision()"><Trash2 class="mr-1 size-3.5" />{{ t('skills.removeVersion') }}</Button><Button size="sm" variant="outline" :disabled="!m.writable || m.source.settings.enabled || m.source.settings.mandatory.length > 0" @click="m.removeSource()"><Trash2 class="mr-1 size-3.5" />{{ t('skills.removeSource') }}</Button></div>
+              <details v-if="m.source.source.kind === 'local' && m.revision" class="text-xs text-muted-foreground"><summary class="cursor-pointer py-1">{{ t('skills.technicalDetails') }}</summary><dl class="mt-2 space-y-1"><dt>{{ t('skills.revision') }}</dt><dd class="break-all font-mono">{{ m.revision.digest }}</dd><dt>{{ t('skills.originCommit') }}</dt><dd class="break-all font-mono">{{ m.revision.commit || t('skills.localLibrary') }}</dd><template v-if="m.revision.parent_revision"><dt>{{ t('skills.editedFrom') }}</dt><dd class="break-all font-mono">{{ m.revision.parent_revision }}</dd></template></dl></details>
+              <div class="flex flex-wrap gap-2"><Button v-if="m.source.source.kind === 'local' && m.revision && !m.selectedIsActive" size="sm" variant="outline" :disabled="!m.writable" @click="m.removeRevision()"><Trash2 class="mr-1 size-3.5" />{{ t('skills.removeVersion') }}</Button><Button size="sm" variant="outline" :disabled="!m.writable || m.source.settings.enabled || m.source.settings.mandatory.length > 0" @click="m.removeSource()"><Trash2 class="mr-1 size-3.5" />{{ t('skills.removeSource') }}</Button></div>
             </div>
           </details>
           <AppDialog :open="createSkillOpen" :busy="m.busy" :title="t('skills.newSkill')" :close-label="t('common.close')" @close="createSkillOpen = false">
@@ -293,7 +273,8 @@ function removePolicy(index: number): void {
                 <div class="min-w-0 flex-1"><h3 class="break-words font-semibold">{{ skillLabel(m.skill.name) }}</h3><p class="mt-1 text-sm text-muted-foreground">{{ m.skill.description }}</p></div>
                 <Tooltip :label="t('skills.exportSkill')"><Button size="icon" variant="ghost" :aria-label="t('skills.exportSkill')" :disabled="!m.canExport({ kind: 'skill', package: m.skill.package, name: m.skill.name })" @click="m.exportArchive({ kind: 'skill', package: m.skill.package, name: m.skill.name })"><Download class="size-4" /></Button></Tooltip>
               </div>
-              <div class="flex items-center justify-between gap-2"><h4 class="text-xs font-medium text-muted-foreground">{{ t('skills.files') }}</h4><Tooltip :label="t('skills.addFile')"><Button size="icon" class="size-8" variant="ghost" :aria-label="t('skills.addFile')" :disabled="!m.writable || !m.canDraft" @click="m.startFile()"><Plus class="size-4" /></Button></Tooltip></div>
+              <p v-if="m.source.source.kind === 'github'" class="text-xs text-muted-foreground">{{ t('skills.githubEditHint') }}</p>
+              <div class="flex items-center justify-between gap-2"><h4 class="text-xs font-medium text-muted-foreground">{{ t('skills.files') }}</h4><Tooltip :label="t('skills.addFile')"><Button size="icon" class="size-8" variant="ghost" :aria-label="t('skills.addFile')" :disabled="m.source.source.kind === 'github' || !m.writable || !m.canDraft" @click="m.startFile()"><Plus class="size-4" /></Button></Tooltip></div>
               <div class="flex max-h-32 flex-col gap-0.5 overflow-y-auto rounded-md border border-border p-1">
                 <button v-for="file in m.files" :key="file.path" type="button" :disabled="m.busy" :aria-pressed="file.path === m.filePath" class="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring" :class="file.path === m.filePath ? 'bg-muted' : ''" @click="m.selectFile(file.path)"><FileText class="size-3.5 shrink-0 text-muted-foreground" /><span class="min-w-0 flex-1 truncate" :title="file.path">{{ file.path }}</span><span class="shrink-0 text-muted-foreground">{{ file.size.toLocaleString() }} B</span></button>
               </div>
@@ -301,24 +282,24 @@ function removePolicy(index: number): void {
               <p v-if="m.binaryFile" class="text-sm text-muted-foreground">{{ t('skills.binaryReadOnly') }}</p>
               <label v-else-if="m.filePath || m.addingFile" class="block space-y-1">
                 <span class="text-xs text-muted-foreground">{{ t('skills.editor') }}<span v-if="m.dirty"> · {{ t('skills.unsaved') }}</span></span>
-                <textarea v-model="m.fileText" :class="inputClass + ' min-h-64 resize-y font-mono text-xs leading-relaxed'" rows="16" spellcheck="false" :disabled="m.busy" :readonly="!m.canDraft || m.refreshRequired" />
+                <textarea v-model="m.fileText" :class="inputClass + ' min-h-64 resize-y font-mono text-xs leading-relaxed'" rows="16" spellcheck="false" :disabled="m.busy" :readonly="m.source.source.kind === 'github' || !m.canDraft || m.refreshRequired" />
               </label>
               <div class="flex flex-wrap items-center gap-2">
-                <Button size="sm" :disabled="!m.writable || !m.canSave" @click="m.saveFile()">{{ t('skills.saveDraft') }}</Button>
-                <Button v-if="m.revision && !m.selectedIsActive" size="sm" variant="outline" :disabled="!m.writable" @click="section = 'versions'">{{ t('skills.reviewVersion') }}</Button>
+                <Button v-if="m.source.source.kind === 'local'" size="sm" :disabled="!m.writable || !m.canSave" @click="m.saveFile()">{{ t('skills.saveDraft') }}</Button>
+                <Button v-if="m.source.source.kind === 'local' && m.revision && !m.selectedIsActive" size="sm" variant="outline" :disabled="!m.writable" @click="section = 'versions'">{{ t('skills.reviewVersion') }}</Button>
                 <Tooltip :label="t('skills.editorHint')"><span tabindex="0" class="inline-flex text-muted-foreground" :aria-label="t('skills.editorHint')"><Info class="size-4" /></span></Tooltip>
-                <span v-if="!m.canDraft && m.source.revisions.length >= 4" class="text-xs text-muted-foreground">{{ t('skills.historyFullShort') }}</span>
+                <span v-if="m.source.source.kind === 'local' && !m.canDraft && m.source.revisions.length >= 4" class="text-xs text-muted-foreground">{{ t('skills.historyFullShort') }}</span>
               </div>
               <details class="border-t border-border pt-2 text-xs text-muted-foreground">
                 <summary class="cursor-pointer rounded py-1.5 font-medium focus-visible:ring-2 focus-visible:ring-ring">{{ t('skills.detailsActions') }}</summary>
                 <dl v-if="m.selectedFile" class="mt-2 space-y-1"><dt>{{ t('skills.skillName') }}</dt><dd class="break-all font-mono">{{ m.keyOf(m.skill) }}</dd><dt>SHA-256</dt><dd class="break-all font-mono">{{ m.selectedFile.sha256 }}</dd></dl>
-                <div class="mt-3 flex flex-wrap gap-2"><Button size="sm" variant="outline" :disabled="!m.writable || !m.canDraft" @click="m.removeSkill()">{{ t('skills.removeSkill') }}</Button><Button size="sm" variant="outline" :disabled="!m.writable || !m.canDraft || !m.filePath || m.filePath === 'SKILL.md'" @click="m.removeFile()">{{ t('skills.removeFile') }}</Button></div>
+                <div v-if="m.source.source.kind === 'local'" class="mt-3 flex flex-wrap gap-2"><Button size="sm" variant="outline" :disabled="!m.writable || !m.canDraft" @click="m.removeSkill()">{{ t('skills.removeSkill') }}</Button><Button size="sm" variant="outline" :disabled="!m.writable || !m.canDraft || !m.filePath || m.filePath === 'SKILL.md'" @click="m.removeFile()">{{ t('skills.removeFile') }}</Button></div>
               </details>
             </section>
           </div>
         </div>
 
-        <section v-show="section === 'versions'" class="min-w-0 space-y-3">
+        <section v-if="m.source.source.kind === 'local'" v-show="section === 'versions'" class="min-w-0 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2"><h2 class="text-sm font-medium">{{ t('skills.versions') }}</h2><span class="text-xs tabular-nums text-muted-foreground">{{ t('skills.revisionCount', { count: m.source.revisions.length }) }}</span></div>
           <p v-if="!m.source.revisions.length" class="text-sm text-muted-foreground">{{ t(m.source.source.kind === 'local' ? 'skills.createFirstSkill' : 'skills.importFirst') }}</p>
           <div v-if="m.source.revisions.length" class="divide-y divide-border rounded-lg border border-border">

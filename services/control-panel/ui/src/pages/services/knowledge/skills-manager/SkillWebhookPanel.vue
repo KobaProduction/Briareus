@@ -3,7 +3,6 @@ import { computed, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { type SkillWebhookInfo, type SourceInfo, skillsApi } from "@/shared/api/skills"
 import Button from "@/shared/ui/Button.vue"
-import Switch from "@/shared/ui/Switch.vue"
 
 const props = defineProps<{ source: SourceInfo; writable: boolean }>()
 const { t } = useI18n()
@@ -11,18 +10,14 @@ const data = ref<SkillWebhookInfo | null>(null)
 const busy = ref(false)
 const error = ref("")
 const notice = ref("")
-const enabled = ref(false)
 const branch = ref("")
-const workflow = ref("")
 const secret = ref("")
 const revealSecret = ref(false)
-const endpointPath = computed(() => "/webhooks/github/" + props.source.source.id)
-const allowedToEnable = computed(() => props.source.settings.enabled
+const eligible = computed(() => props.source.settings.enabled
   && props.source.revisions.some(r => r.digest === props.source.active && r.approved && r.parent_revision === null))
 const canSave = computed(() => !!data.value && !busy.value && props.writable
-  && (!enabled.value || allowedToEnable.value)
+  && eligible.value
   && /^[a-zA-Z0-9._/-]{1,128}$/.test(branch.value)
-  && /^\.github\/workflows\/[a-zA-Z0-9._/-]+\.(yml|yaml)$/.test(workflow.value)
   && (data.value.configured || secret.value.length >= 32)
   && (secret.value === "" || (secret.value.length >= 32 && secret.value.length <= 256)))
 
@@ -39,9 +34,7 @@ async function refresh(): Promise<void> {
     const next = await skillsApi.webhook(source)
     if (version !== refreshVersion) return
     data.value = next
-    enabled.value = next.enabled
-    branch.value = next.branch
-    workflow.value = next.workflow_path
+    branch.value = next.branch || "main"
   } catch {
     if (version === refreshVersion) error.value = t("skills.webhookLoadFailed")
   } finally {
@@ -78,9 +71,8 @@ async function save(): Promise<void> {
     const next = await skillsApi.configureWebhook(source, {
       revision: data.value.revision,
       source_generation: generation,
-      enabled: enabled.value,
+      enabled: true,
       branch: branch.value,
-      workflow_path: workflow.value,
       secret: secret.value || null,
     })
     if (props.source.source.id !== source) return
@@ -108,21 +100,15 @@ async function save(): Promise<void> {
     <p v-if="notice" role="status" class="text-sm text-muted-foreground">{{ notice }}</p>
     <template v-if="data">
       <label class="block space-y-1 text-sm">
-        <span>{{ t("skills.webhookPath") }}</span>
-        <input :value="endpointPath" readonly class="w-full rounded-md border border-input bg-muted px-3 py-2 font-mono text-xs" />
+        <span>{{ t("skills.webhookUrl") }}</span>
+        <input :value="data.url || ''" readonly class="w-full rounded-md border border-input bg-muted px-3 py-2 font-mono text-xs" />
       </label>
-      <p class="text-xs text-muted-foreground">{{ t("skills.webhookPathHint") }}</p>
-      <Button size="sm" variant="outline" :disabled="busy" @click="copy(endpointPath)">{{ t("skills.webhookCopyPath") }}</Button>
-      <div class="grid gap-3 md:grid-cols-2">
-        <label class="block space-y-1 text-sm">
-          <span>{{ t("skills.webhookBranch") }}</span>
-          <input v-model.trim="branch" maxlength="128" placeholder="main" :disabled="busy || !writable" class="w-full rounded-md border border-input bg-background px-3 py-2" />
-        </label>
-        <label class="block space-y-1 text-sm">
-          <span>{{ t("skills.webhookWorkflow") }}</span>
-          <input v-model.trim="workflow" maxlength="256" placeholder=".github/workflows/publish.yml" :disabled="busy || !writable" class="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs" />
-        </label>
-      </div>
+      <p v-if="!data.url" role="status" class="text-xs text-muted-foreground">{{ t("skills.webhookUrlUnavailable") }}</p>
+      <Button size="sm" variant="outline" :disabled="busy || !data.url" @click="copy(data.url!)">{{ t("skills.webhookCopyUrl") }}</Button>
+      <label class="block space-y-1 text-sm">
+        <span>{{ t("skills.webhookBranch") }}</span>
+        <input v-model.trim="branch" maxlength="128" placeholder="main" :disabled="busy || !writable" class="w-full rounded-md border border-input bg-background px-3 py-2" />
+      </label>
       <div class="space-y-2">
         <label class="block space-y-1 text-sm">
           <span>{{ t("skills.webhookSecret") }}</span>
@@ -137,21 +123,9 @@ async function save(): Promise<void> {
         </div>
         <p class="text-xs text-muted-foreground">{{ t("skills.webhookSecretHint") }}</p>
       </div>
-      <div class="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
-        <div>
-          <span class="text-sm font-medium">{{ t("skills.webhookEnabled") }}</span>
-          <p class="text-xs text-muted-foreground">{{ t("skills.webhookEnabledHint") }}</p>
-        </div>
-        <Switch :model-value="enabled" :disabled="busy || !writable || (!enabled && !allowedToEnable)" :aria-label="t('skills.webhookEnabled')" @update:model-value="value => enabled = value" />
-      </div>
       <div class="flex flex-wrap items-center gap-2">
         <Button size="sm" :disabled="!canSave" @click="save">{{ t("skills.webhookSave") }}</Button>
         <span class="text-xs text-muted-foreground">{{ data.configured ? t("skills.webhookConfigured") : t("skills.webhookUnconfigured") }}</span>
-      </div>
-      <div v-if="data.last_delivery_status" class="rounded-md border border-border p-3 text-sm">
-        <p>{{ t("skills.webhookLastDelivery") }}: {{ t("skills.webhookDeliveryStatus." + data.last_delivery_status) }}</p>
-        <p v-if="data.last_delivery_error" class="mt-1 text-destructive">{{ t("skills.webhookLastError") }}: {{ data.last_delivery_error }}</p>
-        <p v-if="data.last_delivery_at" class="mt-1 text-xs text-muted-foreground">{{ new Date(data.last_delivery_at * 1000).toLocaleString() }}</p>
       </div>
     </template>
   </section>

@@ -282,33 +282,33 @@ impl SkillStore {
         actor: Option<VerifiedSkillClient>,
         operator: Option<String>,
     ) -> Result<SourceInfo> {
-        self.sync_github_with_commit(source, expected, actor, operator, None)
+        let branch = self.configured_branch(source).await?;
+        self.sync_github_with_reference(source, expected, actor, operator, branch.as_deref())
             .await
     }
 
-    /// The webhook may only activate the exact commit verified by the
-    /// configured GitHub publication workflow. A later unverified HEAD fails closed.
-    pub async fn sync_github_verified(
+    /// Refresh the branch explicitly configured for this signed library webhook.
+    pub async fn sync_github_branch(
         &self,
         source: &str,
         expected: u64,
-        commit: &str,
+        branch: &str,
         operator: String,
     ) -> Result<SourceInfo> {
-        if !git_commit(commit) {
+        if !super::webhook_config::valid_branch(branch) {
             return Err(SkillError::InvalidSource);
         }
-        self.sync_github_with_commit(source, expected, None, Some(operator), Some(commit))
+        self.sync_github_with_reference(source, expected, None, Some(operator), Some(branch))
             .await
     }
 
-    async fn sync_github_with_commit(
+    async fn sync_github_with_reference(
         &self,
         source: &str,
         expected: u64,
         actor: Option<VerifiedSkillClient>,
         operator: Option<String>,
-        pinned_commit: Option<&str>,
+        branch: Option<&str>,
     ) -> Result<SourceInfo> {
         if actor.is_some() == operator.is_some()
             || operator.as_ref().is_some_and(|id| !valid_principal_key(id))
@@ -349,10 +349,12 @@ impl SkillStore {
             return Err(SkillError::Conflict);
         }
 
-        let commit = super::import::fetch_github_head(&before.source).await?;
-        if pinned_commit.is_some_and(|pinned| pinned != commit) {
-            return Err(SkillError::Conflict);
-        }
+        let commit = match branch {
+            Some(reference) => {
+                super::import::fetch_github_head_ref(&before.source, reference).await?
+            }
+            None => super::import::fetch_github_head(&before.source).await?,
+        };
         if current.commit.as_deref() == Some(commit.as_str()) {
             // No source mutation, but still reject a revoked client or a
             // stale generation after the potentially slow remote request.
@@ -717,6 +719,13 @@ impl SkillStore {
     async fn edit(&self, source: &str, expected: u64, change: Change) -> Result<SourceInfo> {
         self.edit_authorized(source, expected, change, None).await
     }
+    async fn recheck_edit_authority(&self, auth: Option<&Authorization>) -> Result<()> {
+        if let Some(auth) = auth {
+            delegation::allowed(&self.delegation_state().await?, &auth.actor, &auth.required)?;
+        }
+        Ok(())
+    }
+
     async fn edit_authorized(
         &self,
         source: &str,
@@ -736,6 +745,7 @@ impl SkillStore {
         }
         let mut insert = None;
         let mut remove = None;
+        let mut retired = Vec::new();
         let mut operator_update: Option<String> = None;
         let remove_source = matches!(change, Change::RemoveSource);
         // Build a candidate under the same generation check as every mutation.
@@ -754,16 +764,17 @@ impl SkillStore {
                 let original = before.active.clone();
                 let new_revision = state.sync_upstream(expected, snapshot)?;
                 if new_revision.is_none() || state.info().active == original {
-                    if let Some(auth) = auth.as_ref() {
-                        delegation::allowed(
-                            &self.delegation_state().await?,
-                            &auth.actor,
-                            &auth.required,
-                        )?;
-                    }
+                    self.recheck_edit_authority(auth.as_ref()).await?;
                     return Ok(before);
                 }
                 let digest = new_revision.ok_or(SkillError::Integrity)?;
+                let updated = state.info();
+                retired = before
+                    .revisions
+                    .iter()
+                    .filter(|old| !updated.revisions.iter().any(|now| now.digest == old.digest))
+                    .map(|old| format!("{source}:{}", old.digest))
+                    .collect();
                 if !before.revisions.iter().any(|r| r.digest == digest) {
                     insert = Some((
                         format!("{source}:{digest}"),
@@ -775,13 +786,7 @@ impl SkillStore {
             Change::Stage(snapshot) => {
                 let digest = state.stage(expected, snapshot)?;
                 if state.info().generation == expected {
-                    if let Some(auth) = auth.as_ref() {
-                        delegation::allowed(
-                            &self.delegation_state().await?,
-                            &auth.actor,
-                            &auth.required,
-                        )?;
-                    }
+                    self.recheck_edit_authority(auth.as_ref()).await?;
                     return Ok(before);
                 }
                 insert = Some((
@@ -824,6 +829,10 @@ impl SkillStore {
                 sqlx::query("INSERT INTO skill_revisions(id,source_id,digest,snapshot_json) VALUES($1,$2,$3,$4)").bind(key).bind(source).bind(digest).bind(snapshot).execute(&mut *tx).await.map_err(storage)?;
             }
             if let Some(key)=&remove{
+                let n=sqlx::query("DELETE FROM skill_revisions WHERE id=$1").bind(key).execute(&mut *tx).await.map_err(storage)?.rows_affected();
+                if n!=1{return Err(SkillError::Integrity);}
+            }
+            for key in &retired {
                 let n=sqlx::query("DELETE FROM skill_revisions WHERE id=$1").bind(key).execute(&mut *tx).await.map_err(storage)?.rows_affected();
                 if n!=1{return Err(SkillError::Integrity);}
             }

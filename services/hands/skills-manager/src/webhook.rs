@@ -1,5 +1,5 @@
 //! Public GitHub webhook admission for individually configured Skills Manager sources.
-//! The operator configures repository, branch, workflow and secret through the
+//! The operator configures only the source branch and signing secret through the
 //! authenticated Panel proxy. All state, verification and execution belong to
 //! the Hand; no Control Panel is consulted at runtime.
 use std::{sync::Arc, time::Duration};
@@ -34,25 +34,17 @@ struct Repository {
     full_name: String,
 }
 #[derive(Deserialize)]
-struct Workflow {
-    path: String,
-}
-#[derive(Deserialize)]
-struct WorkflowRun {
-    id: i64,
-    status: String,
-    conclusion: Option<String>,
-    event: String,
-    head_branch: String,
-    head_sha: String,
-    head_repository: Option<Repository>,
-}
-#[derive(Deserialize)]
-struct WorkflowEvent {
-    action: Option<String>,
+struct RepositoryEvent {
     repository: Repository,
-    workflow: Option<Workflow>,
-    workflow_run: Option<WorkflowRun>,
+}
+#[derive(Deserialize)]
+struct PushEvent {
+    repository: Repository,
+    #[serde(rename = "ref")]
+    branch_ref: String,
+    after: String,
+    #[serde(default)]
+    deleted: bool,
 }
 
 fn one_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -95,25 +87,19 @@ fn signature_valid(secret: &str, body: &[u8], signature: &str) -> bool {
     mac.verify_slice(&digest).is_ok()
 }
 
-fn eligible<'a>(event: &'a WorkflowEvent, config: &WebhookPublic) -> Option<(i64, &'a str)> {
-    if event.action.as_deref() != Some("completed")
+fn eligible<'a>(event: &'a PushEvent, config: &WebhookPublic) -> Option<(i64, &'a str)> {
+    if event.deleted
         || event.repository.full_name != config.repository
-        || event.workflow.as_ref()?.path != config.workflow_path
+        || event.branch_ref != format!("refs/heads/{}", config.branch)
+        || !git_commit(&event.after)
+        || event.after.bytes().all(|c| c == b'0')
     {
         return None;
     }
-    let run = event.workflow_run.as_ref()?;
-    if run.id <= 0
-        || run.status != "completed"
-        || run.conclusion.as_deref() != Some("success")
-        || !matches!(run.event.as_str(), "push" | "workflow_dispatch")
-        || run.head_branch != config.branch
-        || run.head_repository.as_ref()?.full_name != config.repository
-        || !git_commit(&run.head_sha)
-    {
-        return None;
-    }
-    Some((run.id, &run.head_sha))
+    // GitHub delivery UUID is the deduplication key. The integer column is a
+    // stable, positive marker derived from the push commit (legacy inbox schema).
+    let marker = i64::from_str_radix(&event.after[..15], 16).ok()?.max(1);
+    Some((marker, &event.after))
 }
 
 async fn receive(
@@ -153,7 +139,7 @@ async fn receive(
         return StatusCode::UNAUTHORIZED;
     }
     if event_name == "ping" {
-        let Ok(payload) = serde_json::from_slice::<WorkflowEvent>(&body) else {
+        let Ok(payload) = serde_json::from_slice::<RepositoryEvent>(&body) else {
             return StatusCode::BAD_REQUEST;
         };
         return if payload.repository.full_name == config.repository {
@@ -162,10 +148,10 @@ async fn receive(
             StatusCode::NO_CONTENT
         };
     }
-    if event_name != "workflow_run" {
+    if event_name != "push" {
         return StatusCode::NO_CONTENT;
     }
-    let Ok(event) = serde_json::from_slice::<WorkflowEvent>(&body) else {
+    let Ok(event) = serde_json::from_slice::<PushEvent>(&body) else {
         return StatusCode::BAD_REQUEST;
     };
     let Some((run_id, sha)) = eligible(&event, &config) else {
@@ -216,7 +202,7 @@ async fn execute_job(
             // Fixed, auditable non-human actor label, never an identity grant.
             let origin = sha256(b"briareus:skills-manager:verified-github-webhook");
             store
-                .sync_github(&job.source_id, info.generation, None, Some(origin))
+                .sync_github_branch(&job.source_id, info.generation, &config.branch, origin)
                 .await
                 .err()
                 .map(category)
@@ -321,7 +307,6 @@ mod tests {
                     revision: 0,
                     source_generation: info.generation,
                     enabled: false,
-                    workflow_path: ".github/workflows/skills.yml".into(),
                     branch: "main".into(),
                     secret: Some("example-synthetic-webhook-secret-123456789".into()),
                 },
@@ -337,7 +322,7 @@ mod tests {
         let request = Request::builder()
             .method("POST")
             .uri("/webhooks/github/fixture")
-            .header("x-github-event", "workflow_run")
+            .header("x-github-event", "push")
             .header("x-github-delivery", "843ca217-72b4-4a59-af39-11e508a63421")
             .header("x-hub-signature-256", "sha256=broken")
             .body(Body::from("{}"))
@@ -351,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn configured_repository_and_workflow_select_event() {
+    fn signed_push_uses_configured_library_and_branch_only() {
         let config = WebhookPublic {
             source: "fixture".into(),
             repository: "Example/Skills".into(),
@@ -360,30 +345,34 @@ mod tests {
             enabled: true,
             needs_rekey: false,
             branch: "main".into(),
-            workflow_path: ".github/workflows/skills.yml".into(),
+            url: None,
             updated_at: 1,
             last_delivery_status: None,
             last_delivery_error: None,
             last_delivery_at: None,
         };
         let base = serde_json::json!({
-            "action":"completed", "repository":{"full_name":"Example/Skills"},
-            "workflow":{"path":".github/workflows/skills.yml"},
-            "workflow_run":{"id":123,"status":"completed","conclusion":"success",
-                "event":"push","head_branch":"main",
-                "head_sha":"0123456789012345678901234567890123456789",
-                "head_repository":{"full_name":"Example/Skills"}}
+            "repository": {"full_name":"Example/Skills"},
+            "ref": "refs/heads/main",
+            "after": "0123456789012345678901234567890123456789",
+            "deleted": false
         });
-        let event: WorkflowEvent = serde_json::from_value(base.clone()).unwrap();
-        assert_eq!(eligible(&event, &config).unwrap().0, 123);
+        let event: PushEvent = serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(
+            eligible(&event, &config).unwrap().1,
+            "0123456789012345678901234567890123456789"
+        );
         let mut wrong = base.clone();
         wrong["repository"]["full_name"] = "SomebodyElse/Skills".into();
         assert!(eligible(&serde_json::from_value(wrong).unwrap(), &config).is_none());
         let mut wrong = base.clone();
-        wrong["workflow"]["path"] = ".github/workflows/other.yml".into();
+        wrong["ref"] = "refs/heads/another".into();
+        assert!(eligible(&serde_json::from_value(wrong).unwrap(), &config).is_none());
+        let mut wrong = base.clone();
+        wrong["deleted"] = true.into();
         assert!(eligible(&serde_json::from_value(wrong).unwrap(), &config).is_none());
         let mut wrong = base;
-        wrong["workflow_run"]["conclusion"] = "failure".into();
+        wrong["after"] = "0000000000000000000000000000000000000000".into();
         assert!(eligible(&serde_json::from_value(wrong).unwrap(), &config).is_none());
     }
 }

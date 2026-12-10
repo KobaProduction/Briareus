@@ -354,6 +354,14 @@ pub async fn fetch_github_archive(source: SourceSpec, commit: String) -> Result<
 /// Read the default branch HEAD through GitHub's fixed raw-SHA representation.
 /// No user-supplied host/ref, redirects, credentials or automatic import.
 pub(super) async fn fetch_github_head(source: &SourceSpec) -> Result<String> {
+    fetch_github_head_ref(source, "HEAD").await
+}
+
+/// Resolve the configured branch for a source-scoped GitHub webhook.
+pub(super) async fn fetch_github_head_ref(source: &SourceSpec, reference: &str) -> Result<String> {
+    if reference != "HEAD" && !super::webhook_config::valid_branch(reference) {
+        return Err(SkillError::InvalidSource);
+    }
     source.validate()?;
     if source.kind != SourceKind::Github {
         return Err(SkillError::InvalidSource);
@@ -365,11 +373,17 @@ pub(super) async fn fetch_github_head(source: &SourceSpec) -> Result<String> {
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|_| SkillError::Unavailable)?;
+    let mut url = reqwest::Url::parse(&format!(
+        "https://api.github.com/repos/{}/commits/HEAD",
+        source.repository
+    ))
+    .map_err(|_| SkillError::InvalidSource)?;
+    url.path_segments_mut()
+        .map_err(|_| SkillError::InvalidSource)?
+        .pop()
+        .push(reference);
     let mut response = client
-        .get(format!(
-            "https://api.github.com/repos/{}/commits/HEAD",
-            source.repository
-        ))
+        .get(url)
         .header("User-Agent", "Briareus-Skills-Manager")
         .header("Accept", "application/vnd.github.sha")
         .send()

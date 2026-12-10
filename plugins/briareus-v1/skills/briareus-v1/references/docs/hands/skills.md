@@ -12,7 +12,7 @@ This Hand deliberately exposes callable tools so a client need not support
 native Skill installation or a special Skills protocol. The independent
 AI Agent Workflow library remains the source owner.
 
-For normal updates of an already approved GitHub library, the operator presses **Update library** in Library. An operator configures encrypted GitHub webhook updates inside **Library → Library settings** for the selected, already-approved GitHub library, without creating another source or entering its repository again: a dedicated HTTPS ingress to the Hand's webhook-only listener (port 8001) accepts signed successful `workflow_run` events for the chosen repository/branch/workflow and enqueues a durable update, without Gateway or Control Panel at runtime. The Hand resolves the configured upstream HEAD and atomically activates a validated replacement if eligible. Signed agents can invoke `update_skill_source` for existing approved sources without a prior grants/registration step; a verified update invocation registers the client if needed and updates are enabled by default per client and can be disabled in Permissions without granting Import/Activate/Edit. A locally edited active revision or incompatible rule/history requires manual review; webhook-driven retries use a bounded persistent queue, not scheduled upstream polling. The Hand refreshes the currently configured upstream HEAD after a signed successful workflow event, including publication workflows that create a follow-up commit. This bounded update changes the active instructions, so an approved repository is an explicit content trust boundary.
+For normal updates of an already approved GitHub library, the operator presses **Update library** in Library. An operator configures encrypted GitHub webhook updates inside **Library → Library settings** for the selected GitHub source without entering its repository again: a dedicated HTTPS ingress to the Hand's webhook-only listener (port 8001) accepts signed GitHub `push` events for the selected repository and branch and enqueues a durable update, without Gateway or Control Panel at runtime. The Hand resolves the configured upstream HEAD and atomically activates a validated replacement if eligible. Signed agents can invoke `update_skill_source` for existing approved sources without a prior grants/registration step; a verified update invocation registers the client if needed and updates are enabled by default per client and can be disabled in Permissions without granting Import/Activate/Edit. A locally edited active revision or incompatible policy requires manual review; webhook-driven retries use a bounded persistent queue, not scheduled upstream polling. GitHub updates refresh the configured branch and keep the latest active imported snapshot; superseded approved imports are retired atomically and pending drafts are preserved. This bounded update changes the active instructions, so an approved repository is an explicit content trust boundary.
 
 The operator stages a pinned repository revision, reviews its contents,
 explicitly approves the snapshot digest and enables the source. Ordinary agent reads
@@ -21,11 +21,14 @@ mutation grants follow the [owner authorization contract](../../services/hands/s
 server configuration or executable code. Updates do not require rebuilding
 the Hand. See the owner contract for scope, limits, and authorization.
 
-The Control Panel management page supports local libraries and pinned
-GitHub sources, text-file editing, immutable candidate revisions, activation
-and rollback, source/package/skill switches, and mandatory policies. Editing
-a Git-imported snapshot retains the original commit and the exact parent
-revision; it does not write back to Git. Disabled skills suspend their rules
+The Control Panel management page supports local libraries and GitHub sources,
+library/package/skill switches, explicit updating and mandatory policies.
+GitHub libraries have no user-facing revision history or local edit controls:
+change the upstream GitHub repository through GitHub with authorized credentials,
+then let Skill Manager synchronize it. Local libraries retain their draft and
+approval workflow. The backend still uses internal content digests and generation
+checks for atomic reads/writes; they are not a GitHub version manager. Disabled
+skills suspend their rules
 without deleting them.
 
 Skills Manager is the first Hand in the [Knowledge family](README.md#knowledge-family).

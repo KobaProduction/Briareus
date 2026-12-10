@@ -202,13 +202,12 @@ impl SourceState {
         self.generation = next;
         Ok(digest)
     }
-    /// One bounded, atomic update of an operator-approved GitHub source.
-    /// A locally edited active revision must take the manual review path.
-    /// The caller cannot select a repository or commit; they can only refresh
-    /// the source configured by the operator. Settings and rules must still
-    /// validate against the exact fetched snapshot before activation.
+    /// Refresh one approved GitHub library as a single active snapshot.
+    /// The digest/generation are internal integrity and CAS markers, not a
+    /// user-facing history. Keep pending drafts; retire superseded approved
+    /// upstream snapshots only after the replacement passes every check.
     pub fn sync_upstream(&mut self, expected: u64, snapshot: Snapshot) -> Result<Option<String>> {
-        self.compare(expected)?;
+        let next = self.compare(expected)?;
         if self.spec.kind != SourceKind::Github || !self.settings.enabled {
             return Err(SkillError::Disabled);
         }
@@ -226,8 +225,28 @@ impl SourceState {
         if snapshot.commit == active.commit {
             return Ok(None);
         }
-        let digest = self.stage(expected, snapshot)?;
-        self.activate(self.generation, &digest)?;
+        self.settings.validate(Some(&snapshot))?;
+        let digest = snapshot.digest()?;
+        let draft_parents: BTreeSet<String> = self
+            .revisions
+            .values()
+            .filter_map(|revision| revision.snapshot.parent_revision.clone())
+            .collect();
+        self.revisions.insert(
+            digest.clone(),
+            Revision {
+                approved: true,
+                snapshot,
+            },
+        );
+        self.revisions.retain(|candidate, revision| {
+            candidate == &digest
+                || !revision.approved
+                || revision.snapshot.parent_revision.is_some()
+                || draft_parents.contains(candidate)
+        });
+        self.active = Some(digest.clone());
+        self.generation = next;
         Ok(Some(digest))
     }
 
@@ -408,7 +427,12 @@ impl SourceState {
         active_only: bool,
     ) -> Result<Self> {
         info.source.validate()?;
-        if info.revisions.len() > MAX_REVISIONS || info.generation > i64::MAX as u64 {
+        let limit = if info.source.kind == SourceKind::Github {
+            MAX_REVISIONS * 2 // Current import plus retained drafts and their referenced parents.
+        } else {
+            MAX_REVISIONS
+        };
+        if info.revisions.len() > limit || info.generation > i64::MAX as u64 {
             return Err(SkillError::Integrity);
         }
         let mut revisions = BTreeMap::new();

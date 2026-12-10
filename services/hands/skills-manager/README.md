@@ -39,7 +39,7 @@ repository or commit. For the selected source:
 
 - GET `/upstream?generation=...`: resolve public GitHub HEAD to an exact
   commit without changing the source or staging a revision.
-- POST `/sync`: one explicit action to fetch the operator-configured GitHub HEAD and atomically activate a validated replacement for an enabled, approved, unedited source. A source at the current commit is unchanged. An incompatible policy, retained-history limit, locally edited active revision or stale generation stops the update without partial publication.
+- POST `/sync`: one explicit action to fetch the operator-configured GitHub HEAD and atomically activate a validated replacement for an enabled, approved, unedited source. A source at the current commit is unchanged. Incompatible policy, locally edited active revision or stale generation stops the update without partial publication. Successful imported-source updates atomically retire superseded approved imported snapshots instead of exhausting the retained-revision limit.
 - POST `/stage`: fetch an explicit 40-hex commit from GitHub and store a
   candidate; does not change the active revision.
 - GET `/review`, `/review/files`, `/review/read`: inspect candidate metadata
@@ -74,20 +74,20 @@ included.
 
 ### GitHub webhook lifecycle
 
-After creating and approving a GitHub source, use Control Panel → Skills
-Manager → **GitHub Webhook** for that source. Configure the branch, workflow
-file path and a fresh random secret, save, and choose a separate HTTPS origin
-configured to route **directly to the Skills Manager webhook listener on port 8001**.
-The GitHub Payload URL is
-`https://<dedicated-webhook-host>/webhooks/github/{source}`.
-The canonical Compose owner declares `SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001: /`
-so Coolify can generate an independent public route pointing only to port 8001.
-Confirm the actual Coolify-generated domain and TLS before using that origin in
-Control Panel or GitHub; `expose: 8001` alone does not publish an endpoint.
-No public route is declared for MCP/admin port 8000.
-In GitHub repository Settings → Webhooks select `application/json`, enabled
-TLS verification, and **Workflow runs** only. The UI assembles the final URL
-from the origin supplied by the operator; it does not invent a public domain.
+For an approved GitHub library, open Control Panel → Skills Manager →
+**Library → Library settings**. Specify a branch and create or paste a fresh
+signing secret. Saving first-time configuration enables automatic updates.
+The Hand uses the library's existing repository; no extra repository field or
+GitHub Actions workflow path is required.
+
+The Hand returns a **complete HTTPS Payload URL** constructed from Coolify's
+`SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001` managed origin and the library ID.
+The UI shows no relative URL or invented hostname: when the ingress has no
+valid HTTPS origin, the URL is unavailable until Coolify DNS/TLS is configured.
+In GitHub repository Settings → Webhooks select `application/json`, enable
+TLS verification and select **Pushes**. This separate ingress routes only to
+the webhook-only listener on port 8001; the private MCP/admin port 8000 stays
+unpublished.
 
 Skills Manager runs two independent HTTP listeners within its own process:
 port 8000 for its existing private MCP and operator API, and port 8001 for
@@ -96,22 +96,22 @@ only to port 8001; do not publish port 8000 or any `/private/skills/*` route.
 Gateway has no special webhook handler and does not proxy webhook traffic.
 No new independent runtime container or database is introduced.
 The Hand verifies GitHub's raw-body
-`X-Hub-Signature-256` before reading event contents. It allows only success
-on the selected branch and exact workflow file with the same repository;
-other event types are ignored. The signed `ping` is acknowledged.
+`X-Hub-Signature-256` before reading event contents. It accepts only push
+events to the configured branch and existing repository; other event types
+are ignored. The signed `ping` is acknowledged.
 Authenticated operator writes and public webhook reads have separate
 authorization boundaries.
 
 An authenticated delivery is persisted before returning HTTP 202. The
 owner-local worker retries transient failures and safely reclaims interrupted
-leases without Control Panel or external polling. On successful completion of the selected workflow, the Hand refreshes the
-operator-approved repository's current default-branch HEAD using the existing
-atomic `sync_github` update logic. A publication workflow that writes a
-follow-up commit therefore does not block the sync. Only signed events for the
-configured repository, branch and workflow are admitted. The actual fetched
-commit is recorded with the activated snapshot. Automatic updates
-preserve the existing four-revision cap; reaching that cap requires deliberate
-operator cleanup. Never silently prune rollback history.
+leases without Control Panel or external polling. On a signed push to the configured branch, the Hand refreshes that branch's
+current HEAD using the existing atomic update logic. If the repository
+subsequently pushes another commit, its own push event enqueues a further
+refresh. The fetched commit is recorded with the active snapshot. For a GitHub
+library, successful syncs retire obsolete, approved imported snapshots in the
+same transaction; unapproved drafts remain intact. There is no user-facing
+version history for a GitHub library, but internal integrity digests and
+source-generation concurrency control remain required.
 
 Metadata exposes the latest delivery's state and bounded error category,
 never the payload, signature or secret. Control Panel fetches this metadata
@@ -125,11 +125,12 @@ identifies the independent registry.
 The stored source and immutable revision representation remains identical
 to legacy Control Panel migration 0006. Source updates do not overwrite
 approved snapshots.
-Limits: 32 sources, four revisions per source, 128 packages, 512 skills,
-8192 archive entries, 16 MiB compressed archive, 64 MiB uncompressed archive,
-2 MiB per file and 16 MiB selected content. Use explicit removal to free
-history. No scheduled refresh or auto-approval. Each save consumes a retained revision;
-remove an inactive revision explicitly when the four-revision limit is reached.
+Limits: 32 sources, four retained local/manual candidate revisions per source,
+128 packages, 512 skills, 8192 archive entries, 16 MiB compressed archive,
+64 MiB uncompressed archive, 2 MiB per file and 16 MiB selected content.
+Approved GitHub synchronization retains only the current imported snapshot;
+superseded approved imports are retired atomically and pending drafts remain
+intact. Internal digests/generations are still required for integrity and CAS.
 
 ## Existing registry cutover
 
@@ -243,10 +244,16 @@ require source or global permission. Every draft edit is checked independently;
 a batch has at most 64 edits and 16 MiB text, and creates one immutable
 candidate. A scoped draft starts from the active revision; basing a draft on
 another retained revision requires source-wide Review, Edit and Delete.
-The four-revision retention limit still applies to one-click updates; the system never silently deletes a retained revision. If history is full, an operator must remove an inactive revision before retrying. Approval and source settings remain unchanged after a failed remote import.
+One-click updates of approved GitHub sources replace the active imported
+snapshot and retire superseded approved imports atomically, without hitting the
+four-revision limit. Pending manual drafts remain intact; a failed update does
+not change the active library or source settings.
 
-The four-revision retention limit still applies. Edits do not activate drafts
-or publish to GitHub. All mutations require the exact observed generation
+Local editing and explicit draft staging still use the four-revision limit.
+Neither local drafts nor the existing Skills Manager editor publish to GitHub.
+For GitHub libraries the Control Panel editor is read-only: agents must write
+to the source repository with their authorized GitHub tools, then refresh it
+through a push webhook or the Update library action. All mutations require the exact observed generation
 and an explicit confirmation parameter; this parameter is not proof of
 independent human review. Review and activation are independently granted.
 Agent mutations cannot change their own grants.

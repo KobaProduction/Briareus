@@ -72,7 +72,7 @@ export interface SkillWebhookInfo {
   enabled: boolean
   needs_rekey: boolean
   branch: string
-  workflow_path: string
+  url: string | null
   updated_at: number
   last_delivery_status: string | null
   last_delivery_error: string | null
@@ -83,7 +83,6 @@ export interface SkillWebhookUpdate {
   source_generation: number
   enabled: boolean
   branch: string
-  workflow_path: string
   secret: string | null
 }
 export type SkillPermission = "review" | "edit" | "import" | "activate" | "configure" | "policy" | "delete" | "export"

@@ -52,7 +52,7 @@ pub struct WebhookPublic {
     pub enabled: bool,
     pub needs_rekey: bool,
     pub branch: String,
-    pub workflow_path: String,
+    pub url: Option<String>,
     pub updated_at: i64,
     pub last_delivery_status: Option<String>,
     pub last_delivery_error: Option<String>,
@@ -64,9 +64,9 @@ pub struct WebhookPublic {
 pub struct WebhookUpdate {
     pub revision: i64,
     pub source_generation: u64,
+    #[serde(default = "default_enabled")]
     pub enabled: bool,
     pub branch: String,
-    pub workflow_path: String,
     pub secret: Option<String>,
 }
 
@@ -78,7 +78,7 @@ fn time_now() -> i64 {
         .map_or(0, |time| i64::try_from(time.as_secs()).unwrap_or(i64::MAX))
 }
 
-fn valid_branch(value: &str) -> bool {
+pub(crate) fn valid_branch(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && !value.starts_with('/')
@@ -91,19 +91,30 @@ fn valid_branch(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'-' | b'_' | b'.'))
 }
 
-fn valid_workflow(value: &str) -> bool {
-    value.starts_with(".github/workflows/")
-        && value.len() <= 256
-        && (value.ends_with(".yml") || value.ends_with(".yaml"))
+fn default_enabled() -> bool {
+    true
 }
 
-fn safe_workflow(value: &str) -> bool {
-    valid_workflow(value)
-        && !value.contains("..")
-        && !value.contains("//")
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'-' | b'_' | b'.'))
+/// Coolify owns the host and TLS; never guess an address from the Control Panel origin.
+fn public_url(source: &str) -> Option<String> {
+    let candidate = std::env::var("SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001").ok()?;
+    verified_url(source, &candidate)
+}
+
+fn verified_url(source: &str, candidate: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(candidate).ok()?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    url.set_path(&format!("/webhooks/github/{source}"));
+    Some(url.into())
 }
 
 fn valid_secret(value: &str) -> bool {
@@ -111,6 +122,14 @@ fn valid_secret(value: &str) -> bool {
 }
 
 impl SkillStore {
+    pub(crate) async fn configured_branch(&self, source: &str) -> Result<Option<String>> {
+        match self.stored_webhook(source).await? {
+            Some((_, _, _, branch, _, _)) if valid_branch(&branch) => Ok(Some(branch)),
+            Some(_) => Err(SkillError::Integrity),
+            None => Ok(None),
+        }
+    }
+
     async fn stored_webhook(&self, source: &str) -> Result<Option<StoredConfig>> {
         let sql = "SELECT revision,enabled,workflow_path,branch,encrypted_secret,updated_at FROM skill_webhook_configs WHERE source_id=$1";
         let result = match &self.db {
@@ -151,11 +170,11 @@ impl SkillStore {
                 ),
                 None => (None, None, None),
             };
-        if let Some((revision, enabled, workflow_path, branch, encrypted, updated_at)) = row {
+        if let Some((revision, enabled, _workflow_path, branch, encrypted, updated_at)) = row {
             let usable = crypto
                 .decrypt(&encrypted)
                 .is_ok_and(|secret| valid_secret(&secret));
-            if !valid_branch(&branch) || !safe_workflow(&workflow_path) {
+            if !valid_branch(&branch) {
                 return Err(SkillError::Integrity);
             }
             return Ok(WebhookPublic {
@@ -166,7 +185,7 @@ impl SkillStore {
                 enabled: enabled && usable,
                 needs_rekey: !usable,
                 branch,
-                workflow_path,
+                url: public_url(source),
                 updated_at,
                 last_delivery_status,
                 last_delivery_error,
@@ -181,7 +200,7 @@ impl SkillStore {
             enabled: false,
             needs_rekey: false,
             branch: String::new(),
-            workflow_path: String::new(),
+            url: public_url(source),
             updated_at: 0,
             last_delivery_status,
             last_delivery_error,
@@ -197,11 +216,7 @@ impl SkillStore {
         change: WebhookUpdate,
         crypto: &WebhookCrypto,
     ) -> Result<WebhookPublic> {
-        if !slug(source)
-            || change.revision < 0
-            || !valid_branch(&change.branch)
-            || !safe_workflow(&change.workflow_path)
-        {
+        if !slug(source) || change.revision < 0 || !valid_branch(&change.branch) {
             return Err(SkillError::InvalidSource);
         }
         let _lock = self.writes.lock().await;
@@ -246,7 +261,7 @@ impl SkillStore {
                 sqlx::query(sql)
                     .bind(source)
                     .bind(change.enabled)
-                    .bind(&change.workflow_path)
+                    .bind("")
                     .bind(&change.branch)
                     .bind(&encrypted)
                     .bind(updated_at)
@@ -349,6 +364,18 @@ mod tests {
         database::{Database, DatabaseSettings},
     };
 
+    #[test]
+    fn webhook_url_is_absolute_and_uses_only_the_configured_https_origin() {
+        assert_eq!(
+            verified_url("library", "https://skills.example.org/").as_deref(),
+            Some("https://skills.example.org/webhooks/github/library")
+        );
+        assert!(verified_url("library", "/webhooks/github/library").is_none());
+        assert!(verified_url("library", "http://skills.example.org/").is_none());
+        assert!(verified_url("library", "https://skills.example.org/private/").is_none());
+        assert!(verified_url("library", "https://secret@skills.example.org/").is_none());
+    }
+
     #[tokio::test]
     async fn cipher_and_metadata_hide_and_persist_secret() {
         let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
@@ -376,7 +403,6 @@ mod tests {
                     revision: 0,
                     source_generation: info.generation,
                     enabled: false,
-                    workflow_path: ".github/workflows/skills.yml".into(),
                     branch: "main".into(),
                     secret: Some("example-synthetic-webhook-secret-123456789".into()),
                 },

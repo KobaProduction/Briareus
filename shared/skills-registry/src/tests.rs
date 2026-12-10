@@ -678,8 +678,9 @@ async fn github_updates_are_atomic_default_enabled_and_revocable() {
         .await
         .unwrap();
     assert_ne!(updated.active, Some(original.clone()));
-    assert_eq!(updated.generation, 5);
-    assert_eq!(updated.revisions.len(), 2);
+    assert_eq!(updated.generation, 4);
+    assert_eq!(updated.revisions.len(), 1);
+    assert_eq!(updated.revisions[0].digest, updated.active.clone().unwrap());
     assert_eq!(
         store.bootstrap("workflow", None).await.unwrap().skills[0].revision,
         updated.active.clone().unwrap()
@@ -711,7 +712,7 @@ async fn github_updates_are_atomic_default_enabled_and_revocable() {
         .unwrap();
     assert_eq!(
         store
-            .sync_fixture("workflow", 5, snapshot('c', "Third"), actor.clone())
+            .sync_fixture("workflow", 4, snapshot('c', "Third"), actor.clone())
             .await,
         Err(SkillError::Denied)
     );
@@ -751,10 +752,11 @@ async fn github_updates_are_atomic_default_enabled_and_revocable() {
     assert_eq!(store.info("workflow").await.unwrap(), updated);
     let operator = principal_key("operator", "browser");
     let operator_update = store
-        .sync_fixture_operator("workflow", 5, snapshot('c', "Third"), &operator)
+        .sync_fixture_operator("workflow", 4, snapshot('c', "Third"), &operator)
         .await
         .unwrap();
-    assert_eq!(operator_update.generation, 7);
+    assert_eq!(operator_update.generation, 5);
+    assert_eq!(operator_update.revisions.len(), 1);
     assert_eq!(
         store
             .delegation_state()
@@ -772,6 +774,16 @@ async fn github_updates_are_atomic_default_enabled_and_revocable() {
         decoded.updates_enabled,
         "v1 registered clients remain update-enabled after migration"
     );
+    // GitHub updates are not blocked by the old four-revision cap.
+    let mut expected = operator_update.generation;
+    for marker in ['d', 'e', 'f', '1', '2'] {
+        let next = store
+            .sync_fixture_operator("workflow", expected, snapshot(marker, "Next"), &operator)
+            .await
+            .unwrap();
+        assert_eq!(next.revisions.len(), 1);
+        expected = next.generation;
+    }
 }
 
 #[test]
