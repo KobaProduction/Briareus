@@ -35,8 +35,7 @@
   "themes": {
     "bronze": {
       "frame": "base/frame.svg",
-      "symbolColor": "#E8E5DD",
-      "viewBox": "10 12 1004 1004"
+      "symbolColor": "#E8E5DD"
     }
   },
   "services": {
@@ -50,7 +49,7 @@
     },
     "signoz": {
       "source": "sources/signoz.svg",
-      "scale": 1,
+      "scale": 1.16,
       "viewBox": "1 1.3 19 19",
       "removePaths": [
         "M0 0h21v22H0z"
@@ -66,7 +65,7 @@
     },
     "coolify": {
       "source": "sources/coolify.svg",
-      "scale": 1
+      "scale": 0.9
     },
     "appium": {
       "source": "sources/appium.svg",
@@ -97,7 +96,16 @@
     },
     "ghidra": {
       "source": "sources/ghidra.svg",
-      "scale": 1
+      "scale": 1.09,
+      "slot": [
+        158,
+        176,
+        672,
+        672
+      ],
+      "removeClasses": [
+        "cls-28"
+      ]
     },
     "analysis-g": {
       "source": "sources/ghidra.svg",
@@ -109,7 +117,16 @@
         "height": 153,
         "coordinateSpace": "frame"
       },
-      "scale": 1
+      "scale": 1.09,
+      "slot": [
+        158,
+        176,
+        672,
+        672
+      ],
+      "removeClasses": [
+        "cls-28"
+      ]
     },
     "serena": {
       "source": "sources/serena.svg",

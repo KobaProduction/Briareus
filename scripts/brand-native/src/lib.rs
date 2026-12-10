@@ -302,7 +302,6 @@ pub struct ComposeOptions<'a> {
     pub theme: &'a str,
     pub scale: f64,
     pub frame_path: Option<&'a Path>,
-    pub frame_view_box: Option<&'a str>,
     pub slot: Option<[f64; 4]>,
     pub color: Option<&'a str>,
     pub prepared: Option<Element>,
@@ -314,7 +313,6 @@ impl Default for ComposeOptions<'_> {
             theme: "marble",
             scale: 1.0,
             frame_path: None,
-            frame_view_box: None,
             slot: None,
             color: None,
             prepared: None,
@@ -322,13 +320,30 @@ impl Default for ComposeOptions<'_> {
     }
 }
 
-fn read_fitted_frame(path: &Path, viewport: Option<&str>) -> Result<Element> {
-    let mut frame = read_svg(path)?;
-    if let Some(bounds) = viewport {
-        set(&mut frame, "viewBox", bounds);
-        view_box(&frame)?;
-    }
-    Ok(frame)
+fn place_frame_foreground_last(root: &mut Element) -> Result<()> {
+    let index = root
+        .children
+        .iter()
+        .position(|node| matches!(node, XMLNode::Element(e) if e.name == "g"))
+        .context("Missing Briareus frame group")?;
+    let XMLNode::Element(mut frame) = root.children.remove(index) else {
+        unreachable!("Frame group lookup returned a non-element");
+    };
+    let background_index = frame
+        .children
+        .iter()
+        .position(|node| {
+            matches!(node, XMLNode::Element(e)
+            if attr(e, "id") == Some("frame-stone-background"))
+        })
+        .context("Missing Briareus background path")?;
+    let background_path = frame.children.remove(background_index);
+    let mut background = frame.clone();
+    background.children = vec![background_path];
+    set(&mut frame, "id", "frame-foreground");
+    root.children.insert(index, XMLNode::Element(background));
+    root.children.push(XMLNode::Element(frame));
+    Ok(())
 }
 
 pub fn compose(icon: &Path, output: &Path, options: ComposeOptions<'_>) -> Result<()> {
@@ -336,7 +351,6 @@ pub fn compose(icon: &Path, output: &Path, options: ComposeOptions<'_>) -> Resul
         theme,
         scale,
         frame_path,
-        frame_view_box,
         slot,
         color,
         prepared,
@@ -360,7 +374,7 @@ pub fn compose(icon: &Path, output: &Path, options: ComposeOptions<'_>) -> Resul
             "Output must not overwrite the input icon or frame"
         );
     }
-    let mut root = read_fitted_frame(&frame, frame_view_box)?;
+    let mut root = read_svg(&frame)?;
     let mut symbol = if let Some(symbol) = prepared {
         symbol
     } else {
@@ -407,6 +421,7 @@ pub fn compose(icon: &Path, output: &Path, options: ComposeOptions<'_>) -> Resul
         }
     }
     root.children.push(XMLNode::Element(symbol));
+    place_frame_foreground_last(&mut root)?;
     write_svg(&root, output)?;
     Ok(())
 }
@@ -495,7 +510,14 @@ fn overlay(source: &Path, settings: &Value, base: &Path, target: &mut Element) -
                 .to_string(),
         );
     }
-    target.children.push(XMLNode::Element(badge));
+    let insert_at = target.children.iter().position(
+        |node| matches!(node, XMLNode::Element(e) if attr(e, "id") == Some("frame-foreground")),
+    );
+    if let Some(index) = insert_at {
+        target.children.insert(index, XMLNode::Element(badge));
+    } else {
+        target.children.push(XMLNode::Element(badge));
+    }
     let _ = source;
     Ok(())
 }
@@ -674,7 +696,6 @@ pub fn build_all(config_path: &Path) -> Result<()> {
                     frame_path: Some(
                         &base.join(palette["frame"].as_str().context("Missing theme frame")?),
                     ),
-                    frame_view_box: palette["viewBox"].as_str(),
                     slot: Some(slot),
                     color: if service["currentColor"] == true {
                         palette["symbolColor"].as_str()
@@ -783,7 +804,10 @@ mod tests {
             assert_colored_service(name, &data, &provenance);
         }
         assert_eq!(data["themes"]["bronze"]["frame"], "base/frame.svg");
-        assert_eq!(data["themes"]["bronze"]["viewBox"], "10 12 1004 1004");
+        let source = read_svg(&brand().join("base/frame.svg")).unwrap();
+        let built = read_svg(&brand().join("services/server.svg")).unwrap();
+        assert_eq!(attr(&source, "viewBox"), attr(&built, "viewBox"));
+        assert!(data["themes"]["bronze"].get("viewBox").is_none());
         assert_eq!(data["png"]["background"], "#0A1928");
         assert!(!brand().join("sources/frame-compact.svg").exists());
         let colors = |name: &str| {
@@ -797,6 +821,63 @@ mod tests {
                 .collect::<BTreeSet<_>>()
         };
         assert!(colors("server").is_disjoint(&colors("skills-manager")));
+    }
+
+    #[test]
+    fn every_service_icon_has_background_symbol_and_frontmost_ornament() {
+        let config: Value =
+            serde_json::from_slice(&fs::read(brand().join("build.json")).unwrap()).unwrap();
+        for name in config["services"].as_object().unwrap().keys() {
+            let built = read_svg(&brand().join(format!("services/{name}.svg"))).unwrap();
+            let children = built
+                .children
+                .iter()
+                .filter_map(XMLNode::as_element)
+                .collect::<Vec<_>>();
+            let background = children
+                .iter()
+                .position(|element| {
+                    element
+                        .children
+                        .iter()
+                        .filter_map(XMLNode::as_element)
+                        .any(|path| attr(path, "id") == Some("frame-stone-background"))
+                })
+                .unwrap();
+            let symbol = children
+                .iter()
+                .position(|element| {
+                    element.name == "svg"
+                        && attr(element, "id").is_some_and(|id| id.starts_with("service-"))
+                })
+                .unwrap();
+            let frame = children.last().unwrap();
+            assert!(
+                background < symbol,
+                "{name}: background must be below symbol"
+            );
+            assert!(
+                symbol < children.len() - 1,
+                "{name}: symbol must be under frame"
+            );
+            assert_eq!(attr(frame, "id"), Some("frame-foreground"), "{name}");
+            assert!(
+                frame
+                    .children
+                    .iter()
+                    .filter_map(XMLNode::as_element)
+                    .any(|path| { attr(path, "id") == Some("frame-body-color") }),
+                "{name}: copper ornaments missing"
+            );
+            if name == "ghidra" || name == "analysis-g" {
+                assert!(
+                    !all_svg_elements(&built).iter().any(|element| {
+                        element.name == "circle" && attr(element, "class") == Some("cls-28")
+                    }),
+                    "{name}: charcoal outer circle reappeared"
+                );
+            }
+        }
     }
 
     #[test]

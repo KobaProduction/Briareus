@@ -3,11 +3,20 @@
 All 14 MCP icons retain the **complete original Briareus frame** from
 `base/frame.svg`: four corner heads and eighteen hands, with their original
 vector paths and approved copper `#E87516` and dark `#0A1928` colors.
-Only the frame *viewport* is fitted tightly to the 256×256 canvas; the vector
-geometry is never replaced, clipped or simplified. The background is opaque.
-The inner service slot is larger than in the old layout, without covering the
-frame. Server has a cobalt/blue/cyan palette; Skills Manager has a separate
-gold/green/coral palette. The central symbols remain distinct at small sizes.
+The frame crop is defined once in the canonical SVG `viewBox`, not in an
+output-size-specific crop or hardcoded build override. The vector paths of the
+ornament are never replaced, clipped or simplified. SVG artwork can be scaled
+for other resolutions and exported formats without rewriting its geometry. The original copper ornament
+occupies pixels 1..253 horizontally and 6..249 vertically (measured on 256 px PNGs). The background is opaque.
+The composed SVG has three explicit paint layers: opaque navy frame background
+**below**, centered service symbol and optional analysis badge **in the middle**,
+and the original complete copper frame silhouette **above**. This prevents
+logos from obscuring corner heads. Coolify is scaled to 90% to leave clearance.
+The red Ghidra/Analyzer-G dragon is positioned from its visible nose/back bounds
+with equal horizontal margins, and the optional dark outer `cls-28` ring is
+omitted from the composition without modifying the upstream source SVG. Server
+has a cobalt/blue/cyan palette; Skills Manager has a distinct cream/burgundy
+open book. Central symbols remain legible at small sizes.
 
 - `base/`: four SVGs in one folder: main logo and frame in copper and monochrome (`*-marble.svg`). No PNGs or subfolders.
 - `sources/`: service source SVGs; no duplicate frame source.
@@ -33,8 +42,10 @@ cargo run --locked --manifest-path scripts/brand-native/Cargo.toml -- build
 
 Requires Rust 1.95 and Node.js 20.9+ for the pinned Sharp renderer. Each PNG
 is **exactly 256 × 256 pixels**, fully opaque, and at most **10,000 bytes**.
-The native builder uses the untouched original frame with a configured tight
-`viewBox`. Sharp first tries lossless RGB and otherwise preserves the service
+The native builder reads the tightly fitted `viewBox` directly from
+`base/frame.svg` (and `base/frame-marble.svg`). There is no separate frame
+crop in `build.json` or Rust. Sharp only rasterizes the resulting combined SVG
+to produce the ChatGPT PNG upload. It first tries lossless RGB and preserves the service
 symbol colors by quantizing only the copper/navy antialiasing of the outer
 frame, searching from eight down to three tone levels before accepting a
 lower-color whole-image fallback. Resolution never drops below 256 px and
@@ -50,11 +61,14 @@ in `build.json`:
 "my-mcp": { "source": "sources/my-mcp.svg", "scale": 1.0 }
 ```
 
-Rerun the build after changing a service source, its frame viewport or `base/frame.svg`.
+Rerun the build after changing a service source or the frame viewport in
+`base/frame-marble.svg` and `base/frame.svg`. Palette regeneration uses the
+marble SVG as the source for the bronze SVG and retains that viewport.
 Use `currentColor: true` for a generic monochrome source; optional `viewBox`
 trims transparent margins. PNG budget and palette options are configurable; the ChatGPT size is fixed to 256.
-The Briareus main mark and the complete decorative frame remain unchanged in `base/`;
-there is no secondary compact frame.
+The Briareus main mark and the complete decorative frame geometry remain
+unchanged in `base/`; only the frame SVG viewport is tighter. There is no
+secondary compact frame.
 Generated files are ready for manual upload; the builder does not deploy them.
 
 The optional `cargo run --locked --manifest-path scripts/brand-native/Cargo.toml -- palettes` command rebuilds the copper base SVGs from `base/*-marble.svg`. If master geometry changes, update the native Rust contour definitions in `scripts/brand-native` before using that command.
@@ -65,7 +79,7 @@ The optional `cargo run --locked --manifest-path scripts/brand-native/Cargo.toml
 and transformations. Ghidra uses the original vector by Ryan Kurtz published
 in the upstream Ghidra discussion, with Apache-2.0 attribution retained in
 `LICENSES.txt`. Sources are necessary to regenerate combined icons after a
-frame change. Analyzer-G combines the original Ghidra SVG with a repository-authored program-analysis badge (code brackets and a directional arrow). Server and Skills Manager use repository-authored vectors. Skills Manager combines an open instruction book with a branching workflow symbol. The optional `overlay` service setting combines source SVGs in memory; no intermediate SVG is written.
+frame change. Analyzer-G combines the original Ghidra SVG with a repository-authored program-analysis badge (code brackets and a directional arrow). Server and Skills Manager use repository-authored vectors. The proposed Skills Manager emblem is a straightforward open book with burgundy binding and cream pages, pending operator review. Ghidra and Analyzer-G use a slightly larger source scale with the frame retained; SigNoz uses a widened eye composition. The optional `overlay` service setting combines source SVGs in memory; no intermediate SVG is written.
 
 The build also copies the approved main SVG to the control-panel UI public directory
 (`frontendLogo` in `build.json`). The web app uses this SVG for its brand mark. The builder also exports a

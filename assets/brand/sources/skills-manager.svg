@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-labelledby="title">
-  <title id="title">Colorful skills handbook and linked workflow</title>
-  <path d="M32 14C24 10 16 10 8 13v36c9-3 16-2 24 3V14Z" fill="#E3A326" stroke="#FFF2C9" stroke-width="2.4" stroke-linejoin="round"/>
-  <path d="M32 14c8-4 16-4 24-1v36c-9-3-16-2-24 3V14Z" fill="#2CAB58" stroke="#E3F8C0" stroke-width="2.4" stroke-linejoin="round"/>
-  <path d="M32 14v38" fill="none" stroke="#FFF3D1" stroke-width="2.4" stroke-linecap="round"/>
-  <path d="M15 23h10M15 30h10M15 37h8" fill="none" stroke="#633814" stroke-width="2.8" stroke-linecap="round"/>
-  <path d="M45 26v9m-7 0h14" fill="none" stroke="#FFF5B2" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="45" cy="23" r="3.8" fill="#EFD558" stroke="#FFF5B2" stroke-width="0.9"/>
-  <circle cx="38" cy="38" r="3.4" fill="#FF5573" stroke="#FFE0E6" stroke-width="0.7"/>
-  <circle cx="52" cy="38" r="3.4" fill="#EFD558" stroke="#FFF5B2" stroke-width="0.7"/>
+  <title id="title">Open book with cream pages and burgundy binding</title>
+  <!-- Genuine, easily recognized open book: cover, pages and central spine only. -->
+  <path d="M32 14C24 10 14 9 5 13v37c10-3 19-1 27 4 8-5 17-7 27-4V13C50 9 40 10 32 14Z" fill="#8D3436" stroke="#E7B76C" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M32 17C24 12 16 12 9 15v31c9-2 17 0 23 5V17Z" fill="#FFF2D3" stroke="#B87D4F" stroke-width="1.7" stroke-linejoin="round"/>
+  <path d="M32 17c8-5 16-5 23-2v31c-9-2-17 0-23 5V17Z" fill="#FFE7B0" stroke="#B87D4F" stroke-width="1.7" stroke-linejoin="round"/>
+  <path d="M30.6 48.5 32 51l1.4-2.5 1 4.5-2.4 2-2.4-2Z" fill="#E7B76C"/>
+  <path d="M32 17v34" stroke="#8D3436" stroke-width="2.7" stroke-linecap="round"/>
+  <path d="M14 23c5-1 9-.3 13 1M14 30c5-1 9-.3 13 1M14 37c5-1 9-.3 13 1M37 24c4-1.3 8-2 13-1M37 31c4-1.3 8-2 13-1M37 38c4-1.3 8-2 13-1" fill="none" stroke="#BD895D" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M6 51c9-2.7 18-.8 26 4 8-4.8 17-6.7 26-4" fill="none" stroke="#E7B76C" stroke-width="1.6" stroke-linecap="round"/>
 </svg>

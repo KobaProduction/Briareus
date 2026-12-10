@@ -16,13 +16,14 @@
     "retrieved": "2026-11-08",
     "sha256": "49fa7b01d72eef5d27ba48018630b865e87f172113dc1de5ae268fd1a105b2d0",
     "file": "sources/signoz.svg",
-    "build_adjustments": "Remove opaque tile and filters; use the original gradient on the original eye paths over transparency."
+    "build_adjustments": "Preserve original eye paths and gradient, remove source tile/filters, increase service scale to 1.16 to reduce left/right whitespace without clipping; ornate copper frame intact."
   },
   "coolify.svg": {
     "source_url": "https://raw.githubusercontent.com/coollabsio/coolify/v4.x/public/coolify-logo.svg",
     "retrieved": "2026-11-08",
     "sha256": "0b6df9fbb7dd046ce8c15ac7052e152ccc6bacb030e46c61c3139e929d746090",
-    "file": "sources/coolify.svg"
+    "file": "sources/coolify.svg",
+    "build_adjustments": "Original upstream logo paths unchanged. Reduce service scale to 0.90 and place logo between background and full ornate Briareus foreground, maintaining clearance at the bottom-right head."
   },
   "appium.svg": {
     "source_url": "https://raw.githubusercontent.com/openjs-foundation/artwork/main/projects/appium/appium-icon-color.svg",
@@ -50,7 +51,8 @@
     "upstream": "https://github.com/NationalSecurityAgency/ghidra/discussions/3709",
     "author": "Ryan Kurtz",
     "license": "Apache-2.0",
-    "file": "sources/ghidra.svg"
+    "file": "sources/ghidra.svg",
+    "build_adjustments": "Preserve original Ghidra vector paths; omit extraneous cls-28 charcoal perimeter stroke in service composition. Place the visible dragon in the SVG slot shifted 18 units to the left for measured symmetric red nose/back margins; frame contours render above source and badges."
   },
   "server.svg": {
     "source": "Repository-authored flat-color server stack with live-status lights",
@@ -80,9 +82,9 @@
     "build_adjustments": "Frame the unchanged original Grafana emblem; scale 1.08 and shift the slot 9 units upward for optical alignment with the other service logos. Use solely to identify the Grafana integration."
   },
   "skills-manager.svg": {
-    "source": "Repository-authored two-page Skills Manager knowledge and workflow emblem",
+    "source": "Repository-authored classic open-book emblem with burgundy cover and cream paper pages",
     "file": "sources/skills-manager.svg",
-    "sha256": "3863579d4a2b5b51b198e24e316df1b4f28339aff5e85d7ee454bb0faf0a7eee",
-    "composition": "Gold, green and coral Skills handbook with cream outlines; no blue/cyan rack colors; original ornate Briareus frame."
+    "sha256": "2ef826c1fb74239aba67b17b07def9a9e66bc75c19fceee0e02d181639e622f7",
+    "composition": "Simple open book, pages and spine; burgundy, cream and gold distinct from Server cobalt/cyan; original Briareus ornate frame retained. Pending operator visual approval."
   }
 }

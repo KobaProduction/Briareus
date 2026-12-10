@@ -73,11 +73,11 @@ SVG рядом с PNG предназначен для использования
 | Authentication | OAuth (через существующий доступ к ноде) |
 | OAuth issuer | `https://auth.koba.nexus` |
 | OAuth protected-resource metadata | `https://briareus.tmb.koba.nexus/.well-known/oauth-protected-resource/virtualization/appium/mcp` |
-| PNG для поля Icon | [appium.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.png) (256×256, 9 776 байт) |
+| PNG для поля Icon | [appium.png](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.png) (256×256, 9 662 байт) |
 | SVG для векторных интерфейсов | [appium.svg](https://github.com/KobaProduction/Briareus/blob/v1/assets/brand/services/appium.svg) |
 
 PNG — официальный цветной знак Appium в рамке Briareus, SHA-256
-`b11e3fa48ead4e816f4ce8a0ac91e901d7c9c7fb3caacb1d8de46311bc3062ce`.
+`dc129eaed3fd8cd19c1be3018867b653f074b133f006cccc8820eda7c1abf61b`.
 В ChatGPT загружается именно PNG, а не SVG. Не вставляйте служебные
 секреты или WebDriver URL в поля карточки подключения.
 
