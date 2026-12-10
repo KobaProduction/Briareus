@@ -24,6 +24,9 @@ services:
     environment:
       PORT: "8000"
       BIND_HOST: "0.0.0.0"
+      # Coolify-managed public route (HTTPS requires TLS/DNS acceptance): port 8001 is webhook-only.
+      # No public route is declared for the private MCP/admin port 8000.
+      SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001: /
       OTEL_SERVICE_NAME: briareus-skills-manager
       RUST_MCP_DISCOVERY_ENABLED: "true"
       SKILLS_DATABASE_BACKEND: postgresql

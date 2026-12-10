@@ -97,7 +97,12 @@ unverified evidence; exit 1 means a violation, exit 2 with
 `--require-complete` means incomplete evidence. No settings, deployments
 or runtime state are changed by the audit.
 
-Use the correct source Build/Base Directory and service-owned generated `docker-compose.coolify.yaml` for Coolify; actual saved values and parser behavior are independently verified. The public Gateway is one receiver; all internal resources attach to the same node's private Destination/network, not a host-level bridge with exposed PostgreSQL/CDP ports.
+Use the correct source Build/Base Directory and service-owned generated `docker-compose.coolify.yaml` for Coolify; actual saved values and parser behavior are independently verified. Gateway remains the sole public MCP receiver; Skills Manager independently
+owns a distinct webhook-only HTTPS ingress on container port 8001, generated
+by `SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001: /`. Its private MCP/admin port
+8000 is not publicly routed. All other internal resources attach to their
+node's private Destination/network, not a host-level bridge with exposed
+PostgreSQL/CDP ports.
 
 The operator may export a private Watch Path handout with:
 

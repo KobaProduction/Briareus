@@ -213,7 +213,13 @@ fn destination_and_public_route_are_not_duplicated() {
     }
     assert_eq!(
         routes,
-        vec![("gateway".into(), "SERVICE_URL_GATEWAY_8000".into())]
+        vec![
+            ("gateway".into(), "SERVICE_URL_GATEWAY_8000".into()),
+            (
+                "skills-manager-mcp-hand".into(),
+                "SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001".into()
+            )
+        ]
     );
 }
 #[test]

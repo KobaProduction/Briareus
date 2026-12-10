@@ -80,6 +80,11 @@ file path and a fresh random secret, save, and choose a separate HTTPS origin
 configured to route **directly to the Skills Manager webhook listener on port 8001**.
 The GitHub Payload URL is
 `https://<dedicated-webhook-host>/webhooks/github/{source}`.
+The canonical Compose owner declares `SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001: /`
+so Coolify can generate an independent public route pointing only to port 8001.
+Confirm the actual Coolify-generated domain and TLS before using that origin in
+Control Panel or GitHub; `expose: 8001` alone does not publish an endpoint.
+No public route is declared for MCP/admin port 8000.
 In GitHub repository Settings → Webhooks select `application/json`, enabled
 TLS verification, and **Workflow runs** only. The UI assembles the final URL
 from the origin supplied by the operator; it does not invent a public domain.

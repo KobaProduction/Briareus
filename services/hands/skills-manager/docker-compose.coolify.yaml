@@ -25,6 +25,7 @@ services:
       POSTGRES_PORT: "5432"
       POSTGRES_USERNAME: "${POSTGRES_USERNAME:-postgres}"
       RUST_MCP_DISCOVERY_ENABLED: "true"
+      SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001: /
       SKILLS_DATABASE_BACKEND: postgresql
       TZ: "${TZ:-Europe/Moscow}"
       VALKEY_NAMESPACE: "briareus:v1"
