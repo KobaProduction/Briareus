@@ -32,13 +32,14 @@ API/Gateway read the shared `BRIAREUS_SERVICE_TOKEN` for private service communi
 
 ## Grafana tool policy
 
-The Grafana service Parameters tab is a client of the Grafana Hand's private
-management contract. The Hand owns durable policy in its own PostgreSQL schema,
+The Grafana connection account editor has a Permissions section that is a
+client of the Grafana Hand's private management contract. The Hand owns durable policy in its own PostgreSQL schema,
 including enabled categories, individual tool exclusions, write permission and
-revision. The panel displays the full supported inventory and effective catalog
-preview; the Hand publishes only admitted tools and independently enforces
-the latest policy on every call. Stale updates return HTTP 409. An older UI
-omitting the exclusions cannot clear them. Refresh MCP tools after saving.
+revision. The panel displays the full supported inventory and effective permitted-call
+count; the Hand lists all supported tools when its policy is readable, but
+independently rejects disallowed calls before reaching Grafana. Stale updates return HTTP 409. An older UI
+omitting the exclusions cannot clear them. The owner policy is common to all Grafana connections on the node; no
+per-account grant is fabricated.
 
 The legacy panel policy row is a neutralized, write-fenced compatibility
 reader after the owner migration; no new legacy storage revision is required.
@@ -50,8 +51,8 @@ cutover. Temporary migration archives are deleted only after verification.
 
 ## SigNoz alert policy
 
-SigNoz Parameters grants rule changes and separate test notification delivery
-per account. The persisted policy starts with no grants. Updates are
+SigNoz connection account editor grants rule changes and separate test
+notification delivery per account. The persisted policy starts with no grants. Updates are
 revision-checked; the authenticated owner-local policy endpoint
 `/internal/owner-accounts/v1/signoz-policy` stores the current revision
 and binds grants to the account ID and revision. The Hand reads its own

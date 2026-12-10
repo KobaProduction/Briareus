@@ -17,7 +17,9 @@ const { t } = useI18n()
 const vcs = computed(
   () => props.provider === "github" || props.provider === "gitlab",
 )
-const parameters = computed(() => vcs.value || props.provider === "grafana" || props.provider === "signoz")
+// Observability permissions live with the selected connection editor.
+const parameters = computed(() => vcs.value)
+const pageEditor = computed(() => ["grafana", "signoz", "coolify"].includes(props.provider))
 const tabs = computed(() => [
   { id: "accounts", label: t("git.accounts") },
   ...(parameters.value ? [{ id: "parameters", label: t("git.parameters") }] : []),
@@ -42,13 +44,21 @@ function select(value: string): void {
         :description="t('git.accountsHint', { provider: name })"
         :providers="[provider]"
         :default-provider="provider"
-      />
+        :inline-editor="pageEditor"
+      >
+        <template #policy="{ account }">
+          <GrafanaPolicyPanel v-if="provider === 'grafana'" />
+          <SignozPolicyPanel v-else-if="provider === 'signoz'" :account-id="account.id" />
+          <section v-else-if="provider === 'coolify'" class="rounded-xl border border-border p-4">
+            <h3 class="text-sm font-semibold">{{ t("providerPermissions.coolifyTitle") }}</h3>
+            <p class="mt-2 text-sm leading-6 text-muted-foreground">{{ t("providerPermissions.coolifyDescription") }}</p>
+          </section>
+        </template>
+      </AccountsPanel>
       <VcsPolicyPanel
         v-else-if="provider === 'github' || provider === 'gitlab'"
         :provider="provider"
       />
-      <GrafanaPolicyPanel v-else-if="provider === 'grafana'" />
-      <SignozPolicyPanel v-else-if="provider === 'signoz'" />
     </SectionTabs>
   </div>
 </template>

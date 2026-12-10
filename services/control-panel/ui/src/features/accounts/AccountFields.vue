@@ -47,6 +47,6 @@ function authChange(event: Event): void {
     <label v-if="form.provider !== 'github'" class="space-y-1 text-sm sm:col-span-2"><span>{{ t("accounts.baseUrl") }}</span><input :value="form.base_url" class="field" placeholder="https://…" @input="emit('patch', { base_url: text($event) })" /></label>
     <label v-if="form.provider !== 'github'" class="flex items-center gap-3 text-sm"><Switch :model-value="Boolean(form.verify_tls)" :aria-label="t('accounts.verifyTls')" @update:model-value="emit('patch', { verify_tls: $event })" /><span>{{ t("accounts.verifyTls") }}</span></label>
     <label class="flex items-center gap-3 text-sm"><Switch :model-value="Boolean(form.enabled)" :aria-label="t('common.enabled')" @update:model-value="emit('patch', { enabled: $event })" /><span>{{ t("common.enabled") }}</span></label>
-    <label v-if="form.provider !== 'github'" class="space-y-1 text-sm sm:col-span-2"><span>{{ t("accounts.customCa") }}</span><textarea :value="form.ca_cert_pem" class="field min-h-24 font-mono text-xs" @input="emit('patch', { ca_cert_pem: text($event) })" /></label>
+    <label v-if="form.provider !== 'github' && form.verify_tls" class="space-y-1 text-sm sm:col-span-2"><span>{{ t("accounts.customCa") }}</span><textarea :value="form.ca_cert_pem" class="field min-h-24 font-mono text-xs" @input="emit('patch', { ca_cert_pem: text($event) })" /></label>
   </div>
 </template>

@@ -2783,7 +2783,7 @@ impl GrafanaHand {
             Ok(policy) if policy.allows_name("grafana_run_panel_query") => {
                 self.api.run_panel(&p, &policy).await
             }
-            Ok(_) => Err(HandError::Invalid("Grafana tool is disabled in Briareus Control Panel (Grafana → Parameters).".into())),
+            Ok(_) => Err(HandError::Invalid("Grafana tool is disabled by the administrator. Enable the required category, tool or write permission in Briareus Control Panel → Connections → Grafana account settings.".into())),
             Err(error) => Err(error),
         } }).await;
         output(result)
@@ -3650,7 +3650,7 @@ impl ServerHandler for GrafanaHand {
                 if crate::policy::allows_call(&policy, tool, request.arguments.as_ref()) {
                     Ok(())
                 } else {
-                    Err(HandError::Invalid("Grafana tool is disabled in Briareus Control Panel (Grafana → Parameters).".into()))
+                    Err(HandError::Invalid("Grafana tool is disabled by the administrator. Enable the required category, tool or write permission in Briareus Control Panel → Connections → Grafana account settings.".into()))
                 }
             });
         if let Err(error) = decision {
@@ -3661,7 +3661,7 @@ impl ServerHandler for GrafanaHand {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let message = if matches!(error, HandError::Invalid(_)) {
-                "Grafana tool is disabled in Briareus Control Panel (Grafana → Parameters)."
+                "Grafana tool is disabled by the administrator. Enable the required category, tool or write permission in Briareus Control Panel → Connections → Grafana account settings."
             } else {
                 "Grafana policy is unavailable; tool execution denied."
             };
@@ -3680,16 +3680,14 @@ impl ServerHandler for GrafanaHand {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
-        let policy = self.policy.read().await.map_err(|_| {
+        // Keep supported capabilities discoverable even when execution policy
+        // denies a category or write operation. Read policy first so a failed
+        // owner store never turns an unavailable policy into open admission.
+        self.policy.read().await.map_err(|_| {
             rmcp::ErrorData::internal_error("Grafana tool policy unavailable", None)
         })?;
         let mut result = rmcp::model::ListToolsResult {
-            tools: self
-                .tool_router
-                .list_all()
-                .into_iter()
-                .filter(|t| policy.allows_name(t.name.as_ref()))
-                .collect(),
+            tools: self.tool_router.list_all(),
             ..Default::default()
         };
         if context
@@ -3742,7 +3740,7 @@ impl ServerHandler for GrafanaHand {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(Implementation::new("grafana", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Grafana Hand; use an explicit account_id. Mutations require explicit confirmation and provider permissions; Only tools admitted by the current policy are listed. Each invocation independently rechecks policy; disabled tools return an explicit error. Refresh your client tool catalog after policy changes.")
+            .with_instructions("Grafana Hand; use an explicit account_id. Mutations require explicit confirmation and provider permissions; All supported tools remain discoverable, including disabled write operations. Each invocation independently rechecks the owner policy and denied tools return an explicit Control Panel settings error. Provider permissions and confirmation remain mandatory.")
     }
 }
 

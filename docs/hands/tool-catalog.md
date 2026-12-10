@@ -31,9 +31,14 @@ or group selection must not duplicate tools per target/account or implicitly
 grant write permission. Keep the supported inventory distinct from the
 effective published inventory.
 
-Publish only admitted capabilities in tools/list, and independently check
-each invocation, including old cached tool names and composite/indirect calls.
-Policy unavailability must not expose the unfiltered catalog or grant access.
+Publish only admitted capabilities in tools/list by default, and independently
+check every invocation, including old cached tool names and composite/indirect
+calls. **Grafana exception (operator decision 2026-12-10):** publish all 145
+supported tools while the owner policy is readable, including disabled write
+operations; `tools/call` independently denies policy-blocked calls with an
+explicit instruction to enable access in Control Panel → Connections. This
+discoverability exception never grants permission. Policy unavailability must
+not expose an unfiltered catalog or grant access.
 Expose explicit dependency and unsupported-operation outcomes. Apply revisions
 atomically, preserve settings across restarts and upgrades, and never broaden
 access implicitly through migration. Administrator views may inspect the full

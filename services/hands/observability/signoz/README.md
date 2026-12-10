@@ -42,8 +42,8 @@ v2 is unavailable. Read rules, active alerts, history, safe channel metadata
 and query preview without granting write permission. Preview evaluates a
 query over a selected time range; it does not dispatch notifications.
 
-Control Panel → SigNoz → Parameters grants rule changes and, separately,
-test notification delivery per account. Both are denied by default. Every
+Control Panel → Connections → SigNoz → account editor → Permissions grants
+rule changes and, separately, test notification delivery per account. Both are denied by default. Every
 mutation requires explicit confirmation and a fresh authenticated policy
 read bound to the immutable account ID and current account revision.
 An account edit revokes its old grant. Create disabled rules first, then

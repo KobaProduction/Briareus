@@ -52,7 +52,7 @@ Shared application state belongs to Pinia. Persistence is opt-in for UI preferen
 The UI has explicit source owners, not just folders with FSD names:
 
 - `app/` owns the authenticated shell, `SidebarNav`, `RealtimeStatus` and the login-only `AuthLocaleSwitch`; pages only provide route screens.
-- `widgets/provider-configuration` composes provider account settings and the independent VCS, Grafana and SigNoz policy features across five routes. Feature slices export their supported integration contracts through `index.ts`, not another slice's implementation paths.
+- `widgets/provider-configuration` composes account administration and provider policy features. GitHub/GitLab retain separate Accounts/Settings tabs; Coolify, Grafana and SigNoz use an account-detail route with connection fields and provider permissions in one dedicated view. Feature slices export their supported integration contracts through `index.ts`, not another slice's implementation paths.
 - The Gateway call-history widget is the read-only Calls and Dashboard table owner. The former Panel audit archive tab and its payload-details dialog were retired; the UI no longer reads or mutates those rows.
 - `entities/provider-account` owns the shared account-record cache, session-scoped reconciliation and public read model. `features/accounts` owns account administration UI and commands; the app and provider administration screens consume the entity store without importing that feature.
 - `shared/ui` owns generic controls, headless mechanics and design tokens, not the application sidebar or a provider-specific call status. The Bun `tests/fsd-boundaries.test.ts` guard scans Vue/TypeScript imports, sibling slices, public APIs and runtime cycles.
@@ -154,7 +154,7 @@ actual remote device behavior.
 ### Route transitions and preview isolation (#598)
 
 Route-backed sections (Server Files/Terminal/Build caches, Settings Interface/Telemetry,
-Ghidra Projects/Workers and provider Accounts/Parameters) add a browser history
+Ghidra Projects/Workers and VCS provider Accounts/Parameters) add a browser history
 entry on an actual section change. Back/Forward restores both the hash and
 selected section; route transitions keep the main shell mounted. Playwright's
 internal/external modes and Skills Manager tasks remain explicitly local UI
@@ -469,7 +469,7 @@ must remain intact.
 
 ### SigNoz alert permissions
 
-The SigNoz Parameters tab edits the persisted per-account rule-write and
+The SigNoz account-detail Permissions section edits persisted per-account rule-write and
 notification-test grants. Both start disabled. An account edit invalidates
 its previous grant. Saving requires the loaded policy revision, and a
 conflict requires reloading the current policy and account metadata.

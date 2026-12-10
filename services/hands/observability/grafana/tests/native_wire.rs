@@ -1118,6 +1118,44 @@ fn non_get_count(f: &TestRuntime) -> usize {
 }
 
 #[tokio::test]
+async fn disabled_write_tools_stay_visible_but_fail_at_invocation() {
+    let fixture = TestRuntime::start(false, false, false, false).await;
+    let mut mcp = McpClient::connect(fixture.mcp(), false).await;
+    let list = mcp.request("tools/list", json!({})).await;
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(
+        tools.len(),
+        145,
+        "read-only policy must not hide capabilities"
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "grafana_create_folder")
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "grafana_query_loki_logs")
+    );
+    let rejected = mcp
+        .call(
+            "create_folder",
+            account(json!({"title":"disabled-write", "confirm":true})),
+            false,
+        )
+        .await;
+    assert!(rejected.to_string().contains("Control Panel"));
+    let blocked_read = mcp.call("query_loki_logs", account(json!({})), false).await;
+    assert!(blocked_read.to_string().contains("Control Panel"));
+    assert_eq!(
+        non_get_count(&fixture),
+        0,
+        "denied write must not reach provider"
+    );
+}
+
+#[tokio::test]
 async fn grafana_synthetic_policy_and_mcp_wire_smoke() {
     let fixture = TestRuntime::start(true, false, false, false).await;
     let mut mcp = McpClient::connect(fixture.mcp(), false).await;

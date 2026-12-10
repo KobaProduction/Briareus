@@ -62,18 +62,20 @@ are not accepted; configure them in Grafana UI. Tool-name coverage is complete; 
 ## Runtime policy and safety
 
 Grafana Hand owns its tool policy in the `grafana_hand` schema of the existing
-node PostgreSQL database. Control Panel (Grafana → Parameters) is a management
-client of the fixed private, service-token-authenticated policy endpoint.
+node PostgreSQL database. Control Panel (Connections → Grafana → account editor → Permissions) is a
+management client of the fixed private, service-token-authenticated policy
+endpoint. Policy scope is node-wide, not per-account.
 Core groups (connection, metrics, search, dashboards, datasources, stored
 panel queries, navigation and alerting) are enabled by default in read-only
 mode. Optional categories and writes are opt-in. Write operations still
 require provider RBAC and explicit confirmation.
 
 The [shared Grafana policy contract](../../../../shared/contracts/grafana/README.md)
-owns the classified catalog and common admission predicate. `tools/list`
-publishes only currently admitted tools; `tools/call` independently reads the
-latest owner policy and rejects disabled methods even when a client retained
-their old schemas. Administrators can exclude individual tools within an
+owns the classified catalog and common admission predicate. `tools/list` publishes all 145 supported tools whenever the owner policy can
+be read, including disabled writes; `tools/call` independently reads the latest
+owner policy and rejects disabled methods with an explicit Control Panel settings
+message. No provider request is made for denied calls, and an unavailable owner
+policy still fails closed at discovery and invocation. Administrators can exclude individual tools within an
 enabled category. Group switch, exclusions, writes and dependencies intersect.
 The Hand checks its classified inventory against actual tool metadata at
 startup. Policy reads fail closed on owner-storage failure, not on absence of
@@ -81,14 +83,15 @@ Control Panel. Account resolution still uses the Panel and remains
 separate migration debt under #594. Public MCP invocation audit has moved
 to Gateway; Grafana continues direct OTLP export and owner-managed policy.
 
-The editor shows the full 145-tool inventory, expandable groups, individual
-exclusions and a draft count. The core read-only preset publishes 24 tools
-with no individual exclusions. Actual saved settings may differ. Presets do
+The connection editor groups the full 145-tool inventory by user task, with
+expandable categories, individual exclusions and an effective-admission count.
+The core read-only preset **admits** 24 tools without individual exclusions,
+while the full 145-tool catalog stays discoverable. Actual saved settings may differ. Presets do
 not clear individual exclusions or implicitly grant writes. Revision-checked
 updates preserve exclusions omitted by older UI clients. Saving does not
-restart Grafana or change its datasources. Refresh the MCP client catalog
-explicitly after a policy update. There is no automatic client-refresh
-guarantee. Changes govern new invocations, not already admitted operations.
+restart Grafana or change its datasources. Tool discoverability no longer changes after a policy update, so refreshing the
+MCP client is not required merely to reveal a disabled tool. Invocations still
+check the latest policy; existing MCP clients may separately cache the catalog. Changes govern new invocations, not already admitted operations.
 
 ### Existing policy cutover
 

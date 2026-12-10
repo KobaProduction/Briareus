@@ -2,6 +2,7 @@
 import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import {
+  ArrowLeft,
   Check,
   CircleCheck,
   CircleX,
@@ -14,6 +15,8 @@ import {
   X,
 } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
+import { navigation } from "@/shared/navigation/router"
+import { providerSectionPath } from "@/shared/navigation/routes"
 
 import { accountsApi, type AccountPayload, type AccountRecord } from "@/shared/api/accounts"
 import type { CommitIdentity } from "@/shared/api/settings"
@@ -39,6 +42,7 @@ const props = defineProps<{
   description: string
   providers: AccountRecord["provider"][]
   defaultProvider?: AccountRecord["provider"]
+  inlineEditor?: boolean
 }>()
 
 const { t } = useI18n()
@@ -181,7 +185,7 @@ function changeAuth(auth: string): void {
   Object.assign(form, { auth_type: auth, credential: "", external_id: "" })
 }
 
-function newAccount(): void {
+function newAccount(openRoute = true): void {
   editing.value = null
   draftHydrating = true
   Object.assign(form, {
@@ -202,9 +206,10 @@ function newAccount(): void {
   draftBaseline.value = currentPayload()
   discardConfirmOpen.value = false
   modalOpen.value = true
+  if (props.inlineEditor && openRoute) navigation.navigate(providerSectionPath(initialProvider, "accounts/new"))
 }
 
-function editAccount(record: AccountRecord): void {
+function editAccount(record: AccountRecord, openRoute = true): void {
   editing.value = record
   draftHydrating = true
   Object.assign(form, {
@@ -224,6 +229,7 @@ function editAccount(record: AccountRecord): void {
   draftBaseline.value = currentPayload()
   discardConfirmOpen.value = false
   modalOpen.value = true
+  if (props.inlineEditor && openRoute) navigation.navigate(providerSectionPath(record.provider, `accounts/${record.id}`))
   // Use the existing bounded candidate check with the saved credential.
   // The returned default is never written into the editable override.
   if (form.commit_identity) void verifyCurrent()
@@ -240,7 +246,7 @@ function resetDraft(): void {
   if (editing.value && form.commit_identity) void verifyCurrent()
 }
 
-function closeEditor(): void {
+function closeEditor(closeRoute = true): void {
   modalOpen.value = false
   discardConfirmOpen.value = false
   modalVerifyRun += 1
@@ -249,6 +255,7 @@ function closeEditor(): void {
   form.credential = ""
   accountConflict.value = ""
   clearDraftVerification()
+  if (props.inlineEditor && closeRoute) navigation.navigate(providerSectionPath(initialProvider, "accounts"))
 }
 
 function requestClose(): void {
@@ -354,7 +361,9 @@ async function save(): Promise<void> {
       ? await accountsApi.updateAccount(editing.value, currentPayload())
       : await accountsApi.createAccount(currentPayload())
     accountStore.upsert(saved)
-    closeEditor()
+    // Stay on the account page so newly created connections can receive grants.
+    if (props.inlineEditor) editAccount(saved)
+    else closeEditor()
     notifications.success(String(t("notifications.saved")))
   } catch (caught) {
     if (caught instanceof ControlPanelApiError && caught.status === 409 && caught.code === "account_conflict") {
@@ -391,12 +400,32 @@ watch(() => accountStore.state.accounts, (accounts) => {
   editAccount(fresh)
 })
 
+// Deep links and Back/Forward are part of the full-page account editor.
+watch([() => navigation.path.value, rows], ([path]) => {
+  if (!props.inlineEditor) return
+  const segments = path.split("/")
+  if (segments[2] !== "accounts") return
+  const id = segments[3]
+  const activeId = editing.value?.id ?? "new"
+  if (modalOpen.value && dirty.value && id !== activeId) {
+    // Browser Back/Forward must not silently discard verified credentials.
+    navigation.navigate(providerSectionPath(initialProvider, `accounts/${activeId}`), true)
+    discardConfirmOpen.value = true
+    return
+  }
+  if (!id) { if (modalOpen.value) closeEditor(false); return }
+  if (id === "new") { if (!modalOpen.value || editing.value) newAccount(false); return }
+  const record = rows.value.find(row => row.id === id)
+  if (record && (!modalOpen.value || editing.value?.id !== id)) editAccount(record, false)
+}, { immediate: true })
+
 onMounted(() => { void load(); window.addEventListener("keydown", handleEditorKeydown) })
 onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown", handleEditorKeydown) })
 </script>
 
 <template>
   <div class="space-y-5">
+    <template v-if="!inlineEditor || !modalOpen">
     <PageHeader :title="title" :description="description">
       <RefreshAction :synced="liveSync" :loading="loading" @refresh="load" />
       <Button size="sm" @click="newAccount">
@@ -466,8 +495,73 @@ onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown
       </template>
     </DataTable>
 
+    </template>
+
+    <div v-if="inlineEditor && modalOpen" class="space-y-5">
+      <div class="flex flex-col items-start gap-3 sm:flex-row sm:items-start">
+        <Button variant="ghost" size="sm" @click="requestClose">
+          <ArrowLeft class="mr-2 size-4" />{{ t("providerPermissions.backToAccounts") }}
+        </Button>
+        <div class="min-w-0 w-full flex-1">
+          <h2 class="break-words text-xl font-semibold" id="account-editor-heading">
+            {{ editing ? `${t('accounts.editTitle')}: ${editing.alias}` : t("accounts.addTitle") }}
+          </h2>
+          <p class="mt-1 text-sm text-muted-foreground">{{ t("providerPermissions.editorHint") }}</p>
+        </div>
+      </div>
+      <section aria-labelledby="account-connection-heading" class="min-w-0 space-y-5 rounded-xl border border-border bg-card p-4 sm:p-6">
+        <div class="border-b border-border/70 pb-3">
+          <h3 id="account-connection-heading" class="text-base font-semibold">{{ t("providerPermissions.connectionTitle") }}</h3>
+          <p class="mt-1 text-sm text-muted-foreground">{{ t("accounts.description") }}</p>
+        </div>
+        <fieldset :disabled="saving" class="min-w-0">
+          <AccountFields :form="form" :providers="providers" :editing="Boolean(editing)"
+            :keep-existing-credential="!replacementRequired" :credential-session="draftSession"
+            :default-identity="defaultIdentity" :identity-preview-state="identityPreviewState"
+            @patch="Object.assign(form, $event)" @provider-change="defaults" @auth-change="changeAuth"
+            @credential-busy="credentialReading = $event" @credential-invalid="credentialInvalid = $event" />
+        </fieldset>
+        <div class="min-h-5 text-sm" role="status">
+          <span v-if="credentialReading" class="text-muted-foreground">{{ t("accounts.readingPrivateKey") }}</span>
+          <span v-else-if="dirty && inputError" class="text-destructive">{{ t(inputError) }}</span>
+          <span v-else-if="modalVerifying" class="text-muted-foreground">{{ t("accounts.checkingDraft") }}</span>
+          <span v-else-if="dirty && requiresDraftVerification && currentDraftVerified" class="text-emerald-500">{{ t("accounts.draftVerified") }}</span>
+          <span v-else-if="modalVerifyError" class="text-destructive">{{ t("accounts.connectionFailed") }}: {{ modalVerifyError }}</span>
+          <span v-else-if="dirty && requiresDraftVerification" class="text-muted-foreground">{{ t("accounts.verifyDraftRequired") }}</span>
+        </div>
+        <p v-if="saveError" role="alert" class="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{{ saveError }}</p>
+        <div v-if="accountConflict" role="status" class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
+          <span>{{ accountConflict }}</span>
+          <Button size="sm" variant="outline" @click="reloadEditing">{{ t("accounts.reloadAccount") }}</Button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 border-t border-border/70 pt-4">
+          <Button v-if="(dirty && requiresDraftVerification) || (form.commit_identity && !requiresDraftVerification && identityPreviewState === 'unavailable')"
+            variant="outline" :disabled="modalVerifying || credentialReading || Boolean(inputError)" @click="verifyCurrent">
+            <LoaderCircle v-if="modalVerifying" class="mr-2 size-4 animate-spin" />
+            <CircleCheck v-else-if="currentDraftVerified" class="mr-2 size-4 text-emerald-500" />
+            <PlugZap v-else class="mr-2 size-4" />{{ t("common.test") }}
+          </Button>
+          <Button v-if="dirty" :disabled="saving || credentialReading || Boolean(inputError) || !currentDraftVerified" @click="save">
+            {{ editing ? t("common.save") : t("common.add") }}
+          </Button>
+          <Button v-if="dirty" variant="ghost" :disabled="saving" @click="resetDraft">{{ t("accounts.discardChanges") }}</Button>
+          <Button v-else variant="outline" :disabled="saving" @click="requestClose">{{ t("providerPermissions.backToAccounts") }}</Button>
+        </div>
+      </section>
+      <section v-if="editing" aria-labelledby="account-policy-heading" class="min-w-0 space-y-3">
+        <div>
+          <h3 id="account-policy-heading" class="text-base font-semibold">{{ t("providerPermissions.permissionsTitle") }}</h3>
+          <p class="mt-1 text-sm text-muted-foreground">{{ t("providerPermissions.permissionsHint") }}</p>
+        </div>
+        <p v-if="dirty" role="status" class="rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">{{ t("providerPermissions.saveConnectionFirst") }}</p>
+        <div v-else><slot name="policy" :account="editing" /></div>
+      </section>
+      <p v-else class="text-sm text-muted-foreground">{{ t("providerPermissions.createThenPermissions") }}</p>
+    </div>
+
     <AppDialog
       :open="modalOpen"
+      v-if="!inlineEditor"
       :busy="saving"
       :title="editing ? `${t('accounts.editTitle')}: ${editing.alias}` : t('accounts.addTitle')"
       width="700px"
