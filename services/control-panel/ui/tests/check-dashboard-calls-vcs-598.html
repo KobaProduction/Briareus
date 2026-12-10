@@ -67,15 +67,19 @@ try{
  assert(![...table.querySelectorAll('[role="columnheader"]')].some(el=>el.textContent.trim()==='HTTP'),'HTTP diagnostic column must not appear in tool history');
  assert(table.textContent.includes('Interrupted'),'Interrupted call state missing');
  assert(table.textContent.includes('Failed'),'Failed call state missing');
- assert(doc().body.textContent.includes('Failures in last 100: '),'Failure summary missing from table header');
+ assert(doc().body.textContent.includes('Failed: '),'Compact failure summary missing from table header');
+ assert(!doc().body.textContent.includes('Last 12 Gateway requests'),'Redundant recent-history description remains');
  assert(!doc().body.textContent.includes('Gateway journal:'),'Internal audit bytes should not be on Dashboard');
  assert(!doc().body.textContent.includes('147 325 total'),'Cumulative call count duplicated in table header');
  assert(table.textContent.includes('Succeeded'),'Success state missing');
  assert(!table.textContent.includes('Unconfirmed'),'Unconfirmed label must not stand in for lifecycle states');
  const visibleCallRows=[...table.querySelectorAll('[role="row"]')].filter(row=>row.querySelector('[role="cell"]'));
  assert(visibleCallRows.length>=4&&visibleCallRows.length<=12,'Dashboard should show latest 12 calls, not all history');
+ assert(visibleCallRows.every(row=>row.getBoundingClientRect().height<=33),'Gateway recent rows must use compact 32px density');
+ const tableHead=[...table.querySelectorAll('[role="columnheader"]')];
+ assert(tableHead.length===5&&tableHead[0].getBoundingClientRect().width<=90&&tableHead[1].getBoundingClientRect().width<=92,'Time and module columns remain wastefully wide');
  const relative=table.querySelector('[role="cell"] [title]');
- assert(relative&&/\d+\s+seconds? ago/.test(relative.textContent),'English relative time must follow the interface locale');
+ assert(relative&&/\d+\s+s/.test(relative.textContent)&&/\d+\s+seconds? ago/.test(relative.getAttribute('aria-label')||''),'Relative time must be short on screen, full for assistive technology');
  const secondsBefore=Number(relative.textContent.match(/\d+/)?.[0]);
  await sleep(2200);
  const secondsAfter=Number(relative.textContent.match(/\d+/)?.[0]);
@@ -111,9 +115,9 @@ try{
    else assert(tablePanel.getBoundingClientRect().top>=grid.getBoundingClientRect().bottom-1,'Gateway table should follow metrics on narrow view '+width);
    assert(!!doc().querySelector('[data-testid="dashboard-latency-card"] #dashboard-latency-window'),'Latency control missing '+width+'px');
    if(width<=390){
-     const markers=[...tablePanel.querySelectorAll('span')].filter(el=>/Failures in last 100:|Processing:|Audit errors:/.test(el.textContent||''));
+     const markers=[...tablePanel.querySelectorAll('span')].filter(el=>/Failed:|Processing:|Audit error:/.test(el.textContent||''));
      assert(markers.length>=2&&markers.every(el=>getComputedStyle(el).whiteSpace==='nowrap'),'Gateway status markers wrap internally at '+width+'px: '+JSON.stringify(markers.map(el=>[el.textContent?.trim(),getComputedStyle(el).whiteSpace])));
-     const openHistory=[...tablePanel.querySelectorAll('button')].find(el=>el.textContent.includes('Open history'));
+     const openHistory=[...tablePanel.querySelectorAll('button')].find(el=>el.textContent.includes('All calls'));
      assert(openHistory&&getComputedStyle(openHistory).whiteSpace==='nowrap','Gateway history action wraps internally at '+width+'px');
    }
    report('PASS Dashboard responsive '+width+'px: '+columns+' columns, no overflow');
@@ -121,9 +125,9 @@ try{
  frame.style.width='390px';
  f.setLocale('ru');
  await until(()=>doc().body.textContent.includes('Последние MCP-запросы'),'RU recent-calls table label missing');
- assert(doc().querySelector('main [role="table"]').textContent.includes('назад'),'RU relative time missing');
+ assert([...doc().querySelectorAll('main [role="table"] [role="cell"] [aria-label]')].some(el=>el.textContent.includes(' с') && el.getAttribute('aria-label').includes('назад')),'RU relative time is not compact or its full accessible label is missing');
  f.setLocale('en');
- await until(()=>doc().querySelector('main [role="table"]')?.textContent.includes('ago'),'English relative timestamps were not restored after RU→EN');
+ await until(()=>[...doc().querySelectorAll('main [role="table"] [role="cell"] [aria-label]')].some(el=>el.textContent.includes(' s') && el.getAttribute('aria-label').includes('ago')),'English short timestamps were not restored after RU→EN');
  report('PASS Dashboard RU/EN relative-call table localization');
  f=await open('server-cache');
  await until(()=>doc().body.textContent.includes('Server SSD build caches'),'Server cache route not rendered');
@@ -145,10 +149,12 @@ try{
  }
  report('PASS Server cache responsive 320/390/768/1280/1920px');
  f=await open('calls');await until(()=>doc().body.textContent.includes('terminal_exec'),'Gateway recent calls did not render');
- assert(doc().body.textContent.includes('Recent MCP requests'),'Gateway current journal not the default view');
+ assert(doc().querySelector('main [role="table"][aria-label="Recent MCP requests"]'),'Gateway current journal not the default view');
  assert(!doc().body.textContent.includes('01/01/2026'),'Gateway Calls should not render absolute timestamp');
  const displayed=doc().querySelector('main [role="row"] [role="cell"] [title]');
- assert(displayed&&/\d+\s+(?:seconds? ago|секунд(?:а|ы)? назад)/.test(displayed.textContent),'Gateway Calls relative-seconds cell missing');
+ assert(displayed&&/\d+\s+s/.test(displayed.textContent),'Gateway Calls compact time cell missing');
+ assert(!doc().querySelector('main input[type="search"]'),'The active Gateway history must not have a search field');
+ assert(!doc().body.textContent.includes('All retained Gateway history'),'Redundant Gateway history description remains');
  report('PASS full MCP Calls table renders live relative seconds');
  report('PASS current Gateway calls stream through one shared WebSocket topic without per-tab polling');
  const priorCalls=f.gatewayReads;

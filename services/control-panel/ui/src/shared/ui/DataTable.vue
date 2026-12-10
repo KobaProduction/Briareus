@@ -32,6 +32,7 @@ const props = withDefaults(defineProps<{
   clickable?: boolean
   framed?: boolean
   fillHeight?: boolean
+  dense?: boolean
 }>(), {
   loading: false,
   virtual: false,
@@ -65,7 +66,7 @@ const tableColumns = computed(() =>
 const data = computed<any[]>(() => props.dataSource as any[])
 const table = useTable({ features, columns: tableColumns, data } as any) as any
 const rows = computed<any[]>(() => table.getRowModel().rows as any[])
-const rowHeight = computed(() => uiPreferences.density.value === "compact" ? 32 : 40)
+const rowHeight = computed(() => props.dense || uiPreferences.density.value === "compact" ? 32 : 40)
 // The scroll canvas must cover every grid track, not just the viewport.
 // Otherwise fixed-width columns overflow the header/row background at the
 // right edge, particularly over the action buttons.
@@ -175,11 +176,8 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
           :aria-colindex="index + 1"
           :aria-label="column.title || (column.key === 'actions' ? t('common.actions') : undefined)"
           :aria-sort="columnSortAria(String(column.key ?? column.dataIndex ?? `column-${index}`), column.sortable ?? Boolean(column.dataIndex && column.key !== 'actions'))"
-          class="flex min-w-0 items-center px-3 text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground"
-          :class="[
-            column.align === 'right' && 'justify-end text-right',
-            column.align === 'center' && 'justify-center text-center',
-          ]"
+          class="flex min-w-0 items-center text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground"
+          :class="[dense ? 'px-2' : 'px-3', column.align === 'right' && 'justify-end text-right', column.align === 'center' && 'justify-center text-center']"
           :style="{ height: `${rowHeight}px` }"
         >
           <button
@@ -235,11 +233,8 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
               :key="column.key ?? column.dataIndex ?? columnIndex"
               role="cell"
               :aria-colindex="columnIndex + 1"
-              class="flex min-w-0 items-center px-3"
-              :class="[
-                column.align === 'right' && 'justify-end text-right',
-                column.align === 'center' && 'justify-center text-center',
-              ]"
+              class="flex min-w-0 items-center"
+              :class="[dense ? 'px-2' : 'px-3', column.align === 'right' && 'justify-end text-right', column.align === 'center' && 'justify-center text-center']"
             >
               <slot
                 name="bodyCell"
@@ -273,11 +268,8 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
             :key="column.key ?? column.dataIndex ?? columnIndex"
             role="cell"
             :aria-colindex="columnIndex + 1"
-            class="flex min-w-0 items-center px-3"
-            :class="[
-              column.align === 'right' && 'justify-end text-right',
-              column.align === 'center' && 'justify-center text-center',
-            ]"
+            class="flex min-w-0 items-center"
+            :class="[dense ? 'px-2' : 'px-3', column.align === 'right' && 'justify-end text-right', column.align === 'center' && 'justify-center text-center']"
           >
             <slot
               name="bodyCell"

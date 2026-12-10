@@ -261,15 +261,22 @@ synchronized. An unknown outcome has no fabricated latency. The authenticated
 realtime snapshot reconciles the counter and rows without a duplicate client
 cache; errors remain visible. Dashboard displays a **compact
 recent-MCP-calls table** (up to 12 of the latest Gateway admissions), with
-relative **seconds-ago** timestamps refreshed every second, service, tool,
-status and duration. HTTP response codes remain available in the private
+short elapsed-time labels (for example **6 с** or **6 s**) refreshed
+from one shared second ticker, service, tool, status and duration. Accessible
+labels retain the full relative time, and hover shows the absolute timestamp. HTTP response codes remain available in the private
 Gateway audit but are not a column of the MCP tool activity view. On wide desktop the cards are a compact 2×2
 block to the **left** of the recent-call table; on narrower layouts, the table
 follows below. A status summary for the latest 100 calls distinguishes errors,
 processing and unknown MCP results without duplicating the cumulative count.
-No journal-capacity debug bytes appear on the operational Dashboard. The
-compact table uses natural row height (no 410-pixel vertical clip).
-A link opens the cursor-paginated MCP Calls history. The preview reuses the
+No journal-capacity debug bytes appear on the operational Dashboard. The table uses **32px dense rows and narrow fixed time/module/status/duration
+columns**, with the tool column taking remaining width and long tool IDs
+truncated to a hoverable full title. This density is scoped to the MCP journal,
+not all management tables; narrow screens scroll the table within its frame.
+Headers show only nonzero error, processing and audit-error counters without
+repeating verbose retention descriptions. The Gateway journal has **no
+search field**; it remains a read-only authoritative history. On Dashboard,
+the unobtrusive **All calls / Все вызовы** action opens the cursor-paginated
+MCP Calls route rather than a large framed button. The preview reuses the
 Gateway snapshot from the same authorized realtime subscription. The
 Control Panel API provides one node-wide event source, so a last-call update
 changes the KPI and every mounted activity table together, without individual

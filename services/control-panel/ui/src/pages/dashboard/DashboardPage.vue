@@ -72,14 +72,13 @@ onBeforeUnmount(() => { unsubscribeMetrics?.(); unsubscribeGateway?.() })
 
 <template>
   <div class="min-w-0 space-y-4 pb-6">
-    <PageHeader :title="t('nav.dashboard')" :description="t('dashboard.description')" />
+    <PageHeader :title="t('nav.dashboard')" />
     <p v-if="gatewayError" role="alert" class="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">{{ gatewayError }}</p>
     <p v-else-if="!liveTransport" role="status" class="text-xs text-muted-foreground">{{ gateway ? t('dashboard.eventsDisconnected') : t('dashboard.awaitingEvents') }}</p>
     <div class="grid min-w-0 gap-4 2xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
       <section class="min-w-0 space-y-3" aria-labelledby="dashboard-overview">
         <div>
           <h2 id="dashboard-overview" class="text-sm font-semibold tracking-wide">{{ t('dashboard.overview') }}</h2>
-          <p class="mt-1 text-xs text-muted-foreground">{{ t('dashboard.totalHint') }}</p>
         </div>
         <div class="grid min-w-0 gap-3 sm:grid-cols-2">
           <div class="relative min-w-0 [&>section]:h-full"><StatCard :label="t('dashboard.callsTotal')" :value="gateway ? countValue(gateway.total_calls) : '—'" :hint="gateway ? t('dashboard.cumulativeHint') : t('dashboard.snapshotUnavailable')" /><Activity aria-hidden="true" class="pointer-events-none absolute right-4 top-4 size-5 text-primary/70" /></div>

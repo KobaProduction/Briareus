@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue"
+import { ArrowUpRight } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import { gatewayCallsApi, type GatewayInvocation, type GatewayRecentPage } from "@/shared/api/calls"
 import { eventBus, type BusEvent } from "@/shared/events/bus"
@@ -15,23 +16,19 @@ const snapshot = ref<GatewayRecentPage | null>(null)
 const records = ref<GatewayInvocation[]>([])
 const loadingMore = ref(false)
 const error = ref("")
-const search = ref("")
 let generation = 0
 let unsubscribeGateway: undefined | (() => void)
 const nextBefore = ref<number | null>(null)
 const hasMore = ref(false)
-const rows = computed(() => records.value.filter(record =>
-  [record.service, record.tool ?? ""].some(value => value.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())),
-))
 const recentFailures = computed(() => snapshot.value?.records.filter(record => ["failed", "interrupted"].includes(lifecycle(record))).length ?? 0)
 const recentProcessing = computed(() => snapshot.value?.records.filter(record => lifecycle(record) === "processing").length ?? 0)
 const recentAuditErrors = computed(() => snapshot.value?.records.filter(record => lifecycle(record) === "audit_failure").length ?? 0)
 const columns = computed<DataTableColumn[]>(() => [
-  { title: t("calls.time"), dataIndex: "occurred_at_ms", key: "time", width: 210, sortable: false },
-  { title: t("calls.module"), dataIndex: "service", key: "service", width: 140, sortable: false },
+  { title: t("calls.time"), dataIndex: "occurred_at_ms", key: "time", width: 88, sortable: false },
+  { title: t("calls.module"), dataIndex: "service", key: "service", width: 90, sortable: false },
   { title: t("calls.tool"), dataIndex: "tool", key: "tool", sortable: false },
-  { title: t("common.status"), dataIndex: "mcp_outcome", key: "status", width: 135, sortable: false },
-  { title: t("calls.duration"), dataIndex: "duration_ms", key: "duration", width: 110, sortable: false, align: "right" },
+  { title: t("common.status"), dataIndex: "mcp_outcome", key: "status", width: 114, sortable: false },
+  { title: t("calls.duration"), dataIndex: "duration_ms", key: "duration", width: 83, sortable: false, align: "right" },
 ])
 function lifecycle(record: GatewayInvocation): "processing" | "interrupted" | "succeeded" | "failed" | "audit_failure" {
   const phase = record.phase ?? (record.duration_ms === null ? "processing" : "finished")
@@ -118,31 +115,30 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
 
 <template>
   <section class="min-w-0 overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
-    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 px-5 py-4">
-      <div>
-        <h2 class="text-base font-semibold tracking-tight">{{ t("calls.gatewayTitle") }}</h2>
-        <p class="mt-1 text-xs text-muted-foreground">{{ t(compact ? "calls.gatewayPreviewHint" : "calls.gatewayHistoryHint") }}</p>
+    <div v-if="compact || (snapshot && (recentFailures || recentProcessing || recentAuditErrors))" class="border-b border-border/70 px-3 py-2.5">
+      <div v-if="compact" class="flex min-w-0 items-center justify-between gap-2">
+        <h2 class="truncate text-sm font-semibold tracking-tight">{{ t("calls.gatewayTitle") }}</h2>
+        <button type="button" class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" :aria-label="t('calls.gatewayHistoryAction')" @click="navigation.navigate('calls')">
+          {{ t("calls.gatewayAll") }} <ArrowUpRight aria-hidden="true" class="size-3.5" />
+        </button>
       </div>
-      <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-        <span v-if="snapshot" class="whitespace-nowrap text-xs tabular-nums text-destructive">{{ t('calls.recentFailures', { count: formatNumber(recentFailures) }) }}</span>
-        <span v-if="snapshot && recentProcessing" class="whitespace-nowrap text-xs tabular-nums text-amber-600 dark:text-amber-400">{{ t('calls.recentProcessing', { count: formatNumber(recentProcessing) }) }}</span>
-        <span v-if="snapshot && recentAuditErrors" class="whitespace-nowrap text-xs tabular-nums text-muted-foreground" :title="t('calls.gatewayHttpHint')">{{ t('calls.recentAuditErrors', { count: formatNumber(recentAuditErrors) }) }}</span>
-        <Button v-if="compact" size="sm" variant="outline" class="shrink-0 whitespace-nowrap" @click="navigation.navigate('calls')">{{ t("calls.gatewayHistoryAction") }}</Button>
+      <div v-if="snapshot && (recentFailures || recentProcessing || recentAuditErrors)" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums" :class="compact ? 'mt-1.5' : ''">
+        <span v-if="recentFailures" class="whitespace-nowrap text-destructive" :title="t('calls.recentFailures', { count: formatNumber(recentFailures) })">{{ t('calls.gatewayFailure') }}: {{ formatNumber(recentFailures) }}</span>
+        <span v-if="recentProcessing" class="whitespace-nowrap text-amber-600 dark:text-amber-400">{{ t('calls.gatewayProcessing') }}: {{ formatNumber(recentProcessing) }}</span>
+        <span v-if="recentAuditErrors" class="whitespace-nowrap text-muted-foreground" :title="t('calls.gatewayHttpHint')">{{ t('calls.gatewayUnknown') }}: {{ formatNumber(recentAuditErrors) }}</span>
       </div>
-    </div>
-    <div v-if="!compact" class="px-4 pt-3">
-      <input v-model="search" type="search" class="h-9 w-full max-w-sm rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" :aria-label="t('calls.search')" :placeholder="String(t('calls.search'))" />
     </div>
     <p v-if="error" role="alert" class="mx-4 mt-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{{ error }}</p>
     <p v-else-if="!compact && !eventBus.topicReady('gateway.calls')" role="status" class="mx-4 mt-3 text-xs text-muted-foreground">{{ t('dashboard.eventsDisconnected') }}</p>
     <VirtualInfiniteTable
       :columns="columns"
       :table-label="t('calls.gatewayTitle')"
-      :data-source="rows"
+      :data-source="records"
       :loading="!compact && !snapshot && eventBus.topicReady('gateway.calls')"
       :loading-more="loadingMore"
       :has-more="!compact && hasMore"
       :framed="false"
+      dense
       :row-key="(record: GatewayInvocation) => String(record.id)"
       :scroll-y="compact ? 620 : 700"
       :virtual="!compact"
@@ -150,15 +146,14 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
       @end-reached="loadMore"
     >
       <template #bodyCell="{ column, record, value }">
-        <template v-if="column.key === 'time'"><RelativeTime v-if="record.occurred_at_ms > 0" class="whitespace-nowrap tabular-nums" :value="new Date(record.occurred_at_ms)" :interval-ms="1000" seconds-only /><span v-else>—</span></template>
+        <template v-if="column.key === 'time'"><RelativeTime v-if="record.occurred_at_ms > 0" class="block truncate whitespace-nowrap tabular-nums" :value="new Date(record.occurred_at_ms)" compact /><span v-else>—</span></template>
         <template v-else-if="column.key === 'status'"><span :class="lifecycle(record) === 'succeeded' ? 'text-emerald-600 dark:text-emerald-400' : lifecycle(record) === 'failed' || lifecycle(record) === 'interrupted' ? 'text-destructive' : lifecycle(record) === 'processing' ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'" :title="lifecycle(record) === 'audit_failure' ? t('calls.gatewayHttpHint') : undefined">{{ status(record) }}</span></template>
         <template v-else-if="column.key === 'duration'"><span class="tabular-nums">{{ record.duration_ms === null ? '—' : formatDuration(record.duration_ms) }}</span></template>
-        <template v-else><span class="break-all">{{ value ?? '—' }}</span></template>
+        <template v-else><span class="block truncate" :title="value == null ? undefined : String(value)">{{ value ?? '—' }}</span></template>
       </template>
     </VirtualInfiniteTable>
     <div v-if="!compact && hasMore" class="flex justify-center border-t border-border/60 px-4 py-3">
       <Button size="sm" variant="outline" :disabled="loadingMore" @click="loadMore">{{ t("calls.gatewayLoadMore") }}</Button>
     </div>
-    <p v-if="snapshot && !records.length" class="border-t border-border/50 px-4 py-3 text-sm text-muted-foreground">{{ t("calls.gatewayEmpty") }}</p>
   </section>
 </template>

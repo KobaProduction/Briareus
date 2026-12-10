@@ -5,7 +5,7 @@ import { formatDate } from "@/shared/lib/format"
 import { subscribeClock } from "@/shared/lib/clock"
 import { uiPreferences } from "@/shared/lib/preferences"
 
-const props = withDefaults(defineProps<{ value: string | Date; intervalMs?: number; secondsOnly?: boolean }>(), { intervalMs: 2000, secondsOnly: false })
+const props = withDefaults(defineProps<{ value: string | Date; intervalMs?: number; secondsOnly?: boolean; compact?: boolean }>(), { intervalMs: 2000, secondsOnly: false, compact: false })
 const now = shallowRef(Date.now())
 let unsubscribeClock: undefined | (() => void)
 
@@ -25,6 +25,15 @@ const label = computed(() => {
   return formatter.value.format(Math.round(hours / 24), "day")
 })
 
+const compactLabel = computed(() => {
+  if (!Number.isFinite(timestamp.value)) return "—"
+  const elapsed = Math.max(0, Math.round((now.value - timestamp.value) / 1000))
+  const value = elapsed < 60 ? elapsed : elapsed < 3600 ? Math.floor(elapsed / 60) : elapsed < 86400 ? Math.floor(elapsed / 3600) : Math.floor(elapsed / 86400)
+  const unit = elapsed < 60 ? "s" : elapsed < 3600 ? "m" : elapsed < 86400 ? "h" : "d"
+  const suffix = uiPreferences.locale.value === "ru" ? { s: "с", m: "мин", h: "ч", d: "д" }[unit] : unit
+  return `${new Intl.NumberFormat(uiPreferences.locale.value === "ru" ? "ru-RU" : "en-US").format(value)} ${suffix}`
+})
+
 onMounted(() => {
   const shared = subscribeClock()
   // Shared tick is a single 1-second schedule across every visible row.
@@ -34,4 +43,4 @@ onMounted(() => {
 onBeforeUnmount(() => unsubscribeClock?.())
 </script>
 
-<template><span :title="Number.isFinite(timestamp) ? formatDate(new Date(timestamp).toISOString()) : '—'">{{ label }}</span></template>
+<template><span :title="Number.isFinite(timestamp) ? formatDate(new Date(timestamp).toISOString()) : '—'" :aria-label="compact ? label : undefined">{{ compact ? compactLabel : label }}</span></template>

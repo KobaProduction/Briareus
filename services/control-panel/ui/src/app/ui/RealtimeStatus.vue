@@ -9,8 +9,8 @@ import { statusLabelKey } from "@/shared/i18n/status-labels"
 import { formatDate } from "@/shared/lib/format"
 
 const { t } = useI18n()
-const partial = computed(() => eventBus.state.transport === "sse"
-  || (eventBus.state.status === "connected" && !eventBus.allTopicsReady()))
+const partial = computed(() => eventBus.state.status === "connected"
+  && (!eventBus.allTopicsReady() || (eventBus.state.transport !== "websocket" && eventBus.state.transport !== "mock")))
 const live = computed(() => eventBus.state.status === "connected" && !partial.value)
 const connecting = computed(() => partial.value || ["connecting", "reconnecting"].includes(eventBus.state.status))
 const statusLabel = computed(() => t(statusLabelKey("connection", partial.value ? "partial" : eventBus.state.status)))

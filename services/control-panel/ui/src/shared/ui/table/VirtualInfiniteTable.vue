@@ -15,6 +15,7 @@ const props = withDefaults(defineProps<{
   autoHeight?: boolean
   clickable?: boolean
   framed?: boolean
+  dense?: boolean
 }>(), {
   loading: false,
   loadingMore: false,
@@ -48,6 +49,7 @@ function endReached(): void {
     :row-key="rowKey"
     :virtual="virtual"
     :auto-height="autoHeight"
+    :dense="dense"
     :scroll-y="scrollY"
     :clickable="clickable"
       :framed="false"
