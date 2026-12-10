@@ -16,13 +16,11 @@ the Hand is reachable only through the private V1 network, not host ports.
 ## Trust and access
 
 The operator, not the agent, selects each approved device and server.
-For the first migration from the earlier immutable-file release, preserve
-`/etc/briareus/appium/profiles.json` on the deployment host as a protected
-operator-owned read-only file. Its contents are **imported into the Appium-owned
-PostgreSQL schema once**. Later administrative changes persist in PostgreSQL
-and are not overwritten on restart. The fixed path is retained for migration:
-Coolify 4.7.10 rejects interpolation in volume-source paths. The original
-file contains a UTF-8 JSON array, for example:
+The Appium-owned PostgreSQL schema is the only authoritative device registry.
+The previous static file seed and bind mount were retired after verified
+migration; fresh nodes start with no approved devices. Add devices through
+the authenticated Control Panel editor with mandatory W3C verification.
+The following JSON is illustrative registry data only, not a file to mount:
 
 ```json
 [
@@ -47,7 +45,8 @@ file contains a UTF-8 JSON array, for example:
 ```
 
 These are **examples**, not configured hosts or working devices. Restrict
-outbound device access with node firewall/routing rules and protect the file.
+outbound device access with node firewall/routing rules and protect the
+PostgreSQL-backed registry through its authenticated management interface.
 The Hand allows only explicit operator-configured `http://` or `https://`
 origins, paths `/` or `/wd/hub`, no URL credentials, queries or redirects.
 The agent cannot supply or override Appium URLs, capability maps, native
@@ -195,9 +194,8 @@ UI/API**: Appium's Compose does not inherit the generic template's
 covers only operator-approved device profiles, durable device reservations,
 private HTTP admission and optional Valkey discovery. Gateway remains the
 public OAuth and MCP audit boundary; removal of the panel is not removal of
-the Gateway or external identity provider. The operator must preserve the initial profile file for first migration
-and ensure the node can reach the approved *private* host endpoints.
-Coolify's
+the Gateway or external identity provider. The operator must ensure the
+node can reach only approved *private* Appium host endpoints. Coolify's
 Appium owner Watch Path is `services/hands/appium/**`; it must not trigger
 Playwright, Chromium, Gateway or other Hands.
 

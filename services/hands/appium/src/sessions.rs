@@ -1,13 +1,13 @@
 use crate::{
     Error,
     profiles::{Operation, Profile, Profiles},
-    registry::{Failure, RegistryStore},
+    registry::{Failure, RegistryStore, Snapshot},
     state::StateStore,
 };
 use rmcp::model::CallToolResult;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     path::PathBuf,
     sync::{Arc, RwLock},
@@ -36,9 +36,11 @@ enum Slot<C> {
     // occupied device after a dropped call or uncertain cleanup.
     Uncertain,
 }
+type DeviceSlot<C> = Arc<Mutex<Slot<C>>>;
+type SlotMap<C> = BTreeMap<String, DeviceSlot<C>>;
 struct Catalog<C> {
     profiles: Profiles,
-    slots: BTreeMap<String, Arc<Mutex<Slot<C>>>>,
+    slots: SlotMap<C>,
 }
 
 /// The Hand owns durable device reservations and its live, revisioned catalog.
@@ -97,72 +99,82 @@ impl<F: Factory> Sessions<F> {
         self
     }
 
-    /// Operator-only candidate verification. No unapproved device is inserted
-    /// into the registry. A disposable W3C session must create, expose UI and
-    /// explicitly delete before a profile can be accepted by administration.
-    /// The PostgreSQL probe fence survives an ambiguous driver result.
-    pub async fn verify_candidate(
+    fn validate_candidate_registry(current: Snapshot, candidate: &Profile) -> Result<(), Failure> {
+        let mut proposed = current.profiles;
+        proposed.retain(|profile| profile.id != candidate.id);
+        proposed.push(candidate.clone());
+        let serialized = serde_json::to_string(&proposed).map_err(|_| Failure::Invalid)?;
+        Profiles::parse(&serialized).map_err(|_| Failure::Invalid)?;
+        Ok(())
+    }
+
+    fn assert_local_candidate_free(&self, candidate: &Profile) -> Result<(), Failure> {
+        let catalog = self.catalog.read().map_err(|_| Failure::Storage)?;
+        if let Some(slot) = catalog.slots.get(&candidate.id)
+            && !matches!(&*slot.try_lock().map_err(|_| Failure::Busy)?, Slot::Vacant)
+        {
+            return Err(Failure::Busy);
+        }
+        let reserved = self.reserved_ids()?;
+        if reserved.contains(&candidate.id) {
+            return Err(Failure::Busy);
+        }
+        Ok(())
+    }
+
+    async fn claim_probe(
         &self,
         revision: i64,
         candidate: &Profile,
         store: &RegistryStore,
-    ) -> Result<bool, Failure> {
-        // Claim the durable fence under the local admission lock. Release it
-        // before the long WebDriver handshake so other devices stay usable.
-        {
-            let _admission = self.registry_change.lock().await;
-            let current = store.current().await?;
-            if current.revision != revision {
-                return Err(Failure::Conflict);
-            }
-            {
-                let catalog = self.catalog.read().map_err(|_| Failure::Storage)?;
-                let mut proposed = current.profiles;
-                proposed.retain(|p| p.id != candidate.id);
-                proposed.push(candidate.clone());
-                let serialized = serde_json::to_string(&proposed).map_err(|_| Failure::Invalid)?;
-                Profiles::parse(&serialized).map_err(|_| Failure::Invalid)?;
-                if let Some(slot) = catalog.slots.get(&candidate.id)
-                    && !matches!(&*slot.try_lock().map_err(|_| Failure::Busy)?, Slot::Vacant)
-                {
-                    return Err(Failure::Busy);
-                }
-                if self
-                    .store
-                    .as_ref()
-                    .map(|s| s.reserved())
-                    .transpose()
-                    .map_err(|_| Failure::Storage)?
-                    .is_some_and(|ids| ids.contains(&candidate.id))
-                {
-                    return Err(Failure::Busy);
-                }
-                // An existing profile with the same endpoint/UDID but a different ID
-                // is already rejected by Profiles::parse above.
-            }
-            store.reserve_probe(candidate).await?;
+    ) -> Result<(), Failure> {
+        let _admission = self.registry_change.lock().await;
+        let current = store.current().await?;
+        if current.revision != revision {
+            return Err(Failure::Conflict);
         }
+        Self::validate_candidate_registry(current, candidate)?;
+        self.assert_local_candidate_free(candidate)?;
+        store.reserve_probe(candidate).await
+    }
 
-        let mut client = match self.factory.start(candidate).await {
-            Ok(client) => client,
+    async fn begin_probe(
+        &self,
+        candidate: &Profile,
+        store: &RegistryStore,
+    ) -> Result<Option<F::Client>, Failure> {
+        match self.factory.start(candidate).await {
+            Ok(client) => Ok(Some(client)),
             Err(_) => {
                 store.release_probe(candidate).await?;
-                return Ok(false);
+                Ok(None)
             }
-        };
-        let created = client
+        }
+    }
+
+    async fn create_probe_session(
+        client: &mut F::Client,
+        candidate: &Profile,
+        store: &RegistryStore,
+    ) -> Result<bool, Failure> {
+        match client
             .call("appium_session_management", candidate.create_arguments())
-            .await;
-        match created {
-            Ok(response) if response.is_error != Some(true) => {}
+            .await
+        {
+            Ok(reply) if reply.is_error != Some(true) => Ok(true),
             Err(Error::Unavailable) => {
                 store.release_probe(candidate).await?;
-                return Ok(false);
+                Ok(false)
             }
-            _ => return Ok(false), // remotely ambiguous: retain durable fence
+            _ => Ok(false), // remotely ambiguous: retain durable fence
         }
-        // A ready server without the configured device/driver is not enough.
-        // Confirm that the real device UI is accessible before deletion.
+    }
+
+    async fn finish_probe(
+        client: &mut F::Client,
+        candidate: &Profile,
+        store: &RegistryStore,
+    ) -> Result<bool, Failure> {
         let ui = client
             .call(
                 "appium_get_page_source",
@@ -186,6 +198,25 @@ impl<F: Factory> Sessions<F> {
         Ok(usable)
     }
 
+    /// Verify an operator candidate using a disposable W3C session without
+    /// admitting it to the registry; uncertain results retain the durable fence.
+    pub async fn verify_candidate(
+        &self,
+        revision: i64,
+        candidate: &Profile,
+        store: &RegistryStore,
+    ) -> Result<bool, Failure> {
+        // Keep the admission lock only while recording the durable probe claim.
+        self.claim_probe(revision, candidate, store).await?;
+        let Some(mut client) = self.begin_probe(candidate, store).await? else {
+            return Ok(false);
+        };
+        if !Self::create_probe_session(&mut client, candidate, store).await? {
+            return Ok(false);
+        }
+        Self::finish_probe(&mut client, candidate, store).await
+    }
+
     /// Expose approved profile IDs and platforms, never internal URLs or owners.
     pub fn list_profiles(&self) -> Value {
         let catalog = self.catalog.read().expect("catalog lock poisoned");
@@ -203,9 +234,121 @@ impl<F: Factory> Sessions<F> {
             .ok_or(Error::UnknownProfile)
     }
 
+    fn reserved_ids(&self) -> Result<BTreeSet<String>, Failure> {
+        self.store
+            .as_ref()
+            .map(|state| state.reserved())
+            .transpose()
+            .map_err(|_| Failure::Storage)
+            .map(Option::unwrap_or_default)
+    }
+
+    fn assert_existing_slot_available(
+        catalog: &Catalog<F::Client>,
+        current: &Profile,
+        reserved: &BTreeSet<String>,
+    ) -> Result<(), Failure> {
+        if reserved.contains(&current.id) {
+            return Err(Failure::Busy);
+        }
+        let slot = catalog.slots.get(&current.id).ok_or(Failure::Storage)?;
+        if !matches!(&*slot.try_lock().map_err(|_| Failure::Busy)?, Slot::Vacant) {
+            return Err(Failure::Busy);
+        }
+        Ok(())
+    }
+
+    fn desired_slot(
+        catalog: &Catalog<F::Client>,
+        profile: &Profile,
+    ) -> Result<(bool, DeviceSlot<F::Client>), Failure> {
+        let same = catalog
+            .profiles
+            .get(&profile.id)
+            .is_ok_and(|old| old.same_target(profile));
+        let slot = if same {
+            catalog
+                .slots
+                .get(&profile.id)
+                .cloned()
+                .ok_or(Failure::Storage)?
+        } else {
+            Arc::new(Mutex::new(Slot::Vacant))
+        };
+        Ok((same, slot))
+    }
+
+    fn affected_existing(
+        catalog: &Catalog<F::Client>,
+        updated: &Profiles,
+        reserved: &BTreeSet<String>,
+    ) -> Result<Vec<Profile>, Failure> {
+        let mut affected = Vec::new();
+        for current in catalog.profiles.iter() {
+            if updated
+                .get(&current.id)
+                .is_ok_and(|new| current.same_target(new))
+            {
+                continue;
+            }
+            Self::assert_existing_slot_available(catalog, current, reserved)?;
+            affected.push(current.clone());
+        }
+        Ok(affected)
+    }
+
+    fn planned_slots(
+        catalog: &Catalog<F::Client>,
+        updated: &Profiles,
+        affected: &mut Vec<Profile>,
+    ) -> Result<SlotMap<F::Client>, Failure> {
+        let mut next = BTreeMap::new();
+        for profile in updated.iter() {
+            let (same, slot) = Self::desired_slot(catalog, profile)?;
+            if !same {
+                affected.push(profile.clone());
+            }
+            next.insert(profile.id.clone(), slot);
+        }
+        Ok(next)
+    }
+
+    fn plan_profile_changes(
+        &self,
+        updated: &Profiles,
+    ) -> Result<(SlotMap<F::Client>, Vec<Profile>), Failure> {
+        let catalog = self.catalog.read().map_err(|_| Failure::Storage)?;
+        let reserved = self.reserved_ids()?;
+        let mut affected = Self::affected_existing(&catalog, updated, &reserved)?;
+        let next = Self::planned_slots(&catalog, updated, &mut affected)?;
+        Ok((next, affected))
+    }
+
+    fn apply_catalog_slots(
+        &self,
+        updated: Profiles,
+        slots: SlotMap<F::Client>,
+    ) -> Result<(), Failure> {
+        let mut catalog = self.catalog.write().map_err(|_| Failure::Storage)?;
+        catalog.slots = slots;
+        catalog.profiles = updated;
+        Ok(())
+    }
+
+    async fn assert_probe_available(
+        store: &RegistryStore,
+        affected: &[Profile],
+    ) -> Result<(), Failure> {
+        for profile in affected {
+            if store.probe_reserved(profile).await? {
+                return Err(Failure::Busy);
+            }
+        }
+        Ok(())
+    }
+
     /// Validate every changed/removed device before committing its new DB revision.
-    /// An existing lease keeps its original profile and cannot silently move
-    /// to another host or Appium server.
+    /// An existing lease keeps its original target across registry updates.
     pub async fn apply_profiles(
         &self,
         revision: i64,
@@ -213,70 +356,16 @@ impl<F: Factory> Sessions<F> {
         store: &RegistryStore,
     ) -> Result<i64, Failure> {
         let _admission = self.registry_change.lock().await;
-        let mut next = BTreeMap::new();
-        let mut affected = Vec::new();
-        {
-            let catalog = self.catalog.read().map_err(|_| Failure::Storage)?;
-            let reserved = self
-                .store
-                .as_ref()
-                .map(|s| s.reserved())
-                .transpose()
-                .map_err(|_| Failure::Storage)?
-                .unwrap_or_default();
-            for current in catalog.profiles.iter() {
-                let unchanged = updated
-                    .get(&current.id)
-                    .is_ok_and(|new| current.same_target(new));
-                if unchanged {
-                    continue;
-                }
-                affected.push(current.clone());
-                if reserved.contains(&current.id) {
-                    return Err(Failure::Busy);
-                }
-                let slot = catalog.slots.get(&current.id).ok_or(Failure::Storage)?;
-                if !matches!(&*slot.try_lock().map_err(|_| Failure::Busy)?, Slot::Vacant) {
-                    return Err(Failure::Busy);
-                }
-            }
-            for p in updated.iter() {
-                let same = catalog
-                    .profiles
-                    .get(&p.id)
-                    .is_ok_and(|old| old.same_target(p));
-                if !same {
-                    affected.push(p.clone());
-                }
-                let slot = if same {
-                    catalog.slots.get(&p.id).ok_or(Failure::Storage)?.clone()
-                } else {
-                    Arc::new(Mutex::new(Slot::Vacant))
-                };
-                next.insert(p.id.clone(), slot);
-            }
-        }
-        // An unresolved remote verification also fences registration of this
-        // endpoint/UDID, including after a Hand restart.
-        for profile in &affected {
-            if store.probe_reserved(profile).await? {
-                return Err(Failure::Busy);
-            }
-        }
-        // No process-level consumer can start a new session until this update
-        // either commits or fails. Database failure cannot change the live map.
+        let (next, affected) = self.plan_profile_changes(&updated)?;
+        // A remote verification fence protects its exact endpoint/UDID.
+        Self::assert_probe_available(store, &affected).await?;
+        // Never modify the live map until owner PostgreSQL CAS succeeds.
         let next_revision = store.update(revision, &updated).await?;
-        let mut catalog = self.catalog.write().map_err(|_| Failure::Storage)?;
-        catalog.slots = next;
-        catalog.profiles = updated;
+        self.apply_catalog_slots(updated, next)?;
         Ok(next_revision)
     }
 
-    pub async fn create(&self, owner: &str, id: &str) -> Result<(), Error> {
-        if owner.is_empty() || owner.len() > 256 {
-            return Err(Error::NotOwned);
-        }
-        let _admission = self.registry_change.lock().await;
+    async fn approved_for_create(&self, id: &str) -> Result<Profile, Error> {
         let profile = self
             .catalog
             .read()
@@ -292,38 +381,59 @@ impl<F: Factory> Sessions<F> {
         {
             return Err(Error::Uncertain);
         }
-        let slot = self.slot(id)?;
-        let mut slot = slot.try_lock().map_err(|_| Error::Busy)?;
-        match &*slot {
+        Ok(profile)
+    }
+
+    fn reserve_local_slot(&self, id: &str, slot: &mut Slot<F::Client>) -> Result<(), Error> {
+        match slot {
             Slot::Vacant => (),
             Slot::Active { .. } => return Err(Error::Busy),
             Slot::Uncertain => return Err(Error::Uncertain),
         }
-        // Persist before any request can create the upstream Appium session.
         *slot = Slot::Uncertain;
         if let Some(store) = &self.store {
             store.reserve(id)?;
         }
-        let mut client = match self.factory.start(&profile).await {
-            Ok(c) => c,
-            Err(e) => {
-                if let Some(store) = &self.store {
-                    store.release(id)?;
-                }
-                *slot = Slot::Vacant;
-                return Err(e);
+        Ok(())
+    }
+
+    fn release_pending_slot(&self, id: &str, slot: &mut Slot<F::Client>) -> Result<(), Error> {
+        if let Some(store) = &self.store {
+            store.release(id)?;
+        }
+        *slot = Slot::Vacant;
+        Ok(())
+    }
+
+    async fn start_create_client(
+        &self,
+        profile: &Profile,
+        id: &str,
+        slot: &mut Slot<F::Client>,
+    ) -> Result<F::Client, Error> {
+        match self.factory.start(profile).await {
+            Ok(client) => Ok(client),
+            Err(error) => {
+                self.release_pending_slot(id, slot)?;
+                Err(error)
             }
-        };
+        }
+    }
+
+    async fn complete_create(
+        &self,
+        client: &mut F::Client,
+        profile: &Profile,
+        id: &str,
+        slot: &mut Slot<F::Client>,
+    ) -> Result<(), Error> {
         let response = match client
             .call("appium_session_management", profile.create_arguments())
             .await
         {
             Ok(reply) => reply,
             Err(Error::Unavailable) => {
-                if let Some(store) = &self.store {
-                    store.release(id)?;
-                }
-                *slot = Slot::Vacant;
+                self.release_pending_slot(id, slot)?;
                 return Err(Error::Unavailable);
             }
             Err(error) => return Err(error),
@@ -331,6 +441,22 @@ impl<F: Factory> Sessions<F> {
         if response.is_error == Some(true) {
             return Err(Error::Uncertain);
         }
+        Ok(())
+    }
+
+    pub async fn create(&self, owner: &str, id: &str) -> Result<(), Error> {
+        if owner.is_empty() || owner.len() > 256 {
+            return Err(Error::NotOwned);
+        }
+        let _admission = self.registry_change.lock().await;
+        let profile = self.approved_for_create(id).await?;
+        let slot = self.slot(id)?;
+        let mut slot = slot.try_lock().map_err(|_| Error::Busy)?;
+        // Persist the uncertain reservation before asking the remote WebDriver.
+        self.reserve_local_slot(id, &mut slot)?;
+        let mut client = self.start_create_client(&profile, id, &mut slot).await?;
+        self.complete_create(&mut client, &profile, id, &mut slot)
+            .await?;
         *slot = Slot::Active {
             owner: owner.to_owned(),
             client,

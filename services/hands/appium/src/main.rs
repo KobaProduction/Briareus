@@ -1,5 +1,6 @@
 //! Private, native Rust Appium/WebDriver MCP Hand. Appium Server and mobile
 //! drivers live on the operator's Windows/macOS device hosts, never here.
+use axum::Router;
 use briareus_appium::{
     Error,
     engine::HttpFactory,
@@ -24,46 +25,71 @@ fn flag(key: &str, fallback: bool) -> Result<bool, Error> {
         _ => Err(Error::Configuration),
     }
 }
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // PostgreSQL owns approved profiles; fresh nodes start with an empty registry.
+type RuntimeError = Box<dyn std::error::Error>;
+
+async fn hand_services() -> Result<(Mobile<HttpFactory>, Router), RuntimeError> {
     let (registry, snapshot) = RegistryStore::from_env()
         .await
         .map_err(|_| Error::Configuration)?;
     let profiles = Profiles::parse(&serde_json::to_string(&snapshot.profiles)?)?;
-    let state_path = env::var_os("APPIUM_STATE_PATH").ok_or(Error::Configuration)?;
+    let path = env::var_os("APPIUM_STATE_PATH").ok_or(Error::Configuration)?;
     let sessions = Arc::new(
-        Sessions::with_state_file(profiles, HttpFactory, PathBuf::from(state_path))?
+        Sessions::with_state_file(profiles, HttpFactory, PathBuf::from(path))?
             .with_probe_registry(registry.clone()),
     );
-    let hand = Mobile::from_shared(sessions.clone());
-    let management = Management::new(registry, sessions)
-        .router(&env::var("BRIAREUS_SERVICE_TOKEN").map_err(|_| Error::Configuration)?)
+    let token = env::var("BRIAREUS_SERVICE_TOKEN").map_err(|_| Error::Configuration)?;
+    let management = Management::new(registry, sessions.clone())
+        .router(&token)
         .map_err(|_| Error::Configuration)?;
+    Ok((Mobile::from_shared(sessions), management))
+}
+
+async fn listener() -> Result<tokio::net::TcpListener, RuntimeError> {
     let port = read("PORT", "8000")
         .parse::<u16>()
         .map_err(|_| Error::Configuration)?;
-    let bind_host = read("BIND_HOST", "127.0.0.1");
-    let listener = tokio::net::TcpListener::bind((bind_host.as_str(), port)).await?;
+    let host = read("BIND_HOST", "127.0.0.1");
+    Ok(tokio::net::TcpListener::bind((host.as_str(), port)).await?)
+}
+
+fn discovery_settings(environment: String) -> Result<DiscoveryConfig, Error> {
+    Ok(DiscoveryConfig {
+        enabled: flag("RUST_MCP_DISCOVERY_ENABLED", false)?,
+        valkey_url: read("VALKEY_URL", "redis://valkey:6379/0"),
+        username: read("VALKEY_USERNAME", "default"),
+        password: read("VALKEY_PASSWORD", ""),
+        namespace: read("VALKEY_NAMESPACE", "briareus:v1"),
+        environment,
+    })
+}
+
+fn private_settings() -> PrivateMcpSettings {
+    PrivateMcpSettings::from_csv(
+        env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
+        env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
+    )
+}
+
+fn build_app(
+    hand: Mobile<HttpFactory>,
+    management: Router,
+) -> Result<(Router, Option<DiscoveryRegistry>), RuntimeError> {
     let environment = read("DEPLOYMENT_ENVIRONMENT", "local");
     let identity = ServiceIdentity::new("appium", "Appium", "virtualization")?;
     let discovery = DiscoveryRegistry::new(
-        DiscoveryConfig {
-            enabled: flag("RUST_MCP_DISCOVERY_ENABLED", false)?,
-            valkey_url: read("VALKEY_URL", "redis://valkey:6379/0"),
-            username: read("VALKEY_USERNAME", "default"),
-            password: read("VALKEY_PASSWORD", ""),
-            namespace: read("VALKEY_NAMESPACE", "briareus:v1"),
-            environment: environment.clone(),
-        },
+        discovery_settings(environment.clone())?,
         &identity,
         &Uuid::new_v4().simple().to_string(),
     )?;
-    let settings = PrivateMcpSettings::from_csv(
-        env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
-        env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
-    );
-    let app = private_mcp_router(hand, identity, environment, settings).merge(management);
+    let app = private_mcp_router(hand, identity, environment, private_settings());
+    Ok((app.merge(management), discovery))
+}
+
+async fn serve_app(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    discovery: Option<DiscoveryRegistry>,
+) -> Result<(), RuntimeError> {
     let (stop, receiver) = watch::channel(false);
     let registration = if let Some(discovery) = discovery {
         discovery.announce().await?;
@@ -80,6 +106,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     result?;
     Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<(), RuntimeError> {
+    let (hand, management) = hand_services().await?;
+    let listener = listener().await?;
+    let (app, discovery) = build_app(hand, management)?;
+    serve_app(listener, app, discovery).await
 }
 async fn shutdown_signal() {
     #[cfg(unix)]

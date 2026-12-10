@@ -32,49 +32,90 @@ pub struct StateStore {
     known: Mutex<BTreeSet<String>>,
 }
 
+fn open_state_lock(path: &Path) -> Result<File, Error> {
+    let name = path.with_extension("lock");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(name)
+        .map_err(|_| Error::Configuration)?;
+    // Keep the process-level lock for the entire reservation-store lifetime.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(Error::Busy);
+    }
+    Ok(file)
+}
+
+fn decode_reserved(file: File) -> Result<BTreeSet<String>, Error> {
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::Configuration)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(Error::Configuration);
+    }
+    let decoded: Snapshot = serde_json::from_slice(&bytes).map_err(|_| Error::Configuration)?;
+    if decoded.version != 1 {
+        return Err(Error::Configuration);
+    }
+    Ok(decoded.reserved)
+}
+
+fn read_reserved(path: &Path) -> Result<BTreeSet<String>, Error> {
+    match File::open(path) {
+        Ok(file) => decode_reserved(file),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(_) => Err(Error::Configuration),
+    }
+}
+
+fn validate_reserved(profiles: &Profiles, reserved: &BTreeSet<String>) -> Result<(), Error> {
+    for id in reserved {
+        profiles.get(id).map_err(|_| Error::Configuration)?;
+    }
+    Ok(())
+}
+fn write_atomic_reservations(
+    path: &Path,
+    parent: &Path,
+    tmp: &Path,
+    ids: &BTreeSet<String>,
+) -> Result<(), Error> {
+    let mut output = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(tmp)
+        .map_err(|_| Error::Uncertain)?;
+    let bytes = encode_reserved_snapshot(ids)?;
+    output.write_all(&bytes).map_err(|_| Error::Uncertain)?;
+    output.sync_all().map_err(|_| Error::Uncertain)?;
+    fs::rename(tmp, path).map_err(|_| Error::Uncertain)?;
+    File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|_| Error::Uncertain)
+}
+fn encode_reserved_snapshot(ids: &BTreeSet<String>) -> Result<Vec<u8>, Error> {
+    let bytes = serde_json::to_vec(&Snapshot {
+        version: 1,
+        reserved: ids.clone(),
+    })
+    .map_err(|_| Error::Uncertain)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(Error::Uncertain);
+    }
+    Ok(bytes)
+}
 impl StateStore {
     pub fn open(path: PathBuf, profiles: &Profiles) -> Result<Self, Error> {
         if !path.is_absolute() || !path.parent().is_some_and(Path::is_dir) {
             return Err(Error::Configuration);
         }
-        let lock_path = path.with_extension("lock");
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(|_| Error::Configuration)?;
-        // A nonblocking process-level flock prevents overlapping Coolify
-        // deployments from independently claiming the same remote devices.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(Error::Busy);
-        }
-
-        let reserved = match File::open(&path) {
-            Ok(file) => {
-                let mut bytes = Vec::new();
-                file.take(MAX_FILE + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| Error::Configuration)?;
-                if bytes.len() as u64 > MAX_FILE {
-                    return Err(Error::Configuration);
-                }
-                let decoded: Snapshot =
-                    serde_json::from_slice(&bytes).map_err(|_| Error::Configuration)?;
-                if decoded.version != 1 {
-                    return Err(Error::Configuration);
-                }
-                decoded.reserved
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
-            Err(_) => return Err(Error::Configuration),
-        };
-        // Never silently erase a reservation for a profile removed from
-        // configuration. The operator must first reconcile it with the host.
-        for id in &reserved {
-            profiles.get(id).map_err(|_| Error::Configuration)?;
-        }
+        let lock = open_state_lock(&path)?;
+        let reserved = read_reserved(&path)?;
+        // Unknown reservations remain fenced; never discard an orphaned device.
+        validate_reserved(profiles, &reserved)?;
         Ok(Self {
             path,
             _lock: lock,
@@ -111,30 +152,9 @@ impl StateStore {
         let tmp = parent.join(format!(
             ".{}.{}.tmp",
             name.to_string_lossy(),
-            Uuid::new_v4().simple()
+            Uuid::new_v4().simple(),
         ));
-        let result = (|| {
-            let mut output = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&tmp)
-                .map_err(|_| Error::Uncertain)?;
-            let bytes = serde_json::to_vec(&Snapshot {
-                version: 1,
-                reserved: ids.clone(),
-            })
-            .map_err(|_| Error::Uncertain)?;
-            if bytes.len() as u64 > MAX_FILE {
-                return Err(Error::Uncertain);
-            }
-            output.write_all(&bytes).map_err(|_| Error::Uncertain)?;
-            output.sync_all().map_err(|_| Error::Uncertain)?;
-            fs::rename(&tmp, &self.path).map_err(|_| Error::Uncertain)?;
-            File::open(parent)
-                .and_then(|d| d.sync_all())
-                .map_err(|_| Error::Uncertain)?;
-            Ok(())
-        })();
+        let result = write_atomic_reservations(&self.path, parent, &tmp, ids);
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
         }
