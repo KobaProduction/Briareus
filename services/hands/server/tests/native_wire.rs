@@ -1,5 +1,5 @@
 //! Offline native HTTP MCP acceptance of the actual Server binary.
-//! Uses isolated workspace, synthetic private Panel/Valkey/OTLP endpoints,
+//! Uses isolated workspace, synthetic private Valkey/OTLP endpoints,
 //! and no production credentials, volumes, services or outbound network.
 #![cfg(unix)]
 
@@ -32,7 +32,6 @@ use tokio::{
 
 const TOKEN: &str = "fixture-token";
 const OTEL_TOKEN: &str = "fixture-otel-token";
-const CACHE_KEY: &str = "briareus:v1:system:runtime:terminal";
 fn policy(timeout: u64) -> Value {
     json!({
         "max_concurrent_processes":1,
@@ -43,19 +42,16 @@ fn policy(timeout: u64) -> Value {
 struct FixtureState {
     values: BTreeMap<String, String>,
     reads: Vec<String>,
-    policy_requests: usize,
-    events: Vec<Value>,
+    unexpected_http: usize,
     otlp: BTreeMap<String, Vec<Vec<u8>>>,
 }
 impl FixtureState {
     fn new() -> Self {
-        let mut values = BTreeMap::new();
-        values.insert(CACHE_KEY.into(), policy(10).to_string());
+        let values = BTreeMap::new();
         Self {
             values,
             reads: Vec::new(),
-            policy_requests: 0,
-            events: Vec::new(),
+            unexpected_http: 0,
             otlp: BTreeMap::new(),
         }
     }
@@ -143,16 +139,12 @@ impl ValkeyServer {
                                 }
                                 "SET" if args.len() >= 3 => {
                                     assert!(
-                                        args[1] == CACHE_KEY
-                                            || args[1].starts_with("briareus:v1:services:fixture:"),
+                                        args[1].starts_with("briareus:v1:services:fixture:"),
                                         "unexpected Valkey key {}",
                                         args[1]
                                     );
                                     if args[1].contains(":lease:") {
                                         assert_eq!(&args[3..], ["EX", "20"]);
-                                    }
-                                    if args[1] == CACHE_KEY {
-                                        assert_eq!(&args[3..], ["EX", "30"]);
                                     }
                                     state.values.insert(args[1].clone(), args[2].clone());
                                     b"+OK\r\n".to_vec()
@@ -192,9 +184,9 @@ impl ValkeyServer {
 }
 
 #[derive(Clone)]
-struct PanelState(Arc<Mutex<FixtureState>>);
-async fn panel_handler(
-    State(PanelState(shared)): State<PanelState>,
+struct TelemetryState(Arc<Mutex<FixtureState>>);
+async fn telemetry_handler(
+    State(TelemetryState(shared)): State<TelemetryState>,
     method: Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
@@ -217,49 +209,25 @@ async fn panel_handler(
             .push(body.to_vec());
         return StatusCode::OK.into_response();
     }
-    assert_eq!(
-        headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok()),
-        Some("Bearer fixture-token")
-    );
-    match (method, path) {
-        (Method::GET, "/internal/runtime-settings/terminal") => {
-            let mut state = shared.lock().unwrap();
-            state.policy_requests += 1;
-            state
-                .values
-                .insert(CACHE_KEY.into(), policy(10).to_string());
-            (StatusCode::OK, axum::Json(policy(10))).into_response()
-        }
-        (Method::POST, "/internal/events/batch") => {
-            let payload: Value = serde_json::from_slice(&body).unwrap();
-            shared
-                .lock()
-                .unwrap()
-                .events
-                .extend(payload["events"].as_array().unwrap().iter().cloned());
-            StatusCode::NO_CONTENT.into_response()
-        }
-        _ => StatusCode::NOT_FOUND.into_response(),
-    }
+    shared.lock().unwrap().unexpected_http += 1;
+    StatusCode::NOT_FOUND.into_response()
 }
-struct PanelServer {
+struct TelemetryServer {
     url: String,
     task: JoinHandle<()>,
 }
-impl Drop for PanelServer {
+impl Drop for TelemetryServer {
     fn drop(&mut self) {
         self.task.abort();
     }
 }
-impl PanelServer {
+impl TelemetryServer {
     async fn start(shared: Arc<Mutex<FixtureState>>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()
-            .fallback(any(panel_handler))
-            .with_state(PanelState(shared));
+            .fallback(any(telemetry_handler))
+            .with_state(TelemetryState(shared));
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self { url, task }
     }
@@ -524,6 +492,18 @@ async fn inspect_catalog(client: &mut McpClient) -> BTreeSet<String> {
     assert_eq!(names.len(), 31);
     names
 }
+fn assert_no_panel_policy_reads(shared: &Arc<Mutex<FixtureState>>) {
+    let state = shared.lock().unwrap();
+    assert_eq!(state.unexpected_http, 0, "unexpected Panel HTTP callback");
+    assert!(
+        !state
+            .reads
+            .iter()
+            .any(|key| key.contains(":system:runtime:terminal")),
+        "Server must not request the retired terminal permission cache"
+    );
+}
+
 async fn exercise_tools(
     client: &mut McpClient,
     shared: &Arc<Mutex<FixtureState>>,
@@ -664,16 +644,7 @@ async fn exercise_tools(
         json!({"workspace_id":"fixture","command":"true"})
     );
     assert_eq!(recovered["timeout_seconds"].as_f64(), Some(10.0));
-    assert_eq!(shared.lock().unwrap().policy_requests, 0);
-    assert!(
-        !shared
-            .lock()
-            .unwrap()
-            .reads
-            .iter()
-            .any(|key| key == CACHE_KEY),
-        "Server must not request the retired terminal permission cache"
-    );
+    assert_no_panel_policy_reads(shared);
     let job = call!(
         "job_start",
         json!({
@@ -977,17 +948,10 @@ async fn check_telemetry(shared: &Arc<Mutex<FixtureState>>) {
         sleep(Duration::from_millis(80)).await;
     }
 }
-fn assert_no_legacy_panel_audit(shared: &Arc<Mutex<FixtureState>>) {
-    let state = shared.lock().unwrap();
-    assert!(
-        state.events.is_empty(),
-        "Server must not send per-tool MCP audit to the removed Panel API endpoint"
-    );
-}
 #[tokio::test]
 async fn full_server_mcp_wire_policy_jobs_skills_audit_and_otel() {
     let shared = Arc::new(Mutex::new(FixtureState::new()));
-    let panel = PanelServer::start(Arc::clone(&shared)).await;
+    let collector = TelemetryServer::start(Arc::clone(&shared)).await;
     let cache = ValkeyServer::start(Arc::clone(&shared)).await;
     let postgres = TestPostgres::start().await;
     let isolated = tempfile::tempdir().unwrap();
@@ -1015,7 +979,7 @@ async fn full_server_mcp_wire_policy_jobs_skills_audit_and_otel() {
         .env("VALKEY_URL", format!("redis://127.0.0.1:{}/0", cache.port))
         .env("VALKEY_USERNAME", "default")
         .env("VALKEY_PASSWORD", TOKEN)
-        .env("OTEL_ENDPOINT", &panel.url)
+        .env("OTEL_ENDPOINT", &collector.url)
         .env("OTEL_BEARER_TOKEN", OTEL_TOKEN)
         .env("OTEL_METRIC_EXPORT_INTERVAL_MS", "1000")
         .env("SOURCE_COMMIT", "A1B2C3D4E5F6A7B8")
@@ -1129,18 +1093,15 @@ async fn full_server_mcp_wire_policy_jobs_skills_audit_and_otel() {
         "Server graceful shutdown: {}",
         fs::read_to_string(&log_file).unwrap_or_default()
     );
-    {
-        let state = shared.lock().unwrap();
-        assert_eq!(state.policy_requests, 0);
-        assert!(!state.reads.iter().any(|key| key == CACHE_KEY));
-        assert!(
-            !state
-                .values
-                .keys()
-                .any(|key| key.contains(":lease:server:")),
-            "Server lease not withdrawn"
-        );
-    }
-    assert_no_legacy_panel_audit(&shared);
+    assert_no_panel_policy_reads(&shared);
+    assert!(
+        !shared
+            .lock()
+            .unwrap()
+            .values
+            .keys()
+            .any(|key| key.contains(":lease:server:")),
+        "Server lease not withdrawn"
+    );
     check_telemetry(&shared).await;
 }

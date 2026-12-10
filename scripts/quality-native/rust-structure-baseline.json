@@ -746,7 +746,7 @@
       "args": 2
     },
     "services/hands/server/tests/native_wire.rs::exercise_tools#0": {
-      "lines": 206,
+      "lines": 197,
       "branch_score": 5,
       "max_nesting": 2,
       "args": 3

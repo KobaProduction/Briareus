@@ -30,7 +30,9 @@ Set `BRIAREUS_TEST_PG_BIN_DIR` to a directory containing `initdb` and `pg_ctl`
 (or install PostgreSQL development tools exposing `pg_config`). The test never
 connects to production Postgres or reads real secrets. It uses synthetic
 Valkey/OTLP only for discovery and telemetry, not for terminal permission
-fallback. Runtime policy writes use the Server private, authenticated CAS API.
+fallback. The synthetic OTLP collector rejects any unexpected administrative
+HTTP callback; runtime terminal policy is read exclusively from its PostgreSQL
+owner store. Runtime policy writes use the Server private, authenticated CAS API.
 The dedicated Server CI workflow uses only native Rust tools and does not install Python or uv. It
 verifies the 31 captured tool schemas, tool dispatch, Skills/resources,
 prompt and fallback, owner-local PostgreSQL terminal policy updates,

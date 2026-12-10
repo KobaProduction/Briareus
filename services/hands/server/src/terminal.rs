@@ -5,7 +5,7 @@ use crate::{
     workspace::project_identifier,
 };
 use anyhow::{Result, ensure};
-use briareus_hand_core::{JsonHttp, ServiceIdentity};
+use briareus_hand_core::ServiceIdentity;
 use briareus_service_discovery_rs::DiscoveryReader;
 use chrono::{DateTime, SecondsFormat};
 use serde::Deserialize;
@@ -22,72 +22,21 @@ use tokio::time::timeout;
 #[derive(Clone)]
 pub struct PolicyClient {
     owner: Option<crate::owner_policy::Store>,
-    http: Option<JsonHttp>,
-    cache: Option<briareus_cache::CacheReader>,
 }
 impl PolicyClient {
-    pub fn new(panel: &str, token: &str) -> Result<Self> {
-        Ok(Self {
-            owner: None,
-            http: Some(JsonHttp::new(
-                panel,
-                "Authorization",
-                &format!("Bearer {token}"),
-                true,
-                None,
-            )?),
-            cache: None,
-        })
-    }
+    /// A credential-free local fixture uses the restrictive default only.
+    /// Private Server always constructs `owned` and fails closed on storage errors.
     pub fn local() -> Self {
-        Self {
-            owner: None,
-            http: None,
-            cache: None,
-        }
+        Self { owner: None }
     }
     pub fn owned(store: crate::owner_policy::Store) -> Self {
-        Self {
-            owner: Some(store),
-            http: None,
-            cache: None,
-        }
-    }
-    pub fn with_cache(mut self, cache: briareus_cache::CacheReader) -> Self {
-        self.cache = Some(cache);
-        self
+        Self { owner: Some(store) }
     }
     pub async fn current(&self) -> Result<Policy> {
-        if let Some(owner) = &self.owner {
-            return Ok(owner.read().await?.policy);
+        match &self.owner {
+            Some(owner) => Ok(owner.read().await?.policy),
+            None => Ok(Policy::default()),
         }
-        if let Some(cache) = &self.cache
-            && let Some(value) = cache.get_json(&["system", "runtime", "terminal"]).await
-            && value.is_object()
-        {
-            // Match the existing V1 typed-cache validation and fallback.
-            return Ok(serde_json::from_value::<Policy>(value)
-                .ok()
-                .and_then(|v| v.validate().ok())
-                .unwrap_or_default());
-        }
-        let Some(client) = &self.http else {
-            return Ok(Policy::default());
-        };
-        let result = client
-            .json(
-                reqwest::Method::GET,
-                &["internal", "runtime-settings", "terminal"],
-                &[],
-                None,
-            )
-            .await;
-        // Preserve the existing V1 default if the panel is unavailable.
-        Ok(result
-            .ok()
-            .and_then(|v| serde_json::from_value::<Policy>(v).ok())
-            .and_then(|v| v.validate().ok())
-            .unwrap_or_default())
     }
 }
 

@@ -36,8 +36,9 @@ must never fall back to permissive defaults or an expired Valkey cache.
 Control Panel can edit this policy through the existing private Server listener
 at `/internal/server/terminal-policy`, using `BRIAREUS_SERVICE_TOKEN`, exact
 private Host admission and revision-checked writes. It is not a runtime
-dependency. Legacy Panel and cache clients remain only for isolated contract
-fixtures during migration. Audit uses bounded allowlisted metadata; command,
+dependency. The Server code and isolated contracts have no Panel terminal-policy HTTP
+reader, no terminal-policy Valkey cache fallback and no retired Panel audit
+publisher. The owner-local PostgreSQL policy is authoritative. Audit uses bounded allowlisted metadata; command,
 stdin, file contents and signed attachment URLs are not copied into records.
 
 Finished browser files are in `browser/downloads`. Use file operations or shell
