@@ -53,6 +53,9 @@ be reported as working yet. The [Playwright owner contract](../../services/hands
 defines the boundary and acceptance cases.
 
 The old unnamed External client and Control Panel lifecycle routes are retired.
+The low-level External adapter's policy client no longer accepts a Control Panel
+HTTP origin or service token; the integration tests use owner-local SQLite
+policy state instead of the obsolete private runtime-settings endpoint.
 Old serialized compatibility fields remain readable without becoming active
 authority. A missing/stale external tab handle with a restricted override
 blocks named-session operations until administrator rebind; the extension does

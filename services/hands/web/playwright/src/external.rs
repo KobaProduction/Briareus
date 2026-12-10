@@ -2,7 +2,6 @@
 //! Catalog discovery and status never initialize an external browser.
 use crate::mcp::adapter::{self, Adapter};
 use crate::{session_policy::Store, valkey_state::ValkeyState};
-use futures_util::StreamExt;
 use rmcp::{
     ServiceExt,
     model::{
@@ -27,7 +26,6 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 type Session = RunningService<RoleClient, ()>;
-const POLICY_LIMIT: usize = 64 * 1024;
 const MAX_TOOLS: usize = 256;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -148,111 +146,61 @@ enum ManagedPolicyMode {
 
 #[derive(Clone)]
 pub struct PolicyClient {
-    managed: Option<(crate::session_policy::Store, ManagedPolicyMode)>,
-    http: reqwest::Client,
-    url: Url,
-    token: Arc<str>,
+    store: Store,
+    mode: ManagedPolicyMode,
 }
+
 impl PolicyClient {
-    pub fn new(panel: &str, token: String) -> Result<Self> {
-        let mut url = endpoint(panel)?;
-        if url.query().is_some() || token.is_empty() {
-            return Err(ExternalError::Configuration);
-        }
-        url.set_path("/internal/runtime-settings/browser");
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|_| ExternalError::Configuration)?;
-        Ok(Self {
-            managed: None,
-            http,
-            url,
-            token: token.into(),
-        })
-    }
-    pub fn managed(store: crate::session_policy::Store) -> Self {
+    pub fn managed(store: Store) -> Self {
         Self {
-            managed: Some((store, ManagedPolicyMode::SharedExternal)),
-            http: reqwest::Client::new(),
-            url: Url::parse("http://localhost/").expect("valid fixed placeholder"),
-            token: Arc::from(""),
+            store,
+            mode: ManagedPolicyMode::SharedExternal,
         }
     }
+
     /// Named sessions use an independently configured endpoint and never
     /// inherit the unnamed external connector's enabled/disabled state.
-    pub fn named(store: crate::session_policy::Store) -> Self {
+    pub fn named(store: Store) -> Self {
         Self {
-            managed: Some((store, ManagedPolicyMode::NamedSession)),
-            http: reqwest::Client::new(),
-            url: Url::parse("http://localhost/").expect("valid fixed placeholder"),
-            token: Arc::from(""),
+            store,
+            mode: ManagedPolicyMode::NamedSession,
         }
     }
+
     async fn policy(&self) -> Result<ExternalPolicy> {
-        if let Some((store, mode)) = &self.managed {
-            let config = store
-                .read()
-                .await
-                .map_err(|_| ExternalError::PolicyUnavailable)?;
-            // The owner configuration, not Control Panel, is authoritative.
-            // An untransferred configured external endpoint must never be
-            // implicitly activated. Fresh internal-only installs can use the
-            // restrictive default until their owner policy is provisioned.
-            let policy = match mode {
-                ManagedPolicyMode::NamedSession => ExternalPolicy {
-                    external_enabled: !config.external_mcp_url.is_empty(),
-                    external_mcp_url: config.external_mcp_url,
+        let config = self
+            .store
+            .read()
+            .await
+            .map_err(|_| ExternalError::PolicyUnavailable)?;
+        // The owner configuration, not Control Panel, is authoritative.
+        // An untransferred configured external endpoint must never be
+        // implicitly activated. Fresh internal-only installs can use the
+        // restrictive default until their owner policy is provisioned.
+        let policy = match self.mode {
+            ManagedPolicyMode::NamedSession => ExternalPolicy {
+                external_enabled: !config.external_mcp_url.is_empty(),
+                external_mcp_url: config.external_mcp_url,
+                call_timeout_seconds: 300,
+                auto_disconnect_enabled: false,
+                idle_timeout_seconds: config.lease_policy.idle_timeout_seconds,
+                profile_dir_name: "Default".into(),
+                extension_token_configured: false,
+            },
+            ManagedPolicyMode::SharedExternal => match config.external_runtime_policy {
+                Some(policy) => policy,
+                None if config.external_mcp_url.is_empty() => ExternalPolicy {
+                    external_enabled: false,
+                    external_mcp_url: String::new(),
                     call_timeout_seconds: 300,
-                    // The named-session idle deadline is enforced by Sessions,
-                    // not the old low-level External::reap disconnect logic.
                     auto_disconnect_enabled: false,
-                    idle_timeout_seconds: config.lease_policy.idle_timeout_seconds,
+                    idle_timeout_seconds: 300,
                     profile_dir_name: "Default".into(),
                     extension_token_configured: false,
                 },
-                ManagedPolicyMode::SharedExternal => match config.external_runtime_policy {
-                    Some(policy) => policy,
-                    None if config.external_mcp_url.is_empty() => ExternalPolicy {
-                        external_enabled: false,
-                        external_mcp_url: String::new(),
-                        call_timeout_seconds: 300,
-                        auto_disconnect_enabled: false,
-                        idle_timeout_seconds: 300,
-                        profile_dir_name: "Default".into(),
-                        extension_token_configured: false,
-                    },
-                    None => return Err(ExternalError::PolicyUnavailable),
-                },
-            };
-            policy
-                .validate()
-                .map_err(|_| ExternalError::PolicyUnavailable)?;
-            return Ok(policy);
-        }
-        let response = self
-            .http
-            .get(self.url.clone())
-            .bearer_auth(self.token.as_ref())
-            .send()
-            .await
-            .map_err(|_| ExternalError::PolicyUnavailable)?;
-        if !response.status().is_success() {
-            return Err(ExternalError::PolicyUnavailable);
-        }
-        let mut stream = response.bytes_stream();
-        let mut data = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| ExternalError::PolicyUnavailable)?;
-            if chunk.len() > POLICY_LIMIT.saturating_sub(data.len()) {
-                return Err(ExternalError::PolicyUnavailable);
-            }
-            data.extend_from_slice(&chunk);
-        }
-        let policy: ExternalPolicy =
-            serde_json::from_slice(&data).map_err(|_| ExternalError::PolicyUnavailable)?;
+                None => return Err(ExternalError::PolicyUnavailable),
+            },
+        };
         policy
             .validate()
             .map_err(|_| ExternalError::PolicyUnavailable)?;

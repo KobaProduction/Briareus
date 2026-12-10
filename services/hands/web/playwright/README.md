@@ -10,7 +10,10 @@ Browser downloads share `SERVER_MOUNT_PATH/browser/downloads` with Server. Brows
 volumes remain unchanged. The unnamed external-browser runtime policy now belongs to
 `playwright_hand.configuration` in the same PostgreSQL used for managed sessions;
 its URL is distinct from the existing endpoint configured for named sessions.
-Neither connection fetches runtime authorization from Control Panel. Transfer the existing Panel policy using
+Neither connection fetches runtime authorization from Control Panel. The retired
+HTTP `PolicyClient` that queried `/internal/runtime-settings/browser` is
+removed; external MCP integration contracts now load and mutate only disposable
+Playwright owner-store policies, including negative and recovery scenarios. Transfer the existing Panel policy using
 `migrations/0002_external_owner_policy.sql` before the cutover. The migration
 preserves sessions, rights, prompt, and the original encrypted launcher token;
 it does not copy secret token material into the owner policy. Missing or invalid

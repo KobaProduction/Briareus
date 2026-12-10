@@ -25,7 +25,7 @@
     "docs/hands/analysis/analyzer-g.md": "bc273f772b9121355e4c905695629c32b9088610736999c5d72a74f928b71256",
     "docs/hands/analysis/analyzer-r.md": "86d0f1d829c1884e283db57620fa8d8e0a30d47f0766c6de683e1dad351fb56e",
     "docs/hands/analysis.md": "92543d387f4beb41eee6099e407952f6d6dac80d52d018bad9487560dd4ef133",
-    "docs/hands/browser.md": "0b0849f50a2a71bf2140962235a7f66e11fab8af47ca89fc1208e722b4533528",
+    "docs/hands/browser.md": "99b54c0207eda9fbe493901252749efb18648e764965e15bfb4f9a1a021443f4",
     "docs/hands/semantic.md": "3e0fa776a510fd1dbdf6798dc01b6e9b7814ab9dba11c49eb8fd4f503f956027",
     "docs/hands/server.md": "7eb9cc1663e2a6da8b97042f363e4e473e2273abfa6a74d83d88be778c49c01c",
     "docs/hands/skills.md": "18d9dcb538c5da42eb0d77112857bcf46f80ebea1def2557d420e477158af33d",
@@ -73,7 +73,7 @@
     "services/hands/skills-manager/README.md": "322c1168ee0736b05aadec4e6c7618a680a33c5fa5ff7c829a9cb03f966892fa",
     "services/hands/svc/github/README.md": "417b44c8f6fde38ba2423256a7eea688360e412b08a17a58f17048ad83ccabac",
     "services/hands/svc/gitlab/README.md": "25305f6f921234a46e854c6933403543ecb46d9b79795b5d6a332ef7a701533f",
-    "services/hands/web/playwright/README.md": "7bfc6739d851880323a900a059334e6c59851e31ae4d90aef8b1980ad6a93dca"
+    "services/hands/web/playwright/README.md": "74663d6cd3cc2a7b9f5a06c3dce36a045d4f82aea10657c6d957aa0eaaa7b7fa"
   },
   "original_files": {
     "AGENTS.md": "6cbdde4be1bcbda7634ec8fa313544153389a45d2e327685abea797be18fcd37",
@@ -99,7 +99,7 @@
     "docs/hands/analysis/analyzer-g.md": "bc273f772b9121355e4c905695629c32b9088610736999c5d72a74f928b71256",
     "docs/hands/analysis/analyzer-r.md": "86d0f1d829c1884e283db57620fa8d8e0a30d47f0766c6de683e1dad351fb56e",
     "docs/hands/analysis.md": "92543d387f4beb41eee6099e407952f6d6dac80d52d018bad9487560dd4ef133",
-    "docs/hands/browser.md": "0b0849f50a2a71bf2140962235a7f66e11fab8af47ca89fc1208e722b4533528",
+    "docs/hands/browser.md": "99b54c0207eda9fbe493901252749efb18648e764965e15bfb4f9a1a021443f4",
     "docs/hands/semantic.md": "3e0fa776a510fd1dbdf6798dc01b6e9b7814ab9dba11c49eb8fd4f503f956027",
     "docs/hands/server.md": "6d7d6d98bf1debc42c991cc99cfe6bbd69eedec3dda96eec34214f05050cc5e0",
     "docs/hands/skills.md": "18d9dcb538c5da42eb0d77112857bcf46f80ebea1def2557d420e477158af33d",
@@ -147,6 +147,6 @@
     "services/hands/skills-manager/README.md": "322c1168ee0736b05aadec4e6c7618a680a33c5fa5ff7c829a9cb03f966892fa",
     "services/hands/svc/github/README.md": "0636f5ddb4a34d060b7d6ca245f8b5fdbcfef3a0155ed65e1b97d91d0027c2da",
     "services/hands/svc/gitlab/README.md": "35f036b30332838fc6bdad60e1b5bd6b83f461b185324075b44b164e48374029",
-    "services/hands/web/playwright/README.md": "c8e2dd03cb4b707a3a78ece41cdfca39ffe34463aea10e2588d985e84aff6d86"
+    "services/hands/web/playwright/README.md": "d2b00b785e083642b078aba5aaecb7767acb32cf58bdac3c77ca1180a95be12f"
   }
 }

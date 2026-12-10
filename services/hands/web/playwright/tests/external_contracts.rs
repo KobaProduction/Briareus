@@ -1,24 +1,21 @@
-//! Real Streamable HTTP external peer plus the Control Panel policy route.
+//! Real Streamable HTTP external peer with owner-local SQLite policy.
 //! No upstream connection is made by ordinary status/catalog discovery.
-use axum::{
-    Json, Router,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    response::IntoResponse,
-    routing::get,
-};
 use briareus_hand_core::ServiceIdentity;
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
-use briareus_playwright::external::{External, PolicyClient};
+use briareus_playwright::{
+    external::{External, ExternalPolicy, PolicyClient},
+    session_policy::{Configuration, Store},
+};
 use rmcp::{
     ErrorData, ServerHandler,
     model::*,
     service::{RequestContext, RoleServer},
 };
 use serde_json::{Value, json};
+use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::Duration;
 
@@ -31,9 +28,6 @@ struct PeerState {
     slow: AtomicBool,
     stall_probe: AtomicBool,
     stall_action: AtomicBool,
-    timeout_seconds: AtomicU64,
-    token_configured: AtomicBool,
-    enabled: AtomicBool,
 }
 #[derive(Clone)]
 struct Peer(Arc<PeerState>);
@@ -134,29 +128,15 @@ impl ServerHandler for Peer {
         Ok(CallToolResponse::Complete(result))
     }
 }
-#[derive(Clone)]
-struct PolicyState {
-    peer: Arc<PeerState>,
-    url: String,
-}
-async fn policy(State(state): State<PolicyState>, headers: HeaderMap) -> impl IntoResponse {
-    if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer fixture-token") {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    Json(json!({"external_enabled":state.peer.enabled.load(Ordering::Relaxed),"external_mcp_url":state.url,
-        "call_timeout_seconds":state.peer.timeout_seconds.load(Ordering::Relaxed).max(1),"auto_disconnect_enabled":false,"idle_timeout_seconds":300,
-        "profile_dir_name":"Default","extension_token_configured":state.peer.token_configured.load(Ordering::Relaxed)})).into_response()
-}
 struct Fixture {
     external: External,
+    store: Store,
     peer: Arc<PeerState>,
     server: tokio::task::JoinHandle<()>,
 }
 impl Fixture {
     async fn new() -> Self {
         let peer = Arc::new(PeerState::default());
-        peer.enabled.store(true, Ordering::Relaxed);
-        peer.timeout_seconds.store(5, Ordering::Relaxed);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let upstream = private_mcp_router(
@@ -165,22 +145,44 @@ impl Fixture {
             "test".into(),
             PrivateMcpSettings::from_csv(None, None),
         );
-        let panel = Router::new()
-            .route("/internal/runtime-settings/browser", get(policy))
-            .with_state(PolicyState {
-                peer: peer.clone(),
-                url: format!("{base}/mcp?fixture=private-value"),
-            });
-        let server =
-            tokio::spawn(
-                async move { axum::serve(listener, upstream.merge(panel)).await.unwrap() },
-            );
-        let external = External::new(PolicyClient::new(&base, "fixture-token".into()).unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
+            .execute(&pool).await.unwrap();
+        let config = Configuration {
+            external_runtime_policy: Some(ExternalPolicy {
+                external_enabled: true,
+                external_mcp_url: format!("{base}/mcp?fixture=private-value"),
+                call_timeout_seconds: 5,
+                auto_disconnect_enabled: false,
+                idle_timeout_seconds: 300,
+                profile_dir_name: "Default".into(),
+                extension_token_configured: false,
+            }),
+            ..Configuration::default()
+        };
+        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
+            .bind(serde_json::to_string(&config).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let store = Store::Sqlite(pool);
+        let external = External::new(PolicyClient::managed(store.clone()));
         Self {
             external,
+            store,
             peer,
             server,
         }
+    }
+    async fn change_policy(&self, edit: impl FnOnce(&mut ExternalPolicy)) {
+        let mut config = self.store.read().await.unwrap();
+        edit(config.external_runtime_policy.as_mut().unwrap());
+        self.store.replace(config).await.unwrap();
     }
     async fn complete(&self) -> Value {
         tokio::time::timeout(Duration::from_secs(8), async {
@@ -246,7 +248,9 @@ async fn explicit_connect_and_namespace_without_implicit_sessions() {
 #[tokio::test]
 async fn failed_tab_probe_reuses_existing_mcp_session_without_new_approval() {
     let fixture = Fixture::new().await;
-    fixture.peer.timeout_seconds.store(1, Ordering::Relaxed);
+    fixture
+        .change_policy(|policy| policy.call_timeout_seconds = 1)
+        .await;
     fixture.peer.stall_probe.store(true, Ordering::Relaxed);
     fixture.external.connect().await.unwrap();
     let failed = fixture.complete().await;
@@ -268,7 +272,9 @@ async fn failed_tab_probe_reuses_existing_mcp_session_without_new_approval() {
 #[tokio::test]
 async fn timed_out_action_is_not_replayed_and_same_session_can_be_revalidated() {
     let fixture = Fixture::new().await;
-    fixture.peer.timeout_seconds.store(1, Ordering::Relaxed);
+    fixture
+        .change_policy(|policy| policy.call_timeout_seconds = 1)
+        .await;
     fixture.external.connect().await.unwrap();
     assert_eq!(fixture.complete().await["browser_ready"], true);
     fixture.peer.stall_action.store(true, Ordering::Relaxed);
@@ -305,10 +311,14 @@ async fn metadata_and_deadline_updates_do_not_drop_approved_session() {
     let before = fixture.complete().await;
     assert_eq!(before["session_connect_count"], 1);
 
-    // Updating Control Panel display metadata or a per-call deadline must not
+    // Updating owner-local display metadata or a per-call deadline must not
     // tear down the Chrome debugger and create another upstream session.
-    fixture.peer.token_configured.store(true, Ordering::Relaxed);
-    fixture.peer.timeout_seconds.store(1, Ordering::Relaxed);
+    fixture
+        .change_policy(|policy| policy.extension_token_configured = true)
+        .await;
+    fixture
+        .change_policy(|policy| policy.call_timeout_seconds = 1)
+        .await;
     let status = fixture.external.status().await.unwrap();
     assert_eq!(status["extension_token_configured"], true);
     assert_eq!(status["browser_ready"], true, "{status}");
@@ -344,7 +354,8 @@ async fn failed_probe_is_not_a_grant_and_disconnect_cancels_pending() {
     let status = f.external.status().await.unwrap();
     assert_eq!(status["connected"], false);
     assert_eq!(status["connecting"], false);
-    f.peer.enabled.store(false, Ordering::Relaxed);
+    f.change_policy(|policy| policy.external_enabled = false)
+        .await;
     let disabled = f.external.connect().await.unwrap();
     assert_eq!(disabled["ok"], false);
     assert_eq!(disabled["phase"], "disabled");

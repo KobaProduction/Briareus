@@ -68,9 +68,6 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
-        Self::with_external(None).await
-    }
-    async fn with_external(upstream: Option<String>) -> Self {
         let state = Arc::new(FixtureState::default());
         state.supervisor.store(20, Ordering::Relaxed);
         let app = Router::new()
@@ -78,13 +75,6 @@ impl Fixture {
             .route("/devtools/browser/fixture", get(socket))
             .route("/devtools/page/{id}", get(socket))
             .route("/RPC2", post(supervisor))
-            .route("/internal/runtime-settings/browser",get(move || {
-                let upstream=upstream.clone();
-                async move {
-                    axum::Json(json!({"external_enabled":upstream.is_some(),"external_mcp_url":upstream.unwrap_or_default(),"call_timeout_seconds":5,
-                        "auto_disconnect_enabled":false,"idle_timeout_seconds":300,"profile_dir_name":"Default","extension_token_configured":false}))
-                }
-            }))
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
@@ -2537,7 +2527,7 @@ mod unified {
             );
             let upstream_task =
                 tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let native = Fixture::with_external(Some(upurl.clone())).await;
+            let native = Fixture::new().await;
             let (root, browser) = browser_fixture(&native);
             let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
             sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)").execute(&pool).await.unwrap();
