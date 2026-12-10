@@ -25,6 +25,8 @@ export default {
     "webhookTitle": "GitHub Webhook",
     "webhookHint": "Автоматическая синхронизация этого одобренного источника после успешного запуска выбранного GitHub Actions workflow. Настройки и зашифрованный секрет принадлежат Skills Manager, Control Panel — только клиент управления.",
     "webhookRepoHint": "Репозиторий задаётся при создании источника GitHub. Для другого репозитория создайте отдельный источник.",
+    "webhookPublicOrigin": "Отдельный HTTPS-адрес вебхука",
+    "webhookPublicOriginHint": "Укажите настроенный в ingress HTTPS-адрес, ведущий напрямую на порт 8001 Skills Manager, не через Gateway. Адрес не сохраняется в реестре; он нужен только для копирования ссылки GitHub.",
     "webhookUrl": "Payload URL GitHub",
     "webhookCopyUrl": "Скопировать URL",
     "webhookBranch": "Ветка GitHub",

@@ -6,7 +6,6 @@ use super::{
     identity_routes,
     mcp::McpGateway,
     proxy::{Proxy, ProxyKind},
-    skills_webhook,
 };
 use crate::{
     application::browser_session::TICKET_PREFIX,
@@ -22,7 +21,7 @@ use axum::{
     extract::State,
     http::{Request, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{any, get, post},
+    routing::{any, get},
 };
 use std::{sync::Arc, time::Instant};
 
@@ -313,25 +312,9 @@ async fn observe(
     response
 }
 
-async fn receive_skills_webhook(
-    State(state): State<Arc<AppState>>,
-    request: Request<Body>,
-) -> Response {
-    if state.mode == GatewayMode::Public
-        && let Err(status) = state.auth.validate_mcp_headers(request.headers())
-    {
-        return status.into_response();
-    }
-    skills_webhook::forward(&state.directory, request).await
-}
-
 pub(crate) fn app(state: AppState) -> Router {
     let telemetry = state.telemetry.clone();
     Router::new()
-        .route(
-            "/knowledge/skills-manager/webhooks/github/{source}",
-            post(receive_skills_webhook),
-        )
         .route("/health", get(health))
         .route("/api/realtime", get(browser_sockets::realtime))
         .route("/api/browser/operator/ws", get(browser_sockets::operator))

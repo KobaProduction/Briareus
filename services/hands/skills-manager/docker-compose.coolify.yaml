@@ -31,6 +31,8 @@ services:
       VALKEY_PASSWORD: "${VALKEY_PASSWORD:?}"
       VALKEY_URL: "redis://valkey:6379/0"
       VALKEY_USERNAME: "${VALKEY_USERNAME:-default}"
+    expose:
+      - "8001"
     healthcheck:
       interval: 5s
       retries: 20

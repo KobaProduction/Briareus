@@ -16,9 +16,17 @@ const branch = ref("")
 const workflow = ref("")
 const secret = ref("")
 const revealSecret = ref(false)
+const webhookOrigin = ref("")
+const endpointPath = computed(() => "/webhooks/github/" + props.source.source.id)
 const payloadUrl = computed(() => {
-  if (typeof window === "undefined") return ""
-  return window.location.origin + "/knowledge/skills-manager/webhooks/github/" + props.source.source.id
+  try {
+    const raw = webhookOrigin.value.trim()
+    const url = new URL(raw)
+    if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) return ""
+    return url.origin + endpointPath.value
+  } catch {
+    return ""
+  }
 })
 const allowedToEnable = computed(() => props.source.settings.enabled
   && props.source.revisions.some(r => r.digest === props.source.active && r.approved && r.parent_revision === null))
@@ -116,10 +124,16 @@ async function save(): Promise<void> {
       </label>
       <p class="text-xs text-muted-foreground">{{ t("skills.webhookRepoHint") }}</p>
       <label class="block space-y-1 text-sm">
-        <span>{{ t("skills.webhookUrl") }}</span>
-        <input :value="payloadUrl" readonly class="w-full rounded-md border border-input bg-muted px-3 py-2 font-mono text-xs" />
+        <span>{{ t("skills.webhookPublicOrigin") }}</span>
+        <input v-model.trim="webhookOrigin" type="url" autocomplete="url" placeholder="https://webhooks.example.com"
+          class="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs" />
       </label>
-      <Button size="sm" variant="outline" :disabled="busy" @click="copy(payloadUrl)">{{ t("skills.webhookCopyUrl") }}</Button>
+      <p class="text-xs text-muted-foreground">{{ t("skills.webhookPublicOriginHint") }}</p>
+      <label class="block space-y-1 text-sm">
+        <span>{{ t("skills.webhookUrl") }}</span>
+        <input :value="payloadUrl || endpointPath" readonly class="w-full rounded-md border border-input bg-muted px-3 py-2 font-mono text-xs" />
+      </label>
+      <Button size="sm" variant="outline" :disabled="busy || !payloadUrl" @click="copy(payloadUrl)">{{ t("skills.webhookCopyUrl") }}</Button>
       <div class="grid gap-3 md:grid-cols-2">
         <label class="block space-y-1 text-sm">
           <span>{{ t("skills.webhookBranch") }}</span>

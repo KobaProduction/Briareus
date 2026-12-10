@@ -17,6 +17,10 @@ services:
       - no-new-privileges:true
     tmpfs:
       - /tmp:size=16m
+    # Dedicated webhook-only HTTP port. Private by default; the operator can
+    # attach a distinct HTTPS ingress without exposing MCP or /private routes.
+    expose:
+      - "8001"
     environment:
       PORT: "8000"
       BIND_HOST: "0.0.0.0"

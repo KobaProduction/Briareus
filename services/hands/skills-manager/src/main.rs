@@ -3,7 +3,7 @@ mod config;
 mod mcp;
 mod webhook;
 
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 
 use axum::{Router, routing::get};
 use briareus_hand_core::{DiscoveryRegistry, ServiceIdentity, Telemetry};
@@ -26,13 +26,26 @@ fn hand_router(
     service_token: &str,
     otel_enabled: bool,
 ) -> anyhow::Result<Router> {
-    let webhook_router = webhook::router(store.clone(), service_token)?;
     Ok(private_mcp_router(handler, identity, environment, private_http)
         .merge(briareus_skills_registry::routes::router(store, service_token)?)
-        .merge(webhook_router)
         .route("/health/observability", get(move || async move {
             axum::Json(serde_json::json!({"otel_enabled": otel_enabled, "audit_owner": "gateway", "enabled": false, "queued_events": 0, "accepted_events": 0, "accepted_batches": 0, "failed_batches": 0, "dropped_events": 0}))
         })))
+}
+
+async fn serve_endpoints(
+    address: SocketAddr,
+    app: Router,
+    webhook_app: Router,
+) -> anyhow::Result<()> {
+    let private = tokio::net::TcpListener::bind(address).await?;
+    // Webhook-only ingress is independently routed by Coolify, not by Gateway.
+    let webhook = tokio::net::TcpListener::bind(SocketAddr::new(address.ip(), 8001)).await?;
+    tokio::try_join!(
+        axum::serve(private, app).with_graceful_shutdown(shutdown_signal()),
+        axum::serve(webhook, webhook_app).with_graceful_shutdown(shutdown_signal()),
+    )?;
+    Ok(())
 }
 
 #[tokio::main]
@@ -79,6 +92,7 @@ async fn main() -> anyhow::Result<()> {
         &config.discovery.environment,
     );
     let handler = SkillsManager::new(store.clone(), telemetry.clone()).with_identity(identity_key);
+    let webhook_app = webhook::router(store.clone(), &config.service_token)?;
     let app = hand_router(
         handler,
         store,
@@ -93,7 +107,6 @@ async fn main() -> anyhow::Result<()> {
         &config.identity,
         &Uuid::new_v4().simple().to_string(),
     )?;
-    let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let (stop, receiver) = watch::channel(false);
     let registration = if let Some(discovery) = discovery {
         discovery.announce().await?;
@@ -101,9 +114,7 @@ async fn main() -> anyhow::Result<()> {
     } else {
         None
     };
-    let result = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await;
+    let result = serve_endpoints(config.listen, app, webhook_app).await;
     let _ = stop.send(true);
     if let Some(registration) = registration {
         let _ = registration.await;

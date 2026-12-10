@@ -25,6 +25,8 @@ export default {
     "webhookTitle": "GitHub Webhook",
     "webhookHint": "Synchronize this approved source after the selected GitHub Actions workflow succeeds. Skills Manager owns settings and encrypted secrets; Control Panel only administers them.",
     "webhookRepoHint": "The repository is set when creating the GitHub source. Add another source for another repository.",
+    "webhookPublicOrigin": "Dedicated webhook HTTPS origin",
+    "webhookPublicOriginHint": "Enter the HTTPS origin routed directly to Skills Manager port 8001, bypassing Gateway. This address is only used to assemble the GitHub URL and is not stored in the registry.",
     "webhookUrl": "GitHub Payload URL",
     "webhookCopyUrl": "Copy URL",
     "webhookBranch": "GitHub branch",

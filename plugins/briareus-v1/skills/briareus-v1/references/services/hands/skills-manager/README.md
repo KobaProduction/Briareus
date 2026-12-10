@@ -76,15 +76,21 @@ included.
 
 After creating and approving a GitHub source, use Control Panel → Skills
 Manager → **GitHub Webhook** for that source. Configure the branch, workflow
-file path and a fresh random secret, save, then copy the per-source Payload URL
-`https://<gateway-origin>/knowledge/skills-manager/webhooks/github/{source}`
-into GitHub repository Settings → Webhooks. Select `application/json`, enabled
-TLS verification, and **Workflow runs** only. The previously shown generic
-`/webhooks/github` URL is not the final per-source endpoint.
+file path and a fresh random secret, save, and choose a separate HTTPS origin
+configured to route **directly to the Skills Manager webhook listener on port 8001**.
+The GitHub Payload URL is
+`https://<dedicated-webhook-host>/webhooks/github/{source}`.
+In GitHub repository Settings → Webhooks select `application/json`, enabled
+TLS verification, and **Workflow runs** only. The UI assembles the final URL
+from the origin supplied by the operator; it does not invent a public domain.
 
-The public Gateway allows only the exact POST prefix and safe source ID,
-checks its canonical Host/Origin policy, strips cookies/credentials and
-forwards to the discovered Hand. The Hand verifies GitHub's raw-body
+Skills Manager runs two independent HTTP listeners within its own process:
+port 8000 for its existing private MCP and operator API, and port 8001 for
+**only** the webhook receiver. The independent public HTTPS ingress must route
+only to port 8001; do not publish port 8000 or any `/private/skills/*` route.
+Gateway has no special webhook handler and does not proxy webhook traffic.
+No new independent runtime container or database is introduced.
+The Hand verifies GitHub's raw-body
 `X-Hub-Signature-256` before reading event contents. It allows only success
 on the selected branch and exact workflow file with the same repository;
 other event types are ignored. The signed `ping` is acknowledged.
