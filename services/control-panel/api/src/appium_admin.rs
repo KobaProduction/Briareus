@@ -1,6 +1,8 @@
 //! Authenticated Panel client for the independent, owner-managed Appium registry.
 //! No database access, user-selected upstream host or public MCP tool mutation.
+mod health;
 use crate::{admin::ApiError, identity::ServiceToken};
+pub(crate) use health::run_health_projection;
 use reqwest::{Client, Method, Url, header};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -106,6 +108,7 @@ impl ManagementClient {
         let response = self
             .http
             .get(url)
+            .timeout(Duration::from_secs(5))
             .send()
             .await
             .map_err(|_| ApiError::unavailable())?;

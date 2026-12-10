@@ -16,6 +16,7 @@ use uuid::Uuid;
 use valkey::{Operation, Outage, Valkey};
 
 pub const TOPICS: &[&str] = &[
+    "appium.health",
     "browser.runtime",
     "browser.sessions",
     "gateway.calls",

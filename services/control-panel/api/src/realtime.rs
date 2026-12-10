@@ -101,7 +101,7 @@ async fn close(socket: &mut WebSocket, code: u16) {
 async fn snapshot(s: &AdminState, topic: &str) -> Option<Envelope> {
     // Fan out the API's one node-wide Gateway read. A new browser must never
     // issue its own Gateway audit request on subscription/reconnect.
-    if matches!(topic, "gateway.calls" | "system.metrics") {
+    if matches!(topic, "gateway.calls" | "system.metrics" | "appium.health") {
         return s.core.events.snapshot(topic).await;
     }
     let value = match topic {

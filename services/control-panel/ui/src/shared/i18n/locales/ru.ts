@@ -1,11 +1,11 @@
 export default {
   appium: {
     title: "Appium — устройства и провайдеры",
-    description: "Подключайте внешние Appium Server и разрешённые Android/iOS-устройства без перезапуска MCP Hand.",
+    description: "Управление разрешёнными Android и iOS устройствами.",
     add: "Добавить устройство", edit: "Изменить", remove: "Удалить",
-    checking: "Проверка соединения…", ready: "Appium Server доступен", offline: "Appium Server недоступен",
+    checking: "Проверка…", ready: "Доступен", offline: "Недоступен", statusUnknown: "Статус недоступен",
     loading: "Загрузка профилей…", unavailable: "Реестр Appium недоступен.",
-    count: "Настроено устройств: {count}", empty: "Нет разрешённых устройств.",
+    devices: "Устройства", serverStatus: "Сервер", count: "Всего: {count}", empty: "Нет разрешённых устройств.",
     profileId: "ID профиля", platform: "Платформа", deviceId: "ID устройства / UDID",
     deviceName: "Название устройства", serverUrl: "Адрес Appium Server", appId: "Пакет / Bundle ID",
     activity: "Activity Android", save: "Сохранить", saving: "Сохранение…", cancel: "Отмена",
@@ -20,7 +20,6 @@ export default {
     verificationRequired: "Чтобы сохранить изменения, сначала проверьте устройство.",
     verificationFailed: "Устройство не удалось подтвердить. Профиль не сохранён.",
     verificationHint: "Проверка создаёт короткую WebDriver-сессию и удаляет её. При неопределённом результате Hand защищает устройство от повторного захвата до проверки удаления.",
-    lifecycleHint: "Список обновляется через события. Доступность серверов проверяется автоматически; существующие сеансы не перезапускаются.",
   },
   skills: {
     "updateLibrary": "Обновить библиотеку",

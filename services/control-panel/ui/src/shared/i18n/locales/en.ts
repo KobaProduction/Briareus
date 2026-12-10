@@ -1,11 +1,11 @@
 export default {
   appium: {
     title: "Appium — devices and providers",
-    description: "Connect external Appium Servers and approved Android/iOS devices without restarting the MCP Hand.",
+    description: "Manage approved Android and iOS devices.",
     add: "Add device", edit: "Edit", remove: "Remove",
-    checking: "Checking connection…", ready: "Appium Server reachable", offline: "Appium Server unavailable",
+    checking: "Checking…", ready: "Reachable", offline: "Unavailable", statusUnknown: "Status unavailable",
     loading: "Loading profiles…", unavailable: "Appium registry is unavailable.",
-    count: "Configured devices: {count}", empty: "No approved devices.",
+    devices: "Devices", serverStatus: "Server", count: "Total: {count}", empty: "No approved devices.",
     profileId: "Profile ID", platform: "Platform", deviceId: "Device ID / UDID",
     deviceName: "Device name", serverUrl: "Appium Server URL", appId: "Package / Bundle ID",
     activity: "Android activity", save: "Save", saving: "Saving…", cancel: "Cancel",
@@ -20,7 +20,6 @@ export default {
     verificationRequired: "Verify the device before saving changes.",
     verificationFailed: "Device verification failed. The profile was not saved.",
     verificationHint: "The test opens a short WebDriver session and deletes it. An uncertain remote result fences the device against another claim until cleanup is verified.",
-    lifecycleHint: "The registry updates through events. Server availability is checked automatically; existing sessions are not restarted.",
   },
   skills: {
     "updateLibrary": "Update library",

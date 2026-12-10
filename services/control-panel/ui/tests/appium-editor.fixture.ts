@@ -1,5 +1,6 @@
 /** Synthetic Appium dialog/event acceptance. All API traffic is blocked. */
 import { createApp, h } from "vue"
+import { TooltipProvider } from "reka-ui"
 import "@/app/styles.css"
 import type { AppiumProfile, AppiumRegistry } from "@/shared/api/appium"
 import { appiumTargetSignature, sameAppiumTarget } from "@/pages/services/virtualization/appium/profile-target"
@@ -24,7 +25,7 @@ let registry: AppiumRegistry = {
     device_id: "emulator-5554", device_name: "Existing Android", app_id: "com.android.settings", activity: ".Settings" }],
 }
 const fixture = {
-  reads: 0, verifications: 0, saves: 0, failedProbes: 0, health: 0,
+  reads: 0, verifications: 0, saves: 0, failedProbes: 0, healthEvents: 0,
   failNextVerification: false,
   verifySlow: false,
   releaseVerification: () => undefined,
@@ -32,17 +33,21 @@ const fixture = {
   externalChange: () => {
     registry = { ...registry, revision: registry.revision + 1,
       profiles: registry.profiles.map(p => p.id === "android-test" ? { ...p, device_name: "Updated from another operator" } : p) }
+    publishHealth(true)
     eventBus.publishMock("management.events", "appium.profiles.updated", { revision: registry.revision })
   },
   current: () => clone(registry),
 }
-Object.assign(window, { appiumEditorFixture: fixture })
-eventBus.setSessionActive(true)
-appiumApi.read = async () => { fixture.reads++; return clone(registry) }
-appiumApi.check = async profileId => {
-  fixture.health++
-  return { profile_id: profileId, ready: true }
+function publishHealth(ready: boolean): void {
+  fixture.healthEvents++
+  eventBus.publishMock("appium.health", "snapshot", {
+    revision: registry.revision, checked_at: new Date().toISOString(),
+    servers: registry.profiles.map(profile => ({ profile_id: profile.id, ready })),
+  })
 }
+Object.assign(window, { appiumEditorFixture: Object.assign(fixture, { publishHealth }) })
+eventBus.setSessionActive(true)
+appiumApi.read = async () => { fixture.reads++; publishHealth(true); return clone(registry) }
 appiumApi.verify = async candidate => {
   fixture.verifications++
   if (fixture.verifySlow) {
@@ -66,9 +71,16 @@ appiumApi.save = async update => {
     if (proof !== "fixture-proof:" + appiumTargetSignature(profile)) throw Error("Synthetic proof mismatch")
   }
   registry = { revision: registry.revision + 1, profiles: clone(update.profiles) }
+  publishHealth(true)
   eventBus.publishMock("management.events", "appium.profiles.updated", { revision: registry.revision })
   return clone(registry)
 }
 i18n.global.locale.value = "en"
-const app = createApp({ render: () => h("main", { class: "p-4" }, [h(AppiumPage), h(ConfirmationHost)]) })
+const app = createApp({ render: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-4" }, [h(AppiumPage), h(ConfirmationHost)]) }) })
+app.config.errorHandler = (error, _, info) => {
+  const target = document.createElement("pre")
+  target.id = "fixture-error"
+  target.textContent = "FIXTURE_ERROR: " + String(error) + " / " + info
+  document.body.appendChild(target)
+}
 app.use(i18n); app.mount("#app")

@@ -185,6 +185,7 @@ impl Runtime {
             tokio::spawn(s.core.events.clone().listen()),
             tokio::spawn(s.core.events.clone().listen_playwright()),
             tokio::spawn(s.telemetry.clone().run()),
+            tokio::spawn(crate::appium_admin::run_health_projection(s.clone())),
         ];
         let state = s.clone();
         tasks.push(tokio::spawn(async move {
@@ -210,8 +211,7 @@ impl Runtime {
         }));
         let state = s.clone();
         tasks.push(tokio::spawn(async move {
-            // Exactly one bounded Gateway audit read per API node every five
-            // seconds, regardless of tab count. The Gateway never calls Panel.
+            // Gateway audit is read once per API node, not per connected tab.
             let mut cadence = tokio::time::interval(Duration::from_secs(5));
             cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut previous: Option<serde_json::Value> = None;

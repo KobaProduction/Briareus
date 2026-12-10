@@ -163,6 +163,19 @@ updates it emits `appium.profiles.updated` over the existing authenticated
 manual refresh. A missing Hand/database fails explicitly, not via a Panel
 fallback. Public MCP agents cannot edit this registry.
 
+Appium availability is projected by one bounded **node-wide API worker**
+every 60 seconds, independently of open browser tabs. The worker performs a
+single protected owner-registry read and deduplicated short-timeout status
+checks per distinct approved Appium Server (at most 32 concurrent checks).
+It publishes revisioned `appium.health` snapshots through the existing
+authenticated Gateway-proxied realtime topic, with explicit unavailable
+signals. The initial subscription receives the latest cached event without
+per-subscriber probes. Failed checks are **unknown**, not asserted offline,
+and the projection contains only profile ID, boolean/null readiness and
+revision/time metadata; private URLs, UDIDs and credentials do not enter
+the broadcast. This is read-only and does not open or close WebDriver
+sessions. Appium Hand operation remains independent of Control Panel.
+
 ## Shared live Gateway audit snapshots (#598)
 
 The Panel API is a read client of Gateway's protected latest-100 **tool-call**

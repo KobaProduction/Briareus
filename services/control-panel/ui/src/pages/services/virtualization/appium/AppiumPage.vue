@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
-import { CircleCheck, CircleX, LoaderCircle, Pencil, Plus, Trash2 } from "lucide-vue-next"
+import { CircleCheck, LoaderCircle, Plus } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import { appiumApi, type AppiumProfile, type AppiumRegistry } from "@/shared/api/appium"
 import { appiumTargetSignature } from "./profile-target"
+import { appiumReadiness, parseAppiumHealth, type AppiumHealthSnapshot } from "./appium-health"
+import AppiumActions from "./AppiumActions.vue"
+import AppiumStatus from "./AppiumStatus.vue"
 import { eventBus } from "@/shared/events/bus"
 import { confirmAction, requestConfirmation } from "@/shared/ui/confirmation"
 import AppDialog from "@/shared/ui/AppDialog.vue"
 import Button from "@/shared/ui/Button.vue"
+import DataTable from "@/shared/ui/DataTable.vue"
+import type { DataTableColumn } from "@/shared/ui/table"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 
 const { t } = useI18n()
@@ -24,7 +29,18 @@ function invalidateProof(): void {
   verificationProof.value = ""
   verifiedSignature.value = ""
 }
-const statuses = reactive<Record<string, boolean | undefined>>({})
+const health = ref<AppiumHealthSnapshot | null>(null)
+const healthUnavailable = ref(false)
+const columns = computed<DataTableColumn[]>(() => [
+  { key: "device_name", dataIndex: "device_name", title: t("appium.deviceName") },
+  { key: "platform", title: t("appium.platform"), width: 110, sortable: false },
+  { key: "status", title: t("appium.serverStatus"), width: 195, sortable: false },
+  { key: "actions", title: t("common.actions"), width: 112, align: "right", sortable: false },
+])
+function profileStatus(id: string) {
+  if (!eventBus.topicReady("appium.health") || healthUnavailable.value) return "unknown"
+  return appiumReadiness(health.value, snapshot.value?.revision, id)
+}
 const editing = ref<string | null>(null)
 const baseline = ref<AppiumProfile | null>(null)
 const formOpen = ref(false)
@@ -72,10 +88,10 @@ let disposed = false
 let syncing = false
 let pendingSync = false
 let verificationRun = 0
-let healthGeneration = 0
-let pollTimer = 0
 let stopEvents: (() => void) | null = null
 let stopReady: (() => void) | null = null
+let stopHealth: (() => void) | null = null
+let stopHealthReady: (() => void) | null = null
 
 watch(currentTarget, () => {
   verificationRun += 1
@@ -83,27 +99,6 @@ watch(currentTarget, () => {
   verifyError.value = ""
 }, { flush: "sync" })
 
-// Health is a read of already-approved profiles, not an operator-controlled
-// arbitrary URL probe. Four workers bound the periodic private HTTP fanout.
-async function updateHealth(): Promise<void> {
-  const rows = snapshot.value?.profiles ?? []
-  const generation = ++healthGeneration
-  const queue = rows.map(row => row.id)
-  for (const id of Object.keys(statuses)) if (!queue.includes(id)) delete statuses[id]
-  if (document.hidden || disposed) return
-  async function worker(): Promise<void> {
-    while (queue.length && !disposed && generation === healthGeneration) {
-      const id = queue.shift()!
-      try {
-        const ready = (await appiumApi.check(id)).ready
-        if (!disposed && generation === healthGeneration) statuses[id] = ready
-      } catch {
-        if (!disposed && generation === healthGeneration) statuses[id] = false
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(4, queue.length) }, () => worker()))
-}
 function reconcileWhenReady(): void {
   if (pendingSync && !formOpen.value && !saving.value && !verifying.value) void reconcile()
 }
@@ -119,7 +114,6 @@ async function reconcile(): Promise<void> {
     if (formOpen.value || saving.value || verifying.value) { pendingSync = true; return }
     snapshot.value = received
     error.value = ""
-    void updateHealth()
   } catch (caught) {
     if (!disposed) error.value = caught instanceof Error ? caught.message : t("appium.unavailable")
   } finally {
@@ -199,7 +193,6 @@ async function save(): Promise<void> {
     baseline.value = null
     invalidateProof()
     feedback.value = t("appium.saved")
-    void updateHealth()
   } catch (caught) {
     formError.value = caught instanceof Error ? caught.message : t("appium.unavailable")
     pendingSync = true
@@ -220,7 +213,6 @@ async function remove(profile: AppiumProfile): Promise<void> {
         profiles: snapshot.value.profiles.filter(p => p.id !== profile.id),
         verifications: [],
       })
-      delete statuses[profile.id]
       feedback.value = t("appium.deleted")
     } catch (caught) {
       error.value = caught instanceof Error ? caught.message : t("appium.unavailable")
@@ -237,64 +229,70 @@ onMounted(() => {
   stopReady = watch(() => eventBus.topicReady("management.events"), (ready, before) => {
     if (ready && !before) void reconcile()
   })
+  stopHealth = eventBus.subscribe("appium.health", event => {
+    if (event.type === "unavailable") { healthUnavailable.value = true; return }
+    if (event.type !== "snapshot") return
+    health.value = parseAppiumHealth(event.data)
+    healthUnavailable.value = !health.value
+  })
+  stopHealthReady = watch(() => eventBus.topicReady("appium.health"), ready => {
+    if (!ready) { health.value = null; healthUnavailable.value = true }
+    else if (!health.value) healthUnavailable.value = false
+  })
   void reconcile()
-  pollTimer = window.setInterval(() => {
-    if (document.hidden) return
-    if (!eventBus.topicReady("management.events")) void reconcile()
-    else void updateHealth()
-  }, 60000)
 })
 onBeforeUnmount(() => {
   disposed = true
-  healthGeneration += 1
   verificationRun += 1
   window.clearTimeout(verificationExpiryTimer)
-  window.clearInterval(pollTimer)
   stopEvents?.()
   stopReady?.()
+  stopHealth?.()
+  stopHealthReady?.()
 })
 </script>
 
 <template>
   <div class="space-y-5">
-    <PageHeader :title="t('appium.title')" :description="t('appium.description')">
-      <Button size="sm" :disabled="loading || saving || formOpen || !snapshot || (snapshot?.profiles.length ?? 0) >= 256" @click="openEditor()">
-        <Plus class="mr-2 size-4" />{{ t("appium.add") }}
-      </Button>
-    </PageHeader>
+    <PageHeader :title="t('appium.title')" :description="t('appium.description')" />
     <p v-if="error" role="alert" class="rounded-md border border-destructive/50 p-3 text-sm text-destructive">{{ error }}</p>
     <p v-if="feedback" role="status" class="text-sm text-muted-foreground">{{ feedback }}</p>
     <p v-if="loading && !snapshot" role="status" class="text-sm text-muted-foreground">{{ t("appium.loading") }}</p>
     <p v-if="!loading && !snapshot" class="text-sm text-muted-foreground">{{ t("appium.unavailable") }}</p>
-    <div v-if="snapshot" class="space-y-3">
-      <p class="text-sm text-muted-foreground">{{ t("appium.count", { count: snapshot.profiles.length }) }}</p>
-      <p v-if="!hasProfiles" class="text-sm text-muted-foreground">{{ t("appium.empty") }}</p>
-      <div v-for="profile in snapshot.profiles" :key="profile.id" class="rounded-lg border border-border p-4 space-y-3">
-        <div class="flex flex-wrap items-start justify-between gap-3">
-          <div class="min-w-0 space-y-1">
-            <h2 class="font-medium break-words">{{ profile.device_name }}</h2>
-            <p class="text-sm text-muted-foreground">{{ profile.platform === "android" ? "Android" : "iOS" }} · {{ profile.id }}</p>
-            <p v-if="statuses[profile.id] === undefined" role="status" class="flex items-center gap-1 text-xs text-muted-foreground"><LoaderCircle class="size-3 animate-spin" />{{ t("appium.checking") }}</p>
-            <p v-else-if="statuses[profile.id]" role="status" class="flex items-center gap-1 text-xs text-emerald-500"><CircleCheck class="size-3" />{{ t("appium.ready") }}</p>
-            <p v-else role="status" class="flex items-center gap-1 text-xs text-destructive"><CircleX class="size-3" />{{ t("appium.offline") }}</p>
-          </div>
-          <div class="flex gap-2">
-            <Button size="sm" variant="outline" :disabled="saving || formOpen" @click="openEditor(profile)">
-              <Pencil class="mr-1 size-4" />{{ t("appium.edit") }}
-            </Button>
-            <Button size="sm" variant="ghost" :disabled="saving || formOpen" @click="remove(profile)">
-              <Trash2 class="mr-1 size-4" />{{ t("appium.remove") }}
-            </Button>
-          </div>
+    <section v-if="snapshot" class="space-y-3" :aria-label="t('appium.devices')">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h2 class="text-base font-semibold">{{ t("appium.devices") }}</h2>
+          <p class="text-xs text-muted-foreground">{{ t("appium.count", { count: snapshot.profiles.length }) }}</p>
         </div>
-        <dl class="grid gap-2 text-sm sm:grid-cols-2">
-          <div><dt class="text-muted-foreground">{{ t("appium.serverUrl") }}</dt><dd class="break-all">{{ profile.server_url }}</dd></div>
-          <div><dt class="text-muted-foreground">{{ t("appium.deviceId") }}</dt><dd class="break-all">{{ profile.device_id }}</dd></div>
-          <div><dt class="text-muted-foreground">{{ t("appium.appId") }}</dt><dd class="break-all">{{ profile.app_id }}</dd></div>
-        </dl>
+        <Button size="sm" :disabled="loading || saving || formOpen || snapshot.profiles.length >= 256" @click="openEditor()">
+          <Plus class="mr-2 size-4" aria-hidden="true" />{{ t("appium.add") }}
+        </Button>
       </div>
-    </div>
-
+      <p v-if="!hasProfiles" role="status" class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">{{ t("appium.empty") }}</p>
+      <div v-if="hasProfiles" class="hidden md:block">
+        <DataTable :columns="columns" :table-label="t('appium.devices')" :data-source="snapshot.profiles" row-key="id" auto-height>
+          <template #bodyCell="{ column, record }">
+            <span v-if="column.key === 'device_name'" class="min-w-0 truncate font-medium">{{ record.device_name }}</span>
+            <span v-else-if="column.key === 'platform'">{{ record.platform === 'android' ? 'Android' : 'iOS' }}</span>
+            <AppiumStatus v-else-if="column.key === 'status'" :state="profileStatus(record.id)" />
+            <AppiumActions v-else-if="column.key === 'actions'" :disabled="saving || formOpen" @edit="openEditor(record)" @remove="remove(record)" />
+          </template>
+        </DataTable>
+      </div>
+      <div v-if="hasProfiles" class="grid gap-3 md:hidden">
+        <article v-for="profile in snapshot.profiles" :key="profile.id" class="min-w-0 space-y-3 rounded-xl border border-border/70 bg-card p-3 shadow-sm">
+          <div class="flex min-w-0 items-start justify-between gap-2">
+            <div class="min-w-0 space-y-1">
+              <h3 class="break-words text-sm font-medium">{{ profile.device_name }}</h3>
+              <p class="text-xs text-muted-foreground">{{ profile.platform === 'android' ? 'Android' : 'iOS' }}</p>
+            </div>
+            <AppiumActions :disabled="saving || formOpen" @edit="openEditor(profile)" @remove="remove(profile)" />
+          </div>
+          <AppiumStatus :state="profileStatus(profile.id)" />
+        </article>
+      </div>
+    </section>
     <AppDialog :open="formOpen" :busy="saving || verifying" :title="editing ? t('appium.edit') : t('appium.add')" width="720px" :close-label="t('appium.cancel')" @close="closeEditor">
       <form class="space-y-4" @submit.prevent="save">
         <p class="text-sm text-muted-foreground">{{ t("appium.formHint") }}</p>
@@ -340,6 +338,5 @@ onBeforeUnmount(() => {
         <Button :disabled="!canSave" @click="save">{{ saving ? t("appium.saving") : t("appium.save") }}</Button>
       </template>
     </AppDialog>
-    <p class="text-sm text-muted-foreground">{{ t("appium.lifecycleHint") }}</p>
   </div>
 </template>

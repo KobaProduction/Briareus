@@ -126,13 +126,26 @@ short-lived verification proof; changing only the name does not.
 Failures stay visible in the modal without losing the draft.
 
 There is no manual Reload/Refresh or row Check button. Saved profiles are
-reconciled from the authoritative Hand through the existing authenticated
-`management.events` WebSocket topic, with reconnect reconciliation and a
-bounded fallback read if the topic is unavailable. Approved server readiness
-is probed automatically in the background without attempting a new device
-session. The same saved IDs immediately appear in agent MCP reads. The
-browser does not persist server addresses, lease IDs or credentials. This
-is **Appium WebDriver profile** administration, not generic VM lifecycle.
+reconciled from the authoritative Hand through the authenticated
+`management.events` WebSocket topic and recovered after a subscribed
+reconnect; the browser never polls the owner registry. A single Control Panel
+API worker per node checks the approved Appium Servers every 60 seconds,
+deduplicates profiles sharing a server and publishes bounded `appium.health`
+snapshots over that same authenticated WebSocket. The browser does not issue
+periodic health requests. A missing check or disconnected event stream displays
+an **unknown**, never fabricated offline, status. Readiness is distinct from
+real W3C device verification and does not create, restart or delete sessions.
+
+The Devices section places **Add device** next to its heading. A compact
+TanStack table appears on desktop and a card list on mobile, following the
+responsive table/card pattern established in Intents Web App. Both show only
+the display name, Android/iOS platform, readiness and Edit/Delete actions.
+Profile IDs, private server addresses, device UDIDs and Package/Bundle IDs
+remain available inside the authenticated modal editor only. The same saved
+IDs immediately appear in agent MCP reads; no additional connector or new
+session is needed. The browser does not persist server addresses, lease IDs
+or credentials. This is **Appium WebDriver profile** administration, not
+generic VM lifecycle.
 The panel remains an optional administration client. The isolated browser
 `tests/check-appium-editor.html` verifies add/edit modal, invalid probe,
 proof reset, event reconciliation, RU and 320px layout; it does not simulate

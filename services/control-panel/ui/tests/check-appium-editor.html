@@ -8,7 +8,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms)),doc=()=>frame.contentDocument,w
 const report=s=>out.textContent+="\n"+s,assert=(v,m)=>{if(!v)throw Error(m)};
 async function until(fn,message){for(let i=0;i<120;i++){if(fn())return;await sleep(50)}throw Error(message)}
 const dialog=()=>doc().querySelector('[role="dialog"]');
-const button=name=>{const target=[...doc().querySelectorAll('button')].find(b=>b.textContent.trim()===name);assert(target,'Missing button '+name);return target};
+const button=name=>{const target=[...doc().querySelectorAll('button')].find(b=>(b.textContent.trim()===name||b.getAttribute('aria-label')===name)&&b.getClientRects().length>0);assert(target,'Missing button '+name);return target};
 function input(label,value){const element=[...dialog().querySelectorAll("label")].find(l=>l.textContent.includes(label))?.querySelector("input");assert(element,'Missing '+label);element.value=value;element.dispatchEvent(new(win().Event)("input",{bubbles:true}))}
 try{
  frame.src="/admin/tests/appium-editor.fixture.html";
@@ -16,6 +16,11 @@ try{
  await until(()=>doc().body.textContent.includes("Existing Android"),"Appium page missing");
  const f=win().appiumEditorFixture;assert(f&&f.reads>0,"No synthetic API fixture");
  assert(!doc().body.textContent.includes("Refresh"),"Manual refresh button still present");
+ assert(!doc().body.textContent.includes("The registry updates through events"),"Unwanted lifecycle text present");
+ await until(()=>doc().body.textContent.includes("Reachable"),"Realtime Appium health missing");
+ f.publishHealth(false);await until(()=>doc().body.textContent.includes("Unavailable"),"Offline health event not rendered");
+ f.publishHealth(true);await until(()=>doc().body.textContent.includes("Reachable"),"Recovered health event not rendered");
+ report("PASS shared realtime health and recovery without per-view polling");
  button("Add device").click();await until(()=>dialog(),"Add dialog missing");
  assert(button("Save").disabled,"Unverified add incorrectly enabled");
  input("Profile ID","android-new");input("Device name","Android fixture");input("Device ID / UDID","emulator-5556");
@@ -53,9 +58,16 @@ try{
  f.externalChange();await until(()=>doc().body.textContent.includes("Updated from another operator"),"Realtime mutation did not reconcile");
  assert(f.reads>=3,"No authoritative event-triggered read");
  report("PASS automatic event-based reconciliation without refresh");
+ frame.style.width="900px";
+ await until(()=>win().innerWidth===900,"Desktop width unavailable");
+ const table=doc().querySelector('[role="table"]');
+ assert(table&&table.getClientRects().length>0,"Visible desktop table missing");
+ assert(!table.textContent.includes("emulator-5554")&&!table.textContent.includes("com.android.settings"),"Hidden technical IDs leaked to table");
+ report("PASS desktop compact device table");
  f.setLocale("ru");
  frame.style.width="320px";
  await until(()=>win().innerWidth===320,"Mobile width unavailable");
+ assert(doc().querySelector('article')?.getClientRects().length>0,"Mobile device card missing");
  button("Изменить").click();await until(()=>dialog(),"Russian edit dialog missing");
  const rect=dialog().getBoundingClientRect();
  assert(rect.left>=-1&&rect.right<=321,"320px modal clips");
