@@ -70,6 +70,13 @@ export function serviceConnectionUrl(
   const url = new URL(path, origin)
   return url.origin === origin && !url.search && !url.hash ? url.href : null
 }
+/** Reuse the same verified public MCP origin as the Connections page. */
+export function libraryWebhookUrl(mcpPath: string | null | undefined, sourceId: string, origin: string): string | null {
+  if (!mcpPath?.endsWith("/mcp") || mcpPath === "/mcp") return null
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(sourceId) || sourceId.includes("--")) return null
+  if (!serviceConnectionUrl(mcpPath, origin) || !origin.startsWith("https://")) return null
+  return serviceConnectionUrl(mcpPath.slice(0, -4) + "/webhooks/github/" + sourceId, origin)
+}
 export function serviceForRoute(path: string): string | null {
   const [root, child] = path.split("/")
   if (root === "services" && child) {

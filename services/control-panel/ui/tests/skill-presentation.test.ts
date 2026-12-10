@@ -54,9 +54,9 @@ describe("Skills Manager human-friendly presentation", () => {
 describe("Skills Manager webhook URL presentation", () => {
   test("displays the owner-generated URL as output, not an editable field", () => {
     const panel = readFileSync(new URL("../src/pages/services/knowledge/skills-manager/SkillWebhookPanel.vue", import.meta.url), "utf8")
-    expect(panel).toContain('<output v-if="data.url"')
-    expect(panel).toContain('@click="copy(data.url!)"')
-    expect(panel).not.toContain('input :value="data.url"')
+    expect(panel).toContain('<output v-if="webhookUrl"')
+    expect(panel).toContain('@click="copy(webhookUrl!)"')
+    expect(panel).not.toContain('input :value="webhookUrl"')
     expect(panel).not.toContain('v-model="webhookOrigin"')
   })
 })

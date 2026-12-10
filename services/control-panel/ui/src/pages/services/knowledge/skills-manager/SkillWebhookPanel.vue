@@ -2,10 +2,17 @@
 import { computed, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { type SkillWebhookInfo, type SourceInfo, skillsApi } from "@/shared/api/skills"
+import { useServiceCatalog } from "@/shared/services/store"
+import { libraryWebhookUrl } from "@/shared/services/catalog"
 import Button from "@/shared/ui/Button.vue"
 
 const props = defineProps<{ source: SourceInfo; writable: boolean }>()
 const { t } = useI18n()
+const serviceCatalog = useServiceCatalog()
+const webhookUrl = computed(() => {
+  if (typeof location === "undefined") return null
+  return libraryWebhookUrl(serviceCatalog.service("skills-manager")?.mcp_path, props.source.source.id, location.origin)
+})
 const data = ref<SkillWebhookInfo | null>(null)
 const busy = ref(false)
 const error = ref("")
@@ -101,9 +108,9 @@ async function save(): Promise<void> {
     <template v-if="data">
       <div class="space-y-2">
         <p class="text-sm font-medium">{{ t("skills.webhookUrl") }}</p>
-        <output v-if="data.url" class="block select-all break-all rounded-md border border-border bg-muted px-3 py-2 font-mono text-xs" aria-live="polite">{{ data.url }}</output>
+        <output v-if="webhookUrl" class="block select-all break-all rounded-md border border-border bg-muted px-3 py-2 font-mono text-xs" aria-live="polite">{{ webhookUrl }}</output>
         <p v-else role="status" class="text-xs text-muted-foreground">{{ t("skills.webhookUrlUnavailable") }}</p>
-        <Button size="sm" variant="outline" :disabled="busy || !data.url" @click="copy(data.url!)">{{ t("skills.webhookCopyUrl") }}</Button>
+        <Button size="sm" variant="outline" :disabled="busy || !webhookUrl" @click="copy(webhookUrl!)">{{ t("skills.webhookCopyUrl") }}</Button>
       </div>
       <label class="block space-y-1 text-sm">
         <span>{{ t("skills.webhookBranch") }}</span>

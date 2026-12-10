@@ -49,6 +49,13 @@ services:
       timeout: 3s
     image: "briareus-v1-skills-manager:local"
     init: true
+    labels:
+      - "traefik.http.routers.bria-skills-github-hook.rule=PathPrefix(`/knowledge/skills-manager/webhooks/github/`)"
+      - traefik.http.routers.bria-skills-github-hook.entrypoints=https
+      - traefik.http.routers.bria-skills-github-hook.tls=true
+      - traefik.http.routers.bria-skills-github-hook.priority=10000
+      - traefik.http.routers.bria-skills-github-hook.service=bria-skills-github-hook
+      - traefik.http.services.bria-skills-github-hook.loadbalancer.server.port=8001
     networks:
       default: {}
     read_only: true

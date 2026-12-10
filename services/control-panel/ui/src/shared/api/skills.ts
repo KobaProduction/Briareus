@@ -72,7 +72,6 @@ export interface SkillWebhookInfo {
   enabled: boolean
   needs_rekey: boolean
   branch: string
-  url: string | null
   updated_at: number
   last_delivery_status: string | null
   last_delivery_error: string | null

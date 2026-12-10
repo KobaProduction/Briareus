@@ -80,13 +80,21 @@ signing secret. Saving first-time configuration enables automatic updates.
 The Hand uses the library's existing repository; no extra repository field or
 GitHub Actions workflow path is required.
 
-The Hand returns a **complete HTTPS Payload URL** from Coolify's
-runtime `SERVICE_URL_SKILLS_MANAGER_MCP_HAND` and the selected library ID.
-Coolify generates that unsuffixed runtime value from the owner Compose
-directive `SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001: /`.
-The UI presents the complete URL as non-editable text with a Copy button,
-not a form field or a relative path. If the ingress has no valid HTTPS origin,
-the URL remains explicitly unavailable until Coolify DNS/TLS is configured.
+The Control Panel renders the **complete HTTPS Payload URL** from the same
+source as the **Connections** screen: the discovered Skills Manager MCP path
+and the authenticated browser HTTPS origin. It changes the final `/mcp` path
+to `/webhooks/github/{source}` using the already-selected library ID. No Coolify
+URL variable, private Hand address, editable hostname, or separate webhook
+domain is used in the UI. The URL is non-editable text with a Copy button.
+
+The Skills Manager Compose owner adds a higher-priority Traefik HTTPS
+path-prefix router for `/knowledge/skills-manager/webhooks/github/` on the
+existing public origin, forwarding **only** to the independent webhook
+listener on port 8001. That router takes precedence over the Gateway generic
+root router; Gateway code is unchanged. The route does not expose the private
+MCP/admin port 8000, and the Hand still rejects unsigned or wrong-repository
+GitHub deliveries. Confirm the live proxy route and TLS after deployment;
+computing a URL does not itself prove public reachability.
 In GitHub repository Settings → Webhooks select `application/json`, enable
 TLS verification and select **Pushes**. This separate ingress routes only to
 the webhook-only listener on port 8001; the private MCP/admin port 8000 stays

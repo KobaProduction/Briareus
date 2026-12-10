@@ -246,7 +246,12 @@ pub fn router(store: SkillStore, service_token: &str) -> anyhow::Result<Router> 
     };
     tokio::spawn(worker(store, crypto, notify));
     Ok(Router::new()
-        .route("/webhooks/github/{source}", post(receive))
+        // The canonical public route shares the origin already shown for MCP
+        // connections; a higher-priority edge path router targets this Hand.
+        .route(
+            "/knowledge/skills-manager/webhooks/github/{source}",
+            post(receive),
+        )
         .with_state(state))
 }
 
@@ -258,6 +263,43 @@ mod tests {
         database::{Database, DatabaseSettings},
         webhook_config::WebhookUpdate,
     };
+
+    #[tokio::test]
+    async fn canonical_public_route_only_exposes_signed_webhook_admission() {
+        let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+            .await
+            .unwrap();
+        db.initialize_empty().await.unwrap();
+        db.prepare_webhooks().await.unwrap();
+        let store = SkillStore::new(db.clone());
+        let router = super::router(store, "fixture-service-token").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{address}");
+        let signed_path = "/knowledge/skills-manager/webhooks/github/ai-agent-workflow";
+        let result = client
+            .post(format!("{url}{signed_path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status().as_u16(), 401);
+        let private = client
+            .get(format!("{url}/private/skills/sources"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(private.status().as_u16(), 404);
+        let old_alias = client
+            .post(format!("{url}/webhooks/github/ai-agent-workflow"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(old_alias.status().as_u16(), 404);
+        server.abort();
+        db.close().await;
+    }
 
     #[test]
     fn exact_hmac_and_signature_shape_are_required() {
@@ -345,7 +387,6 @@ mod tests {
             enabled: true,
             needs_rekey: false,
             branch: "main".into(),
-            url: None,
             updated_at: 1,
             last_delivery_status: None,
             last_delivery_error: None,

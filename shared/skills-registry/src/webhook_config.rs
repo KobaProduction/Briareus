@@ -52,7 +52,6 @@ pub struct WebhookPublic {
     pub enabled: bool,
     pub needs_rekey: bool,
     pub branch: String,
-    pub url: Option<String>,
     pub updated_at: i64,
     pub last_delivery_status: Option<String>,
     pub last_delivery_error: Option<String>,
@@ -93,40 +92,6 @@ pub(crate) fn valid_branch(value: &str) -> bool {
 
 fn default_enabled() -> bool {
     true
-}
-
-/// Coolify generates an unsuffixed service URL for the _8001 Compose route.
-/// Resolve from system-owned routing only, never from Control Panel or Host.
-fn public_url(source: &str) -> Option<String> {
-    let generated = std::env::var("SERVICE_URL_SKILLS_MANAGER_MCP_HAND").ok();
-    let explicit = std::env::var("SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001").ok();
-    configured_public_url(source, generated.as_deref(), explicit.as_deref())
-}
-
-fn configured_public_url(
-    source: &str,
-    generated: Option<&str>,
-    explicit: Option<&str>,
-) -> Option<String> {
-    generated
-        .and_then(|origin| verified_url(source, origin))
-        .or_else(|| explicit.and_then(|origin| verified_url(source, origin)))
-}
-
-fn verified_url(source: &str, candidate: &str) -> Option<String> {
-    let mut url = reqwest::Url::parse(candidate).ok()?;
-    if url.scheme() != "https"
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return None;
-    }
-    url.set_path(&format!("/webhooks/github/{source}"));
-    Some(url.into())
 }
 
 fn valid_secret(value: &str) -> bool {
@@ -197,7 +162,6 @@ impl SkillStore {
                 enabled: enabled && usable,
                 needs_rekey: !usable,
                 branch,
-                url: public_url(source),
                 updated_at,
                 last_delivery_status,
                 last_delivery_error,
@@ -212,7 +176,6 @@ impl SkillStore {
             enabled: false,
             needs_rekey: false,
             branch: String::new(),
-            url: public_url(source),
             updated_at: 0,
             last_delivery_status,
             last_delivery_error,
@@ -375,35 +338,6 @@ mod tests {
         SourceSpec,
         database::{Database, DatabaseSettings},
     };
-
-    #[test]
-    fn webhook_url_uses_coolify_runtime_name_and_never_uses_an_untrusted_host() {
-        let expected = "https://skills.example.org/webhooks/github/library";
-        assert_eq!(
-            configured_public_url("library", Some("https://skills.example.org/"), Some("/")),
-            Some(expected.into())
-        );
-        assert_eq!(
-            configured_public_url("library", Some("http://insecure.example/"), None),
-            None
-        );
-        assert_eq!(
-            configured_public_url("library", None, Some("https://skills.example.org/")),
-            Some(expected.into())
-        );
-    }
-
-    #[test]
-    fn webhook_url_is_absolute_and_uses_only_the_configured_https_origin() {
-        assert_eq!(
-            verified_url("library", "https://skills.example.org/").as_deref(),
-            Some("https://skills.example.org/webhooks/github/library")
-        );
-        assert!(verified_url("library", "/webhooks/github/library").is_none());
-        assert!(verified_url("library", "http://skills.example.org/").is_none());
-        assert!(verified_url("library", "https://skills.example.org/private/").is_none());
-        assert!(verified_url("library", "https://secret@skills.example.org/").is_none());
-    }
 
     #[tokio::test]
     async fn cipher_and_metadata_hide_and_persist_secret() {

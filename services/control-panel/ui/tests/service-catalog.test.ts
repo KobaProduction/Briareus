@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   groupedServices,
   serviceConnectionUrl,
+  libraryWebhookUrl,
   serviceForRoute,
   servicePath,
   serviceDisplayGroup,
@@ -85,6 +86,16 @@ describe("discovered MCP catalog", () => {
     expect(appium.mcp_path).toBe("/virtualization/appium/mcp")
     expect(serviceConnectionUrl(appium.mcp_path, "https://briareus.tmb.koba.nexus"))
       .toBe("https://briareus.tmb.koba.nexus/virtualization/appium/mcp")
+  })
+  test("library webhook URL reuses exact MCP connection origin and service path", () => {
+    const origin = "https://briareus.tmb.koba.nexus"
+    const path = "/knowledge/skills-manager/mcp"
+    expect(libraryWebhookUrl(path, "ai-agent-workflow", origin))
+      .toBe(origin + "/knowledge/skills-manager/webhooks/github/ai-agent-workflow")
+    expect(libraryWebhookUrl(path, "ai-agent-workflow", "http://unsafe.test")).toBeNull()
+    expect(libraryWebhookUrl("//evil.example/mcp", "ai-agent-workflow", origin)).toBeNull()
+    expect(libraryWebhookUrl(path, "../other", origin)).toBeNull()
+    expect(libraryWebhookUrl(path, "ai-agent-workflow?access_token=x", origin)).toBeNull()
   })
   test("Skills Manager belongs to an independent Knowledge group", () => {
     const skills: McpServiceDescriptor = { id: "skills-manager", name: "Skills Manager", group: "knowledge", connected: true, mcp_path: "/knowledge/skills-manager/mcp" }

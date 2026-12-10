@@ -17,15 +17,24 @@ services:
       - no-new-privileges:true
     tmpfs:
       - /tmp:size=16m
-    # Dedicated webhook-only HTTP port. Private by default; the operator can
-    # attach a distinct HTTPS ingress without exposing MCP or /private routes.
+    # Only the webhook path is forwarded from the same public HTTPS origin as
+    # the MCP Connections page. Traefik routes this path to the Hand's dedicated
+    # webhook-only listener; Gateway and its MCP routing are not modified.
+    # A specific path router outranks the Gateway's generic / router.
+    labels:
+      - 'traefik.http.routers.bria-skills-github-hook.rule=PathPrefix(`/knowledge/skills-manager/webhooks/github/`)'
+      - 'traefik.http.routers.bria-skills-github-hook.entrypoints=https'
+      - 'traefik.http.routers.bria-skills-github-hook.tls=true'
+      - 'traefik.http.routers.bria-skills-github-hook.priority=10000'
+      - 'traefik.http.routers.bria-skills-github-hook.service=bria-skills-github-hook'
+      - 'traefik.http.services.bria-skills-github-hook.loadbalancer.server.port=8001'
     expose:
       - "8001"
     environment:
       PORT: "8000"
       BIND_HOST: "0.0.0.0"
-      # Coolify-managed public route (HTTPS requires TLS/DNS acceptance): port 8001 is webhook-only.
-      # No public route is declared for the private MCP/admin port 8000.
+      # Retain this generated ingress for proxy network attachment on port 8001;
+      # the canonical public URL is derived from the Connections origin, not this value.
       SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001: /
       OTEL_SERVICE_NAME: briareus-skills-manager
       RUST_MCP_DISCOVERY_ENABLED: "true"
