@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import { CircleCheck, CircleX, LoaderCircle, Pencil, Plus, Trash2 } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import { appiumApi, type AppiumProfile, type AppiumRegistry } from "@/shared/api/appium"
+import { appiumTargetSignature } from "./profile-target"
 import { eventBus } from "@/shared/events/bus"
 import { confirmAction, requestConfirmation } from "@/shared/ui/confirmation"
 import AppDialog from "@/shared/ui/AppDialog.vue"
@@ -42,8 +43,11 @@ const normalized = (profile: AppiumProfile): AppiumProfile => ({
   activity: profile.platform === "ios" ? null : profile.activity?.trim() ?? "",
 })
 const signature = computed(() => JSON.stringify(normalized(draft)))
+const currentTarget = computed(() => appiumTargetSignature(normalized(draft)))
 const dirty = computed(() => Boolean(baseline.value) && signature.value !== JSON.stringify(normalized(baseline.value!)))
-const verified = computed(() => Boolean(verificationProof.value) && verifiedSignature.value === signature.value)
+const requiresVerification = computed(() => !editing.value || !baseline.value
+  || currentTarget.value !== appiumTargetSignature(normalized(baseline.value)))
+const verified = computed(() => Boolean(verificationProof.value) && verifiedSignature.value === currentTarget.value)
 const hasProfiles = computed(() => (snapshot.value?.profiles.length ?? 0) > 0)
 const valid = (p: AppiumProfile): boolean => {
   const clean = normalized(p)
@@ -59,8 +63,10 @@ const valid = (p: AppiumProfile): boolean => {
 const duplicate = computed(() => (snapshot.value?.profiles ?? []).some(profile =>
   profile.id === draft.id && profile.id !== editing.value))
 const canVerify = computed(() => formOpen.value && Boolean(snapshot.value) && valid(draft)
-  && dirty.value && !duplicate.value && !saving.value && !verifying.value)
-const canSave = computed(() => canVerify.value && verified.value)
+  && dirty.value && requiresVerification.value && !duplicate.value && !saving.value && !verifying.value)
+const canSave = computed(() => formOpen.value && Boolean(snapshot.value) && valid(draft)
+  && dirty.value && !duplicate.value && !saving.value && !verifying.value
+  && (!requiresVerification.value || verified.value))
 
 let disposed = false
 let syncing = false
@@ -71,10 +77,7 @@ let pollTimer = 0
 let stopEvents: (() => void) | null = null
 let stopReady: (() => void) | null = null
 
-watch([
-  () => draft.id, () => draft.platform, () => draft.server_url, () => draft.device_id,
-  () => draft.device_name, () => draft.app_id, () => draft.activity,
-], () => {
+watch(currentTarget, () => {
   verificationRun += 1
   invalidateProof()
   verifyError.value = ""
@@ -154,7 +157,7 @@ async function closeEditor(): Promise<void> {
 async function verifyCandidate(): Promise<void> {
   if (!canVerify.value || !snapshot.value) return
   const revision = snapshot.value.revision
-  const checkedSignature = signature.value
+  const checkedSignature = currentTarget.value
   const run = ++verificationRun
   verifying.value = true
   invalidateProof()
@@ -162,7 +165,7 @@ async function verifyCandidate(): Promise<void> {
   formError.value = ""
   try {
     const result = await appiumApi.verify({ revision, profile: normalized(draft) })
-    if (run !== verificationRun || !formOpen.value || checkedSignature !== signature.value) return
+    if (run !== verificationRun || !formOpen.value || checkedSignature !== currentTarget.value) return
     if (result.ready && result.proof) {
       verificationProof.value = result.proof
       verifiedSignature.value = checkedSignature
@@ -188,7 +191,8 @@ async function save(): Promise<void> {
   formError.value = ""
   try {
     snapshot.value = await appiumApi.save({
-      revision: previous.revision, profiles, verifications: [{ id: profile.id, proof: verificationProof.value }],
+      revision: previous.revision, profiles,
+      verifications: requiresVerification.value ? [{ id: profile.id, proof: verificationProof.value }] : [],
     })
     formOpen.value = false
     editing.value = null
@@ -321,14 +325,14 @@ onBeforeUnmount(() => {
         <p v-else-if="!valid(draft)" class="text-sm text-muted-foreground">{{ t("appium.invalid") }}</p>
         <p v-if="verifying" role="status" class="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle class="size-4 animate-spin" />{{ t("appium.verifyingDevice") }}</p>
         <p v-else-if="verified" role="status" class="flex items-center gap-2 text-sm text-emerald-500"><CircleCheck class="size-4" />{{ t("appium.deviceVerified") }}</p>
-        <p v-else-if="dirty && valid(draft)" class="text-sm text-muted-foreground">{{ t("appium.verificationRequired") }}</p>
+        <p v-else-if="requiresVerification && dirty && valid(draft)" class="text-sm text-muted-foreground">{{ t("appium.verificationRequired") }}</p>
         <p v-if="verifyError" role="alert" class="text-sm text-destructive">{{ verifyError }}</p>
         <p v-if="formError" role="alert" class="text-sm text-destructive">{{ formError }}</p>
-        <p class="text-xs text-muted-foreground">{{ t("appium.verificationHint") }}</p>
+        <p v-if="requiresVerification" class="text-xs text-muted-foreground">{{ t("appium.verificationHint") }}</p>
       </form>
       <template #footer>
         <Button variant="ghost" :disabled="saving || verifying" @click="closeEditor">{{ t("appium.cancel") }}</Button>
-        <Button variant="outline" :disabled="!canVerify" @click="verifyCandidate">
+        <Button v-if="requiresVerification" variant="outline" :disabled="!canVerify" @click="verifyCandidate">
           <LoaderCircle v-if="verifying" class="mr-2 size-4 animate-spin" />
           <CircleCheck v-else-if="verified" class="mr-2 size-4 text-emerald-500" />
           {{ t("appium.verifyDevice") }}

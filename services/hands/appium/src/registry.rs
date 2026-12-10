@@ -415,14 +415,14 @@ async fn update(
         let verified = manager.proofs.lock().map_err(|_| Failure::Storage)?;
         let now = Instant::now();
         for profile in profiles.iter() {
-            if current.profiles.iter().any(|old| old == profile) {
+            if current.profiles.iter().any(|old| old.same_target(profile)) {
                 continue;
             }
             if !update.verifications.iter().any(|v| {
                 v.id == profile.id
                     && verified.get(&v.proof).is_some_and(|proof| {
                         proof.revision == update.revision
-                            && proof.profile == *profile
+                            && proof.profile.same_target(profile)
                             && proof.expiry > now
                     })
             }) {

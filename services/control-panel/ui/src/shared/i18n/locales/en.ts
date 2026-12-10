@@ -13,7 +13,7 @@ export default {
     saved: "Verified device saved in the Hand registry.",
     deleted: "Device removed from the Hand registry.",
     removeConfirm: "Remove {name} from the Appium registry? An active or uncertain reservation prevents removal.",
-    formHint: "Adding and editing require real verification of the selected device. Active devices cannot be edited.",
+    formHint: "New devices and changes to the server, UDID, platform or app require verification. Changing just the display name does not.",
     verifyDevice: "Verify device", verifyingDevice: "Creating a test session, checking UI and closing it…",
     deviceVerified: "Device verified; test session closed.",
     discardConfirm: "Close and discard the device edits?",

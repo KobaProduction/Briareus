@@ -225,7 +225,9 @@ impl<F: Factory> Sessions<F> {
                 .map_err(|_| Failure::Storage)?
                 .unwrap_or_default();
             for current in catalog.profiles.iter() {
-                let unchanged = updated.get(&current.id).is_ok_and(|new| new == current);
+                let unchanged = updated
+                    .get(&current.id)
+                    .is_ok_and(|new| current.same_target(new));
                 if unchanged {
                     continue;
                 }
@@ -239,7 +241,10 @@ impl<F: Factory> Sessions<F> {
                 }
             }
             for p in updated.iter() {
-                let same = catalog.profiles.get(&p.id).is_ok_and(|old| old == p);
+                let same = catalog
+                    .profiles
+                    .get(&p.id)
+                    .is_ok_and(|old| old.same_target(p));
                 if !same {
                     affected.push(p.clone());
                 }

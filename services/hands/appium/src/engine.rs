@@ -15,6 +15,15 @@ use url::Url;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
+const CREATE_TIMEOUT: Duration = Duration::from_secs(210);
+
+fn request_timeout(method: &Method, segments: &[&str]) -> Duration {
+    if *method == Method::POST && segments == ["session"] {
+        CREATE_TIMEOUT
+    } else {
+        REQUEST_TIMEOUT
+    }
+}
 const MAX_REPLY: usize = 8 * 1024 * 1024;
 const MAX_SCREENSHOT: usize = 5 * 1024 * 1024;
 const W3C_ELEMENT_KEY: &str = "element-6066-11e4-a52e-4f735466cecf";
@@ -72,7 +81,8 @@ impl WebDriver {
         payload: Option<Value>,
     ) -> Result<Option<Value>, Error> {
         let url = self.endpoint(segments)?;
-        let mut builder = self.http.request(method, url);
+        let timeout = request_timeout(&method, segments);
+        let mut builder = self.http.request(method, url).timeout(timeout);
         if let Some(json) = payload {
             builder = builder.json(&json);
         }
@@ -284,5 +294,25 @@ impl Client for WebDriver {
             return Err(Error::Uncertain);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[test]
+    fn slow_android_session_creation_does_not_inflate_other_command_deadlines() {
+        assert_eq!(request_timeout(&Method::POST, &["session"]), CREATE_TIMEOUT);
+        assert_eq!(CREATE_TIMEOUT, Duration::from_secs(210));
+        for (method, segments) in [
+            (Method::GET, vec!["status"]),
+            (Method::GET, vec!["session", "fixture", "source"]),
+            (Method::DELETE, vec!["session", "fixture"]),
+            (Method::POST, vec!["session", "fixture", "back"]),
+        ] {
+            assert_eq!(request_timeout(&method, &segments), REQUEST_TIMEOUT);
+        }
+        assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(90));
     }
 }

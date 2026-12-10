@@ -2,6 +2,7 @@
 import { createApp, h } from "vue"
 import "@/app/styles.css"
 import type { AppiumProfile, AppiumRegistry } from "@/shared/api/appium"
+import { appiumTargetSignature, sameAppiumTarget } from "@/pages/services/virtualization/appium/profile-target"
 
 if (!["127.0.0.1", "server-mcp-hand", "10.0.38.15"].includes(location.hostname)) throw Error("isolated browser fixture only")
 window.__BRIAREUS_CONTROL_PANEL_UI_CONFIG__ = { preview: true, telemetry: { enabled: false }, events: { mode: "mock" } }
@@ -54,15 +55,15 @@ appiumApi.verify = async candidate => {
     fixture.failedProbes++
     return { ready: false, proof: null }
   }
-  return { ready: true, proof: "fixture-proof:" + JSON.stringify(candidate.profile) }
+  return { ready: true, proof: "fixture-proof:" + appiumTargetSignature(candidate.profile) }
 }
 appiumApi.save = async update => {
   fixture.saves++
   if (update.revision !== registry.revision) throw Error("Synthetic registry conflict")
   for (const profile of update.profiles) {
-    if (registry.profiles.some(old => JSON.stringify(old) === JSON.stringify(profile))) continue
+    if (registry.profiles.some(old => sameAppiumTarget(old, profile))) continue
     const proof = update.verifications.find(v => v.id === profile.id)?.proof
-    if (proof !== "fixture-proof:" + JSON.stringify(profile)) throw Error("Synthetic proof mismatch")
+    if (proof !== "fixture-proof:" + appiumTargetSignature(profile)) throw Error("Synthetic proof mismatch")
   }
   registry = { revision: registry.revision + 1, profiles: clone(update.profiles) }
   eventBus.publishMock("management.events", "appium.profiles.updated", { revision: registry.revision })

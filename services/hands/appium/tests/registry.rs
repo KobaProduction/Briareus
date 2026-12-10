@@ -35,6 +35,104 @@ fn configured(id: &str, port: u16) -> Value {
         "app_id":"com.android.settings","activity":".Settings"
     })
 }
+
+async fn assert_metadata_edits(
+    registry: &RegistryStore,
+    http: &reqwest::Client,
+    url: &str,
+    token: &str,
+    port: u16,
+    state_root: &std::path::Path,
+) {
+    // Metadata-only updates do not need another WebDriver verification.
+    let renamed = rename_without_probe(registry, http, url, token, port).await;
+    rename_while_leased(registry, &renamed, state_root).await;
+    assert_stale_metadata_rejected(http, url, token, &renamed).await;
+}
+
+async fn rename_without_probe(
+    registry: &RegistryStore,
+    http: &reqwest::Client,
+    url: &str,
+    token: &str,
+    port: u16,
+) -> Value {
+    let mut renamed = configured("ready", port);
+    renamed["device_name"] = json!("Friendly Android label");
+    let response = http
+        .put(url)
+        .bearer_auth(token)
+        .json(&json!({"revision":4,"profiles":[renamed.clone()],"verifications":[]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let snapshot: Value = response.json().await.unwrap();
+    assert_eq!(snapshot["revision"], 5);
+    assert_eq!(
+        snapshot["profiles"][0]["device_name"],
+        "Friendly Android label"
+    );
+    assert_eq!(registry.current().await.unwrap().revision, 5);
+    renamed
+}
+
+async fn rename_while_leased(
+    registry: &RegistryStore,
+    renamed: &Value,
+    state_root: &std::path::Path,
+) {
+    let path = state_root.join("metadata-lease.json");
+    let sessions =
+        Sessions::with_state_file(profiles(json!([renamed.clone()])), FakeFactory, path).unwrap();
+    sessions.create("active-android", "ready").await.unwrap();
+    let mut updated = renamed.clone();
+    updated["device_name"] = json!("Renamed while active");
+    assert_eq!(
+        sessions
+            .apply_profiles(5, profiles(json!([updated.clone()])), registry)
+            .await
+            .unwrap(),
+        6
+    );
+    assert_retarget_denied(&sessions, registry, &updated).await;
+    sessions.close("active-android", "ready").await.unwrap();
+    let current = registry.current().await.unwrap();
+    assert_eq!(current.revision, 6);
+    assert_eq!(current.profiles[0].device_name, "Renamed while active");
+}
+
+async fn assert_retarget_denied(
+    sessions: &Sessions<FakeFactory>,
+    registry: &RegistryStore,
+    current: &Value,
+) {
+    let mut retargeted = current.clone();
+    retargeted["device_id"] = json!("emulator-9999");
+    assert!(matches!(
+        sessions
+            .apply_profiles(6, profiles(json!([retargeted])), registry)
+            .await,
+        Err(Failure::Busy)
+    ));
+}
+
+async fn assert_stale_metadata_rejected(
+    http: &reqwest::Client,
+    url: &str,
+    token: &str,
+    renamed: &Value,
+) {
+    let stale = http
+        .put(url)
+        .bearer_auth(token)
+        .json(&json!({"revision":5,"profiles":[renamed.clone()],"verifications":[]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status().as_u16(), 409);
+}
+
 #[tokio::test]
 async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_lease() {
     let tmp = tempfile::tempdir().unwrap();
@@ -194,11 +292,7 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
         .unwrap();
     });
     let candidate = configured("ready", status_port);
-    let verify_url = format!(
-        "http://{}{}",
-        url.trim_start_matches("http://").split('/').next().unwrap(),
-        briareus_appium::registry::VERIFY_PATH
-    );
+    let verify_url = url.replace(MANAGEMENT_PATH, briareus_appium::registry::VERIFY_PATH);
     let forbidden = http
         .post(&verify_url)
         .json(&json!({"revision":3,"profile":candidate}))
@@ -226,7 +320,7 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
             .unwrap()
     );
     let mut tampered = candidate.clone();
-    tampered["device_name"] = json!("different unverified name");
+    tampered["app_id"] = json!("com.android.calculator");
     let invalid_proof = http
         .put(&url)
         .bearer_auth(token)
@@ -237,10 +331,12 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
         .unwrap();
     assert_eq!(invalid_proof.status().as_u16(), 422);
     assert_eq!(registry.current().await.unwrap().revision, 3);
+    let mut renamed_after_probe = candidate.clone();
+    renamed_after_probe["device_name"] = json!("Edited after successful probe");
     let changed = http
         .put(&url)
         .bearer_auth(token)
-        .json(&json!({"revision":3,"profiles":[candidate],
+        .json(&json!({"revision":3,"profiles":[renamed_after_probe],
             "verifications":[{"id":"ready","proof":proof}]}))
         .send()
         .await
@@ -324,6 +420,8 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
         .unwrap();
     assert_eq!(retry.status().as_u16(), 409);
     assert_eq!(registry.current().await.unwrap().revision, 4);
+    // Metadata changes remain safe even while a device session is reserved.
+    assert_metadata_edits(&registry, &http, &url, token, status_port, tmp.path()).await;
     failing_server.abort();
     status_server.abort();
     server.abort();

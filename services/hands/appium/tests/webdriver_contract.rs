@@ -79,6 +79,11 @@ mod appium_test_helpers {
                         || caps["appium:automationName"] == "XCUITest"
                 );
                 assert!(caps["platformName"] == "Android" || caps["platformName"] == "iOS");
+                if caps["platformName"] == "Android" {
+                    assert_eq!(caps["appium:uiautomator2ServerLaunchTimeout"], 120_000);
+                } else {
+                    assert!(caps.get("appium:uiautomator2ServerLaunchTimeout").is_none());
+                }
                 json!({"value":{"sessionId":"fixture-sess-1","capabilities":caps}})
             }
             (Method::GET, "/session/fixture-sess-1/source") => {

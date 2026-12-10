@@ -118,9 +118,11 @@ Appium Server/device pairs without restarting the Rust Hand. Changed or
 removed profiles are rejected while reserved or uncertain; stale revisions
 return a conflict and defer reconciliation until unsaved modal edits are
 closed. Add and Edit reuse the existing `AppDialog` with busy-safe focus and
-errors, matching provider account administration. The Save button remains
-disabled until the precise draft passes the Hand's real WebDriver
-create/UI/delete probe; changing a field invalidates its short-lived proof.
+errors, matching provider account administration. New devices and changes to connection-critical fields require the Hand's
+real WebDriver create/UI/delete probe before Save is enabled. Editing only
+the display name needs no repeated WebDriver session; it preserves the
+remote target and current lease. A change to the target invalidates the
+short-lived verification proof; changing only the name does not.
 Failures stay visible in the modal without losing the draft.
 
 There is no manual Reload/Refresh or row Check button. Saved profiles are

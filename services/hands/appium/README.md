@@ -54,7 +54,14 @@ The agent cannot supply or override Appium URLs, capability maps, native
 session IDs, app files, shell commands, drivers, executable paths, or install
 actions. The fixed capabilities select UiAutomator2 or XCUITest, exact UDID,
 the preinstalled app package/activity or bundle ID, `noReset=true` and
-`fullReset=false`, with a fixed 30-minute Appium command-idle deadline. Agent
+`fullReset=false`, with a fixed 30-minute Appium command-idle deadline.
+On Android, slow AVDs also receive a fixed 120-second
+`appium:uiautomator2ServerLaunchTimeout` (the upstream default is 30 seconds).
+Only W3C new-session creation receives a 210-second HTTP deadline to cover
+instrumentation startup and initialization; ordinary operations retain their
+90-second deadline. These timeouts are Hand-owned constants, not arbitrary
+agent-supplied capabilities. An ambiguous timeout still fences the device
+until remote cleanup is independently verified. Agent
 commands do not change app data without an explicit operation. Non-unique server/device pairs are rejected at startup.
 
 The public tool catalog has eight small operations, not a second copy of
@@ -94,14 +101,19 @@ WebDriver interaction, not inferred from registration. The node firewall
 remains the operator's enforcement boundary for reachable WebDriver hosts.
 
 Adding and editing profiles in Control Panel use the same accessible, busy-aware
-modal editor as provider accounts. Before a new or changed profile can be saved,
-the operator explicitly runs a real W3C verification: the Hand creates a
+modal editor as provider accounts. For a new profile, or any change to the server URL, profile ID, platform,
+device UDID, installed application or Android Activity, the operator explicitly
+runs a real W3C verification: the Hand creates a
 UiAutomator2/XCUITest session for the selected UDID/application, reads its UI,
 and confirms deletion. A mere green `/status` response is **not** enough.
 A successful verification issues a short-lived, exact-profile/revision proof;
 the protected PUT rejects a missing, expired or changed proof with HTTP 422.
 This prevents a stale frontend or direct private caller from registering an
-unverified device. Deletions and unchanged profiles do not require new proofs.
+unverified device. Deletions, unchanged profiles and **display-name-only changes** do not require
+new proofs. A display-name edit preserves the exact remote target and active
+lease, and can be saved with revision compare-and-swap even while the device
+is in use. Any actual target change still needs verification and cannot
+retarget a live or uncertain lease.
 
 The Hand serializes the reservation claim with local device admission, then
 releases unrelated devices while the remote handshake completes. It persists
@@ -244,9 +256,11 @@ explicitly by the Appium workflow after building its binary.
 
 To accept a live host, call `list_mobile_profiles`, create a session,
 inspect XML, find and tap a fixture control, capture an actual PNG, close
-the session and confirm deletion on that Appium host. Repeat independently
-for Windows AVD and macOS Simulator **through the same authenticated
-Briareus MCP URL**. Denied/unknown profiles and offline hosts must produce
+the session and confirm deletion on that Appium host. Repeat independently for Windows AVD and macOS Simulator **through the same
+authenticated Briareus MCP URL** when the respective hosts are available.
+The operator deferred macOS/iOS acceptance pending an authorized macOS
+terminal; **Android must be independently accepted and may be released without
+a macOS host**. This does not claim that a real iOS Simulator was tested. Denied/unknown profiles and offline hosts must produce
 safe failures. Verify Coolify health and Gateway OAuth separately.
 
 This file replaces the earlier Node-stdio `appium-mcp` pilot; those

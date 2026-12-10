@@ -34,6 +34,17 @@ fn identifier(value: &str) -> bool {
 }
 
 impl Profile {
+    /// Whether this profile still selects the same remote device, driver and app.
+    /// The display name is operator metadata and does not change WebDriver target.
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.platform == other.platform
+            && self.server_url == other.server_url
+            && self.device_id == other.device_id
+            && self.app_id == other.app_id
+            && self.activity == other.activity
+    }
+
     fn validate(&mut self) -> Result<(), Error> {
         if self.id.is_empty()
             || self.id.len() > 64
@@ -80,6 +91,10 @@ impl Profile {
             Platform::Android => {
                 caps["appium:appPackage"] = json!(self.app_id);
                 caps["appium:appActivity"] = json!(self.activity);
+                // Android AVDs can take significantly longer than the driver's
+                // 30s default to bring UiAutomator2 instrumentation online.
+                // Fixed, operator-owned value: not a caller-supplied capability.
+                caps["appium:uiautomator2ServerLaunchTimeout"] = json!(120_000);
             }
             Platform::Ios => caps["appium:bundleId"] = json!(self.app_id),
         }
@@ -192,6 +207,10 @@ mod tests {
         assert!(args["capabilities"].get("appium:app").is_none());
         assert_eq!(p.server_url, "https://device.example.invalid:4723/wd/hub");
         assert_eq!(args["capabilities"]["appium:newCommandTimeout"], 1800);
+        assert_eq!(
+            args["capabilities"]["appium:uiautomator2ServerLaunchTimeout"],
+            120_000
+        );
     }
     #[test]
     fn ios_uses_remote_xcuitest_and_bundle() {
@@ -203,6 +222,11 @@ mod tests {
         assert_eq!(a["capabilities"]["appium:automationName"], "XCUITest");
         assert_eq!(a["capabilities"]["appium:bundleId"], "org.example.fixture");
         assert!(a["capabilities"].get("appium:appPackage").is_none());
+        assert!(
+            a["capabilities"]
+                .get("appium:uiautomator2ServerLaunchTimeout")
+                .is_none()
+        );
     }
     #[test]
     fn rejects_credentials_untrusted_fields_duplicate_devices_and_paths() {
