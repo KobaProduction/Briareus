@@ -93,12 +93,12 @@ authorization boundaries.
 
 An authenticated delivery is persisted before returning HTTP 202. The
 owner-local worker retries transient failures and safely reclaims interrupted
-leases without Control Panel or external polling. It confirms the event's
-40-hex commit still matches GitHub HEAD before invoking the existing atomic
-`sync_github` update logic. If the publication workflow itself pushes a new
-generated commit *after* its starting SHA, that run does **not** authorize
-the changed HEAD; the delivery stops with a visible policy conflict until
-the final published revision is independently verified. Automatic updates
+leases without Control Panel or external polling. On successful completion of the selected workflow, the Hand refreshes the
+operator-approved repository's current default-branch HEAD using the existing
+atomic `sync_github` update logic. A publication workflow that writes a
+follow-up commit therefore does not block the sync. Only signed events for the
+configured repository, branch and workflow are admitted. The actual fetched
+commit is recorded with the activated snapshot. Automatic updates
 preserve the existing four-revision cap; reaching that cap requires deliberate
 operator cleanup. Never silently prune rollback history.
 

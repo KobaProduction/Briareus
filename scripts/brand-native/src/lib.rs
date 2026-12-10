@@ -276,7 +276,13 @@ fn write_svg(root: &Element, output: &Path) -> Result<()> {
     )?;
     // The entire SVG is already validated. Never write into a symlink.
     ensure!(!output.is_symlink(), "SVG output must not be a symlink");
-    fs::write(output, bytes)?;
+    let xml = String::from_utf8(bytes)?;
+    let normalized = xml
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(output, normalized)?;
     Ok(())
 }
 
@@ -697,6 +703,7 @@ mod tests {
                 assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
                 let size = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
                 assert_eq!(size, u32::from_be_bytes(bytes[20..24].try_into().unwrap()));
+                assert_eq!(size, 256, "MCP upload icons must be full-resolution");
                 assert!(
                     data["png"]["sizes"]
                         .as_array()
@@ -705,25 +712,38 @@ mod tests {
                 );
             }
         }
-        let skill = &data["services"]["skills-manager"];
-        let path = brand().join(skill["source"].as_str().unwrap());
+    }
+
+    fn assert_colored_service(name: &str, data: &Value, provenance: &Value) {
+        let filename = format!("{name}.svg");
+        let source = brand().join(format!("sources/{filename}"));
+        let hash = format!("{:x}", Sha256::digest(fs::read(source).unwrap()));
+        assert_eq!(provenance[&filename]["sha256"], hash);
+        assert_ne!(data["services"][name]["currentColor"], true);
+        let rendered = read_svg(&brand().join(format!("services/{filename}"))).unwrap();
+        let symbol = elements(&rendered)
+            .into_iter()
+            .find(|e| e.name == "svg" && attr(e, "id").is_some_and(|id| id.starts_with("service-")))
+            .unwrap();
+        assert_eq!(attr(symbol, "color"), None);
+        assert_eq!(attr(symbol, "viewBox"), Some("4 4 56 56"));
+        let fills = elements(symbol)
+            .into_iter()
+            .filter_map(|e| attr(e, "fill"))
+            .filter(|value| value.starts_with('#'))
+            .collect::<BTreeSet<_>>();
+        assert!(fills.len() >= 4, "{name} must have distinct accent colors");
+    }
+
+    #[test]
+    fn server_and_skills_symbols_are_colorful_and_versioned() {
+        let data: Value =
+            serde_json::from_slice(&fs::read(brand().join("build.json")).unwrap()).unwrap();
         let provenance: Value =
             serde_json::from_slice(&fs::read(brand().join("provenance.json")).unwrap()).unwrap();
-        assert_eq!(
-            provenance[path.file_name().unwrap().to_string_lossy().as_ref()]["sha256"],
-            format!("{:x}", Sha256::digest(fs::read(path).unwrap()))
-        );
-        let symbol = read_svg(&icons.join("skills-manager.svg")).unwrap();
-        let nested = elements(&symbol)
-            .into_iter()
-            .find(|e| e.name == "svg" && attr(e, "id").is_some_and(|v| v.starts_with("service-")))
-            .unwrap();
-        assert_eq!(
-            attr(nested, "color"),
-            data["themes"]["bronze"]["symbolColor"].as_str()
-        );
-        assert_eq!(attr(nested, "viewBox"), Some("0 0 64 64"));
-        assert_eq!(attr(nested, "preserveAspectRatio"), Some("xMidYMid meet"));
+        for name in ["server", "skills-manager"] {
+            assert_colored_service(name, &data, &provenance);
+        }
     }
 
     #[test]

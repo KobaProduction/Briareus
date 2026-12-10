@@ -216,7 +216,7 @@ async fn execute_job(
             // Fixed, auditable non-human actor label, never an identity grant.
             let origin = sha256(b"briareus:skills-manager:verified-github-webhook");
             store
-                .sync_github_verified(&job.source_id, info.generation, &job.head_sha, origin)
+                .sync_github(&job.source_id, info.generation, None, Some(origin))
                 .await
                 .err()
                 .map(category)
