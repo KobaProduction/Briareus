@@ -42,38 +42,34 @@ not changed the source rows since migration. Cold-start and authenticated
 runtime acceptance must be performed without both Panel applications; keeping
 a warm Valkey cache or restarting only one Hand is insufficient proof.
 
-## Historical Panel audit archival and final retirement (#594)
+## Retiring Panel compatibility state (#594)
 
-Gateway persists current public MCP invocation outcomes in its own bounded,
-append-only, volume-backed journal, readable by the Panel through the protected
-Gateway API. The older Panel database still contains the historical
-`public.invocations` table and management/configuration tables. It is not
-the runtime audit authority, but it is still used by Panel API startup and
-historical readers; **do not drop or neutralize it while these consumers exist**.
+Gateway owns the durable public MCP invocation journal; the Panel reads it
+through its authenticated management contract. The old Panel `public.invocations`
+table is a former audit source, not a second ongoing writer. The Panel's legacy
+Calls UI/API and schema validation still consume that table: **do not remove
+it before those consumers are retired and a forward migration is tested**.
 
-Tambov evidence on 2026-12-09: 10,000 retained legacy invocation rows were
-exported without mutation to a protected per-table PostgreSQL custom archive
-under `/root/briareus-owner-accounts-594-backups/` (mode 0700, archive 0600).
-`pg_restore --file=/dev/null` successfully decoded the archive, its SHA-256
-checksum verified and the legacy row count remained 10,000 before and after.
-A second check restored that single-table archive into a disposable PostgreSQL 16\ncontainer with networking disabled, tmpfs-only data and synthetic credentials.\nAll 10,000 rows were present after restore; the fixture was removed. This\nverifies the archived table, **not** full Panel API recovery, a complete\nnode database restore or any Morshansk archive.
-The old history ends at 2026-12-07 14:38:47 UTC; Gateway journal begins at
-2026-12-07 13:31:35 UTC, so their time ranges overlap for roughly 67 minutes.
-Different event schemas and invocation identifiers mean timestamps alone are
-not a safe deduplication key.
+Tambov acceptance on 2026-12-09 verified that the 10,000 former Panel
+invocations remained intact, exported them to a short-lived PostgreSQL
+fixture, and recovered all 10,000 rows in an isolated PostgreSQL 16 container
+without network access. The temporary archive, checksum and Gateway journal
+snapshot were **deleted after verification**; no permanent copy is required
+for this migration. The old Panel/Gateway journal windows overlap for about
+67 minutes, but their different identifiers do not establish which events
+are duplicates. Do not blindly merge historic rows into Gateway.
 
-For final cutover, first preserve an immutable, verified archive of all
-legacy account/policy/management and invocation records and the protected
-credential recovery material for **each** node. Confirm the Gateway journal
-is durable and complete over the intended interval, reconcile overlaps by
-actual request identity/protocol semantics and document unmatched or unknown
-outcomes. Verify a restore into a **disposable** PostgreSQL fixture and
-recovery of administration after Panel absence. Only after every Panel
-reader/startup migration has removed its dependency and the owner has
-accepted the retention and deletion policy may a reviewed, reversible
-forward migration retire any legacy table. The currently retained archives
-and original database must remain untouched until that approval; never
-issue an unreviewed `DROP TABLE`, `TRUNCATE` or blanket secret removal.
+**Operator retention decision (2026-12-09):** after the owner-managed
+account, policy and current audit paths have passed the two-node runtime
+cutover, complete the administrative reader migration, apply a validated
+forward schema cleanup and remove obsolete legacy tables, old credential
+copies and the temporary migration backups. Do not create unattended archives
+or leave inert recovery files behind. Temporary rollback material is allowed
+only while an irreversible migration or restore verification is actually
+in progress; remove it in the same after-deploy cleanup after confirming
+the authoritative data and access remain healthy. Never erase the only
+active copy of an account, current permissions or Gateway's audit journal.
+
 
 ## Schema updates and rollback
 

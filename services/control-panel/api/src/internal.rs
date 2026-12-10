@@ -2,7 +2,7 @@
 //! This router is not a second service and is not published by itself.
 use crate::{
     accounts::{AccountError, AccountPublic, Accounts, Provider},
-    audit::{Audit, AuditError, Event, EventBatch},
+    audit::Audit,
     identity::ServiceToken,
     policies::{GitProvider, Policies, PolicyError},
 };
@@ -12,7 +12,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{get, put},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -56,14 +56,6 @@ impl From<PolicyError> for ApiError {
         )
     }
 }
-impl From<AuditError> for ApiError {
-    fn from(value: AuditError) -> Self {
-        match value {
-            AuditError::Invalid => Self(StatusCode::UNPROCESSABLE_ENTITY, "invalid invocation"),
-            AuditError::Storage => Self(StatusCode::SERVICE_UNAVAILABLE, "audit unavailable"),
-        }
-    }
-}
 #[derive(Deserialize)]
 struct OptionalProvider {
     provider: Option<Provider>,
@@ -85,14 +77,6 @@ struct SyncedReader {
     login: String,
     synced: bool,
 }
-fn default_limit() -> i64 {
-    100
-}
-#[derive(Deserialize)]
-struct RecentQuery {
-    #[serde(default = "default_limit")]
-    limit: i64,
-}
 
 pub fn router(state: InternalState) -> Router {
     Router::new()
@@ -112,9 +96,6 @@ pub fn router(state: InternalState) -> Router {
             "/internal/runtime-settings/browser-launcher",
             get(browser_launcher),
         )
-        .route("/internal/events", post(record))
-        .route("/internal/events/batch", post(record_batch))
-        .route("/internal/events/recent", get(recent))
         .merge(crate::skills::routes::internal_routes())
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
@@ -271,45 +252,4 @@ async fn browser(State(s): State<InternalState>) -> Result<impl IntoResponse, Ap
 }
 async fn browser_launcher(State(s): State<InternalState>) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(s.policies.browser_launcher().await?))
-}
-async fn record(
-    State(s): State<InternalState>,
-    Json(event): Json<Event>,
-) -> Result<StatusCode, ApiError> {
-    let events = s.audit.record_many(vec![event]).await?;
-    if !events.is_empty() {
-        s.events
-            .publish(
-                "mcp.calls",
-                "batch",
-                json!({"events":events,"count":events.len()}),
-            )
-            .await;
-    }
-    Ok(StatusCode::NO_CONTENT)
-}
-async fn record_batch(
-    State(s): State<InternalState>,
-    Json(batch): Json<EventBatch>,
-) -> Result<StatusCode, ApiError> {
-    let events = s.audit.record_many(batch.events).await?;
-    if !events.is_empty() {
-        s.events
-            .publish(
-                "mcp.calls",
-                "batch",
-                json!({"events":events,"count":events.len()}),
-            )
-            .await;
-    }
-    Ok(StatusCode::NO_CONTENT)
-}
-async fn recent(
-    State(s): State<InternalState>,
-    Query(q): Query<RecentQuery>,
-) -> Result<impl IntoResponse, ApiError> {
-    if !(1..=1000).contains(&q.limit) {
-        return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "invalid limit"));
-    }
-    Ok(Json(s.audit.recent(q.limit).await?))
 }

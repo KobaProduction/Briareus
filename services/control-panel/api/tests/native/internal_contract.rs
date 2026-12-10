@@ -15,6 +15,7 @@ pub async fn exercise(db: Database) {
     let accounts = Accounts::new(db.clone(), cipher.clone());
     let policies = Policies::new(db.clone(), cipher);
     let audit = Audit::new(db.clone(), policies.clone());
+    let audit_reader = audit.clone();
     // Each contract shares a disposable database; normalize audit defaults.
     policies.set_audit(Default::default()).await.unwrap();
     use briareus_control_panel_api::policies::{CommitIdentity, GitPolicy, GitProvider};
@@ -289,39 +290,27 @@ pub async fn exercise(db: Database) {
             .status(),
         StatusCode::NOT_FOUND
     );
-    let event = json!({"module":"fixture","tool":"test","status":"success","duration_ms":0.5,"arguments_json":"{\"token\":\"not-for-storage\"}"});
-    let response = http
+    // Legacy Panel ingestion is retired. Even the private service credential
+    // must not reopen writes after Gateway becomes the public audit owner.
+    let old_post = http
         .post(format!("{base}/internal/events"))
         .bearer_auth("fixture-service-token")
-        .json(&event)
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    let response = http
+    assert_eq!(old_post.status(), StatusCode::NOT_FOUND);
+    let old_batch = http
         .post(format!("{base}/internal/events/batch"))
         .bearer_auth("fixture-service-token")
-        .json(&json!({"events":[event.clone(),event]}))
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    let recent: Value = get("/internal/events/recent?limit=100")
+    assert_eq!(old_batch.status(), StatusCode::NOT_FOUND);
+    let old_recent = get("/internal/events/recent?limit=100")
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert_eq!(recent["count"], 3);
-    assert!(!recent.to_string().contains("not-for-storage"));
-    assert_eq!(
-        get("/internal/events/recent?limit=0")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
+    assert_eq!(old_recent.status(), StatusCode::NOT_FOUND);
+    assert_eq!(audit_reader.recent(100).await.unwrap().count, 0);
     task.abort();
 }

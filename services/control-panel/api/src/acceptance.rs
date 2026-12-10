@@ -355,6 +355,24 @@ impl Fixture {
         assert_eq!(r.headers()["sec-websocket-protocol"], "briareus.v1");
         ws
     }
+
+    // Historical Panel journal fixtures are seeded directly. Production Hands
+    // no longer use Panel as an ingestion endpoint; Gateway owns new calls.
+    async fn seed_historical_call(&self, event: Value) {
+        let recorded = self
+            .admin
+            .core
+            .audit
+            .record_many(vec![serde_json::from_value(event).unwrap()])
+            .await
+            .unwrap();
+        assert_eq!(recorded.len(), 1);
+        self.admin
+            .core
+            .events
+            .publish("mcp.calls", "batch", json!({"events":recorded,"count":1}))
+            .await;
+    }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -388,17 +406,10 @@ async fn realtime_lag_requires_reconnect_and_authoritative_snapshot() {
     assert_eq!(read_ws(&mut ws).await["type"], "snapshot");
 
     // Persist a real invocation before forcing the bounded receiver to lag.
-    let response = f
-        .http
-        .post(format!("{}/internal/events", f.base))
-        .bearer_auth(SERVICE)
-        .json(
-            &json!({"module":"fixture","tool":"lag_recovery","status":"success","duration_ms":0.1}),
-        )
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    f.seed_historical_call(
+        json!({"module":"fixture","tool":"lag_recovery","status":"success","duration_ms":0.1}),
+    )
+    .await;
     assert_eq!(read_ws(&mut ws).await["type"], "batch");
     f.admin.core.events.fixture_burst();
     let message = tokio::time::timeout(Duration::from_secs(5), ws.next())
@@ -480,17 +491,10 @@ async fn audit_mutations_reach_each_calls_subscriber() {
         assert_eq!(read_ws(ws).await["type"], "snapshot");
     }
     for _ in 0..2 {
-        let response = f
-            .http
-            .post(format!("{}/internal/events", f.base))
-            .bearer_auth(SERVICE)
-            .json(
-                &json!({"module":"fixture","tool":"mutation","status":"success","duration_ms":0.1}),
-            )
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        f.seed_historical_call(
+            json!({"module":"fixture","tool":"mutation","status":"success","duration_ms":0.1}),
+        )
+        .await;
         for ws in [&mut a, &mut b] {
             assert_eq!(read_ws(ws).await["type"], "batch");
         }
@@ -854,15 +858,7 @@ async fn admin_accounts_settings_audit_and_identity() {
     );
     let event = json!({"module":"fixture","tool":"test","status":"success","duration_ms":42,"arguments_json":"{\"token\":\"secret-marker\"}"});
     for _ in 0..3 {
-        let r = f
-            .http
-            .post(format!("{}/internal/events", f.base))
-            .bearer_auth(SERVICE)
-            .json(&event)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        f.seed_historical_call(event.clone()).await;
     }
     let page = f.get("/calls?limit=2").await;
     assert_eq!(page["count"], 2);

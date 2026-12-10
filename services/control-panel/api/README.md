@@ -77,6 +77,11 @@ revision; missing or changed accounts cannot retain a previous grant.
 Rule writes and test notification delivery are separately authorized and
 initially disabled.
 
+The old private Panel MCP audit ingestion routes `/internal/events`,
+`/internal/events/batch` and `/internal/events/recent` are retired: new
+invocations are recorded only by Gateway. Historical Panel Calls state
+remains a temporary compatibility reader pending its #594 forward cleanup.
+
 Realtime fanout is bounded. If a WebSocket receiver falls behind its event
 queue, close it with 1013 rather than silently dropping events. A fresh
 authorized subscription obtains an authoritative persisted MCP Calls snapshot.

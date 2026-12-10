@@ -31,9 +31,9 @@ outcome without reverting to an MCP-to-MCP proxy. Native Hands retain
 execution diagnostics, independent OpenTelemetry export and durable native
 job/worker evidence; they do not have to report individual public MCP calls
 to Control Panel API. Panel becomes an authorized reader of Gateway audit,
-not its storage authority. Migration must preserve historical audit and
-explicitly reconcile historical records and any overlapping deployments
-before disabling legacy delivery in production.
+not its storage authority. Migration must preserve the ongoing Gateway audit and verify the owner
+cutover before disabling legacy delivery. Older Panel history can be retired
+with its obsolete readers; no permanent migration-only archives are required.
 The detailed binding contract and migration boundary are owned by
 [core runtime](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07);
 acceptance is owned by [testing](../operations/testing.md).
@@ -49,8 +49,9 @@ credential/policy and audit migration requires explicit ownership, secure
 access, recovery and cold-start evidence. Do not replace migration with
 stale authorization or suppressed errors. Current runtime paths have moved
 to owner-local storage and Gateway audit;
-retained legacy Panel tables and historical overlap still require coordinated
-reconciliation and safe retirement under #594.
+retained legacy Panel tables still require coordinated reader replacement and
+safe retirement under #594. The operator decided on 2026-12-09 that verified,
+superseded audit and migration archives must be deleted, not retained as dead weight.
 
 Deployment isolation is a complementary requirement tracked in
 [#595](https://github.com/KobaProduction/Briareus/issues/595), owned by

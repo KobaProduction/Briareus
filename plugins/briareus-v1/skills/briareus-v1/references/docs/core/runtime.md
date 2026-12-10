@@ -115,7 +115,7 @@ The shared Valkey holds discovery leases and bounded caches, **not user authoriz
 Migrated provider account state and runtime policy are authoritative in their
 Hand-owned schemas. The Panel API retains **legacy** account/policy tables,
 administrative state and historical audit for backward compatibility and
-recovery until #594 archival/reconciliation is accepted; it does not own
+recovery until #594 forward cleanup is accepted; it does not own
 current provider credential resolution or Gateway invocation audit. Do not
 drop these tables while API startup, local fixtures or historical readers
 still require them. Skills Manager owns its domain data in the `skills_manager`

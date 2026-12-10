@@ -44,7 +44,7 @@
       "args": 0
     },
     "services/control-panel/api/src/acceptance.rs::admin_accounts_settings_audit_and_identity#0": {
-      "lines": 228,
+      "lines": 220,
       "branch_score": 1,
       "max_nesting": 1,
       "args": 0
@@ -164,7 +164,7 @@
       "args": 1
     },
     "services/control-panel/api/tests/native/internal_contract.rs::exercise#0": {
-      "lines": 315,
+      "lines": 304,
       "branch_score": 2,
       "max_nesting": 1,
       "args": 1

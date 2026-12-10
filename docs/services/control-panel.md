@@ -43,7 +43,7 @@ omitting the exclusions cannot clear them. Refresh MCP tools after saving.
 The legacy panel policy row is a neutralized, write-fenced compatibility
 reader after the owner migration; no new legacy storage revision is required.
 Follow the [Grafana owner cutover contract](../../services/hands/observability/grafana/README.md#existing-policy-cutover).
-Provider account resolution is owner-local; historical Panel invocation audit remains transitional under #594 until independently archived and reconciled with Gateway history.
+Provider account resolution is owner-local. The historic Panel audit stays readable only until the legacy Calls UI/API and schema have been retired under #594; temporary migration archives are deleted after verification.
 
 ## SigNoz alert policy
 

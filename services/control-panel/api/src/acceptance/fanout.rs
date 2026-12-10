@@ -27,15 +27,10 @@ async fn subscribe_calls(f: &Fixture) -> Socket {
 }
 
 async fn publish_call(f: &Fixture, tool: &str) {
-    let response = f
-        .http
-        .post(format!("{}/internal/events", f.base))
-        .bearer_auth(SERVICE)
-        .json(&json!({"module":"fixture","tool":tool,"status":"success","duration_ms":0.1}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    f.seed_historical_call(
+        json!({"module":"fixture","tool":tool,"status":"success","duration_ms":0.1}),
+    )
+    .await;
 }
 
 async fn expect_call(ws: &mut Socket, tool: &str) -> String {
