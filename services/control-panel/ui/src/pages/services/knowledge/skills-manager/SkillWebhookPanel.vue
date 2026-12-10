@@ -4,8 +4,9 @@ import { useI18n } from "vue-i18n"
 import { type SkillWebhookInfo, type SourceInfo, skillsApi } from "@/shared/api/skills"
 import { useServiceCatalog } from "@/shared/services/store"
 import { libraryWebhookUrl } from "@/shared/services/catalog"
-import { canCopyGeneratedWebhookSecret, canSaveWebhookSettings, webhookAutoUpdateEligible } from "./skill-webhook"
+import { canCopyGeneratedWebhookSecret, canSaveWebhookSettings, initialWebhookAutoUpdate, webhookAutoUpdateEligible } from "./skill-webhook"
 import Button from "@/shared/ui/Button.vue"
+import Switch from "@/shared/ui/Switch.vue"
 
 const props = defineProps<{ source: SourceInfo; writable: boolean }>()
 const { t } = useI18n()
@@ -20,12 +21,13 @@ const busy = ref(false)
 const error = ref("")
 const notice = ref("")
 const branch = ref("")
+const autoUpdate = ref(true)
 const secret = ref("")
 // The saved secret is write-only. Only a value generated in this unsaved draft is copyable.
 const generatedSecret = ref("")
 const revealSecret = ref(false)
 const canCopyGenerated = computed(() => canCopyGeneratedWebhookSecret(secret.value, generatedSecret.value) && !busy.value)
-const eligible = computed(() => webhookAutoUpdateEligible(props.source))
+const eligible = computed(() => data.value?.ready ?? webhookAutoUpdateEligible(props.source))
 const canSave = computed(() => canSaveWebhookSettings(data.value, props.writable, busy.value, branch.value, secret.value))
 
 let refreshVersion = 0
@@ -38,12 +40,14 @@ async function refresh(): Promise<void> {
   secret.value = ""
   generatedSecret.value = ""
   revealSecret.value = false
+  autoUpdate.value = true
   data.value = null
   try {
     const next = await skillsApi.webhook(source)
     if (version !== refreshVersion) return
     data.value = next
     branch.value = next.branch || "main"
+    autoUpdate.value = initialWebhookAutoUpdate(next)
   } catch {
     if (version === refreshVersion) error.value = t("skills.webhookLoadFailed")
   } finally {
@@ -94,16 +98,17 @@ async function save(): Promise<void> {
     const next = await skillsApi.configureWebhook(source, {
       revision: data.value.revision,
       source_generation: generation,
-      enabled: eligible.value,
+      enabled: autoUpdate.value,
       branch: branch.value,
       secret: secret.value || null,
     })
     if (props.source.source.id !== source) return
     data.value = next
+    autoUpdate.value = next.auto_update_enabled ?? autoUpdate.value
     secret.value = ""
     generatedSecret.value = ""
     revealSecret.value = false
-    notice.value = t(next.enabled ? "skills.webhookSaved" : "skills.webhookSecretSavedInactive")
+    notice.value = t(next.enabled ? "skills.webhookSaved" : autoUpdate.value ? "skills.webhookSavedPending" : "skills.webhookSavedDisabled")
   } catch {
     error.value = t("skills.webhookSaveFailed")
   } finally {
@@ -121,7 +126,7 @@ async function save(): Promise<void> {
     <p v-if="busy && !data" class="text-sm text-muted-foreground">{{ t("skills.working") }}</p>
     <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
     <p v-if="data?.needs_rekey" role="alert" class="text-sm text-destructive">{{ t("skills.webhookRekeyWarning") }}</p>
-    <p v-if="!eligible" role="status" class="text-sm text-muted-foreground">{{ t(source.settings.enabled ? "skills.webhookRequiresImportedVersion" : "skills.webhookSourceDisabled") }}</p>
+    <p v-if="data && autoUpdate && !eligible" role="status" class="text-sm text-muted-foreground">{{ t(source.settings.enabled ? "skills.webhookRequiresImportedVersion" : "skills.webhookSourceDisabled") }}</p>
     <p v-if="notice" role="status" class="text-sm text-muted-foreground">{{ notice }}</p>
     <div class="space-y-2">
       <p class="text-sm font-medium">{{ t("skills.webhookUrl") }}</p>
@@ -130,6 +135,13 @@ async function save(): Promise<void> {
       <Button size="sm" variant="outline" :disabled="!webhookUrl" @click="copy(webhookUrl!)">{{ t("skills.webhookCopyUrl") }}</Button>
     </div>
     <template v-if="data">
+      <div class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border p-3">
+        <div class="min-w-0 flex-1">
+          <p class="text-sm font-medium">{{ t("skills.webhookAutoUpdateToggle") }}</p>
+          <p class="mt-1 text-xs text-muted-foreground">{{ t("skills.webhookAutoUpdateHelp") }}</p>
+        </div>
+        <Switch :model-value="autoUpdate" :disabled="busy || !writable" :aria-label="t('skills.webhookAutoUpdateToggle')" @update:model-value="value => autoUpdate = value" />
+      </div>
       <label class="block space-y-1 text-sm">
         <span>{{ t("skills.webhookBranch") }}</span>
         <input v-model.trim="branch" maxlength="128" placeholder="main" :disabled="busy || !writable" class="w-full rounded-md border border-input bg-background px-3 py-2" />
@@ -145,11 +157,11 @@ async function save(): Promise<void> {
           <Button size="sm" variant="outline" :disabled="busy || !writable" @click="generateSecret">{{ t("skills.webhookGenerate") }}</Button>
           <Button size="sm" variant="outline" :disabled="!canCopyGenerated" @click="copyGeneratedSecret">{{ t("skills.webhookCopySecret") }}</Button>
           <Button size="sm" variant="ghost" :disabled="!secret || busy" @click="revealSecret = !revealSecret">{{ t(revealSecret ? "skills.webhookHideSecret" : "skills.webhookShowSecret") }}</Button>
-          <Button size="sm" :disabled="!canSave" @click="save">{{ t(eligible ? "skills.webhookSave" : "skills.webhookSaveSecret") }}</Button>
+          <Button size="sm" :disabled="!canSave" @click="save">{{ t("skills.webhookSave") }}</Button>
         </div>
         <p class="text-xs text-muted-foreground">{{ t("skills.webhookSecretHint") }}</p>
       </div>
-      <p class="text-xs text-muted-foreground">{{ data.enabled ? t("skills.webhookActive") : data.configured ? t("skills.webhookConfiguredInactive") : t("skills.webhookUnconfigured") }}</p>
+      <p class="text-xs text-muted-foreground">{{ data.enabled ? t("skills.webhookActive") : !data.configured ? t("skills.webhookUnconfigured") : autoUpdate && !eligible ? t("skills.webhookConfiguredPending") : t("skills.webhookConfiguredInactive") }}</p>
     </template>
   </section>
 </template>

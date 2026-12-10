@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { SkillWebhookInfo, SourceInfo } from "../src/shared/api/skills"
-import { canCopyGeneratedWebhookSecret, canSaveWebhookSettings, webhookAutoUpdateEligible, validWebhookBranch } from "../src/pages/services/knowledge/skills-manager/skill-webhook"
+import { canCopyGeneratedWebhookSecret, canSaveWebhookSettings, initialWebhookAutoUpdate, webhookAutoUpdateEligible, validWebhookBranch } from "../src/pages/services/knowledge/skills-manager/skill-webhook"
 
 const source: SourceInfo = {
   source: { id: "ai-agent-workflow", kind: "github", repository: "KobaProduction/ai-agent-workflow", marketplace_root: "" },
@@ -14,7 +14,9 @@ const config: SkillWebhookInfo = {
   repository: source.source.repository,
   revision: 0,
   configured: false,
+  auto_update_enabled: true,
   enabled: false,
+  ready: false,
   needs_rekey: false,
   branch: "",
   updated_at: 0,
@@ -31,6 +33,14 @@ test("only freshly generated unsaved secrets are copyable", () => {
   expect(canCopyGeneratedWebhookSecret(generatedSecret + "edited", generatedSecret)).toBe(false)
   // After saving the draft, both values are cleared; a stored secret has no readable value.
   expect(canCopyGeneratedWebhookSecret("", "")).toBe(false)
+})
+
+test("automatic updates default on, preserve existing choice, and distinguish readiness", () => {
+  expect(initialWebhookAutoUpdate(config)).toBe(true)
+  expect(initialWebhookAutoUpdate({ ...config, auto_update_enabled: false, configured: true, revision: 1 })).toBe(false)
+  expect(initialWebhookAutoUpdate({ ...config, auto_update_enabled: true, configured: true, revision: 1, ready: false })).toBe(true)
+  expect(initialWebhookAutoUpdate({ ...config, auto_update_enabled: undefined, configured: false, revision: 0 })).toBe(true)
+  expect(initialWebhookAutoUpdate({ ...config, auto_update_enabled: undefined, configured: true, enabled: false, revision: 1 })).toBe(false)
 })
 
 test("webhook secret can be saved before activation without misleadingly enabling updates", () => {

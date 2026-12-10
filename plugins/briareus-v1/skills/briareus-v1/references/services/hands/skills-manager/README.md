@@ -74,17 +74,22 @@ included.
 
 ### GitHub webhook lifecycle
 
-For an approved GitHub library, open Control Panel → Skills Manager →
-**Library → Library settings**. Specify a branch and create or paste a fresh
-signing secret. Saving first-time configuration enables automatic updates.
-The Hand uses the library's existing repository; no extra repository field or
-GitHub Actions workflow path is required. The stored secret is never returned
-to the browser: only a newly generated, unsaved value can be copied, and an
-operator may instead enter their own replacement secret. Saving clears the
-draft; the UI thereafter shows configuration status without revealing
-stored bytes. Saving a secret for an ineligible or disabled GitHub library
-keeps webhook updates disabled until the library qualifies and the operator
-explicitly enables them by saving again.
+For a GitHub library, open Control Panel → Skills Manager →
+**Library → Library settings**. The explicit **Automatically update library**
+switch defaults to **on** for a new configuration; an existing saved operator
+choice is preserved. Specify the branch and create or paste a fresh signing
+secret, then save. The switch is persisted independently of whether the
+library is currently ready. The `auto_update_enabled` field exposes the
+operator's saved preference, `ready` means the library is enabled with
+an approved unedited active revision, and `enabled` is the effective
+runtime state (preference + readiness + decryptable secret). A temporarily
+unready library never queues pushes; it can become effective without
+resaving when its approved source becomes ready. The repository is inherited
+from the library; no extra repository or GitHub Actions path is required.
+The stored secret is never returned to the browser: only a newly generated,
+unsaved value can be copied, and the operator may instead enter a replacement.
+Saving or switching libraries clears the secret draft without revealing
+stored bytes.
 
 The Control Panel renders the **complete HTTPS Payload URL** from the same
 source as the **Connections** screen: the discovered Skills Manager MCP path
@@ -121,12 +126,19 @@ are ignored. A signed `ping` is acknowledged with HTTP 200 when
 the source has a configured, decryptable secret, even if automatic updates
 are disabled; that check does not enable any updates. A signed `push`
 for a disabled webhook returns HTTP 409 without queuing an update.
-An unconfigured source returns HTTP 404, an invalid signature returns 401,
-and a secret requiring re-key fails closed with 503. Check the operator
-configuration status (`configured`, `enabled`, `needs_rekey`) when GitHub's
-initial `ping` fails: public route reachability alone does not prove a
-secret was saved. Authenticated operator writes and public webhook reads
-have separate authorization boundaries.
+For a **known source with no saved secret**, HTTP 409 returns a JSON
+`webhook_secret_not_configured` error and a diagnostic message; genuinely
+unknown sources still return HTTP 404. Signature mismatches produce HTTP
+401 `webhook_signature_invalid`. A valid signed push while the explicit
+switch is off produces HTTP 409 `webhook_auto_update_disabled`; a switch
+that is on while the library is not ready produces HTTP 409
+`webhook_source_not_ready`. An unreadable stored secret produces HTTP 503
+`webhook_secret_unreadable`. These responses include JSON `code` and
+`message`, without exposing the secret or raw payload. The saved
+`auto_update_enabled`, effective `enabled`, `ready`, `configured` and
+`needs_rekey` flags distinguish these states through the authenticated
+operator API. Authenticated writes and public deliveries have separate
+authorization boundaries.
 
 An authenticated delivery is persisted before returning HTTP 202. The
 owner-local worker retries transient failures and safely reclaims interrupted

@@ -6,6 +6,11 @@ export function webhookAutoUpdateEligible(source: SourceInfo): boolean {
     && source.revisions.some(r => r.digest === source.active && r.approved && r.parent_revision === null)
 }
 
+/** Keep the saved operator choice; new sources default to automatic updates on. */
+export function initialWebhookAutoUpdate(info: SkillWebhookInfo): boolean {
+  return info.auto_update_enabled ?? (info.revision === 0 || info.enabled)
+}
+
 /** A stored secret is never returned, and a user-entered replacement is not copyable. */
 export function canCopyGeneratedWebhookSecret(draft: string, generated: string): boolean {
   return generated.length > 0 && draft === generated

@@ -437,6 +437,14 @@ there is no new update. History limits and conflict failures remain explicit;
 manual pinned-commit import is still under Versions / Source settings. Native
 installation guidance is behind its own dialog rather than occupying card space.
 
+Library settings for GitHub sources has an explicit, default-on
+**Automatically update library** switch, separate from the write-only
+signing secret. The owner returns both the saved operator preference and
+actual readiness; an unready or unconfigured source does not silently reset
+the switch. The complete copyable HTTPS Payload URL comes from the
+Gateway-authenticated node origin, not Coolify or the browser origin.
+Once a secret has been saved it is never returned to the UI.
+
 Library has a direct **Update library** action for enabled, already-approved GitHub sources. It calls the Hand owner-scoped `/sync` endpoint once, which checks upstream and atomically switches the active revision; no operator-supplied commit and no automatic polling. A current source is a no-op; modified active snapshots, full revision history or incompatible rules require review. The editor protects unsaved work before starting an update.
 
 Library starts with compact, collapsible package groups. Filtering, package

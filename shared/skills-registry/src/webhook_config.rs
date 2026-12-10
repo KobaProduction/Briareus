@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::{Result, SkillError, SkillStore, SourceKind, database::Database, slug};
+use crate::{Result, SkillError, SkillStore, SourceInfo, SourceKind, database::Database, slug};
 
 #[derive(Clone)]
 pub struct WebhookCrypto(Fernet);
@@ -49,7 +49,11 @@ pub struct WebhookPublic {
     pub repository: String,
     pub revision: i64,
     pub configured: bool,
+    /// Operator preference, default-on for a newly configured source.
+    pub auto_update_enabled: bool,
+    /// Effective runtime state: requested, decryptable, and source eligible.
     pub enabled: bool,
+    pub ready: bool,
     pub needs_rekey: bool,
     pub branch: String,
     pub updated_at: i64,
@@ -92,6 +96,16 @@ pub(crate) fn valid_branch(value: &str) -> bool {
 
 fn default_enabled() -> bool {
     true
+}
+
+fn source_ready(info: &SourceInfo) -> bool {
+    info.source.kind == SourceKind::Github
+        && info.settings.enabled
+        && info.revisions.iter().any(|revision| {
+            Some(&revision.digest) == info.active.as_ref()
+                && revision.approved
+                && revision.parent_revision.is_none()
+        })
 }
 
 fn valid_secret(value: &str) -> bool {
@@ -137,6 +151,7 @@ impl SkillStore {
         if info.source.kind != SourceKind::Github {
             return Err(SkillError::InvalidSource);
         }
+        let ready = source_ready(&info);
         let row = self.stored_webhook(source).await?;
         let (last_delivery_status, last_delivery_error, last_delivery_at) =
             match self.last_webhook_delivery(source).await? {
@@ -159,7 +174,9 @@ impl SkillStore {
                 repository: info.source.repository,
                 revision,
                 configured: usable,
-                enabled: enabled && usable,
+                auto_update_enabled: enabled,
+                enabled: enabled && usable && ready,
+                ready,
                 needs_rekey: !usable,
                 branch,
                 updated_at,
@@ -173,7 +190,9 @@ impl SkillStore {
             repository: info.source.repository,
             revision: 0,
             configured: false,
+            auto_update_enabled: true,
             enabled: false,
+            ready,
             needs_rekey: false,
             branch: String::new(),
             updated_at: 0,
@@ -201,18 +220,6 @@ impl SkillStore {
         }
         if info.source.kind != SourceKind::Github {
             return Err(SkillError::InvalidSource);
-        }
-        if change.enabled {
-            let Some(active) = info
-                .revisions
-                .iter()
-                .find(|r| Some(&r.digest) == info.active.as_ref())
-            else {
-                return Err(SkillError::Disabled);
-            };
-            if !info.settings.enabled || !active.approved || active.parent_revision.is_some() {
-                return Err(SkillError::Conflict);
-            }
         }
         let old = self.stored_webhook(source).await?;
         let encrypted = match (old.as_ref(), change.secret) {
@@ -337,9 +344,45 @@ pub(crate) fn admin_routes(
 mod tests {
     use super::*;
     use crate::{
-        SourceSpec,
+        RevisionInfo, SourceSpec,
         database::{Database, DatabaseSettings},
     };
+
+    #[test]
+    fn readiness_requires_enabled_approved_unedited_active_revision() {
+        let mut info = SourceInfo {
+            source: SourceSpec {
+                id: "fixture".into(),
+                kind: SourceKind::Github,
+                repository: "Example/Skills".into(),
+                marketplace_root: String::new(),
+            },
+            generation: 1,
+            active: None,
+            settings: crate::Settings::default(),
+            revisions: Vec::new(),
+        };
+        assert!(!source_ready(&info));
+        info.active = Some("approved".into());
+        info.revisions.push(RevisionInfo {
+            digest: "approved".into(),
+            commit: Some("a".repeat(40)),
+            parent_revision: None,
+            approved: true,
+            packages: 1,
+            skills: 1,
+        });
+        info.settings.enabled = true;
+        assert!(source_ready(&info));
+        info.settings.enabled = false;
+        assert!(!source_ready(&info));
+        info.settings.enabled = true;
+        info.revisions[0].approved = false;
+        assert!(!source_ready(&info));
+        info.revisions[0].approved = true;
+        info.revisions[0].parent_revision = Some("original".into());
+        assert!(!source_ready(&info));
+    }
 
     #[tokio::test]
     async fn cipher_and_metadata_hide_and_persist_secret() {
@@ -361,6 +404,10 @@ mod tests {
         let crypto =
             WebhookCrypto::from_service_token("synthetic-service-token-12345678901234567890")
                 .unwrap();
+        let initial = store.webhook_info("fixture", &crypto).await.unwrap();
+        assert!(initial.auto_update_enabled);
+        assert!(!initial.enabled);
+        assert!(!initial.ready);
         let status = store
             .set_webhook(
                 "fixture",
@@ -377,6 +424,8 @@ mod tests {
             .unwrap();
         assert_eq!(status.repository, "Example/Skills");
         assert!(!status.enabled);
+        assert!(!status.auto_update_enabled);
+        assert!(!status.ready);
         assert!(status.configured);
         let public = serde_json::to_string(&status).unwrap();
         assert!(!public.contains("synthetic-webhook-secret"));

@@ -12,10 +12,17 @@ This Hand deliberately exposes callable tools so a client need not support
 native Skill installation or a special Skills protocol. The independent
 AI Agent Workflow library remains the source owner.
 
-For webhook setup, GitHub's signed `ping` is accepted after a valid signing
-secret has been saved, independently of whether automatic synchronization
-is enabled; signed pushes remain disabled until eligible and explicitly
-enabled. An unconfigured webhook cannot acknowledge signed requests.
+For webhook setup, the **Automatically update library** switch in
+Library settings defaults to on for a new configuration; previously saved
+choices are retained. The Hand stores the preference separately from
+effective readiness (saved secret, enabled source, approved unedited revision).
+A signed `ping` is accepted after saving a matching secret even if automatic
+updates are switched off. Known sources without a secret return HTTP 409
+with JSON `webhook_secret_not_configured`, not a misleading HTTP 404.
+A signed push with updates disabled returns HTTP 409 with an explicit
+`webhook_auto_update_disabled` or `webhook_source_not_ready` error.
+Unknown source identifiers continue to return HTTP 404. Changing readiness
+does not discard the operator's enabled preference.
 
 For normal updates of an already approved GitHub library, the operator presses **Update library** in Library. An operator configures encrypted GitHub webhook updates inside **Library → Library settings** for the selected GitHub source without entering its repository again: the existing public HTTPS origin from MCP Connections has a dedicated route to the Hand's webhook-only listener (port 8001), accepting signed GitHub `push` events for the selected repository and branch and enqueues a durable update, without Gateway or Control Panel at runtime. The Hand resolves the configured upstream HEAD and atomically activates a validated replacement if eligible. Signed agents can invoke `update_skill_source` for existing approved sources without a prior grants/registration step; a verified update invocation registers the client if needed and updates are enabled by default per client and can be disabled in Permissions without granting Import/Activate/Edit. A locally edited active revision or incompatible policy requires manual review; webhook-driven retries use a bounded persistent queue, not scheduled upstream polling. GitHub updates refresh the configured branch and keep the latest active imported snapshot; superseded approved imports are retired atomically and pending drafts are preserved. This bounded update changes the active instructions, so an approved repository is an explicit content trust boundary.
 

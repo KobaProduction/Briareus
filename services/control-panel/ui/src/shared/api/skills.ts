@@ -69,7 +69,9 @@ export interface SkillWebhookInfo {
   repository: string
   revision: number
   configured: boolean
+  auto_update_enabled?: boolean
   enabled: boolean
+  ready?: boolean
   needs_rekey: boolean
   branch: string
   updated_at: number
