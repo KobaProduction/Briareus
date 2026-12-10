@@ -11,7 +11,6 @@ services:
     cap_drop:
       - ALL
     environment:
-      APPIUM_PROFILES_PATH: /etc/briareus-appium/profiles.json
       APPIUM_STATE_PATH: /var/lib/appium-hand/reservations.json
       BIND_HOST: 0.0.0.0
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
@@ -55,10 +54,6 @@ services:
       - "/tmp:size=16m"
     user: "10001:10001"
     volumes:
-      - read_only: true
-        source: /etc/briareus/appium/profiles.json
-        target: /etc/briareus-appium/profiles.json
-        type: bind
       - source: appium-state
         target: /var/lib/appium-hand
         type: volume

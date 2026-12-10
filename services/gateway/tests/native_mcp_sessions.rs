@@ -581,6 +581,34 @@ fn has_successful_audit_completion(
     })
 }
 
+async fn register_appium_fixture(client: &Client, origin: &str, webdriver: &str, token: &str) {
+    let profile = json!({
+        "id":"avd","platform":"android","server_url":webdriver,
+        "device_id":"emulator-5554","device_name":"Android fixture",
+        "app_id":"org.example.fixture","activity":".Main"
+    });
+    let checked = client
+        .post(format!("{origin}/internal/appium/profiles/verify"))
+        .bearer_auth(token)
+        .json(&json!({"revision":1,"profile":profile}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(checked.status(), StatusCode::OK);
+    let response: Value = checked.json().await.unwrap();
+    let proof = response["proof"].as_str().expect("verified W3C proof");
+    let saved = client
+        .put(format!("{origin}/internal/appium/profiles"))
+        .bearer_auth(token)
+        .json(&json!({"revision":1,"profiles":[profile],
+            "verifications":[{"id":"avd","proof":proof}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert_eq!(saved.json::<Value>().await.unwrap()["revision"], 2);
+}
+
 #[tokio::test]
 #[ignore = "requires BRIAREUS_APPIUM_BIN built from the Appium owner"]
 async fn authenticated_gateway_calls_real_appium_without_running_control_panel() {
@@ -642,20 +670,10 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
         tokio::spawn(async move { axum::serve(webdriver_listener, webdriver).await.unwrap() });
 
     let home = tempfile::tempdir().unwrap();
-    let profiles = home.path().join("profiles.json");
     let reservations = home.path().join("reservations.json");
-    fs::write(
-        &profiles,
-        json!([{
-            "id":"avd","platform":"android","server_url":webdriver_origin,
-            "device_id":"emulator-5554","device_name":"Android fixture",
-            "app_id":"org.example.fixture","activity":".Main"
-        }])
-        .to_string(),
-    )
-    .unwrap();
     let appium_port = unused_port();
     let appium_origin = format!("http://127.0.0.1:{appium_port}");
+    let admin_token = "appium-fixture-management-token-0000000000000001";
     let mut child = OwnedChild(
         Command::new(executable)
             .env_clear()
@@ -663,14 +681,10 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
             .env("BIND_HOST", "127.0.0.1")
             .env("DEPLOYMENT_ENVIRONMENT", "test")
             .env("RUST_MCP_DISCOVERY_ENABLED", "false")
-            .env("APPIUM_PROFILES_PATH", &profiles)
             .env("APPIUM_STATE_PATH", &reservations)
             .env("APPIUM_DATABASE_BACKEND", "sqlite")
             .env("APPIUM_SQLITE_PATH", home.path().join("profiles.sqlite"))
-            .env(
-                "BRIAREUS_SERVICE_TOKEN",
-                "appium-fixture-management-token-0000000000000001",
-            )
+            .env("BRIAREUS_SERVICE_TOKEN", admin_token)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -695,6 +709,7 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
         assert!(Instant::now() < until, "Appium readiness deadline");
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
+    register_appium_fixture(&client, &appium_origin, &webdriver_origin, admin_token).await;
 
     let issuer = Issuer::start().await;
     let github = Hand::start("GitHub Synthetic").await;
@@ -830,7 +845,7 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
         closed.json::<Value>().await.unwrap()["result"]["structuredContent"]["closed"],
         true
     );
-    assert_eq!(remote_calls.load(Ordering::SeqCst), 7);
+    assert_eq!(remote_calls.load(Ordering::SeqCst), 10);
     let record_path = gateway
         .home
         .join(".local/state/briareus/gateway/audit")

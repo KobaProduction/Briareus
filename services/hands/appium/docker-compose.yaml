@@ -41,15 +41,10 @@ services:
       PORT: "8000"
       BIND_HOST: "0.0.0.0"
       RUST_MCP_DISCOVERY_ENABLED: "true"
-      APPIUM_PROFILES_PATH: /etc/briareus-appium/profiles.json
       APPIUM_STATE_PATH: /var/lib/appium-hand/reservations.json
       PRIVATE_MCP_ALLOWED_HOSTS: "appium-mcp-hand:*,localhost:*,127.0.0.1:*"
       PRIVATE_MCP_ALLOWED_ORIGINS: "http://appium-mcp-hand:*,http://localhost:*"
     volumes:
-      - type: bind
-        source: /etc/briareus/appium/profiles.json
-        target: /etc/briareus-appium/profiles.json
-        read_only: true
       - type: volume
         source: appium-state
         target: /var/lib/appium-hand

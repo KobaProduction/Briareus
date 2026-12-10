@@ -23,24 +23,25 @@ async fn postgres_schema_adoption_and_revisioned_live_registry() {
     );
     assert_eq!(std::env::var("POSTGRES_HOST").as_deref(), Ok("127.0.0.1"));
     let one = profiles(json!([example("android_one", 4723)]));
-    let (registry, snap) = RegistryStore::from_env(&one).await.unwrap();
+    let (registry, snap) = RegistryStore::from_env().await.unwrap();
     assert_eq!(snap.revision, 1);
-    assert_eq!(snap.profiles.len(), 1);
+    assert!(snap.profiles.is_empty());
+    assert_eq!(registry.update(1, &one).await.unwrap(), 2);
     let two = profiles(json!([
         example("android_one", 4723),
         example("android_two", 4724)
     ]));
-    assert_eq!(registry.update(1, &two).await.unwrap(), 2);
+    assert_eq!(registry.update(2, &two).await.unwrap(), 3);
     assert!(matches!(
-        registry.update(1, &one).await,
+        registry.update(2, &one).await,
         Err(Failure::Conflict)
     ));
-    let (_, after_restart) = RegistryStore::from_env(&profiles(json!([]))).await.unwrap();
-    assert_eq!(after_restart.revision, 2);
+    let (_, after_restart) = RegistryStore::from_env().await.unwrap();
+    assert_eq!(after_restart.revision, 3);
     assert_eq!(after_restart.profiles.len(), 2);
-    assert_eq!(registry.update(2, &profiles(json!([]))).await.unwrap(), 3);
+    assert_eq!(registry.update(3, &profiles(json!([]))).await.unwrap(), 4);
     assert!(
-        RegistryStore::from_env(&one)
+        RegistryStore::from_env()
             .await
             .unwrap()
             .1

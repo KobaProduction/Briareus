@@ -141,17 +141,15 @@ requests**; it does not depend on Control Panel availability or query its data.
 to `postgresql`; explicit file-backed SQLite is accepted **only when
 `DEPLOYMENT_ENVIRONMENT=test`**, for disposable integration tests.
 
-**First deployment procedure:** verify the existing read-only profiles file
-and its reserved state volume, stage protected PostgreSQL and service-token
-references on Appium, validate the target database permissions, then publish
-the owner change. The Hand imports the file transactionally into an initially
-empty schema, keeps its historical reservations and announces discovery only
-after database migration succeeds. Do not remove the file or old volume prior
-to the verified import. After verified import, `APPIUM_PROFILES_PATH` may be
-omitted in a later deployment; a database restart will use only the persisted
-profiles. Subsequent deployments preserve the database and do not reimport
-a changed legacy file. Control Panel API and UI can be absent
-while agents continue to use already configured devices.
+**Current deployment:** configure the existing node PostgreSQL and private
+service-token references on Appium, validate the target schema permissions
+and preserve the existing durable reservation volume. An empty new database
+starts with no approved devices; the operator must add and verify each one
+through the authenticated Control Panel editor. A restart always loads the
+persisted PostgreSQL registry and never reads a static host profile file.
+Already-approved profiles and reservations survive deployment; neither owner
+state nor previously allocated leases are reset. Control Panel API and UI
+can be absent while agents use already configured devices.
 The operator can request an explicit, short-timeout `GET /internal/appium/profiles/check?profile_id=...`
 through the panel to verify the **stored, approved** provider server responds
 `ready=true`; this does not create a session or search the network.

@@ -96,9 +96,9 @@ pub struct RegistryStore {
     backend: Backend,
 }
 impl RegistryStore {
-    /// Existing immutable operator file is imported once. The owner database
-    /// is authoritative from then on. SQLite is test-only; production requires PostgreSQL.
-    pub async fn from_env(seed: &Profiles) -> Result<(Self, Snapshot), Failure> {
+    /// Owner PostgreSQL starts empty until verified administration adds a device.
+    /// SQLite remains test-only; no external file seeds the registry.
+    pub async fn from_env() -> Result<(Self, Snapshot), Failure> {
         let value = |key: &str, default: &str| env::var(key).unwrap_or_else(|_| default.into());
         let backend = match value("APPIUM_DATABASE_BACKEND", "postgresql").as_str() {
             "postgresql" => {
@@ -146,12 +146,12 @@ impl RegistryStore {
             _ => return Err(Failure::Storage),
         };
         let store = Self { backend };
-        store.prepare(seed).await?;
+        store.prepare().await?;
         let snapshot = store.current().await?;
         Ok((store, snapshot))
     }
-    async fn prepare(&self, seed: &Profiles) -> Result<(), Failure> {
-        let json = serde_json::to_string(&seed.items()).map_err(|_| Failure::Storage)?;
+    async fn prepare(&self) -> Result<(), Failure> {
+        let json = "[]";
         match &self.backend {
             Backend::Postgres(pool) => {
                 let mut tx = pool.begin().await.map_err(|_| Failure::Storage)?;

@@ -312,39 +312,29 @@ fn appium_hand_has_no_control_panel_runtime_environment_or_dependency() {
     }
 }
 
+fn assert_appium_compose_without_seed(model: &Value) {
+    let service = &model["services"]["appium-mcp-hand"];
+    let mounted = mounts(service);
+    assert!(mounted.iter().all(|(source, target, _, _)| {
+        !source.contains("profiles.json") && !target.contains("profiles.json")
+    }));
+    assert!(
+        mounted
+            .iter()
+            .any(|(_, target, kind, _)| { target == "/var/lib/appium-hand" && kind == "volume" })
+    );
+    assert!(service["environment"].get("APPIUM_PROFILES_PATH").is_none());
+}
 #[test]
-fn appium_profiles_mount_uses_static_coolify_safe_operator_file() {
+fn appium_registry_uses_postgresql_without_legacy_file_mount() {
     let root = root();
     let owner = root.join("services/hands/appium/docker-compose.yaml");
-    for (stage, model) in [
-        ("owner", read(&owner).unwrap()),
-        ("resolved", resolve(&root, &owner).unwrap()),
-        (
-            "coolify",
-            read(&root.join("services/hands/appium/docker-compose.coolify.yaml")).unwrap(),
-        ),
+    for model in [
+        read(&owner).unwrap(),
+        resolve(&root, &owner).unwrap(),
+        read(&root.join("services/hands/appium/docker-compose.coolify.yaml")).unwrap(),
     ] {
-        let mounts = mounts(&model["services"]["appium-mcp-hand"]);
-        assert!(
-            mounts.contains(&(
-                "/etc/briareus/appium/profiles.json".into(),
-                "/etc/briareus-appium/profiles.json".into(),
-                "bind".into(),
-                true,
-            )),
-            "{stage}: Appium must bind the approved read-only operator profile"
-        );
-        assert!(
-            mounts.iter().all(|(source, _, _, _)| !source.contains('$')),
-            "{stage}: Coolify must not parse variable substitutions in volume sources"
-        );
-        assert!(
-            !model["services"]["appium-mcp-hand"]["environment"]
-                .as_object()
-                .unwrap()
-                .contains_key("APPIUM_PROFILES_HOST_PATH"),
-            "{stage}: path is an operator-managed file, not a runtime variable"
-        );
+        assert_appium_compose_without_seed(&model);
     }
 }
 #[test]

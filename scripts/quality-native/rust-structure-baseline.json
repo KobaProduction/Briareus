@@ -260,7 +260,7 @@
       "args": 0
     },
     "services/gateway/tests/native_mcp_sessions.rs::authenticated_gateway_calls_real_appium_without_running_control_panel#0": {
-      "lines": 289,
+      "lines": 276,
       "branch_score": 11,
       "max_nesting": 2,
       "args": 0
@@ -302,7 +302,7 @@
       "args": 3
     },
     "services/hands/appium/tests/registry.rs::profile_changes_are_live_durable_revisioned_and_never_steal_active_lease#0": {
-      "lines": 292,
+      "lines": 291,
       "branch_score": 0,
       "max_nesting": 0,
       "args": 0

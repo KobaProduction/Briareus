@@ -62,18 +62,18 @@ async fn rename_without_probe(
     let response = http
         .put(url)
         .bearer_auth(token)
-        .json(&json!({"revision":4,"profiles":[renamed.clone()],"verifications":[]}))
+        .json(&json!({"revision":5,"profiles":[renamed.clone()],"verifications":[]}))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), 200);
     let snapshot: Value = response.json().await.unwrap();
-    assert_eq!(snapshot["revision"], 5);
+    assert_eq!(snapshot["revision"], 6);
     assert_eq!(
         snapshot["profiles"][0]["device_name"],
         "Friendly Android label"
     );
-    assert_eq!(registry.current().await.unwrap().revision, 5);
+    assert_eq!(registry.current().await.unwrap().revision, 6);
     renamed
 }
 
@@ -90,15 +90,15 @@ async fn rename_while_leased(
     updated["device_name"] = json!("Renamed while active");
     assert_eq!(
         sessions
-            .apply_profiles(5, profiles(json!([updated.clone()])), registry)
+            .apply_profiles(6, profiles(json!([updated.clone()])), registry)
             .await
             .unwrap(),
-        6
+        7
     );
     assert_retarget_denied(&sessions, registry, &updated).await;
     sessions.close("active-android", "ready").await.unwrap();
     let current = registry.current().await.unwrap();
-    assert_eq!(current.revision, 6);
+    assert_eq!(current.revision, 7);
     assert_eq!(current.profiles[0].device_name, "Renamed while active");
 }
 
@@ -111,7 +111,7 @@ async fn assert_retarget_denied(
     retargeted["device_id"] = json!("emulator-9999");
     assert!(matches!(
         sessions
-            .apply_profiles(6, profiles(json!([retargeted])), registry)
+            .apply_profiles(7, profiles(json!([retargeted])), registry)
             .await,
         Err(Failure::Busy)
     ));
@@ -126,7 +126,7 @@ async fn assert_stale_metadata_rejected(
     let stale = http
         .put(url)
         .bearer_auth(token)
-        .json(&json!({"revision":5,"profiles":[renamed.clone()],"verifications":[]}))
+        .json(&json!({"revision":6,"profiles":[renamed.clone()],"verifications":[]}))
         .send()
         .await
         .unwrap();
@@ -144,23 +144,24 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
     }
     let first = configured("first", 4723);
     let one = profiles(json!([first.clone()]));
-    let (registry, first_snapshot) = RegistryStore::from_env(&one).await.unwrap();
+    let (registry, first_snapshot) = RegistryStore::from_env().await.unwrap();
     assert_eq!(first_snapshot.revision, 1);
-    assert_eq!(first_snapshot.profiles.len(), 1);
+    assert!(first_snapshot.profiles.is_empty());
+    assert_eq!(registry.update(1, &one).await.unwrap(), 2);
     let reservations = tmp.path().join("reservations.json");
     let sessions = Sessions::with_state_file(one, FakeFactory, reservations.clone()).unwrap();
     sessions.create("lease-a", "first").await.unwrap();
     let moved = profiles(json!([configured("first", 4724)]));
     assert!(matches!(
-        sessions.apply_profiles(1, moved, &registry).await,
+        sessions.apply_profiles(2, moved, &registry).await,
         Err(Failure::Busy)
     ));
-    assert_eq!(registry.current().await.unwrap().revision, 1);
+    assert_eq!(registry.current().await.unwrap().revision, 2);
     let second = configured("second", 4725);
     let both = profiles(json!([first.clone(), second]));
     assert_eq!(
-        sessions.apply_profiles(1, both, &registry).await.unwrap(),
-        2
+        sessions.apply_profiles(2, both, &registry).await.unwrap(),
+        3
     );
     assert_eq!(
         sessions.list_profiles()["profiles"]
@@ -172,7 +173,7 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
     sessions.create("lease-b", "second").await.unwrap();
     assert!(matches!(
         sessions
-            .apply_profiles(2, profiles(json!([first.clone()])), &registry)
+            .apply_profiles(3, profiles(json!([first.clone()])), &registry)
             .await,
         Err(Failure::Busy)
     ));
@@ -180,24 +181,22 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
     sessions.close("lease-a", "first").await.unwrap();
     assert!(matches!(
         sessions
-            .apply_profiles(1, profiles(json!([first.clone()])), &registry)
+            .apply_profiles(2, profiles(json!([first.clone()])), &registry)
             .await,
         Err(Failure::Conflict)
     ));
     assert_eq!(
         sessions
-            .apply_profiles(2, profiles(json!([])), &registry)
+            .apply_profiles(3, profiles(json!([])), &registry)
             .await
             .unwrap(),
-        3
+        4
     );
     assert_eq!(sessions.list_profiles()["profiles"], json!([]));
     drop(sessions);
-    // The operator's static import file still has the old device. No reimport.
-    let (_, current) = RegistryStore::from_env(&profiles(json!([first])))
-        .await
-        .unwrap();
-    assert_eq!(current.revision, 3);
+    // Reopening the owned registry must not recreate removed profiles.
+    let (_, current) = RegistryStore::from_env().await.unwrap();
+    assert_eq!(current.revision, 4);
     assert!(current.profiles.is_empty());
     let restored =
         Sessions::with_state_file(profiles(json!([])), FakeFactory, reservations).unwrap();
@@ -233,7 +232,7 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
     );
     assert_eq!(
         http.put(&url)
-            .json(&json!({"revision": 3, "profiles": [configured("first", 4723)]}))
+            .json(&json!({"revision": 4, "profiles": [configured("first", 4723)]}))
             .send()
             .await
             .unwrap()
@@ -245,19 +244,19 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
     assert_eq!(authorized.status().as_u16(), 200);
     assert_eq!(
         authorized.json::<serde_json::Value>().await.unwrap()["revision"],
-        3
+        4
     );
     // Neither a private caller nor a stale registry revision may insert a
     // device without successful real W3C creation, UI read and deletion.
     let unverified = http
         .put(&url)
         .bearer_auth(token)
-        .json(&json!({"revision":3,"profiles":[configured("first",4723)]}))
+        .json(&json!({"revision":4,"profiles":[configured("first",4723)]}))
         .send()
         .await
         .unwrap();
     assert_eq!(unverified.status().as_u16(), 422);
-    assert_eq!(registry.current().await.unwrap().revision, 3);
+    assert_eq!(registry.current().await.unwrap().revision, 4);
 
     let status_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let status_port = status_listener.local_addr().unwrap().port();
@@ -295,7 +294,7 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
     let verify_url = url.replace(MANAGEMENT_PATH, briareus_appium::registry::VERIFY_PATH);
     let forbidden = http
         .post(&verify_url)
-        .json(&json!({"revision":3,"profile":candidate}))
+        .json(&json!({"revision":4,"profile":candidate}))
         .send()
         .await
         .unwrap();
@@ -303,7 +302,7 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
     let accepted = http
         .post(&verify_url)
         .bearer_auth(token)
-        .json(&json!({"revision":3,"profile":candidate}))
+        .json(&json!({"revision":4,"profile":candidate}))
         .send()
         .await
         .unwrap();
@@ -324,19 +323,19 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
     let invalid_proof = http
         .put(&url)
         .bearer_auth(token)
-        .json(&json!({"revision":3,"profiles":[tampered],
+        .json(&json!({"revision":4,"profiles":[tampered],
             "verifications":[{"id":"ready","proof":proof}]}))
         .send()
         .await
         .unwrap();
     assert_eq!(invalid_proof.status().as_u16(), 422);
-    assert_eq!(registry.current().await.unwrap().revision, 3);
+    assert_eq!(registry.current().await.unwrap().revision, 4);
     let mut renamed_after_probe = candidate.clone();
     renamed_after_probe["device_name"] = json!("Edited after successful probe");
     let changed = http
         .put(&url)
         .bearer_auth(token)
-        .json(&json!({"revision":3,"profiles":[renamed_after_probe],
+        .json(&json!({"revision":4,"profiles":[renamed_after_probe],
             "verifications":[{"id":"ready","proof":proof}]}))
         .send()
         .await
@@ -362,7 +361,7 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
     let stale = http
         .put(&url)
         .bearer_auth(token)
-        .json(&json!({"revision":3,"profiles":[]}))
+        .json(&json!({"revision":4,"profiles":[]}))
         .send()
         .await
         .unwrap();
@@ -396,7 +395,7 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
     let fail = http
         .post(&verify_url)
         .bearer_auth(token)
-        .json(&json!({"revision":4,"profile":failed}))
+        .json(&json!({"revision":5,"profile":failed}))
         .send()
         .await
         .unwrap();
@@ -414,12 +413,12 @@ async fn profile_changes_are_live_durable_revisioned_and_never_steal_active_leas
     let retry = http
         .post(&verify_url)
         .bearer_auth(token)
-        .json(&json!({"revision":4,"profile":failed}))
+        .json(&json!({"revision":5,"profile":failed}))
         .send()
         .await
         .unwrap();
     assert_eq!(retry.status().as_u16(), 409);
-    assert_eq!(registry.current().await.unwrap().revision, 4);
+    assert_eq!(registry.current().await.unwrap().revision, 5);
     // Metadata changes remain safe even while a device session is reserved.
     assert_metadata_edits(&registry, &http, &url, token, status_port, tmp.path()).await;
     failing_server.abort();

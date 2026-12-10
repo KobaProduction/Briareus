@@ -10,7 +10,7 @@ use briareus_appium::{
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use briareus_service_discovery_rs::{DiscoveryConfig, DiscoveryRegistry, ServiceIdentity};
-use std::{env, io::Read, path::PathBuf, sync::Arc};
+use std::{env, path::PathBuf, sync::Arc};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -26,20 +26,8 @@ fn flag(key: &str, fallback: bool) -> Result<bool, Error> {
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Optional one-time migration seed. Once committed, PostgreSQL stays the
-    // authority even when this file is removed in a future deployment.
-    let bootstrap = if let Some(path) = env::var_os("APPIUM_PROFILES_PATH") {
-        let mut source = String::new();
-        std::fs::File::open(path)
-            .map_err(|_| Error::Configuration)?
-            .take(32 * 1024 + 1)
-            .read_to_string(&mut source)
-            .map_err(|_| Error::Configuration)?;
-        Profiles::parse(&source)?
-    } else {
-        Profiles::parse("[]")?
-    };
-    let (registry, snapshot) = RegistryStore::from_env(&bootstrap)
+    // PostgreSQL owns approved profiles; fresh nodes start with an empty registry.
+    let (registry, snapshot) = RegistryStore::from_env()
         .await
         .map_err(|_| Error::Configuration)?;
     let profiles = Profiles::parse(&serde_json::to_string(&snapshot.profiles)?)?;
