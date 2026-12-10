@@ -22,6 +22,37 @@ fn io_error(_: std::io::Error) -> EngineError {
     EngineError::Rejected("Project storage verification failed".into())
 }
 
+fn valid_project_name(name: &str) -> Result<(), EngineError> {
+    if name.is_empty()
+        || name.len() > 200
+        || name.starts_with('.')
+        || name.contains(".gpr")
+        || name.contains(".rep")
+        || name
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | ':'))
+        || name.trim() != name
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum ProjectEntry {
+    Marker,
+    Repository,
+}
+
+impl ProjectEntry {
+    fn accepts(self, metadata: &cap_std::fs::Metadata) -> bool {
+        match self {
+            Self::Marker => metadata.is_file(),
+            Self::Repository => metadata.is_dir(),
+        }
+    }
+}
+
 impl ProjectStorage {
     pub fn new(root: &Path) -> Result<Self, EngineError> {
         if !root.is_absolute() || root == Path::new("/") {
@@ -47,52 +78,49 @@ impl ProjectStorage {
     }
 
     pub(crate) fn destination(&self, name: &str, parent: &str) -> Result<Project, EngineError> {
-        if name.is_empty()
-            || name.len() > 200
-            || name.starts_with('.')
-            || name.contains(".gpr")
-            || name.contains(".rep")
-            || name
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
-            || name.trim() != name
-        {
-            return Err(invalid());
-        }
-        let parent = if parent.is_empty() {
-            self.root.clone()
-        } else {
-            let path = Path::new(parent);
-            if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                self.root.join(path)
-            }
-        };
+        valid_project_name(name)?;
+        let parent = self.parent_path(parent);
         let relative = parent.strip_prefix(&self.root).map_err(|_| invalid())?;
         if relative
             .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
+            .any(|part| !matches!(part, Component::Normal(_)))
         {
             return Err(invalid());
         }
+        self.verify_existing_parents(relative)?;
+        let path = parent.join(format!("{name}.gpr"));
+        Ok(Project {
+            name: name.into(),
+            path: path.to_str().ok_or_else(invalid)?.into(),
+        })
+    }
+
+    fn parent_path(&self, parent: &str) -> PathBuf {
+        if parent.is_empty() {
+            return self.root.clone();
+        }
+        let path = Path::new(parent);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.root.join(path)
+        }
+    }
+
+    fn verify_existing_parents(&self, relative: &Path) -> Result<(), EngineError> {
         // The native API may create a missing parent. Inspect every existing
         // component without following symlinks before the Java mutation.
         let mut current = PathBuf::new();
         for part in relative.components() {
             current.push(part.as_os_str());
             match self.dir.symlink_metadata(&current) {
-                Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+                Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
                 Ok(_) => return Err(invalid()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
                 Err(error) => return Err(io_error(error)),
             }
         }
-        let path = parent.join(format!("{name}.gpr"));
-        Ok(Project {
-            name: name.into(),
-            path: path.to_str().ok_or_else(invalid)?.into(),
-        })
+        Ok(())
     }
 
     /// Check both marker and repository, including orphaned project storage.
@@ -105,24 +133,19 @@ impl ProjectStorage {
         }
         let marker = path.strip_prefix(&self.root).map_err(|_| invalid())?;
         let storage = marker.with_extension("rep");
-        let exists = |path: &Path, directory: bool| -> Result<bool, EngineError> {
-            match self.dir.symlink_metadata(path) {
-                Ok(meta)
-                    if !meta.file_type().is_symlink()
-                        && (if directory {
-                            meta.is_dir()
-                        } else {
-                            meta.is_file()
-                        }) =>
-                {
-                    Ok(true)
-                }
-                Ok(_) => Err(invalid()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                Err(error) => Err(io_error(error)),
-            }
-        };
-        Ok((exists(marker, false)?, exists(&storage, true)?))
+        Ok((
+            self.exists_expected(marker, ProjectEntry::Marker)?,
+            self.exists_expected(&storage, ProjectEntry::Repository)?,
+        ))
+    }
+
+    fn exists_expected(&self, path: &Path, kind: ProjectEntry) -> Result<bool, EngineError> {
+        match self.dir.symlink_metadata(path) {
+            Ok(meta) if !meta.file_type().is_symlink() && kind.accepts(&meta) => Ok(true),
+            Ok(_) => Err(invalid()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(io_error(error)),
+        }
     }
 
     pub(crate) fn require_absent(&self, project: &Project) -> Result<(), EngineError> {
@@ -132,5 +155,20 @@ impl ProjectStorage {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_name_rejects_native_storage_extensions_and_path_escape() {
+        for name in [
+            "", ".hidden", "run.gpr", "run.rep", "../run", "run\\dir", "run:dir", " run",
+        ] {
+            assert!(valid_project_name(name).is_err(), "{name}");
+        }
+        assert!(valid_project_name("EFI_Firmware_001").is_ok());
     }
 }

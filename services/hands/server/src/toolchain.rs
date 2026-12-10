@@ -62,22 +62,23 @@ struct Native {
     rust_root: Option<PathBuf>,
 }
 
+fn managed_rust_proxy(root: &Path, name: &str, path: &Path) -> Option<PathBuf> {
+    let proxy = root.join("rust/cargo/bin").join(name);
+    (matches!(name, "cargo" | "rustc") && path == root.join("bin").join(name) && proxy.is_file())
+        .then_some(proxy)
+}
+
 impl Native {
     fn resolve(name: &str) -> Result<Self> {
         let path = original(OsStr::new(name))?;
         let rust_root = env::var_os("BRIAREUS_SERVER_WORKSPACE")
             .map(PathBuf::from)
-            .map(|p| p.join("toolchains"));
-        // The existing shared Rust launchers bootstrap the node's rustup
-        // proxies. Select that same proxy in Server, without their PATH
-        // prepend (which would hide decorators from nested build scripts).
-        if let Some(root) = rust_root
-            && matches!(name, "cargo" | "rustc")
-            && path == root.join("bin").join(name)
-            && root.join("rust/cargo/bin").join(name).is_file()
-        {
+            .map(|path| path.join("toolchains"));
+        if let Some((root, proxy)) = rust_root.as_deref().and_then(|root| {
+            managed_rust_proxy(root, name, &path).map(|proxy| (root.to_path_buf(), proxy))
+        }) {
             return Ok(Self {
-                path: root.join("rust/cargo/bin").join(name),
+                path: proxy,
                 rust_root: Some(root),
             });
         }
@@ -145,6 +146,29 @@ struct Args<'a> {
     words: Vec<&'a OsStr>,
 }
 
+const OPTIONS_WITH_VALUES: &[&str] = &[
+    "--cwd",
+    "--directory",
+    "--project",
+    "--cache-dir",
+    "--cache",
+    "--registry",
+    "--config-file",
+    "--config",
+    "--python",
+    "--index-url",
+    "--color",
+    "--loglevel",
+    "--prefix",
+    "--globalconfig",
+    "--userconfig",
+    "-C",
+];
+
+fn option_consumes_word(word: &str) -> bool {
+    OPTIONS_WITH_VALUES.contains(&word)
+}
+
 impl<'a> Args<'a> {
     fn new(args: &'a [OsString]) -> Self {
         Self {
@@ -191,25 +215,7 @@ impl<'a> Args<'a> {
         let mut words = self.words.iter();
         while let Some(word) = words.next() {
             let word = word.to_str()?;
-            if matches!(
-                word,
-                "--cwd"
-                    | "--directory"
-                    | "--project"
-                    | "--cache-dir"
-                    | "--cache"
-                    | "--registry"
-                    | "--config-file"
-                    | "--config"
-                    | "--python"
-                    | "--index-url"
-                    | "--color"
-                    | "--loglevel"
-                    | "--prefix"
-                    | "--globalconfig"
-                    | "--userconfig"
-                    | "-C"
-            ) {
+            if option_consumes_word(word) {
                 words.next()?;
             } else if !word.starts_with(['-', '+']) {
                 return Some(word);
@@ -240,62 +246,168 @@ struct PackagePolicy {
     verbs: &'static [&'static str],
 }
 
+const BUN_ACTIONS: &[&str] = &[
+    "install", "i", "add", "remove", "update", "link", "unlink", "pm", "x",
+];
+const UV_ACTIONS: &[&str] = &[
+    "sync", "run", "pip", "tool", "cache", "lock", "add", "remove", "build", "python",
+];
+const NPM_ACTIONS: &[&str] = &[
+    "install",
+    "i",
+    "ci",
+    "update",
+    "exec",
+    "cache",
+    "rebuild",
+    "pack",
+    "uninstall",
+];
+const PIP_ACTIONS: &[&str] = &["install", "download", "wheel", "cache"];
+const GO_ACTIONS: &[&str] = &[
+    "build", "test", "run", "install", "mod", "get", "clean", "list", "vet", "generate",
+];
+const PLATFORMIO_ACTIONS: &[&str] = &["run", "pkg", "platform", "lib", "system", "test"];
+
+#[derive(Clone, Copy)]
+struct PackagePolicySpec {
+    key: &'static str,
+    vars: &'static [(&'static str, &'static str)],
+    verbs: &'static [&'static str],
+}
+
+const PACKAGE_POLICIES: &[(&str, PackagePolicySpec)] = &[
+    (
+        "bun",
+        PackagePolicySpec {
+            key: "bun",
+            vars: &[("BUN_INSTALL_CACHE_DIR", "bun")],
+            verbs: BUN_ACTIONS,
+        },
+    ),
+    (
+        "bunx",
+        PackagePolicySpec {
+            key: "bun",
+            vars: &[("BUN_INSTALL_CACHE_DIR", "bun")],
+            verbs: &[],
+        },
+    ),
+    (
+        "uvx",
+        PackagePolicySpec {
+            key: "uv",
+            vars: &[("UV_CACHE_DIR", "uv")],
+            verbs: &[],
+        },
+    ),
+    (
+        "npx",
+        PackagePolicySpec {
+            key: "npm",
+            vars: &[("npm_config_cache", "npm")],
+            verbs: &[],
+        },
+    ),
+    (
+        "uv",
+        PackagePolicySpec {
+            key: "uv",
+            vars: &[("UV_CACHE_DIR", "uv")],
+            verbs: UV_ACTIONS,
+        },
+    ),
+    (
+        "npm",
+        PackagePolicySpec {
+            key: "npm",
+            vars: &[("npm_config_cache", "npm")],
+            verbs: NPM_ACTIONS,
+        },
+    ),
+    (
+        "pip",
+        PackagePolicySpec {
+            key: "pip",
+            vars: &[("PIP_CACHE_DIR", "pip")],
+            verbs: PIP_ACTIONS,
+        },
+    ),
+    (
+        "pip3",
+        PackagePolicySpec {
+            key: "pip",
+            vars: &[("PIP_CACHE_DIR", "pip")],
+            verbs: PIP_ACTIONS,
+        },
+    ),
+    (
+        "go",
+        PackagePolicySpec {
+            key: "go",
+            vars: &[("GOCACHE", "go-build"), ("GOMODCACHE", "go-mod")],
+            verbs: GO_ACTIONS,
+        },
+    ),
+    (
+        "ccache",
+        PackagePolicySpec {
+            key: "ccache",
+            vars: &[("CCACHE_DIR", "ccache")],
+            verbs: &[],
+        },
+    ),
+    (
+        "sccache",
+        PackagePolicySpec {
+            key: "sccache",
+            vars: &[("SCCACHE_DIR", "sccache")],
+            verbs: &[],
+        },
+    ),
+    (
+        "platformio",
+        PackagePolicySpec {
+            key: "platformio",
+            vars: &[("PLATFORMIO_CACHE_DIR", "platformio")],
+            verbs: PLATFORMIO_ACTIONS,
+        },
+    ),
+    (
+        "pio",
+        PackagePolicySpec {
+            key: "platformio",
+            vars: &[("PLATFORMIO_CACHE_DIR", "platformio")],
+            verbs: PLATFORMIO_ACTIONS,
+        },
+    ),
+];
+
 fn package_policy(tool: &str) -> Option<PackagePolicy> {
-    let (key, vars, verbs): (&str, &[(&str, &str)], &[&str]) = match tool {
-        "bun" => (
-            "bun",
-            &[("BUN_INSTALL_CACHE_DIR", "bun")],
-            &[
-                "install", "i", "add", "remove", "update", "link", "unlink", "pm", "x",
-            ],
-        ),
-        "bunx" => ("bun", &[("BUN_INSTALL_CACHE_DIR", "bun")], &[]),
-        "uvx" => ("uv", &[("UV_CACHE_DIR", "uv")], &[]),
-        "npx" => ("npm", &[("npm_config_cache", "npm")], &[]),
-        "uv" => (
-            "uv",
-            &[("UV_CACHE_DIR", "uv")],
-            &[
-                "sync", "run", "pip", "tool", "cache", "lock", "add", "remove", "build", "python",
-            ],
-        ),
-        "npm" => (
-            "npm",
-            &[("npm_config_cache", "npm")],
-            &[
-                "install",
-                "i",
-                "ci",
-                "update",
-                "exec",
-                "cache",
-                "rebuild",
-                "pack",
-                "uninstall",
-            ],
-        ),
-        "pip" | "pip3" => (
-            "pip",
-            &[("PIP_CACHE_DIR", "pip")],
-            &["install", "download", "wheel", "cache"],
-        ),
-        "go" => (
-            "go",
-            &[("GOCACHE", "go-build"), ("GOMODCACHE", "go-mod")],
-            &[
-                "build", "test", "run", "install", "mod", "get", "clean", "list", "vet", "generate",
-            ],
-        ),
-        "ccache" => ("ccache", &[("CCACHE_DIR", "ccache")], &[]),
-        "sccache" => ("sccache", &[("SCCACHE_DIR", "sccache")], &[]),
-        "platformio" | "pio" => (
-            "platformio",
-            &[("PLATFORMIO_CACHE_DIR", "platformio")],
-            &["run", "pkg", "platform", "lib", "system", "test"],
-        ),
-        _ => return None,
-    };
-    Some(PackagePolicy { key, vars, verbs })
+    PACKAGE_POLICIES
+        .iter()
+        .find(|(name, _)| *name == tool)
+        .map(|(_, value)| PackagePolicy {
+            key: value.key,
+            vars: value.vars,
+            verbs: value.verbs,
+        })
+}
+
+fn go_cache_cleanup(args: &Args<'_>) -> bool {
+    args.verb() == Some("clean")
+        && ["-cache", "-modcache", "-testcache", "-fuzzcache"]
+            .iter()
+            .any(|flag| args.has(flag))
+}
+
+fn compiler_cache_cleanup(args: &Args<'_>) -> bool {
+    args.words
+        .first()
+        .is_some_and(|word| word.to_str().is_some_and(|word| word.starts_with('-')))
+        && ["--clear", "-C", "--cleanup", "-c"]
+            .iter()
+            .any(|flag| args.has(flag))
 }
 
 fn is_cache_cleanup(tool: &str, args: &Args<'_>) -> bool {
@@ -304,24 +416,9 @@ fn is_cache_cleanup(tool: &str, args: &Args<'_>) -> bool {
         "uv" => args.verb() == Some("cache") && (args.has("clean") || args.has("prune")),
         "npm" => args.verb() == Some("cache") && args.has("clean"),
         "pip" | "pip3" => args.verb() == Some("cache") && (args.has("purge") || args.has("remove")),
-        "go" => {
-            args.verb() == Some("clean")
-                && (args.has("-cache")
-                    || args.has("-modcache")
-                    || args.has("-testcache")
-                    || args.has("-fuzzcache"))
-        }
-        // A compiler invocation is ccache <compiler> <compiler args>.
-        // In that form -c belongs to the compiler, not cache cleanup.
-        "ccache" => {
-            args.words
-                .first()
-                .is_some_and(|word| word.to_str().is_some_and(|word| word.starts_with('-')))
-                && (args.has("--clear")
-                    || args.has("-C")
-                    || args.has("--cleanup")
-                    || args.has("-c"))
-        }
+        "go" => go_cache_cleanup(args),
+        // A compiler invocation is ccache <compiler> <args>, not maintenance.
+        "ccache" => compiler_cache_cleanup(args),
         "platformio" | "pio" => args.verb() == Some("system") && args.has("prune"),
         _ => false,
     }
@@ -348,6 +445,18 @@ fn package_cache_path(tool: &str, var: &str, args: &Args<'_>) -> Option<PathBuf>
     explicit.or_else(|| env::var_os(var)).map(PathBuf::from)
 }
 
+fn uses_managed_package_cache(
+    tool: &str,
+    args: &Args<'_>,
+    context: &Managed,
+    policy: &PackagePolicy,
+) -> bool {
+    policy.vars.iter().any(|(var, name)| {
+        package_cache_path(tool, var, args)
+            .is_some_and(|path| same_cache(&path, &context.cache.join(name), &context.cwd))
+    })
+}
+
 fn package_lease(tool: &str, args: &Args<'_>, context: &Managed) -> Option<LeaseSpec> {
     let policy = package_policy(tool)?;
     if !policy.verbs.is_empty() && !args.verb().is_some_and(|verb| policy.verbs.contains(&verb)) {
@@ -358,13 +467,7 @@ fn package_lease(tool: &str, args: &Args<'_>, context: &Managed) -> Option<Lease
     {
         return None;
     }
-    // Explicit overrides remain native. Still protect the same shared
-    // store if a caller spells its path explicitly or through a mount alias.
-    let managed = policy.vars.iter().any(|(var, name)| {
-        package_cache_path(tool, var, args)
-            .is_some_and(|p| same_cache(&p, &context.cache.join(name), &context.cwd))
-    });
-    managed.then_some(LeaseSpec {
+    uses_managed_package_cache(tool, args, context, &policy).then_some(LeaseSpec {
         key: policy.key,
         exclusive: is_cache_cleanup(tool, args),
     })
@@ -395,13 +498,11 @@ fn cargo_config_present(context: &Managed, native: &Native) -> bool {
             .is_some_and(|home| home.join("config").exists() || home.join("config.toml").exists())
 }
 
-fn cargo_probe(native: &Native, args: &Args<'_>, build_dir: &Path) -> Option<CargoPaths> {
-    let mut command = native.command();
-    command.env("CARGO_BUILD_BUILD_DIR", build_dir);
+fn native_cargo_metadata_args(command: &mut Command, args: &Args<'_>) {
     if let Some(selector) = args
         .words
         .first()
-        .filter(|v| v.to_str().is_some_and(|s| s.starts_with('+')))
+        .filter(|word| word.to_str().is_some_and(|text| text.starts_with('+')))
     {
         command.arg(selector);
     }
@@ -415,7 +516,17 @@ fn cargo_probe(native: &Native, args: &Args<'_>, build_dir: &Path) -> Option<Car
     if let Some(manifest) = args.value("--manifest-path") {
         command.arg("--manifest-path").arg(manifest);
     }
-    let output = command
+}
+
+fn native_cargo_metadata_command(native: &Native, args: &Args<'_>, build_dir: &Path) -> Command {
+    let mut command = native.command();
+    command.env("CARGO_BUILD_BUILD_DIR", build_dir);
+    native_cargo_metadata_args(&mut command, args);
+    command
+}
+
+fn cargo_probe(native: &Native, args: &Args<'_>, build_dir: &Path) -> Option<CargoPaths> {
+    let output = native_cargo_metadata_command(native, args, build_dir)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -427,26 +538,26 @@ fn cargo_probe(native: &Native, args: &Args<'_>, build_dir: &Path) -> Option<Car
         .flatten()
 }
 
-fn cargo_plan(native: &Native, args: &Args<'_>, context: &Managed) -> Option<CargoPlan> {
-    let verb = args.verb()?;
-    if !context.cwd.starts_with(&context.projects) {
-        return None;
-    }
-    if ![
+fn managed_cargo_verb(verb: &str) -> bool {
+    [
         "build", "b", "check", "c", "test", "t", "run", "r", "bench", "doc", "rustdoc", "rustc",
         "clippy", "metadata", "clean",
     ]
     .contains(&verb)
-    {
-        return None;
-    }
-    let build_dir = context.cache.join("builds/cargo/{workspace-path-hash}");
+}
+
+fn native_cargo_override(
+    native: &Native,
+    args: &Args<'_>,
+    context: &Managed,
+    build_dir: &Path,
+) -> bool {
     let inherited = env::var_os("CARGO_BUILD_BUILD_DIR")
         .map(PathBuf::from)
-        .is_some_and(|p| p == build_dir);
-    if ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"]
+        .is_some_and(|path| path == build_dir);
+    ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"]
         .iter()
-        .any(|var| env::var_os(var).is_some())
+        .any(|key| env::var_os(key).is_some())
         || (env::var_os("CARGO_BUILD_BUILD_DIR").is_some() && !inherited)
         || ["--target-dir", "--build-dir", "--config"]
             .iter()
@@ -454,12 +565,15 @@ fn cargo_plan(native: &Native, args: &Args<'_>, context: &Managed) -> Option<Car
         || args.has_prefix("-Z")
         || args.has_prefix("-C")
         || cargo_config_present(context, native)
-    {
-        return None;
-    }
-    // Ask Cargo to resolve its own template. Never reimplement its hash
-    // algorithm or derive ownership from a dependency file.
-    let paths = cargo_probe(native, args, &build_dir)?;
+}
+
+fn verified_cargo_owner(
+    native: &Native,
+    args: &Args<'_>,
+    context: &Managed,
+    build_dir: &Path,
+) -> Option<(PathBuf, PathBuf)> {
+    let paths = cargo_probe(native, args, build_dir)?;
     let root = paths.workspace_root.canonicalize().ok()?;
     if !root.starts_with(&context.projects)
         || paths.target_directory != root.join("target")
@@ -467,38 +581,57 @@ fn cargo_plan(native: &Native, args: &Args<'_>, context: &Managed) -> Option<Car
     {
         return None;
     }
+    Some((root, paths.build_directory))
+}
+
+fn cargo_plan(native: &Native, args: &Args<'_>, context: &Managed) -> Option<CargoPlan> {
+    let verb = args.verb()?;
+    if !context.cwd.starts_with(&context.projects) || !managed_cargo_verb(verb) {
+        return None;
+    }
+    let build_dir = context.cache.join("builds/cargo/{workspace-path-hash}");
+    if native_cargo_override(native, args, context, &build_dir) {
+        return None;
+    }
+    let (owner, resolved_build_dir) = verified_cargo_owner(native, args, context, &build_dir)?;
     Some(CargoPlan {
         build_dir,
-        resolved_build_dir: paths.build_directory,
-        lease_key: cache_ownership::lease_key(&root),
-        owner: root,
+        resolved_build_dir,
+        lease_key: cache_ownership::lease_key(&owner),
+        owner,
         exclusive: verb == "clean",
     })
 }
 
-fn lease(root: &Path, key: &str, exclusive: bool) -> Result<File> {
+fn verified_lease_directory(root: &Path) -> Result<PathBuf> {
     let directory = root.join(".leases");
     fs::create_dir_all(&directory)?;
     ensure!(
         !directory.symlink_metadata()?.file_type().is_symlink(),
         "invalid cache lease directory"
     );
-    let file = OpenOptions::new()
+    Ok(directory)
+}
+
+fn open_cache_lease(directory: &Path, key: &str) -> Result<File> {
+    Ok(OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(directory.join(format!("{key}.lock")))?;
+        .open(directory.join(format!("{key}.lock")))?)
+}
+
+fn hold_cache_lease(file: &File, exclusive: bool) -> Result<()> {
     let fd = file.as_raw_fd();
     let mode = if exclusive {
         libc::LOCK_EX
     } else {
         libc::LOCK_SH
     };
-    // SAFETY: fd belongs to the live File; the advisory lock follows the
-    // same open file description through exec and is released on process exit.
+    // The acquired advisory lock follows this open description through exec.
     if unsafe { libc::flock(fd, mode | libc::LOCK_NB) } != 0 {
         let error = io::Error::last_os_error();
         if error.kind() == io::ErrorKind::WouldBlock {
@@ -506,10 +639,16 @@ fn lease(root: &Path, key: &str, exclusive: bool) -> Result<File> {
         }
         return Err(error.into());
     }
-    // Keep the lock across native exec, including normal signal termination.
     if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } < 0 {
         return Err(io::Error::last_os_error().into());
     }
+    Ok(())
+}
+
+fn lease(root: &Path, key: &str, exclusive: bool) -> Result<File> {
+    let directory = verified_lease_directory(root)?;
+    let file = open_cache_lease(&directory, key)?;
+    hold_cache_lease(&file, exclusive)?;
     Ok(file)
 }
 
@@ -517,49 +656,56 @@ fn lease(root: &Path, key: &str, exclusive: bool) -> Result<File> {
 // reproducible leaves. A standalone decorator reports the effective
 // managed layout; ./gradlew and ./mvnw use the same environment/links
 // without requiring a replacement of project-owned wrapper scripts.
+fn explicit_gradle_configuration(args: &Args<'_>) -> bool {
+    args.has("--status")
+        || args.has("--stop")
+        || args.has("-g")
+        || args.has("--gradle-user-home")
+        || args.has_prefix("-g")
+        || args.has_prefix("-Dgradle.user.home")
+        || !args
+            .words
+            .iter()
+            .any(|word| !word.to_string_lossy().starts_with('-'))
+}
+
+fn gradle_store(args: &Args<'_>, context: &Managed) -> bool {
+    if explicit_gradle_configuration(args) {
+        return false;
+    }
+    env::var_os("GRADLE_USER_HOME").is_some_and(|path| {
+        same_cache(
+            &PathBuf::from(path).join("caches"),
+            &context.cache.join("gradle/caches"),
+            &context.cwd,
+        )
+    })
+}
+
+fn maven_store(args: &Args<'_>, context: &Managed, home: &Path) -> bool {
+    if ["-s", "--settings", "-gs", "--global-settings"]
+        .iter()
+        .any(|flag| args.has(flag))
+        || args.has_prefix("-Dmaven.repo.local")
+        || home.join(".m2/settings.xml").exists()
+        || args.words.is_empty()
+    {
+        return false;
+    }
+    same_cache(
+        &home.join(".m2/repository"),
+        &context.cache.join("maven/repository"),
+        &context.cwd,
+    )
+}
+
 fn jvm_store(name: &str, args: &Args<'_>, context: &Managed) -> bool {
     let Some(home) = env::var_os("HOME").map(PathBuf::from) else {
         return false;
     };
     match name {
-        "gradle" => {
-            if args.has("--status")
-                || args.has("--stop")
-                || args.has("-g")
-                || args.has("--gradle-user-home")
-                || args.has_prefix("-g")
-                || args.has_prefix("-Dgradle.user.home")
-                || !args
-                    .words
-                    .iter()
-                    .any(|v| !v.to_string_lossy().starts_with('-'))
-            {
-                return false;
-            }
-            env::var_os("GRADLE_USER_HOME").is_some_and(|p| {
-                same_cache(
-                    &PathBuf::from(p).join("caches"),
-                    &context.cache.join("gradle/caches"),
-                    &context.cwd,
-                )
-            })
-        }
-        "mvn" => {
-            if ["-s", "--settings", "-gs", "--global-settings"]
-                .iter()
-                .any(|flag| args.has(flag))
-                || args.has_prefix("-Dmaven.repo.local")
-                || home.join(".m2/settings.xml").exists()
-                || args.words.is_empty()
-            {
-                return false;
-            }
-            same_cache(
-                &home.join(".m2/repository"),
-                &context.cache.join("maven/repository"),
-                &context.cwd,
-            )
-        }
+        "gradle" => gradle_store(args, context),
+        "mvn" => maven_store(args, context, &home),
         _ => false,
     }
 }
@@ -581,65 +727,70 @@ fn clear_inherited_compiler_cache(command: &mut Command) {
 
 // Apply the verified local-only sccache mode to ordinary managed Cargo
 // builds. Native compiler/project overrides always win.
-fn configure_sccache(command: &mut Command, plan: &CargoPlan, context: &Managed, args: &Args<'_>) {
-    if env::var("BRIAREUS_SERVER_SCCACHE_MANAGED").ok().as_deref() != Some("1")
-        || env::var("TERMINAL_SCCACHE_ENABLED").ok().as_deref() != Some("true")
-        || matches!(args.verb(), Some("metadata" | "clean"))
-        || [
-            "RUSTC_WRAPPER",
-            "RUSTC_WORKSPACE_WRAPPER",
-            "CARGO_BUILD_RUSTC_WRAPPER",
-            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
-            "SCCACHE_BASEDIRS",
-            "SCCACHE_SERVER_PORT",
-        ]
-        .iter()
-        .any(|key| env::var_os(key).is_some())
-        || env::var_os("SCCACHE_CONF").as_deref() != Some(OsStr::new("/dev/null"))
-        || env::vars_os().any(|(key, _)| {
-            key.to_str().is_some_and(|key| {
-                key.starts_with("SCCACHE_")
-                    && ![
-                        "SCCACHE_DIR",
-                        "SCCACHE_CACHE_SIZE",
-                        "SCCACHE_SERVER_UDS",
-                        "SCCACHE_CONF",
-                        "SCCACHE_CLIENT_SIDE",
-                        "SCCACHE_ALLOW_INCREMENTAL",
-                        "SCCACHE_IGNORE_SERVER_IO_ERROR",
-                    ]
-                    .contains(&key)
-            })
+fn sccache_reserved_options() -> &'static [&'static str] {
+    &[
+        "SCCACHE_DIR",
+        "SCCACHE_CACHE_SIZE",
+        "SCCACHE_SERVER_UDS",
+        "SCCACHE_CONF",
+        "SCCACHE_CLIENT_SIDE",
+        "SCCACHE_ALLOW_INCREMENTAL",
+        "SCCACHE_IGNORE_SERVER_IO_ERROR",
+    ]
+}
+
+fn custom_sccache_configuration() -> bool {
+    env::vars_os().any(|(key, _)| {
+        key.to_str().is_some_and(|key| {
+            key.starts_with("SCCACHE_") && !sccache_reserved_options().contains(&key)
         })
-    {
-        return;
-    }
+    })
+}
+
+fn explicit_compiler_wrapper() -> bool {
+    [
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+        "SCCACHE_BASEDIRS",
+        "SCCACHE_SERVER_PORT",
+    ]
+    .iter()
+    .any(|key| env::var_os(key).is_some())
+}
+
+fn sccache_admitted(args: &Args<'_>) -> bool {
+    env::var("BRIAREUS_SERVER_SCCACHE_MANAGED").ok().as_deref() == Some("1")
+        && env::var("TERMINAL_SCCACHE_ENABLED").ok().as_deref() == Some("true")
+        && !matches!(args.verb(), Some("metadata" | "clean"))
+        && !explicit_compiler_wrapper()
+        && env::var_os("SCCACHE_CONF").as_deref() == Some(OsStr::new("/dev/null"))
+        && !custom_sccache_configuration()
+}
+
+fn expected_sccache_store(context: &Managed) -> bool {
     let Some(directory) = env::var_os("SCCACHE_DIR").map(PathBuf::from) else {
-        return;
+        return false;
     };
     let socket = context.cache.join(".sccache.sock");
-    if !same_cache(&directory, &context.cache.join("sccache"), &context.cwd)
-        || env::var_os("SCCACHE_SERVER_UDS")
+    same_cache(&directory, &context.cache.join("sccache"), &context.cwd)
+        && env::var_os("SCCACHE_SERVER_UDS")
             .map(PathBuf::from)
             .as_ref()
-            != Some(&socket)
-    {
-        return;
-    }
-    // Use only the image-owned, SHA-pinned release, not an arbitrary PATH
-    // installation of an older or differently configured compiler cache.
+            == Some(&socket)
+}
+
+fn pinned_compiler_cache_available() -> bool {
+    // Never use an unrelated PATH-resolved compiler cache for native builds.
     let compiler_cache = Path::new("/usr/local/bin/sccache");
-    if !compiler_cache
+    compiler_cache
         .metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    {
-        return;
-    }
-    let Ok(basedirs) =
-        env::join_paths([plan.resolved_build_dir.clone(), plan.owner.join("target")])
-    else {
-        return;
-    };
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+fn set_native_compiler_cache(command: &mut Command, basedirs: OsString) {
+    let compiler_cache = Path::new("/usr/local/bin/sccache");
     command
         .env("RUSTC_WRAPPER", compiler_cache)
         .env("BRIAREUS_SERVER_SCCACHE_WRAPPER", compiler_cache)
@@ -649,6 +800,109 @@ fn configure_sccache(command: &mut Command, plan: &CargoPlan, context: &Managed,
             "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS",
             "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH,OUT_DIR",
         );
+}
+
+fn configure_sccache(command: &mut Command, plan: &CargoPlan, context: &Managed, args: &Args<'_>) {
+    if !sccache_admitted(args)
+        || !expected_sccache_store(context)
+        || !pinned_compiler_cache_available()
+    {
+        return;
+    }
+    let Ok(basedirs) =
+        env::join_paths([plan.resolved_build_dir.clone(), plan.owner.join("target")])
+    else {
+        return;
+    };
+    set_native_compiler_cache(command, basedirs);
+}
+
+fn cargo_cache_hint(args: &Args<'_>, context: &Managed) {
+    if args.has("-q") || args.has("--quiet") || args.verb() == Some("metadata") {
+        return;
+    }
+    if args.verb() != Some("clean")
+        && let Ok(policy) = cache_ownership::RetentionPolicy::from_env()
+        && let Ok(available) = cache_ownership::available_bytes(&context.cache)
+        && policy.below_budget(available)
+    {
+        eprintln!(
+            "[Server Hand] cargo: managed build directory (native target preserved; free space {:.1} GiB below advisory {} GiB budget)",
+            available as f64 / 1073741824.0,
+            policy.soft_free_gib,
+        );
+    } else {
+        eprintln!("[Server Hand] cargo: managed build directory (native target preserved)");
+    }
+}
+
+fn managed_cargo_route(
+    plan: CargoPlan,
+    args: &Args<'_>,
+    context: &Managed,
+    command: &mut Command,
+) -> Result<Option<File>> {
+    let guard = lease(&context.cache, &plan.lease_key, plan.exclusive)?;
+    cache_ownership::record(
+        &context.cache,
+        &plan.owner,
+        &plan.resolved_build_dir,
+        !plan.exclusive && args.verb() != Some("metadata"),
+    )?;
+    command
+        .env("CARGO_BUILD_BUILD_DIR", &plan.build_dir)
+        .env("BRIAREUS_SERVER_CARGO_DEFAULT", &plan.build_dir);
+    configure_sccache(command, &plan, context, args);
+    cargo_cache_hint(args, context);
+    Ok(Some(guard))
+}
+
+fn clear_inherited_build_directory(command: &mut Command) {
+    let inherited = env::var_os("BRIAREUS_SERVER_CARGO_DEFAULT");
+    if inherited.is_some() && inherited == env::var_os("CARGO_BUILD_BUILD_DIR") {
+        command.env_remove("CARGO_BUILD_BUILD_DIR");
+        command.env_remove("BRIAREUS_SERVER_CARGO_DEFAULT");
+    }
+}
+
+fn cargo_route(
+    native: &Native,
+    args: &Args<'_>,
+    context: &Managed,
+    command: &mut Command,
+) -> Result<Option<File>> {
+    clear_inherited_compiler_cache(command);
+    if let Some(plan) = cargo_plan(native, args, context) {
+        return managed_cargo_route(plan, args, context, command);
+    }
+    // Explicit native build paths do not inherit an outer managed default.
+    clear_inherited_build_directory(command);
+    Ok(None)
+}
+
+fn package_cache_hint(name: &str, args: &Args<'_>, spec: LeaseSpec) {
+    if !args.has("-q")
+        && !args.has("--quiet")
+        && (!matches!(name, "ccache" | "sccache") || spec.exclusive)
+    {
+        eprintln!("[Server Hand] {name}: managed package/cache store");
+    }
+}
+
+fn package_route(name: &str, args: &Args<'_>, context: &Managed) -> Result<Option<File>> {
+    if let Some(spec) = package_lease(name, args, context) {
+        let guard = lease(&context.cache, spec.key, spec.exclusive)?;
+        package_cache_hint(name, args, spec);
+        return Ok(Some(guard));
+    }
+    if matches!(name, "gradle" | "mvn")
+        && jvm_store(name, args, context)
+        && !args.has("-q")
+        && !args.has("--quiet")
+    {
+        eprintln!("[Server Hand] {name}: shared native JVM store");
+    }
+    Ok(None)
 }
 
 fn route(
@@ -665,66 +919,53 @@ fn route(
         return Ok(None);
     };
     if name == "cargo" {
-        clear_inherited_compiler_cache(command);
-        if let Some(plan) = cargo_plan(native, &args, &context) {
-            let guard = lease(&context.cache, &plan.lease_key, plan.exclusive)?;
-            cache_ownership::record(
-                &context.cache,
-                &plan.owner,
-                &plan.resolved_build_dir,
-                !plan.exclusive && args.verb() != Some("metadata"),
-            )?;
-            command
-                .env("CARGO_BUILD_BUILD_DIR", &plan.build_dir)
-                .env("BRIAREUS_SERVER_CARGO_DEFAULT", &plan.build_dir);
-            configure_sccache(command, &plan, &context, &args);
-            if !args.has("-q") && !args.has("--quiet") && args.verb() != Some("metadata") {
-                if args.verb() != Some("clean")
-                    && let Ok(policy) = cache_ownership::RetentionPolicy::from_env()
-                    && let Ok(available) = cache_ownership::available_bytes(&context.cache)
-                    && policy.below_budget(available)
-                {
-                    eprintln!(
-                        "[Server Hand] cargo: managed build directory (native target preserved; free space {:.1} GiB below advisory {} GiB budget)",
-                        available as f64 / 1073741824.0,
-                        policy.soft_free_gib
-                    );
-                } else {
-                    eprintln!(
-                        "[Server Hand] cargo: managed build directory (native target preserved)"
-                    );
-                }
-            }
-            return Ok(Some(guard));
-        }
-        // A nested invocation with explicit native paths/configuration
-        // must not inherit the previous decorator's injected default.
-        let inherited = env::var_os("BRIAREUS_SERVER_CARGO_DEFAULT");
-        if inherited.is_some() && inherited == env::var_os("CARGO_BUILD_BUILD_DIR") {
-            command.env_remove("CARGO_BUILD_BUILD_DIR");
-            command.env_remove("BRIAREUS_SERVER_CARGO_DEFAULT");
-        }
-    } else if let Some(spec) = package_lease(name, &args, &context) {
-        let guard = lease(&context.cache, spec.key, spec.exclusive)?;
-        // Compiler launchers may run thousands of times inside one native
-        // build. Keep compiler output clean while still retaining the lease.
-        if !args.has("-q")
-            && !args.has("--quiet")
-            && (!matches!(name, "ccache" | "sccache") || spec.exclusive)
-        {
-            eprintln!("[Server Hand] {name}: managed package/cache store");
-        }
-        return Ok(Some(guard));
-    } else if matches!(name, "gradle" | "mvn")
-        && jvm_store(name, &args, &context)
-        && !args.has("-q")
-        && !args.has("--quiet")
-    {
-        // Native Gradle/Maven locks are authoritative (including wrapper
-        // processes and daemons). Do not advertise a false exclusive lease.
-        eprintln!("[Server Hand] {name}: shared native JVM store");
+        cargo_route(native, &args, &context, command)
+    } else {
+        package_route(name, &args, &context)
     }
-    Ok(None)
+}
+
+fn cache_status() -> Result<()> {
+    let context = Managed::current().context("managed Server cache unavailable")?;
+    println!(
+        "{}",
+        cache_ownership::inventory(&context.cache, &context.projects)?
+    );
+    Ok(())
+}
+
+fn cache_prune(argv: &[OsString]) -> Result<()> {
+    ensure!(
+        argv.len() == 1 || (argv.len() == 2 && argv[1] == "--apply"),
+        "usage: briareus-toolchain cache-prune [--apply]"
+    );
+    let context = Managed::current().context("managed Server cache unavailable")?;
+    let policy = cache_ownership::RetentionPolicy::from_env()?;
+    println!(
+        "{}",
+        serde_json::to_string(&cache_ownership::prune(
+            &context.cache,
+            &context.projects,
+            policy,
+            argv.len() == 2,
+        )?)?
+    );
+    Ok(())
+}
+
+fn toolchain_diagnostic(name: &str, argv: &[OsString]) -> Result<bool> {
+    if name != "briareus-toolchain" {
+        return Ok(false);
+    }
+    if argv == [OsString::from("cache-status")] {
+        cache_status()?;
+        return Ok(true);
+    }
+    if argv.first().is_some_and(|word| word == "cache-prune") {
+        cache_prune(argv)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn run() -> Result<()> {
@@ -735,39 +976,15 @@ fn run() -> Result<()> {
         .and_then(OsStr::to_str)
         .context("missing tool name")?;
     let argv: Vec<OsString> = args.collect();
-    if name == "briareus-toolchain" && argv == [OsString::from("cache-status")] {
-        let context = Managed::current().context("managed Server cache unavailable")?;
-        println!(
-            "{}",
-            cache_ownership::inventory(&context.cache, &context.projects)?
-        );
-        return Ok(());
-    }
-    if name == "briareus-toolchain" && argv.first().is_some_and(|v| v == "cache-prune") {
-        ensure!(
-            argv.len() == 1 || (argv.len() == 2 && argv[1] == "--apply"),
-            "usage: briareus-toolchain cache-prune [--apply]"
-        );
-        let context = Managed::current().context("managed Server cache unavailable")?;
-        let policy = cache_ownership::RetentionPolicy::from_env()?;
-        println!(
-            "{}",
-            serde_json::to_string(&cache_ownership::prune(
-                &context.cache,
-                &context.projects,
-                policy,
-                argv.len() == 2
-            )?)?
-        );
+    if toolchain_diagnostic(name, &argv)? {
         return Ok(());
     }
     ensure!(TOOLS.contains(&name), "invoke using the original tool name");
     let native = Native::resolve(name)?;
     let mut command = native.command();
     let _guard = route(name, &argv, &native, &mut command)?;
-    // No shell interpolation, parent proxy, or stdout rewriting.
-    let error = command.args(argv).exec();
-    Err(error.into())
+    // Never rewrite stdout, interpolate shell commands or bypass native exec.
+    Err(command.args(argv).exec().into())
 }
 
 fn main() {

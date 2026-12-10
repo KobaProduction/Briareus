@@ -38,6 +38,210 @@ struct Fixture {
     content: Mutex<Vec<u8>>,
 }
 
+async fn fixture_list_projects() -> Json<Value> {
+    Json(json!([{"name":"fixture","path":"/projects/fixture.gpr"}]))
+}
+
+async fn fixture_get_project_info(State(s): State<Arc<Fixture>>) -> Json<Value> {
+    Json(json!({"has_project":s.opened.load(Ordering::SeqCst),"project_name":"fixture"}))
+}
+
+async fn fixture_open_project(State(s): State<Arc<Fixture>>) -> Json<Value> {
+    s.opened.store(true, Ordering::SeqCst);
+    Json(json!({"success":true,"project":"fixture"}))
+}
+
+async fn fixture_artifact_stage_begin(
+    State(s): State<Arc<Fixture>>,
+    Json(args): Json<Value>,
+) -> Json<Value> {
+    *s.stage.lock().await = args.clone();
+    Json(
+        json!({"stage_id":STAGE,"chunk_bytes":1024,"next_offset":0,"expected_size":args["size_bytes"]}),
+    )
+}
+
+async fn fixture_artifact_stage_write(
+    State(s): State<Arc<Fixture>>,
+    Json(args): Json<Value>,
+) -> Json<Value> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let bytes = STANDARD
+        .decode(args["data_base64"].as_str().unwrap())
+        .unwrap();
+    let len = bytes.len() as u64;
+    s.content.lock().await.extend_from_slice(&bytes);
+    if matches!(s.fault, Fault::UnknownStageWrite) {
+        return Json(json!("incomplete response"));
+    }
+    let next = args["offset"].as_u64().unwrap() + len;
+    Json(
+        json!({"stage_id":STAGE,"next_offset":if matches!(s.fault,Fault::Offset){next+1}else{next}}),
+    )
+}
+
+async fn fixture_artifact_stage_finish(State(s): State<Arc<Fixture>>) -> Json<Value> {
+    let args = s.stage.lock().await;
+    Json(
+        json!({"stage_id":STAGE,"next_offset":args["size_bytes"],"sha256":args["sha256"],
+                "committed":true,"path":format!("/artifacts/.koba-stage/{STAGE}/input.bin")}),
+    )
+}
+
+async fn fixture_artifact_stage_cancel(State(s): State<Arc<Fixture>>) -> Json<Value> {
+    s.cancelled.fetch_add(1, Ordering::SeqCst);
+    Json(json!({"stage_id":STAGE,"cancelled":true}))
+}
+
+async fn fixture_inventory_firmware_container(
+    State(s): State<Arc<Fixture>>,
+    Json(args): Json<Value>,
+) -> Json<Value> {
+    let stage = s.stage.lock().await;
+    assert_eq!(args["sha256"], stage["sha256"]);
+    assert_eq!(
+        args["file_path"],
+        format!("/artifacts/.koba-stage/{STAGE}/input.bin")
+    );
+    Json(
+        json!({"success":true,"container_sha256":stage["sha256"],"filesystem_type":"fv",
+                "native_traversal_complete":true,"corpus_complete":false,"section_count":0,"sections":[]}),
+    )
+}
+
+async fn fixture_import_firmware_section(
+    State(s): State<Arc<Fixture>>,
+    Json(args): Json<Value>,
+) -> Json<Value> {
+    use sha2::{Digest, Sha256};
+    let stage = s.stage.lock().await;
+    assert_eq!(args["sha256"], stage["sha256"]);
+    let digest = args["sha256"].as_str().unwrap();
+    let key = format!(
+        "{:x}",
+        Sha256::digest(args["section_path"].as_str().unwrap().as_bytes())
+    );
+    s.imported.fetch_add(1, Ordering::SeqCst);
+    Json(
+        json!({"success":true,"verified":true,"corpus_complete":false,"reused":false,
+                "source_sha256":args["section_sha256"],"domain_file_id":"fixture-module","language":"x86:LE:64:default",
+                "path":format!("/firmware/{}/{}/{}/module-{}", &digest[..32], &digest[32..], &key[..32], &key[32..])}),
+    )
+}
+
+async fn fixture_import_file(State(s): State<Arc<Fixture>>) -> Response {
+    s.imported.fetch_add(1, Ordering::SeqCst);
+    let result: Response = if matches!(s.fault, Fault::UnknownImport) {
+        (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "outcome unknown",
+        )
+            .into_response()
+    } else {
+        Json(json!({"success":true})).into_response()
+    };
+    result
+}
+
+async fn fixture_get_storage_info() -> Json<Value> {
+    Json(json!({"file_root":{"path":"/artifacts"}}))
+}
+
+async fn fixture_export_program(
+    State(s): State<Arc<Fixture>>,
+    Json(args): Json<Value>,
+) -> Json<Value> {
+    let path = format!(
+        "{}/{}",
+        args["output_dir"].as_str().unwrap(),
+        args["output_name"].as_str().unwrap()
+    );
+    *s.output.lock().await = path.clone();
+    Json(json!({"success":true,"path":path,"size_bytes":3}))
+}
+
+async fn fixture_artifact_file_read() -> Json<Value> {
+    Json(
+        json!({"offset":0,"bytes_read":3,"next_offset":4,"size_bytes":3,"eof":true,"data_base64":"YWJj"}),
+    )
+}
+
+async fn fixture_artifact_file_delete(State(s): State<Arc<Fixture>>) -> Json<Value> {
+    s.deleted.fetch_add(1, Ordering::SeqCst);
+    Json(json!({"deleted":true}))
+}
+
+fn transfer_admission_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixture>> {
+    router
+        .route("/list_projects", get(fixture_list_projects))
+        .route("/get_project_info", get(fixture_get_project_info))
+        .route("/open_project", post(fixture_open_project))
+}
+
+fn transfer_stage_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixture>> {
+    router
+        .route("/artifact_stage_begin", post(fixture_artifact_stage_begin))
+        .route("/artifact_stage_write", post(fixture_artifact_stage_write))
+        .route(
+            "/artifact_stage_finish",
+            post(fixture_artifact_stage_finish),
+        )
+        .route(
+            "/artifact_stage_cancel",
+            post(fixture_artifact_stage_cancel),
+        )
+}
+
+fn transfer_import_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixture>> {
+    router
+        .route(
+            "/inventory_firmware_container",
+            post(fixture_inventory_firmware_container),
+        )
+        .route(
+            "/import_firmware_section",
+            post(fixture_import_firmware_section),
+        )
+        .route("/import_file", post(fixture_import_file))
+}
+
+fn transfer_export_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixture>> {
+    router
+        .route("/get_storage_info", get(fixture_get_storage_info))
+        .route("/export_program", post(fixture_export_program))
+        .route("/artifact_file_read", post(fixture_artifact_file_read))
+        .route("/artifact_file_delete", post(fixture_artifact_file_delete))
+}
+
+fn transfer_fixture_router(state: Arc<Fixture>) -> Router {
+    let router = transfer_admission_routes(Router::new());
+    let router = transfer_stage_routes(router);
+    let router = transfer_import_routes(router);
+    transfer_export_routes(router).with_state(state)
+}
+
+async fn transfer_fixture_pool(
+    router: Router,
+) -> (ProjectPool, String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine = Engine::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        "",
+        &[],
+    )
+    .unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let pool = ProjectPool::connect(vec![engine]).await.unwrap();
+    let id = Project {
+        name: "fixture".into(),
+        path: "/projects/fixture.gpr".into(),
+    }
+    .id()
+    .unwrap();
+    pool.open_project(&id).await.unwrap();
+    (pool, id, task)
+}
+
 async fn setup(
     fault: Fault,
 ) -> (
@@ -56,83 +260,7 @@ async fn setup(
         output: Mutex::new(String::new()),
         content: Mutex::new(Vec::new()),
     });
-    let router=Router::new()
-        .route("/list_projects",get(||async {Json(json!([{"name":"fixture","path":"/projects/fixture.gpr"}]))}))
-        .route("/get_project_info",get(|State(s):State<Arc<Fixture>>|async move {Json(json!({"has_project":s.opened.load(Ordering::SeqCst),"project_name":"fixture"}))}))
-        .route("/open_project",post(|State(s):State<Arc<Fixture>>|async move {s.opened.store(true,Ordering::SeqCst);Json(json!({"success":true,"project":"fixture"}))}))
-        .route("/artifact_stage_begin",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move {
-            *s.stage.lock().await=args.clone();
-            Json(json!({"stage_id":STAGE,"chunk_bytes":1024,"next_offset":0,"expected_size":args["size_bytes"]}))
-        }))
-        .route("/artifact_stage_write",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move {
-            use base64::{Engine as _,engine::general_purpose::STANDARD};
-            let bytes=STANDARD.decode(args["data_base64"].as_str().unwrap()).unwrap();
-            let len=bytes.len() as u64;
-            s.content.lock().await.extend_from_slice(&bytes);
-            if matches!(s.fault,Fault::UnknownStageWrite) {return Json(json!("incomplete response"));}
-            let next=args["offset"].as_u64().unwrap()+len;
-            Json(json!({"stage_id":STAGE,"next_offset":if matches!(s.fault,Fault::Offset){next+1}else{next}}))
-        }))
-        .route("/artifact_stage_finish",post(|State(s):State<Arc<Fixture>>|async move {
-            let args=s.stage.lock().await;
-            Json(json!({"stage_id":STAGE,"next_offset":args["size_bytes"],"sha256":args["sha256"],
-                "committed":true,"path":format!("/artifacts/.koba-stage/{STAGE}/input.bin")}))
-        }))
-        .route("/artifact_stage_cancel",post(|State(s):State<Arc<Fixture>>|async move {
-            s.cancelled.fetch_add(1,Ordering::SeqCst);Json(json!({"stage_id":STAGE,"cancelled":true}))
-        }))
-        .route("/inventory_firmware_container",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move {
-            let stage=s.stage.lock().await;
-            assert_eq!(args["sha256"],stage["sha256"]);
-            assert_eq!(args["file_path"],format!("/artifacts/.koba-stage/{STAGE}/input.bin"));
-            Json(json!({"success":true,"container_sha256":stage["sha256"],"filesystem_type":"fv",
-                "native_traversal_complete":true,"corpus_complete":false,"section_count":0,"sections":[]}))
-        }))
-        .route("/import_firmware_section",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move {
-            use sha2::{Digest,Sha256};
-            let stage=s.stage.lock().await;
-            assert_eq!(args["sha256"],stage["sha256"]);
-            let digest=args["sha256"].as_str().unwrap();
-            let key=format!("{:x}",Sha256::digest(args["section_path"].as_str().unwrap().as_bytes()));
-            s.imported.fetch_add(1,Ordering::SeqCst);
-            Json(json!({"success":true,"verified":true,"corpus_complete":false,"reused":false,
-                "source_sha256":args["section_sha256"],"domain_file_id":"fixture-module","language":"x86:LE:64:default",
-                "path":format!("/firmware/{}/{}/{}/module-{}", &digest[..32], &digest[32..], &key[..32], &key[32..])}))
-        }))
-        .route("/import_file",post(|State(s):State<Arc<Fixture>>|async move {
-            s.imported.fetch_add(1,Ordering::SeqCst);
-            let result:Response=if matches!(s.fault,Fault::UnknownImport) {
-                (axum::http::StatusCode::INTERNAL_SERVER_ERROR,"outcome unknown").into_response()
-            }else{Json(json!({"success":true})).into_response()};result
-        }))
-        .route("/get_storage_info",get(||async {Json(json!({"file_root":{"path":"/artifacts"}}))}))
-        .route("/export_program",post(|State(s):State<Arc<Fixture>>,Json(args):Json<Value>|async move {
-            let path=format!("{}/{}",args["output_dir"].as_str().unwrap(),args["output_name"].as_str().unwrap());
-            *s.output.lock().await=path.clone();
-            Json(json!({"success":true,"path":path,"size_bytes":3}))
-        }))
-        .route("/artifact_file_read",post(||async {
-            Json(json!({"offset":0,"bytes_read":3,"next_offset":4,"size_bytes":3,"eof":true,"data_base64":"YWJj"}))
-        }))
-        .route("/artifact_file_delete",post(|State(s):State<Arc<Fixture>>|async move {
-            s.deleted.fetch_add(1,Ordering::SeqCst);Json(json!({"deleted":true}))
-        })).with_state(state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let engine = Engine::new(
-        &format!("http://{}", listener.local_addr().unwrap()),
-        "",
-        &[],
-    )
-    .unwrap();
-    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let pool = ProjectPool::connect(vec![engine]).await.unwrap();
-    let id = Project {
-        name: "fixture".into(),
-        path: "/projects/fixture.gpr".into(),
-    }
-    .id()
-    .unwrap();
-    pool.open_project(&id).await.unwrap();
+    let (pool, id, task) = transfer_fixture_pool(transfer_fixture_router(state.clone())).await;
     (state, pool, id, task)
 }
 
@@ -173,28 +301,36 @@ async fn firmware_import_requires_inventory_digest_before_staging() {
     task.abort();
 }
 
-#[tokio::test]
-async fn firmware_import_verifies_identity_and_cleans_stage() {
-    let (state, pool, id, task) = setup(Fault::Success).await;
-    let (_dir, transfer) = workspace();
+async fn inventory_firmware_digest(transfer: &Transfers, pool: &ProjectPool, id: &str) -> String {
     let inventory = transfer
         .inventory_firmware(
-            &pool,
+            pool,
             InventoryFirmware {
-                project_id: id.clone(),
+                project_id: id.into(),
                 workspace_path: "input.bin".into(),
             },
         )
         .await
         .unwrap();
-    let digest = inventory["sha256"].as_str().unwrap().to_owned();
-    let args = ImportFirmwareSection {
-        project_id: id,
+    inventory["sha256"].as_str().unwrap().to_owned()
+}
+
+fn firmware_section_fixture(id: &str, digest: String) -> ImportFirmwareSection {
+    ImportFirmwareSection {
+        project_id: id.into(),
         workspace_path: "input.bin".into(),
         container_sha256: digest,
         section_path: "/volume/module/PE32".into(),
         section_sha256: "1".repeat(64),
-    };
+    }
+}
+
+#[tokio::test]
+async fn firmware_import_verifies_identity_and_cleans_stage() {
+    let (state, pool, id, task) = setup(Fault::Success).await;
+    let (_dir, transfer) = workspace();
+    let digest = inventory_firmware_digest(&transfer, &pool, &id).await;
+    let args = firmware_section_fixture(&id, digest);
     let result = transfer.import_firmware_section(&pool, args).await.unwrap();
     assert_eq!(result["result"]["verified"], true);
     assert_eq!(state.imported.load(Ordering::SeqCst), 1);
@@ -256,23 +392,26 @@ async fn ambiguous_import_retains_stage_and_quarantines_worker() {
     task.abort();
 }
 
-#[tokio::test]
-async fn malformed_download_never_publishes_or_deletes_export() {
-    let (state, pool, id, task) = setup(Fault::DownloadOffset).await;
-    let (dir, transfer) = workspace();
-    let error = transfer
+async fn attempt_malformed_export(
+    transfer: &Transfers,
+    pool: &ProjectPool,
+    id: &str,
+) -> EngineError {
+    transfer
         .export_program(
-            &pool,
+            pool,
             ExportProgram {
-                project_id: id,
+                project_id: id.into(),
                 program_name: "fixture".into(),
                 workspace_path: "output.gzf".into(),
                 overwrite: false,
             },
         )
         .await
-        .unwrap_err();
-    assert!(error.to_string().contains("native export retained"));
+        .unwrap_err()
+}
+
+fn assert_failed_export_not_published(state: &Fixture, dir: &TempDir) {
     assert_eq!(state.deleted.load(Ordering::SeqCst), 0);
     assert!(!dir.path().join("output.gzf").exists());
     assert_eq!(
@@ -280,7 +419,32 @@ async fn malformed_download_never_publishes_or_deletes_export() {
         1,
         "temporary output must be removed"
     );
+}
+
+#[tokio::test]
+async fn malformed_download_never_publishes_or_deletes_export() {
+    let (state, pool, id, task) = setup(Fault::DownloadOffset).await;
+    let (dir, transfer) = workspace();
+    let error = attempt_malformed_export(&transfer, &pool, &id).await;
+    assert!(error.to_string().contains("native export retained"));
+    assert_failed_export_not_published(&state, &dir);
     task.abort();
+}
+
+#[cfg(unix)]
+async fn assert_workspace_escape_rejected(transfer: &Transfers, pool: &ProjectPool, id: &str) {
+    assert!(
+        transfer
+            .import_file(pool, input(id, "escape.bin"))
+            .await
+            .is_err()
+    );
+    assert!(
+        transfer
+            .import_file(pool, input(id, "../outside.bin"))
+            .await
+            .is_err()
+    );
 }
 
 #[cfg(unix)]
@@ -292,36 +456,21 @@ async fn workspace_symlink_cannot_escape_mount() {
     let secret = outside.path().join("outside.bin");
     std::fs::write(&secret, b"outside").unwrap();
     std::os::unix::fs::symlink(&secret, dir.path().join("escape.bin")).unwrap();
-    assert!(
-        transfer
-            .import_file(&pool, input(&id, "escape.bin"))
-            .await
-            .is_err()
-    );
-    assert!(
-        transfer
-            .import_file(&pool, input(&id, "../outside.bin"))
-            .await
-            .is_err()
-    );
+    assert_workspace_escape_rejected(&transfer, &pool, &id).await;
     assert!(state.stage.lock().await.is_null());
     assert_eq!(std::fs::read(&secret).unwrap(), b"outside");
     task.abort();
 }
 
-#[tokio::test]
-async fn successful_native_import_preserves_bytes_and_source_and_cleans_stage() {
+async fn assert_exact_import_receipt(
+    state: &Fixture,
+    result: &Value,
+    original: &[u8],
+    dir: &TempDir,
+) {
     use sha2::{Digest, Sha256};
-    let (state, pool, id, task) = setup(Fault::Success).await;
-    let (dir, transfer) = workspace();
-    let original = vec![42u8; 3073];
-    std::fs::write(dir.path().join("input.bin"), &original).unwrap();
-    let result = transfer
-        .import_file(&pool, input(&id, "input.bin"))
-        .await
-        .unwrap();
     assert_eq!(*state.content.lock().await, original);
-    assert_eq!(result["sha256"], format!("{:x}", Sha256::digest(&original)));
+    assert_eq!(result["sha256"], format!("{:x}", Sha256::digest(original)));
     assert_eq!(state.stage.lock().await["size_bytes"], original.len());
     assert_eq!(state.stage.lock().await["sha256"], result["sha256"]);
     assert_eq!(state.imported.load(Ordering::SeqCst), 1);
@@ -330,6 +479,19 @@ async fn successful_native_import_preserves_bytes_and_source_and_cleans_stage() 
         std::fs::read(dir.path().join("input.bin")).unwrap(),
         original
     );
+}
+
+#[tokio::test]
+async fn successful_native_import_preserves_bytes_and_source_and_cleans_stage() {
+    let (state, pool, id, task) = setup(Fault::Success).await;
+    let (dir, transfer) = workspace();
+    let original = vec![42u8; 3073];
+    std::fs::write(dir.path().join("input.bin"), &original).unwrap();
+    let result = transfer
+        .import_file(&pool, input(&id, "input.bin"))
+        .await
+        .unwrap();
+    assert_exact_import_receipt(&state, &result, &original, &dir).await;
     assert_eq!(pool.session_info(&id).await.unwrap()["session"], "active");
     task.abort();
 }

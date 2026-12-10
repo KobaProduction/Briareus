@@ -79,40 +79,115 @@ fn valid_endpoint(path: &str) -> bool {
         })
 }
 
+fn allowed_origin(origin: &Url, token: &str, hosts: &[String]) -> bool {
+    let Some(host) = origin.host_str() else {
+        return false;
+    };
+    let loopback = matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1");
+    matches!(origin.scheme(), "http" | "https")
+        && origin.username().is_empty()
+        && origin.password().is_none()
+        && origin.query().is_none()
+        && origin.fragment().is_none()
+        && origin.path() == "/"
+        && (loopback || hosts.iter().any(|entry| entry.eq_ignore_ascii_case(host)))
+        && (loopback || !token.is_empty())
+}
+
+fn engine_origin(url: &str, token: &str, hosts: &[String]) -> Result<Url, EngineError> {
+    let origin = Url::parse(url.trim()).map_err(|_| EngineError::Configuration)?;
+    if !allowed_origin(&origin, token, hosts) {
+        return Err(EngineError::Configuration);
+    }
+    Ok(origin)
+}
+
+fn auth_headers(token: &str) -> Result<header::HeaderMap, EngineError> {
+    let mut headers = header::HeaderMap::new();
+    if !token.is_empty() {
+        let mut auth = header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| EngineError::Configuration)?;
+        auth.set_sensitive(true);
+        headers.insert(header::AUTHORIZATION, auth);
+    }
+    Ok(headers)
+}
+
+fn http_client(token: &str) -> Result<Client, EngineError> {
+    Client::builder()
+        .default_headers(auth_headers(token)?)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|_| EngineError::Configuration)
+}
+
+// A single request owns its endpoint, arguments and timeout; no transport
+// failure causes an implicit replay of an arbitrary native mutation.
+pub struct NativeCall<'a> {
+    pub method: Method,
+    pub path: &'a str,
+    pub query: &'a BTreeMap<String, String>,
+    pub body: Option<&'a Arguments>,
+    pub timeout: Duration,
+}
+
+impl<'a> NativeCall<'a> {
+    pub fn get(path: &'a str, query: &'a BTreeMap<String, String>, timeout: Duration) -> Self {
+        Self {
+            method: Method::GET,
+            path,
+            query,
+            body: None,
+            timeout,
+        }
+    }
+
+    fn validate(&self) -> Result<(), EngineError> {
+        if !valid_endpoint(self.path)
+            || !(self.method == Method::GET || self.method == Method::POST)
+        {
+            return Err(EngineError::Invalid("endpoint"));
+        }
+        Ok(())
+    }
+}
+
+async fn response_bytes(response: &mut reqwest::Response) -> Result<Vec<u8>, EngineError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| EngineError::OutcomeUnknown)?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+async fn bounded_native_response(mut response: reqwest::Response) -> Result<Value, EngineError> {
+    // An HTTP failure can follow a completed mutation; never retry it.
+    if !response.status().is_success()
+        || response
+            .content_length()
+            .is_some_and(|size| size > MAX_RESPONSE as u64)
+    {
+        return Err(EngineError::OutcomeUnknown);
+    }
+    let bytes = response_bytes(&mut response).await?;
+    let text = String::from_utf8(bytes).map_err(|_| EngineError::OutcomeUnknown)?;
+    Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
+}
+
 impl Engine {
     pub fn new(url: &str, token: &str, trusted_hosts: &[String]) -> Result<Self, EngineError> {
-        let origin = Url::parse(url.trim()).map_err(|_| EngineError::Configuration)?;
-        let host = origin.host_str().ok_or(EngineError::Configuration)?;
-        let loopback = matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1");
-        if !matches!(origin.scheme(), "http" | "https")
-            || !origin.username().is_empty()
-            || origin.password().is_some()
-            || origin.query().is_some()
-            || origin.fragment().is_some()
-            || origin.path() != "/"
-            || !(loopback
-                || trusted_hosts
-                    .iter()
-                    .any(|entry| entry.eq_ignore_ascii_case(host)))
-            || (!loopback && token.is_empty())
-        {
-            return Err(EngineError::Configuration);
-        }
-        let mut headers = header::HeaderMap::new();
-        if !token.is_empty() {
-            let mut auth = header::HeaderValue::from_str(&format!("Bearer {token}"))
-                .map_err(|_| EngineError::Configuration)?;
-            auth.set_sensitive(true);
-            headers.insert(header::AUTHORIZATION, auth);
-        }
-        let http = Client::builder()
-            .default_headers(headers)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(5))
-            .build()
-            .map_err(|_| EngineError::Configuration)?;
+        let origin = engine_origin(url, token, trusted_hosts)?;
+        let http = http_client(token)?;
         Ok(Self {
             origin,
             http,
@@ -175,34 +250,55 @@ impl Engine {
     ) -> Result<Option<Vec<crate::projects::Project>>, EngineError> {
         let fence = self.fence.as_ref().ok_or(EngineError::Configuration)?;
         let pid = fence.idle_probe_pid()?;
+        if !self.idle_without_project(timeout).await? {
+            return Ok(None);
+        }
+        self.verify_idle_storage(storage, timeout).await?;
+        let records = self.idle_projects(query, timeout).await?;
+        fence.confirm_idle_probe(pid)?;
+        Ok(Some(records))
+    }
+
+    async fn idle_without_project(&self, timeout: Duration) -> Result<bool, EngineError> {
         let info = self
-            .request_unfenced(
-                Method::GET,
+            .request_unfenced(NativeCall::get(
                 "/get_project_info",
                 &BTreeMap::new(),
-                None,
                 timeout,
-            )
+            ))
             .await?;
         match info.get("has_project").and_then(Value::as_bool) {
-            Some(false) => {}
-            Some(true) => return Ok(None),
-            None => return Err(EngineError::InvalidResponse),
+            Some(false) => Ok(true),
+            Some(true) => Ok(false),
+            None => Err(EngineError::InvalidResponse),
         }
-        if let Some(storage) = storage {
-            let info = self
-                .request_unfenced(
-                    Method::GET,
-                    "/get_storage_info",
-                    &BTreeMap::new(),
-                    None,
-                    timeout,
-                )
-                .await?;
-            storage.matches_engine(&info)?;
-        }
+    }
+
+    async fn verify_idle_storage(
+        &self,
+        storage: Option<&crate::project_storage::ProjectStorage>,
+        timeout: Duration,
+    ) -> Result<(), EngineError> {
+        let Some(storage) = storage else {
+            return Ok(());
+        };
+        let info = self
+            .request_unfenced(NativeCall::get(
+                "/get_storage_info",
+                &BTreeMap::new(),
+                timeout,
+            ))
+            .await?;
+        storage.matches_engine(&info)
+    }
+
+    async fn idle_projects(
+        &self,
+        query: &BTreeMap<String, String>,
+        timeout: Duration,
+    ) -> Result<Vec<crate::projects::Project>, EngineError> {
         let value = self
-            .request_unfenced(Method::GET, "/list_projects", query, None, timeout)
+            .request_unfenced(NativeCall::get("/list_projects", query, timeout))
             .await?;
         let records = value.get("projects").cloned().unwrap_or(value);
         let records: Vec<crate::projects::Project> =
@@ -210,18 +306,15 @@ impl Engine {
         for project in &records {
             project.id()?;
         }
-        fence.confirm_idle_probe(pid)?;
-        Ok(Some(records))
+        Ok(records)
     }
 
     pub(crate) async fn recovery_idle(&self, timeout: Duration) -> bool {
-        self.request_unfenced(
-            Method::GET,
+        self.request_unfenced(NativeCall::get(
             "/get_project_info",
             &BTreeMap::new(),
-            None,
             timeout,
-        )
+        ))
         .await
         .is_ok_and(|value| value["has_project"] == false)
     }
@@ -242,17 +335,8 @@ impl Engine {
         &self.origin
     }
 
-    pub async fn request(
-        &self,
-        method: Method,
-        path: &str,
-        query: &BTreeMap<String, String>,
-        body: Option<&Arguments>,
-        timeout: Duration,
-    ) -> Result<Value, EngineError> {
-        let value = self
-            .request_value(method, path, query, body, timeout)
-            .await?;
+    pub async fn request(&self, call: NativeCall<'_>) -> Result<Value, EngineError> {
+        let value = self.request_value(call).await?;
         if let Some(error) = value.get("error").and_then(Value::as_str) {
             return Err(EngineError::Rejected(error.to_owned()));
         }
@@ -262,112 +346,111 @@ impl Engine {
         Ok(value)
     }
 
-    pub(crate) async fn request_value(
-        &self,
-        method: Method,
-        path: &str,
-        query: &BTreeMap<String, String>,
-        body: Option<&Arguments>,
-        timeout: Duration,
-    ) -> Result<Value, EngineError> {
-        if !valid_endpoint(path) || !matches!(method, Method::GET | Method::POST) {
-            return Err(EngineError::Invalid("endpoint"));
-        }
-        let pid = match &self.fence {
-            Some(fence) => Some(
-                fence
-                    .begin(method.as_str(), path)
-                    .map_err(|_| EngineError::OutcomeUnknown)?,
-            ),
-            None => None,
-        };
-        let result = self
-            .request_unfenced(method, path, query, body, timeout)
-            .await;
-        // A dropped future or failed response leaves the durable fence set.
-        if result.is_ok()
-            && let (Some(fence), Some(pid)) = (&self.fence, pid)
-        {
-            fence.finish(pid).map_err(|_| EngineError::OutcomeUnknown)?;
+    pub(crate) async fn request_value(&self, call: NativeCall<'_>) -> Result<Value, EngineError> {
+        call.validate()?;
+        let pid = self.begin_fenced_request(&call.method, call.path)?;
+        let result = self.request_unfenced(call).await;
+        // Missing or failed response leaves the durable fence set; never replay.
+        if result.is_ok() {
+            self.complete_fenced_request(pid)?;
         }
         result
     }
 
-    async fn request_unfenced(
+    fn begin_fenced_request(
         &self,
-        method: Method,
+        method: &Method,
         path: &str,
-        query: &BTreeMap<String, String>,
-        body: Option<&Arguments>,
-        timeout: Duration,
-    ) -> Result<Value, EngineError> {
-        if !valid_endpoint(path) || !matches!(method, Method::GET | Method::POST) {
-            return Err(EngineError::Invalid("endpoint"));
+    ) -> Result<Option<u32>, EngineError> {
+        self.fence
+            .as_ref()
+            .map(|fence| {
+                fence
+                    .begin(method.as_str(), path)
+                    .map_err(|_| EngineError::OutcomeUnknown)
+            })
+            .transpose()
+    }
+
+    fn complete_fenced_request(&self, pid: Option<u32>) -> Result<(), EngineError> {
+        if let (Some(fence), Some(pid)) = (&self.fence, pid) {
+            fence.finish(pid).map_err(|_| EngineError::OutcomeUnknown)?;
         }
+        Ok(())
+    }
+
+    fn native_request(&self, call: NativeCall<'_>) -> Result<reqwest::RequestBuilder, EngineError> {
+        call.validate()?;
         let mut url = self.origin.clone();
-        url.set_path(path);
-        if !query.is_empty() {
-            url.query_pairs_mut().extend_pairs(query);
+        url.set_path(call.path);
+        if !call.query.is_empty() {
+            url.query_pairs_mut().extend_pairs(call.query);
         }
-        let mut request = self.http.request(method, url).timeout(timeout);
-        if let Some(body) = body {
+        let mut request = self.http.request(call.method, url).timeout(call.timeout);
+        if let Some(body) = call.body {
             request = request.json(body);
         }
-        let mut response = request
+        Ok(request)
+    }
+
+    async fn request_unfenced(&self, call: NativeCall<'_>) -> Result<Value, EngineError> {
+        let response = self
+            .native_request(call)?
             .send()
             .await
             .map_err(|_| EngineError::OutcomeUnknown)?;
-        // An HTTP failure can follow a completed mutation; never retry it.
-        if !response.status().is_success() {
-            return Err(EngineError::OutcomeUnknown);
-        }
-        if response
-            .content_length()
-            .is_some_and(|n| n > MAX_RESPONSE as u64)
-        {
-            return Err(EngineError::OutcomeUnknown);
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| EngineError::OutcomeUnknown)?
-        {
-            if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE {
-                return Err(EngineError::OutcomeUnknown);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let text = String::from_utf8(bytes).map_err(|_| EngineError::OutcomeUnknown)?;
-        let value: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
-        Ok(value)
+        bounded_native_response(response).await
     }
 
     /// Metadata-only probe. The fixed schema endpoint cannot mutate a
     /// program. Discovery must not occupy or clear a durable operation fence.
     pub(crate) async fn probe_schema(&self) -> Result<NativeSchema, EngineError> {
         let response = self
-            .request_unfenced(
-                Method::GET,
+            .request_unfenced(NativeCall::get(
                 "/mcp/schema",
                 &BTreeMap::new(),
-                None,
                 Duration::from_secs(5),
-            )
+            ))
             .await?;
         serde_json::from_value(response).map_err(|_| EngineError::InvalidResponse)
     }
 
     pub async fn schema(&self) -> Result<NativeSchema, EngineError> {
         let response = self
-            .request(
-                Method::GET,
+            .request(NativeCall::get(
                 "/mcp/schema",
                 &BTreeMap::new(),
-                None,
                 Duration::from_secs(30),
-            )
+            ))
             .await?;
         serde_json::from_value(response).map_err(|_| EngineError::InvalidResponse)
+    }
+}
+
+#[cfg(test)]
+mod transport_contract_tests {
+    use super::*;
+
+    #[test]
+    fn native_origin_rejects_untrusted_remote_and_embedded_authority() {
+        let trusted = vec!["native.example".to_owned()];
+        assert!(engine_origin("https://native.example/", "secret", &trusted).is_ok());
+        assert!(engine_origin("https://native.example/", "", &trusted).is_err());
+        assert!(engine_origin("https://other.example/", "secret", &trusted).is_err());
+        assert!(engine_origin("https://user:pass@native.example/", "secret", &trusted).is_err());
+        assert!(engine_origin("https://native.example/mcp", "secret", &trusted).is_err());
+        assert!(engine_origin("http://127.0.0.1:8089/", "", &[]).is_ok());
+    }
+
+    #[test]
+    fn native_request_rejects_mutation_verbs_outside_direct_contract() {
+        let query = BTreeMap::new();
+        let mut call = NativeCall::get("/get_project_info", &query, Duration::from_secs(5));
+        assert!(call.validate().is_ok());
+        call.method = Method::PUT;
+        assert!(call.validate().is_err());
+        call.method = Method::POST;
+        call.path = "/../mutate";
+        assert!(call.validate().is_err());
     }
 }

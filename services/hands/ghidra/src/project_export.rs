@@ -1,6 +1,6 @@
 //! Native C output is an artifact, not another analysis database.
 //! Each returned function is accounted for by its exact native address.
-use crate::project_resume::PartialCheckpoint;
+use crate::project_resume::{PartialCheckpoint, ResumeInput};
 use std::{collections::BTreeSet, time::Duration};
 
 use reqwest::Method;
@@ -16,7 +16,7 @@ use crate::{
     engine::EngineError,
     project_analysis::{get, request},
     projects::ProjectLease,
-    transfer::Transfers,
+    transfer::{ProjectOutput, Transfers},
 };
 
 const PAGE: usize = 256;
@@ -30,46 +30,95 @@ pub(crate) struct Function {
     pub(crate) selector: String,
 }
 
+const NATIVE_IDENTITY_FIELDS: &[&str] = &[
+    "source_sha256",
+    "engine_build",
+    "domain_file_id",
+    "domain_file_version",
+    "domain_file_last_modified_ms",
+    "language",
+    "compiler",
+    "image_base",
+    "function_count",
+    "external_function_count",
+];
+
+fn verified_resume_identity(value: &Value) -> bool {
+    value["source_sha256"]
+        .as_str()
+        .is_some_and(|sha| sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        && value["domain_file_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+        && value["domain_file_version"].as_i64().is_some()
+        && value["domain_file_last_modified_ms"]
+            .as_i64()
+            .is_some_and(|stamp| stamp > 0)
+        && ["language", "compiler", "image_base", "engine_build"]
+            .iter()
+            .all(|key| value[*key].as_str().is_some_and(|field| !field.is_empty()))
+}
+
 pub(crate) async fn identity(
     lease: &mut ProjectLease<'_>,
     path: &str,
     name: &str,
 ) -> Result<Value, EngineError> {
-    let v = get(lease, "/get_current_program_info", &[("program", name)]).await?;
-    if v["name"].as_str() != Some(name) || v["path"].as_str() != Some(path) {
+    let value = get(lease, "/get_current_program_info", &[("program", name)]).await?;
+    if value["name"].as_str() != Some(name) || value["path"].as_str() != Some(path) {
         return Err(EngineError::InvalidResponse);
     }
     let mut result = json!({"name":name,"path":path});
-    for field in [
-        "source_sha256",
-        "engine_build",
-        "domain_file_id",
-        "domain_file_version",
-        "domain_file_last_modified_ms",
-        "language",
-        "compiler",
-        "image_base",
-        "function_count",
-        "external_function_count",
-    ] {
-        result[field] = v[field].clone();
+    for field in NATIVE_IDENTITY_FIELDS {
+        result[*field] = value[*field].clone();
     }
-    result["resume_identity_verified"] = json!(
-        result["source_sha256"]
-            .as_str()
-            .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            && result["domain_file_id"]
-                .as_str()
-                .is_some_and(|s| !s.is_empty())
-            && result["domain_file_version"].as_i64().is_some()
-            && result["domain_file_last_modified_ms"]
-                .as_i64()
-                .is_some_and(|n| n > 0)
-            && ["language", "compiler", "image_base", "engine_build"]
-                .iter()
-                .all(|k| result[k].as_str().is_some_and(|s| !s.is_empty()))
-    );
+    result["resume_identity_verified"] = json!(verified_resume_identity(&result));
     Ok(result)
+}
+
+fn confirmed_inventory_page(value: &Value, offset: usize) -> Result<&[Value], EngineError> {
+    let rows = value["functions"]
+        .as_array()
+        .ok_or(EngineError::InvalidResponse)?;
+    if value["offset"].as_u64() != Some(offset as u64)
+        || value["limit"].as_u64() != Some(PAGE as u64)
+        || value["count"].as_u64() != Some(rows.len() as u64)
+        || rows.len() > PAGE
+    {
+        return Err(EngineError::InvalidResponse);
+    }
+    Ok(rows)
+}
+
+fn inventory_function(row: &Value) -> Result<Function, EngineError> {
+    let field = |key: &str| {
+        row[key]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .ok_or(EngineError::InvalidResponse)
+    };
+    Ok(Function {
+        name: field("name")?.into(),
+        address: field("address")?.into(),
+        selector: selector(row)?,
+    })
+}
+
+fn append_inventory_page(
+    result: &mut Vec<Function>,
+    seen: &mut BTreeSet<String>,
+    rows: &[Value],
+) -> Result<(), EngineError> {
+    for row in rows {
+        let function = inventory_function(row)?;
+        if !seen.insert(function.selector.clone()) || result.len() >= MAX_FUNCTIONS {
+            return Err(EngineError::Rejected(
+                "Duplicate or excessive native function inventory".into(),
+            ));
+        }
+        result.push(function);
+    }
+    Ok(())
 }
 
 async fn inventory(lease: &mut ProjectLease<'_>, name: &str) -> Result<Vec<Function>, EngineError> {
@@ -78,43 +127,14 @@ async fn inventory(lease: &mut ProjectLease<'_>, name: &str) -> Result<Vec<Funct
     loop {
         let offset = result.len().to_string();
         let limit = PAGE.to_string();
-        let v = get(
+        let value = get(
             lease,
             "/list_functions_enhanced",
             &[("program", name), ("offset", &offset), ("limit", &limit)],
         )
         .await?;
-        let rows = v["functions"]
-            .as_array()
-            .ok_or(EngineError::InvalidResponse)?;
-        if v["offset"].as_u64() != Some(result.len() as u64)
-            || v["limit"].as_u64() != Some(PAGE as u64)
-            || v["count"].as_u64() != Some(rows.len() as u64)
-            || rows.len() > PAGE
-        {
-            return Err(EngineError::InvalidResponse);
-        }
-        for row in rows {
-            let field = |key: &str| {
-                row[key]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or(EngineError::InvalidResponse)
-            };
-            let name = field("name")?.to_owned();
-            let address = field("address")?.to_owned();
-            let selector = selector(row)?;
-            if !seen.insert(selector.clone()) || result.len() >= MAX_FUNCTIONS {
-                return Err(EngineError::Rejected(
-                    "Duplicate or excessive native function inventory".into(),
-                ));
-            }
-            result.push(Function {
-                name,
-                address,
-                selector,
-            });
-        }
+        let rows = confirmed_inventory_page(&value, result.len())?;
+        append_inventory_page(&mut result, &mut seen, rows)?;
         if rows.len() < PAGE {
             break;
         }
@@ -194,109 +214,291 @@ pub(crate) struct ExportProof {
     pub(crate) bytes: u64,
 }
 
-pub(crate) async fn verify_complete_export(
-    transfers: &Transfers,
-    path: &str,
+struct ExportAudit {
+    artifact_hash: Sha256,
+    inventory_hash: Sha256,
+    addresses: BTreeSet<String>,
+    offset: u64,
+    rows: u64,
+    summary: bool,
+}
+
+struct ExportRecordContext<'a> {
+    identity: &'a Value,
+    coverage: &'a Value,
+    count: u64,
+    reported: u64,
+}
+
+struct ExportCoverage<'a> {
+    identity: &'a Value,
+    artifact: &'a Value,
+    path: &'a str,
+    count: u64,
+    external: u64,
+    reported: u64,
+}
+
+fn function_row_fields(value: &Value) -> Result<(&str, &str), EngineError> {
+    let address = value["address"]
+        .as_str()
+        .filter(|text| !text.is_empty() && text.len() <= 512)
+        .ok_or(EngineError::InvalidResponse)?;
+    let name = value["name"]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .ok_or(EngineError::InvalidResponse)?;
+    if value["event"] != "function"
+        || value["status"] != "succeeded"
+        || value["c"]
+            .as_str()
+            .is_none_or(|text| text.trim().is_empty())
+    {
+        return Err(EngineError::InvalidResponse);
+    }
+    Ok((address, name))
+}
+
+fn stored_export_value(
+    value: &Value,
+    context: &ExportRecordContext<'_>,
+) -> Result<(), EngineError> {
+    ExportAudit::header(
+        value,
+        context.identity,
+        context.coverage,
+        context.count,
+        context.reported,
+    )
+}
+impl ExportAudit {
+    fn new() -> Self {
+        Self {
+            artifact_hash: Sha256::new(),
+            inventory_hash: Sha256::new(),
+            addresses: BTreeSet::new(),
+            offset: 0,
+            rows: 0,
+            summary: false,
+        }
+    }
+
+    fn header(
+        value: &Value,
+        identity: &Value,
+        coverage: &Value,
+        count: u64,
+        reported: u64,
+    ) -> Result<(), EngineError> {
+        if value["event"] != "program"
+            || value["backend"] != "ghidra-native"
+            || value["identity"] != *identity
+            || value["inventory_sha256"] != coverage["inventory_sha256"]
+            || value["listed_functions"].as_u64() != Some(count)
+            || value["native_function_count"].as_u64() != Some(reported)
+        {
+            return Err(EngineError::InvalidResponse);
+        }
+        Ok(())
+    }
+
+    fn function(&mut self, value: &Value, count: u64) -> Result<(), EngineError> {
+        let (address, name) = function_row_fields(value)?;
+        if self.rows >= count || !self.addresses.insert(address.to_owned()) {
+            return Err(EngineError::InvalidResponse);
+        }
+        self.inventory_hash.update(
+            serde_json::to_vec(&json!([address, name]))
+                .map_err(|_| EngineError::InvalidResponse)?,
+        );
+        self.rows += 1;
+        Ok(())
+    }
+
+    fn record_value(
+        &mut self,
+        value: &Value,
+        context: &ExportRecordContext<'_>,
+    ) -> Result<(), EngineError> {
+        if self.offset == 0 {
+            stored_export_value(value, context)
+        } else if value["event"] == "summary" {
+            if value != context.coverage || self.rows != context.count {
+                return Err(EngineError::InvalidResponse);
+            }
+            self.summary = true;
+            Ok(())
+        } else {
+            self.function(value, context.count)
+        }
+    }
+
+    fn record(
+        &mut self,
+        line: &[u8],
+        context: &ExportRecordContext<'_>,
+    ) -> Result<(), EngineError> {
+        self.artifact_hash.update(line);
+        let value: Value =
+            serde_json::from_slice(line).map_err(|_| EngineError::InvalidResponse)?;
+        self.record_value(&value, context)?;
+        self.offset += line.len() as u64;
+        Ok(())
+    }
+
+    fn digests(&self, artifact: &Value, coverage: &Value) -> Result<(), EngineError> {
+        if artifact["sha256"] != format!("{:x}", self.artifact_hash.clone().finalize())
+            || coverage["inventory_sha256"]
+                != format!("{:x}", self.inventory_hash.clone().finalize())
+        {
+            return Err(EngineError::InvalidResponse);
+        }
+        Ok(())
+    }
+
+    async fn finalize(
+        &self,
+        reader: &mut BufReader<tokio::fs::File>,
+        artifact: &Value,
+        count: u64,
+        size: u64,
+    ) -> Result<(), EngineError> {
+        let mut extra = [0u8; 1];
+        if !self.summary
+            || self.rows != count
+            || self.offset != size
+            || reader
+                .read(&mut extra)
+                .await
+                .map_err(|_| EngineError::InvalidResponse)?
+                != 0
+        {
+            return Err(EngineError::InvalidResponse);
+        }
+        self.digests(artifact, &artifact["coverage"])
+    }
+}
+
+fn complete_dimensions(
     identity: &Value,
     artifact: &Value,
-) -> Result<ExportProof, EngineError> {
-    let invalid = || EngineError::InvalidResponse;
+) -> Result<(u64, u64, u64, u64), EngineError> {
     let coverage = &artifact["coverage"];
     let count = coverage["listed_functions"]
         .as_u64()
-        .filter(|n| *n <= MAX_FUNCTIONS as u64)
-        .ok_or_else(invalid)?;
+        .filter(|value| *value <= MAX_FUNCTIONS as u64)
+        .ok_or(EngineError::InvalidResponse)?;
     let external = coverage["external_without_local_body"]
         .as_u64()
-        .ok_or_else(invalid)?;
-    let reported = identity["function_count"].as_u64().ok_or_else(invalid)?;
-    let size = artifact["size_bytes"].as_u64().ok_or_else(invalid)?;
-    if identity["path"] != path
-        || artifact["durable_prefix"] == true
+        .ok_or(EngineError::InvalidResponse)?;
+    let reported = identity["function_count"]
+        .as_u64()
+        .ok_or(EngineError::InvalidResponse)?;
+    let size = artifact["size_bytes"]
+        .as_u64()
+        .ok_or(EngineError::InvalidResponse)?;
+    Ok((count, external, reported, size))
+}
+
+fn complete_export_counts(
+    identity: &Value,
+    artifact: &Value,
+    path: &str,
+) -> Result<(u64, u64, u64, u64), EngineError> {
+    let (count, external, reported, size) = complete_dimensions(identity, artifact)?;
+    validate_complete_coverage(&ExportCoverage {
+        identity,
+        artifact,
+        path,
+        count,
+        external,
+        reported,
+    })?;
+    Ok((count, external, reported, size))
+}
+
+fn validate_complete_coverage(context: &ExportCoverage<'_>) -> Result<(), EngineError> {
+    let coverage = &context.artifact["coverage"];
+    if context.identity["path"] != context.path
+        || context.artifact["durable_prefix"] == true
         || coverage["complete"] != true
         || coverage["event"] != "summary"
-        || coverage["native_function_count"].as_u64() != Some(reported)
-        || count.checked_add(external) != Some(reported)
-        || identity["external_function_count"].as_u64().unwrap_or(0) != external
-        || coverage["succeeded"].as_u64() != Some(count)
+        || coverage["native_function_count"].as_u64() != Some(context.reported)
+        || context.count.checked_add(context.external) != Some(context.reported)
+        || context.identity["external_function_count"]
+            .as_u64()
+            .unwrap_or(0)
+            != context.external
+    {
+        return Err(EngineError::InvalidResponse);
+    }
+    validate_successful_coverage(coverage, context.count)
+}
+
+fn validate_successful_coverage(coverage: &Value, count: u64) -> Result<(), EngineError> {
+    if coverage["succeeded"].as_u64() != Some(count)
         || coverage["failed"] != 0
         || coverage["not_attempted"] != 0
         || coverage["unknown"].as_u64().unwrap_or(0) != 0
         || coverage["cancelled"] == true
         || coverage["interrupted"] == true
     {
-        return Err(invalid());
+        return Err(EngineError::InvalidResponse);
     }
-    let mut reader = BufReader::new(transfers.open_project_checkpoint(artifact, path)?);
+    Ok(())
+}
+
+async fn read_export_row(
+    reader: &mut BufReader<tokio::fs::File>,
+    remaining: u64,
+) -> Result<Vec<u8>, EngineError> {
     let mut line = Vec::new();
-    let mut artifact_hash = Sha256::new();
-    let mut inventory_hash = Sha256::new();
-    let mut addresses = BTreeSet::new();
-    let mut offset = 0u64;
-    let mut rows = 0u64;
-    let mut summary = false;
-    while offset < size {
-        line.clear();
-        let n = (&mut reader)
-            .take((64 * 1024 * 1024 + 1).min(size - offset))
-            .read_until(b'\n', &mut line)
-            .await
-            .map_err(|_| invalid())?;
-        if n == 0 || n > 64 * 1024 * 1024 || line.last() != Some(&b'\n') || summary {
-            return Err(invalid());
-        }
-        artifact_hash.update(&line);
-        let v: Value = serde_json::from_slice(&line).map_err(|_| invalid())?;
-        if offset == 0 {
-            if v["event"] != "program"
-                || v["backend"] != "ghidra-native"
-                || v["identity"] != *identity
-                || v["inventory_sha256"] != coverage["inventory_sha256"]
-                || v["listed_functions"].as_u64() != Some(count)
-                || v["native_function_count"].as_u64() != Some(reported)
-            {
-                return Err(invalid());
-            }
-        } else if v["event"] == "summary" {
-            if v != *coverage || rows != count {
-                return Err(invalid());
-            }
-            summary = true;
-        } else {
-            let address = v["address"]
-                .as_str()
-                .filter(|s| !s.is_empty() && s.len() <= 512)
-                .ok_or_else(invalid)?;
-            let name = v["name"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(invalid)?;
-            if v["event"] != "function"
-                || v["status"] != "succeeded"
-                || v["c"].as_str().is_none_or(|s| s.trim().is_empty())
-                || rows >= count
-                || !addresses.insert(address.to_owned())
-            {
-                return Err(invalid());
-            }
-            inventory_hash
-                .update(serde_json::to_vec(&json!([address, name])).map_err(|_| invalid())?);
-            rows += 1;
-        }
-        offset += n as u64;
+    let n = (&mut *reader)
+        .take((64 * 1024 * 1024 + 1).min(remaining))
+        .read_until(b'\n', &mut line)
+        .await
+        .map_err(|_| EngineError::InvalidResponse)?;
+    if n == 0 || n > 64 * 1024 * 1024 || line.last() != Some(&b'\n') {
+        return Err(EngineError::InvalidResponse);
     }
-    let mut extra = [0u8; 1];
-    if !summary
-        || rows != count
-        || offset != size
-        || reader.read(&mut extra).await.map_err(|_| invalid())? != 0
-        || artifact["sha256"] != format!("{:x}", artifact_hash.finalize())
-        || coverage["inventory_sha256"] != format!("{:x}", inventory_hash.finalize())
-    {
-        return Err(invalid());
+    Ok(line)
+}
+
+async fn scan_complete_export(
+    reader: &mut BufReader<tokio::fs::File>,
+    audit: &mut ExportAudit,
+    context: &ExportRecordContext<'_>,
+    size: u64,
+) -> Result<(), EngineError> {
+    while audit.offset < size {
+        let line = read_export_row(reader, size - audit.offset).await?;
+        if audit.summary {
+            return Err(EngineError::InvalidResponse);
+        }
+        audit.record(&line, context)?;
     }
+    Ok(())
+}
+
+pub(crate) async fn verify_complete_export(
+    transfers: &Transfers,
+    path: &str,
+    identity: &Value,
+    artifact: &Value,
+) -> Result<ExportProof, EngineError> {
+    let (count, external, reported, size) = complete_export_counts(identity, artifact, path)?;
+    let mut reader = BufReader::new(transfers.open_project_checkpoint(artifact, path)?);
+    let mut audit = ExportAudit::new();
+    let context = ExportRecordContext {
+        identity,
+        coverage: &artifact["coverage"],
+        count,
+        reported,
+    };
+    scan_complete_export(&mut reader, &mut audit, &context, size).await?;
+    audit.finalize(&mut reader, artifact, count, size).await?;
     Ok(ExportProof {
-        functions: rows,
+        functions: audit.rows,
         external,
         bytes: size,
     })
@@ -307,149 +509,337 @@ pub(crate) struct ExportOutcome {
     pub(crate) interrupted: bool,
 }
 
+struct ExportBatch<'a> {
+    spec: ExportRequest<'a>,
+    functions: Vec<Function>,
+    name: String,
+    digest: String,
+    reported: u64,
+    external: u64,
+}
+
+#[derive(Default)]
+struct ExportStats {
+    succeeded: usize,
+    failed: usize,
+    reused: usize,
+    unknown: usize,
+}
+
+enum ExportRow {
+    Success(Value, bool),
+    Failed(Value),
+    Unknown,
+}
+
+struct ExportProgress {
+    output: ProjectOutput,
+    partial: Option<PartialCheckpoint>,
+    stats: ExportStats,
+}
+
+impl<'a> ExportBatch<'a> {
+    fn source_counts(identity: &Value) -> Result<(u64, u64), EngineError> {
+        let reported = identity["function_count"]
+            .as_u64()
+            .ok_or(EngineError::InvalidResponse)?;
+        let external = identity["external_function_count"].as_u64().unwrap_or(0);
+        Ok((reported, external))
+    }
+
+    async fn prepare(
+        lease: &mut ProjectLease<'_>,
+        spec: ExportRequest<'a>,
+    ) -> Result<Self, EngineError> {
+        let name = spec.identity["name"]
+            .as_str()
+            .ok_or(EngineError::InvalidResponse)?
+            .to_owned();
+        let functions = inventory(lease, &name).await?;
+        let digest = inventory_digest(&functions)?;
+        let (reported, external) = Self::source_counts(spec.identity)?;
+        Ok(Self {
+            spec,
+            functions,
+            name,
+            digest,
+            reported,
+            external,
+        })
+    }
+
+    fn header(&self) -> Value {
+        json!({"event":"program","identity":self.spec.identity,
+            "backend":"ghidra-native","inventory_sha256":self.digest,
+            "listed_functions":self.functions.len(),"native_function_count":self.reported})
+    }
+
+    fn checkpoint(&self, manifest: Value, stats: &ExportStats) -> Value {
+        let count = self.functions.len();
+        let mut artifact = manifest;
+        artifact["coverage"] = json!({"event":"summary","complete":false,
+            "inventory_sha256":self.digest,"listed_functions":count,
+            "native_function_count":self.reported,
+            "external_without_local_body":self.external,
+            "succeeded":stats.succeeded,"failed":stats.failed,
+            "not_attempted":count-stats.succeeded-stats.failed});
+        json!({"event":"durable_export_prefix","path":self.spec.path,
+            "export":{"identity":self.spec.identity,"artifact":artifact,"reused":false}})
+    }
+
+    fn complete(&self, stats: &ExportStats) -> bool {
+        (self.functions.len() as u64).checked_add(self.external) == Some(self.reported)
+            && stats.failed == 0
+            && stats.unknown == 0
+            && self.not_attempted(stats) == 0
+    }
+
+    fn not_attempted(&self, stats: &ExportStats) -> usize {
+        self.functions.len() - stats.succeeded - stats.failed - stats.unknown
+    }
+
+    fn summary(&self, stats: &ExportStats) -> Value {
+        let not_attempted = self.not_attempted(stats);
+        let mut result = json!({"event":"summary","listed_functions":self.functions.len(),
+            "native_function_count":self.reported,"succeeded":stats.succeeded,
+            "failed":stats.failed,"complete":self.complete(stats),
+            "external_without_local_body":self.external,
+            "not_attempted":not_attempted,
+            "cancelled":*self.spec.cancel.borrow() && not_attempted>0,
+            "inventory_sha256":self.digest});
+        if stats.reused > 0 {
+            result["reused_functions"] = json!(stats.reused);
+        }
+        if stats.unknown > 0 {
+            result["unknown"] = json!(stats.unknown);
+            result["interrupted"] = json!(true);
+        }
+        result
+    }
+}
+
+async fn previous_export(batch: &ExportBatch<'_>) -> Option<PartialCheckpoint> {
+    let spec = &batch.spec;
+    let previous = spec.previous?;
+    PartialCheckpoint::load(
+        spec.transfers,
+        ResumeInput {
+            previous,
+            identity: spec.identity,
+            path: spec.path,
+            functions: &batch.functions,
+            inventory_sha256: &batch.digest,
+        },
+    )
+    .await
+    .ok()
+}
+impl ExportProgress {
+    async fn open(batch: &ExportBatch<'_>) -> Result<Self, EngineError> {
+        let spec = &batch.spec;
+        let mut output =
+            spec.transfers
+                .project_output(spec.job, spec.path, spec.remaining_bytes)?;
+        let partial = previous_export(batch).await;
+        output.append(&batch.header()).await?;
+        Ok(Self {
+            output,
+            partial,
+            stats: ExportStats::default(),
+        })
+    }
+
+    async fn checkpoint(
+        &mut self,
+        batch: &ExportBatch<'_>,
+        notify: &mut impl FnMut(Value) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let durable = self.output.durable_prefix().await?;
+        notify(batch.checkpoint(durable, &self.stats))
+    }
+
+    async fn reused(&mut self, index: usize, function: &Function) -> Option<ExportRow> {
+        let partial = self.partial.as_mut()?;
+        partial
+            .success(index, function)
+            .await
+            .map(|row| ExportRow::Success(row, true))
+    }
+
+    async fn append(
+        &mut self,
+        row: ExportRow,
+        batch: &ExportBatch<'_>,
+        notify: &mut impl FnMut(Value) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let value = match row {
+            ExportRow::Success(value, reused) => {
+                self.stats.succeeded += 1;
+                if reused {
+                    self.stats.reused += 1;
+                }
+                value
+            }
+            ExportRow::Failed(value) => {
+                self.stats.failed += 1;
+                value
+            }
+            ExportRow::Unknown => return Err(EngineError::OutcomeUnknown),
+        };
+        self.output.append(&value).await?;
+        self.checkpoint(batch, notify).await
+    }
+
+    async fn publish(mut self, batch: &ExportBatch<'_>) -> Result<ExportOutcome, EngineError> {
+        let summary = batch.summary(&self.stats);
+        let complete = batch.complete(&self.stats);
+        self.output.append(&summary).await?;
+        let mut manifest = self.output.publish().await?;
+        manifest["coverage"] = summary;
+        verify_published_export(batch, &manifest, complete).await?;
+        manifest["readback_verified"] = json!(true);
+        Ok(ExportOutcome {
+            manifest,
+            interrupted: self.stats.unknown > 0,
+        })
+    }
+}
+
+async fn verify_incomplete_export(
+    batch: &ExportBatch<'_>,
+    manifest: &Value,
+) -> Result<(), EngineError> {
+    if !batch
+        .spec
+        .transfers
+        .verify_project_output(manifest, batch.spec.path)
+        .await?
+    {
+        return Err(EngineError::Rejected(
+            "Published C artifact readback differs".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn verify_published_export(
+    batch: &ExportBatch<'_>,
+    manifest: &Value,
+    complete: bool,
+) -> Result<(), EngineError> {
+    if complete {
+        verify_complete_export(
+            batch.spec.transfers,
+            batch.spec.path,
+            batch.spec.identity,
+            manifest,
+        )
+        .await?;
+    } else {
+        verify_incomplete_export(batch, manifest).await?;
+    }
+    Ok(())
+}
+
+fn decompiled_row(value: &Value, function: &Function) -> bool {
+    value["name"].as_str() == Some(&function.name)
+        && value["address"].as_str() == Some(&function.address)
+        && value["decompiled"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty())
+}
+
+fn successful_row(function: &Function, value: &Value) -> Value {
+    json!({"event":"function","address":function.selector,
+        "name":function.name,"status":"succeeded","c":value["decompiled"]})
+}
+
+fn failed_row(function: &Function, reason: &str) -> Value {
+    json!({"event":"function","address":function.selector,
+        "name":function.name,"status":"failed","error":reason})
+}
+
+fn classify_decompile(
+    result: Result<Value, EngineError>,
+    function: &Function,
+    confirmed: bool,
+) -> Result<ExportRow, EngineError> {
+    match result {
+        Ok(value) if decompiled_row(&value, function) => {
+            Ok(ExportRow::Success(successful_row(function, &value), false))
+        }
+        Ok(_) => Ok(ExportRow::Failed(failed_row(
+            function,
+            "Native result identity or C output invalid",
+        ))),
+        Err(EngineError::Rejected(error) | EngineError::CallerRejected(error)) if confirmed => {
+            Ok(ExportRow::Failed(failed_row(
+                function,
+                &error.chars().take(1024).collect::<String>(),
+            )))
+        }
+        Err(EngineError::OutcomeUnknown) => Ok(ExportRow::Unknown),
+        Err(error) => Err(error),
+    }
+}
+
+async fn decompile_row(
+    lease: &mut ProjectLease<'_>,
+    batch: &ExportBatch<'_>,
+    function: &Function,
+) -> Result<ExportRow, EngineError> {
+    let timeout = batch.spec.timeout;
+    let seconds = timeout.to_string();
+    let result = request(
+        lease,
+        crate::dispatch::NativeRequest::scoped(
+            Method::GET,
+            "/decompile_function",
+            &[
+                ("program", &batch.name),
+                ("address", &function.selector),
+                ("timeout", &seconds),
+            ],
+            None,
+            Duration::from_secs(timeout + 15),
+        ),
+    )
+    .await;
+    classify_decompile(result, function, lease.confirmed())
+}
+
+async fn export_rows(
+    lease: &mut ProjectLease<'_>,
+    batch: &ExportBatch<'_>,
+    progress: &mut ExportProgress,
+    notify: &mut impl FnMut(Value) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    progress.checkpoint(batch, notify).await?;
+    for (index, function) in batch.functions.iter().enumerate() {
+        if *batch.spec.cancel.borrow() {
+            break;
+        }
+        let row = if let Some(reused) = progress.reused(index, function).await {
+            reused
+        } else {
+            decompile_row(lease, batch, function).await?
+        };
+        if matches!(row, ExportRow::Unknown) {
+            progress.stats.unknown = 1;
+            break;
+        }
+        progress.append(row, batch, notify).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn export(
     lease: &mut ProjectLease<'_>,
     spec: ExportRequest<'_>,
     mut checkpoint: impl FnMut(Value) -> Result<(), EngineError>,
 ) -> Result<ExportOutcome, EngineError> {
-    let ExportRequest {
-        transfers,
-        job,
-        path,
-        identity,
-        timeout,
-        remaining_bytes,
-        cancel,
-        previous,
-    } = spec;
-    let name = identity["name"]
-        .as_str()
-        .ok_or(EngineError::InvalidResponse)?;
-    let functions = inventory(lease, name).await?;
-    let count = functions.len();
-    let timeout_string = timeout.to_string();
-    let mut output = transfers.project_output(job, path, remaining_bytes)?;
-    let inventory_sha256 = inventory_digest(&functions)?;
-    let reported = identity["function_count"]
-        .as_u64()
-        .ok_or(EngineError::InvalidResponse)?;
-    let external = identity["external_function_count"].as_u64().unwrap_or(0);
-    let mut partial = if let Some(previous) = previous {
-        PartialCheckpoint::load(
-            transfers,
-            previous,
-            identity,
-            path,
-            &functions,
-            &inventory_sha256,
-        )
-        .await
-        .ok()
-    } else {
-        None
-    };
-    output.append(&json!({"event":"program","identity":identity,"backend":"ghidra-native",
-        "inventory_sha256":inventory_sha256,"listed_functions":count,"native_function_count":reported})).await?;
-    let mut succeeded = 0usize;
-    let mut failed = 0usize;
-    let mut reused = 0usize;
-    let mut unknown = 0usize;
-    let prefix = |manifest: Value, succeeded: usize, failed: usize| {
-        let mut artifact = manifest;
-        artifact["coverage"] = json!({"event":"summary","complete":false,
-            "inventory_sha256":inventory_sha256,"listed_functions":count,
-            "native_function_count":reported,"external_without_local_body":external,
-            "succeeded":succeeded,"failed":failed,"not_attempted":count-succeeded-failed});
-        json!({"event":"durable_export_prefix","path":path,
-            "export":{"identity":identity,"artifact":artifact,"reused":false}})
-    };
-    checkpoint(prefix(output.durable_prefix().await?, 0, 0))?;
-    for (index, f) in functions.iter().enumerate() {
-        if *cancel.borrow() {
-            break;
-        }
-        if let Some(prior) = partial.as_mut()
-            && let Some(record) = prior.success(index, f).await
-        {
-            output.append(&record).await?;
-            reused += 1;
-            succeeded += 1;
-            checkpoint(prefix(output.durable_prefix().await?, succeeded, failed))?;
-            continue;
-        }
-        let result = request(
-            lease,
-            Method::GET,
-            "/decompile_function",
-            &[
-                ("program", name),
-                ("address", &f.selector),
-                ("timeout", &timeout_string),
-            ],
-            None,
-            Duration::from_secs(timeout + 15),
-        )
-        .await;
-        let record = match result {
-            Ok(v)
-                if v["name"].as_str() == Some(&f.name)
-                    && v["address"].as_str() == Some(&f.address)
-                    && v["decompiled"]
-                        .as_str()
-                        .is_some_and(|s| !s.trim().is_empty()) =>
-            {
-                succeeded += 1;
-                json!({"event":"function","address":f.selector,"name":f.name,"status":"succeeded","c":v["decompiled"]})
-            }
-            Ok(_) => {
-                failed += 1;
-                json!({"event":"function","address":f.selector,"name":f.name,"status":"failed","error":"Native result identity or C output invalid"})
-            }
-            Err(EngineError::Rejected(e) | EngineError::CallerRejected(e)) if lease.confirmed() => {
-                failed += 1;
-                json!({"event":"function","address":f.selector,"name":f.name,"status":"failed","error":e.chars().take(1024).collect::<String>()})
-            }
-            Err(EngineError::OutcomeUnknown) => {
-                unknown = 1;
-                break;
-            }
-            Err(e) => return Err(e),
-        };
-        output.append(&record).await?;
-        checkpoint(prefix(output.durable_prefix().await?, succeeded, failed))?;
-    }
-    // The native function count can include objects not enumerated by the
-    // listing API. Report this explicitly; do not silently claim coverage.
-    let not_attempted = count - succeeded - failed - unknown;
-    let complete = (count as u64).checked_add(external) == Some(reported)
-        && failed == 0
-        && not_attempted == 0
-        && unknown == 0;
-    let mut summary = json!({"event":"summary","listed_functions":count,"native_function_count":reported,
-         "succeeded":succeeded,"failed":failed,"complete":complete,
-         "external_without_local_body":external,"not_attempted":not_attempted,
-        "cancelled":*cancel.borrow()&&not_attempted>0,
-        "inventory_sha256":inventory_sha256});
-    if reused > 0 {
-        summary["reused_functions"] = json!(reused);
-    }
-    if unknown > 0 {
-        summary["unknown"] = json!(unknown);
-        summary["interrupted"] = json!(true);
-    }
-    output.append(&summary).await?;
-    let mut manifest = output.publish().await?;
-    manifest["coverage"] = summary;
-    if complete {
-        verify_complete_export(transfers, path, identity, &manifest).await?;
-    } else if !transfers.verify_project_output(&manifest, path).await? {
-        return Err(EngineError::Rejected(
-            "Published C artifact readback differs".into(),
-        ));
-    }
-    manifest["readback_verified"] = json!(true);
-    Ok(ExportOutcome {
-        manifest,
-        interrupted: unknown > 0,
-    })
+    let batch = ExportBatch::prepare(lease, spec).await?;
+    let mut progress = ExportProgress::open(&batch).await?;
+    export_rows(lease, &batch, &mut progress, &mut checkpoint).await?;
+    progress.publish(&batch).await
 }

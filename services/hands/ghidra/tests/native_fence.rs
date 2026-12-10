@@ -9,7 +9,7 @@ use briareus_ghidra::{
     supervisor::Supervisor,
 };
 use reqwest::Method;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader},
@@ -28,7 +28,7 @@ struct Fixture {
     started: Notify,
     release: Notify,
 }
-async fn setup() -> (TempDir, Arc<Fixture>, String, tokio::task::JoinHandle<()>) {
+fn supervisor_fixture_directory() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("workers")).unwrap();
     let fifo = dir.path().join("worker-control.fifo");
@@ -40,31 +40,41 @@ async fn setup() -> (TempDir, Arc<Fixture>, String, tokio::task::JoinHandle<()>)
             .success()
     );
     std::fs::write(dir.path().join("workers/worker-0.pid"), "100\n").unwrap();
-    let state = Arc::new(Fixture {
-        calls: AtomicUsize::new(0),
-        started: Notify::new(),
-        release: Notify::new(),
-    });
+    dir
+}
+
+async fn mock_native_worker(state: Arc<Fixture>) -> (String, tokio::task::JoinHandle<()>) {
     let app = Router::new()
         .route(
             "/get_project_info",
             get(|| async { Json(json!({"has_project":false})) }),
         )
-        .route(
-            "/mutate",
-            post(|State(s): State<Arc<Fixture>>| async move {
-                s.calls.fetch_add(1, Ordering::SeqCst);
-                s.started.notify_one();
-                s.release.notified().await;
-                Json(json!({"success":true}))
-            }),
-        )
-        .with_state(state.clone());
+        .route("/mutate", post(fixture_mutation))
+        .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, task)
+}
+
+async fn fixture_mutation(State(state): State<Arc<Fixture>>) -> Json<Value> {
+    state.calls.fetch_add(1, Ordering::SeqCst);
+    state.started.notify_one();
+    state.release.notified().await;
+    Json(json!({"success":true}))
+}
+
+async fn setup() -> (TempDir, Arc<Fixture>, String, tokio::task::JoinHandle<()>) {
+    let dir = supervisor_fixture_directory();
+    let state = Arc::new(Fixture {
+        calls: AtomicUsize::new(0),
+        started: Notify::new(),
+        release: Notify::new(),
+    });
+    let (url, task) = mock_native_worker(state.clone()).await;
     (dir, state, url, task)
 }
+
 fn engine(dir: &Path, url: &str) -> Engine {
     Engine::new(url, "", &[])
         .unwrap()
@@ -81,129 +91,173 @@ fn reader(dir: &Path) -> BufReader<std::fs::File> {
     )
 }
 
-#[tokio::test]
-async fn lost_ordinary_request_survives_router_restart_until_explicit_worker_recovery() {
-    let (dir, state, url, server) = setup().await;
-    let engine_a = engine(dir.path(), &url);
+fn assert_fence_exclusive(dir: &Path, url: &str) {
     assert!(
-        Engine::new(&url, "", &[])
+        Engine::new(url, "", &[])
             .unwrap()
-            .with_worker_fence(Supervisor::new(dir.path()).unwrap(), 0)
+            .with_worker_fence(Supervisor::new(dir).unwrap(), 0)
             .is_err()
     );
-    engine_a
-        .request(
-            Method::GET,
-            "/get_project_info",
-            &BTreeMap::new(),
-            None,
-            Duration::from_secs(2),
-        )
+}
+
+async fn native_mutation(engine: &Engine, timeout: Duration) -> Result<Value, EngineError> {
+    engine
+        .request(briareus_ghidra::engine::NativeCall {
+            method: Method::POST,
+            path: "/mutate",
+            query: &BTreeMap::new(),
+            body: None,
+            timeout,
+        })
         .await
-        .unwrap();
-    let marker = dir.path().join("analyzer-worker-0.json");
-    assert!(!marker.exists());
-    let pending = tokio::spawn({
-        let engine = engine_a.clone();
-        async move {
-            engine
-                .request(
-                    Method::POST,
-                    "/mutate",
-                    &BTreeMap::new(),
-                    None,
-                    Duration::from_secs(30),
-                )
-                .await
-        }
-    });
+}
+
+fn spawn_pending_mutation(engine: &Engine) -> tokio::task::JoinHandle<Result<Value, EngineError>> {
+    let engine = engine.clone();
+    tokio::spawn(async move { native_mutation(&engine, Duration::from_secs(30)).await })
+}
+
+async fn interrupt_mutation(engine: &Engine, state: &Fixture, marker: &Path) {
+    let pending = spawn_pending_mutation(engine);
     tokio::time::timeout(Duration::from_secs(2), state.started.notified())
         .await
         .unwrap();
     assert!(marker.exists());
     pending.abort();
     assert!(pending.await.unwrap_err().is_cancelled());
-    drop(engine_a);
-    let reopened = engine(dir.path(), &url);
+}
+
+async fn assert_unsolicited_pid_cannot_clear_fence(
+    reopened: &Engine,
+    pid_path: &Path,
+    state: &Fixture,
+) {
     assert!(reopened.ensure_worker_ready().is_err());
-    // An unsolicited new PID is not enough to clear an outstanding request.
-    let pid_path = dir.path().join("workers/worker-0.pid");
-    std::fs::write(&pid_path, "101\n").unwrap();
+    std::fs::write(pid_path, "101\n").unwrap();
     assert!(reopened.ensure_worker_ready().is_err());
-    assert!(matches!(
-        reopened
-            .request(
-                Method::POST,
-                "/mutate",
-                &BTreeMap::new(),
-                None,
-                Duration::from_secs(1)
-            )
-            .await,
-        Err(EngineError::OutcomeUnknown)
-    ));
+    let result = native_mutation(reopened, Duration::from_secs(1)).await;
+    assert!(matches!(result, Err(EngineError::OutcomeUnknown)));
     assert_eq!(state.calls.load(Ordering::SeqCst), 1);
-    let mut fifo = reader(dir.path());
-    let pid = pid_path.clone();
-    let fixture = tokio::spawn(async move {
+}
+
+fn spawn_worker_generation(pid_path: &Path) -> tokio::task::JoinHandle<()> {
+    let pid = pid_path.to_path_buf();
+    tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
         std::fs::write(pid, "102\n").unwrap();
-    });
-    let result = reopened
+    })
+}
+
+fn assert_single_restart(reader: &mut BufReader<std::fs::File>) {
+    let mut command = String::new();
+    reader.read_line(&mut command).unwrap();
+    assert_eq!(command, "restart 0\n");
+}
+
+fn assert_verified_restart(receipt: &Value) {
+    assert_eq!(receipt["previous_pid"], 101);
+    assert_eq!(receipt["pid"], 102);
+    assert_eq!(receipt["native_operation_replayed"], false);
+}
+
+async fn verify_explicit_fence_recovery(
+    reopened: &Engine,
+    dir: &Path,
+    pid_path: &Path,
+    state: &Fixture,
+) {
+    let mut fifo = reader(dir);
+    let generation = spawn_worker_generation(pid_path);
+    let receipt = reopened
         .recover_offline(Duration::from_secs(2))
         .await
         .unwrap();
-    fixture.await.unwrap();
-    let mut command = String::new();
-    fifo.read_line(&mut command).unwrap();
-    assert_eq!(command, "restart 0\n");
-    assert_eq!(result["previous_pid"], 101);
-    assert_eq!(result["pid"], 102);
-    assert_eq!(result["native_operation_replayed"], false);
-    assert!(!marker.exists());
+    generation.await.unwrap();
+    assert_single_restart(&mut fifo);
+    assert_verified_restart(&receipt);
+    assert!(!dir.join("analyzer-worker-0.json").exists());
     reopened.ensure_worker_ready().unwrap();
     assert_eq!(state.calls.load(Ordering::SeqCst), 1);
+}
+
+async fn assert_clean_read_does_not_leave_fence(engine: &Engine, marker: &Path) {
+    engine
+        .request(briareus_ghidra::engine::NativeCall::get(
+            "/get_project_info",
+            &BTreeMap::new(),
+            Duration::from_secs(2),
+        ))
+        .await
+        .unwrap();
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn lost_ordinary_request_survives_router_restart_until_explicit_worker_recovery() {
+    let (dir, state, url, server) = setup().await;
+    let first = engine(dir.path(), &url);
+    assert_fence_exclusive(dir.path(), &url);
+    let marker = dir.path().join("analyzer-worker-0.json");
+    assert_clean_read_does_not_leave_fence(&first, &marker).await;
+    interrupt_mutation(&first, &state, &marker).await;
+    drop(first);
+    let reopened = engine(dir.path(), &url);
+    let pid_path = dir.path().join("workers/worker-0.pid");
+    assert_unsolicited_pid_cannot_clear_fence(&reopened, &pid_path, &state).await;
+    verify_explicit_fence_recovery(&reopened, dir.path(), &pid_path, &state).await;
     state.release.notify_one();
     server.abort();
 }
 
-#[tokio::test]
-async fn persisted_supervisor_command_is_reconciled_without_replay() {
-    use std::os::unix::fs::OpenOptionsExt;
-    let (dir, _state, url, server) = setup().await;
-    let mut fifo = reader(dir.path());
-    let first = engine(dir.path(), &url);
+async fn send_once_before_recovery(engine: &Engine, fifo: &mut BufReader<std::fs::File>) {
     assert!(matches!(
-        first.recover_offline(Duration::from_millis(30)).await,
+        engine.recover_offline(Duration::from_millis(30)).await,
         Err(EngineError::OutcomeUnknown)
     ));
     let mut command = String::new();
     fifo.read_line(&mut command).unwrap();
     assert_eq!(command, "restart 0\n");
-    drop(first);
-    let reopened = engine(dir.path(), &url);
-    assert!(reopened.ensure_worker_ready().is_err());
-    std::fs::write(dir.path().join("workers/worker-0.pid"), "101\n").unwrap();
-    let result = reopened
-        .recover_offline(Duration::from_secs(2))
-        .await
-        .unwrap();
-    assert_eq!(result["command_sent"], false);
-    assert_eq!(result["reconciled"], true);
-    assert!(fifo.buffer().is_empty());
-    let mut check = BufReader::new(
+}
+
+fn assert_no_supervisor_replay(dir: &Path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut fifo = BufReader::new(
         std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
-            .open(dir.path().join("worker-control.fifo"))
+            .open(dir.join("worker-control.fifo"))
             .unwrap(),
     );
-    command.clear();
+    let mut command = String::new();
     assert_eq!(
-        check.read_line(&mut command).unwrap_err().kind(),
+        fifo.read_line(&mut command).unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    assert!(!dir.path().join("analyzer-worker-0.json").exists());
+    assert!(!dir.join("analyzer-worker-0.json").exists());
+}
+
+async fn reconcile_persisted_command(reopened: &Engine, dir: &Path) {
+    assert!(reopened.ensure_worker_ready().is_err());
+    std::fs::write(dir.join("workers/worker-0.pid"), "101\n").unwrap();
+    let receipt = reopened
+        .recover_offline(Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(receipt["command_sent"], false);
+    assert_eq!(receipt["reconciled"], true);
+    assert_no_supervisor_replay(dir);
     reopened.ensure_worker_ready().unwrap();
+}
+
+#[tokio::test]
+async fn persisted_supervisor_command_is_reconciled_without_replay() {
+    let (dir, _state, url, server) = setup().await;
+    let mut fifo = reader(dir.path());
+    let first = engine(dir.path(), &url);
+    send_once_before_recovery(&first, &mut fifo).await;
+    drop(first);
+    let reopened = engine(dir.path(), &url);
+    assert!(fifo.buffer().is_empty());
+    reconcile_persisted_command(&reopened, dir.path()).await;
     server.abort();
 }

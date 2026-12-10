@@ -29,6 +29,96 @@ struct Fixture {
     fail_save: AtomicBool,
 }
 
+async fn fixture_get_project_info(State(s): State<Arc<Fixture>>) -> Json<Value> {
+    let project = s.project.lock().await;
+    Json(json!({"has_project":project.is_some(),"project_name":project.as_deref()}))
+}
+
+async fn fixture_get_storage_info(State(s): State<Arc<Fixture>>) -> Json<Value> {
+    Json(json!({"project_root":{"path":s.root,"exists":true}}))
+}
+
+async fn fixture_create_project(
+    State(s): State<Arc<Fixture>>,
+    Json(args): Json<Value>,
+) -> Json<Value> {
+    s.creates.fetch_add(1, Ordering::SeqCst);
+    let name = args["name"].as_str().unwrap();
+    let parent = PathBuf::from(args["parentDir"].as_str().unwrap());
+    std::fs::create_dir_all(&parent).unwrap();
+    let path = parent.join(format!("{name}.gpr"));
+    std::fs::write(&path, "marker").unwrap();
+    std::fs::create_dir(parent.join(format!("{name}.rep"))).unwrap();
+    *s.project.lock().await = Some(name.into());
+    Json(json!({"success":true,"name":name,"project_path":path}))
+}
+
+async fn fixture_save_all_programs(State(s): State<Arc<Fixture>>) -> Json<Value> {
+    let fail = s.fail_save.load(Ordering::SeqCst);
+    Json(
+        json!({"success":!fail,"saved_count":0,"errors":if fail{json!(["save failed"])}else{json!([])}}),
+    )
+}
+
+async fn fixture_close_project(State(s): State<Arc<Fixture>>) -> Json<Value> {
+    *s.project.lock().await = None;
+    Json(json!({"success":true}))
+}
+
+async fn fixture_delete_project(
+    State(s): State<Arc<Fixture>>,
+    Json(args): Json<Value>,
+) -> Json<Value> {
+    s.deletes.fetch_add(1, Ordering::SeqCst);
+    let marker = PathBuf::from(args["projectPath"].as_str().unwrap());
+    std::fs::remove_file(&marker).unwrap();
+    if !s.fail_delete {
+        std::fs::remove_dir_all(marker.with_extension("rep")).unwrap();
+    }
+    Json(json!({"success":true,"deleted":marker}))
+}
+
+fn lifecycle_fixture_router(state: Arc<Fixture>) -> Router {
+    Router::new()
+        .route("/get_project_info", get(fixture_get_project_info))
+        .route("/get_storage_info", get(fixture_get_storage_info))
+        .route("/create_project", post(fixture_create_project))
+        .route("/save_all_programs", get(fixture_save_all_programs))
+        .route("/close_project", post(fixture_close_project))
+        .route("/delete_project", post(fixture_delete_project))
+        .with_state(state)
+}
+
+fn lifecycle_fixture_state(root: PathBuf, fail_delete: bool) -> Arc<Fixture> {
+    Arc::new(Fixture {
+        root,
+        project: Mutex::new(None),
+        creates: AtomicUsize::new(0),
+        deletes: AtomicUsize::new(0),
+        fail_delete,
+        fail_save: AtomicBool::new(false),
+    })
+}
+
+async fn lifecycle_fixture_pool(
+    router: Router,
+    root: &std::path::Path,
+) -> (ProjectPool, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine = Engine::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        "",
+        &[],
+    )
+    .unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let storage = ProjectStorage::new(root).unwrap();
+    let pool = ProjectPool::connect_with_storage(vec![engine], Some(storage))
+        .await
+        .unwrap();
+    (pool, server)
+}
+
 async fn setup(
     fail_delete: bool,
 ) -> (
@@ -40,85 +130,9 @@ async fn setup(
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("projects");
     std::fs::create_dir(&root).unwrap();
-    let state = Arc::new(Fixture {
-        root: root.clone(),
-        project: Mutex::new(None),
-        creates: AtomicUsize::new(0),
-        deletes: AtomicUsize::new(0),
-        fail_delete,
-        fail_save: AtomicBool::new(false),
-    });
-    let router = Router::new()
-        .route(
-            "/get_project_info",
-            get(|State(s): State<Arc<Fixture>>| async move {
-                let project = s.project.lock().await;
-                Json(json!({"has_project":project.is_some(),"project_name":project.as_deref()}))
-            }),
-        )
-        .route(
-            "/get_storage_info",
-            get(|State(s): State<Arc<Fixture>>| async move {
-                Json(json!({"project_root":{"path":s.root,"exists":true}}))
-            }),
-        )
-        .route(
-            "/create_project",
-            post(
-                |State(s): State<Arc<Fixture>>, Json(args): Json<Value>| async move {
-                    s.creates.fetch_add(1, Ordering::SeqCst);
-                    let name = args["name"].as_str().unwrap();
-                    let parent = PathBuf::from(args["parentDir"].as_str().unwrap());
-                    std::fs::create_dir_all(&parent).unwrap();
-                    let path = parent.join(format!("{name}.gpr"));
-                    std::fs::write(&path, "marker").unwrap();
-                    std::fs::create_dir(parent.join(format!("{name}.rep"))).unwrap();
-                    *s.project.lock().await = Some(name.into());
-                    Json(json!({"success":true,"name":name,"project_path":path}))
-                },
-            ),
-        )
-        .route(
-            "/save_all_programs",
-            get(|State(s):State<Arc<Fixture>>| async move {
-                let fail=s.fail_save.load(Ordering::SeqCst);
-                Json(json!({"success":!fail,"saved_count":0,"errors":if fail{json!(["save failed"])}else{json!([])}}))
-            }),
-        )
-        .route(
-            "/close_project",
-            post(|State(s): State<Arc<Fixture>>| async move {
-                *s.project.lock().await = None;
-                Json(json!({"success":true}))
-            }),
-        )
-        .route(
-            "/delete_project",
-            post(
-                |State(s): State<Arc<Fixture>>, Json(args): Json<Value>| async move {
-                    s.deletes.fetch_add(1, Ordering::SeqCst);
-                    let marker = PathBuf::from(args["projectPath"].as_str().unwrap());
-                    std::fs::remove_file(&marker).unwrap();
-                    if !s.fail_delete {
-                        std::fs::remove_dir_all(marker.with_extension("rep")).unwrap();
-                    }
-                    Json(json!({"success":true,"deleted":marker}))
-                },
-            ),
-        )
-        .with_state(state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let engine = Engine::new(
-        &format!("http://{}", listener.local_addr().unwrap()),
-        "",
-        &[],
-    )
-    .unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let storage = ProjectStorage::new(&root).unwrap();
-    let pool = ProjectPool::connect_with_storage(vec![engine], Some(storage))
-        .await
-        .unwrap();
+    let state = lifecycle_fixture_state(root.clone(), fail_delete);
+    let (pool, server) =
+        lifecycle_fixture_pool(lifecycle_fixture_router(state.clone()), &root).await;
     (directory, state, pool, server)
 }
 
@@ -173,24 +187,31 @@ async fn native_delete_success_without_storage_postcondition_is_uncertain() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn supervisor_requires_new_pid_before_releasing_project() {
-    use briareus_ghidra::supervisor::Supervisor;
-    use std::{
-        io::{BufRead, BufReader},
-        process::Command,
-    };
-    let (directory, state, pool, server) = setup(false).await;
-    let control = directory.path().join("control");
+fn fixture_control_directory(dir: &TempDir) -> std::path::PathBuf {
+    let control = dir.path().join("control");
     std::fs::create_dir_all(control.join("workers")).unwrap();
-    let fifo = control.join("worker-control.fifo");
     assert!(
-        Command::new("mkfifo")
-            .arg(&fifo)
+        std::process::Command::new("mkfifo")
+            .arg(control.join("worker-control.fifo"))
             .status()
             .unwrap()
             .success()
     );
+    control
+}
+
+#[cfg(unix)]
+fn fixture_supervisor(
+    dir: &TempDir,
+) -> (
+    briareus_ghidra::supervisor::Supervisor,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::fs::File,
+) {
+    use briareus_ghidra::supervisor::Supervisor;
+    let control = fixture_control_directory(dir);
+    let fifo = control.join("worker-control.fifo");
     let reader = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -198,47 +219,103 @@ async fn supervisor_requires_new_pid_before_releasing_project() {
         .unwrap();
     let pid_path = control.join("workers/worker-0.pid");
     std::fs::write(&pid_path, "100\n").unwrap();
-    let supervisor = Supervisor::new(&control).unwrap();
-    let created = pool.create_project("sample", "").await.unwrap();
-    let id = created["project_id"].as_str().unwrap();
-    // Simulate supervisor consuming a command but not changing generation.
-    let mut reader = BufReader::new(reader);
+    (Supervisor::new(&control).unwrap(), pid_path, fifo, reader)
+}
+
+#[cfg(unix)]
+async fn assert_unconfirmed_restart_is_uncertain(
+    pool: &ProjectPool,
+    supervisor: &briareus_ghidra::supervisor::Supervisor,
+    id: &str,
+    reader: &mut std::io::BufReader<std::fs::File>,
+) {
+    use std::io::BufRead;
     let result = pool
-        .control_worker(&supervisor, 0, "recover", None, Duration::from_millis(100))
+        .control_worker(briareus_ghidra::projects::WorkerControl {
+            supervisor,
+            index: 0,
+            action: "recover",
+            heap: None,
+            timeout: Duration::from_millis(100),
+        })
         .await;
     assert!(matches!(result, Err(EngineError::OutcomeUnknown)));
     let mut command = String::new();
     reader.read_line(&mut command).unwrap();
     assert_eq!(command, "restart 0\n");
     assert_eq!(pool.session_info(id).await.unwrap()["session"], "uncertain");
-    let new_pid = pid_path.clone();
+}
+
+#[cfg(unix)]
+fn simulate_verified_generation_change(
+    state: &Arc<Fixture>,
+    pid_path: &std::path::Path,
+) -> tokio::task::JoinHandle<()> {
+    let pid = pid_path.to_path_buf();
     let worker = state.clone();
-    let supervisor_fixture = tokio::spawn(async move {
+    tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
         *worker.project.lock().await = None;
-        std::fs::write(new_pid, "101\n").unwrap();
-    });
+        std::fs::write(pid, "101\n").unwrap();
+    })
+}
+
+#[cfg(unix)]
+async fn assert_new_pid_reconciles_exactly_once(
+    pool: &ProjectPool,
+    supervisor: &briareus_ghidra::supervisor::Supervisor,
+    pid_path: &std::path::Path,
+    state: &Arc<Fixture>,
+) {
+    let changed = simulate_verified_generation_change(state, pid_path);
     let result = pool
-        .control_worker(&supervisor, 0, "recover", None, Duration::from_secs(2))
+        .control_worker(briareus_ghidra::projects::WorkerControl {
+            supervisor,
+            index: 0,
+            action: "recover",
+            heap: None,
+            timeout: Duration::from_secs(2),
+        })
         .await
         .unwrap();
-    supervisor_fixture.await.unwrap();
+    changed.await.unwrap();
     assert_eq!(result["recovered"], true);
     assert_eq!(result["pid"], 101);
-    // Reconciliation is not a second restart command.
-    use std::os::unix::fs::OpenOptionsExt;
-    assert!(reader.buffer().is_empty());
-    let mut check = BufReader::new(
+}
+
+#[cfg(unix)]
+fn assert_supervisor_fifo_did_not_replay(fifo: &std::path::Path) {
+    use std::{
+        io::{BufRead, BufReader},
+        os::unix::fs::OpenOptionsExt,
+    };
+    let mut reader = BufReader::new(
         std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
-            .open(&fifo)
+            .open(fifo)
             .unwrap(),
     );
-    command.clear();
-    let error = check.read_line(&mut command).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    let mut command = String::new();
+    assert_eq!(
+        reader.read_line(&mut command).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
 
+#[cfg(unix)]
+#[tokio::test]
+async fn supervisor_requires_new_pid_before_releasing_project() {
+    use std::io::BufReader;
+    let (directory, state, pool, server) = setup(false).await;
+    let (supervisor, pid_path, fifo, reader) = fixture_supervisor(&directory);
+    let created = pool.create_project("sample", "").await.unwrap();
+    let id = created["project_id"].as_str().unwrap();
+    let mut reader = BufReader::new(reader);
+    assert_unconfirmed_restart_is_uncertain(&pool, &supervisor, id, &mut reader).await;
+    assert_new_pid_reconciles_exactly_once(&pool, &supervisor, &pid_path, &state).await;
+    assert!(reader.buffer().is_empty());
+    assert_supervisor_fifo_did_not_replay(&fifo);
     assert_eq!(pool.session_info(id).await.unwrap()["session"], "available");
     server.abort();
 }

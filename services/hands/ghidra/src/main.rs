@@ -8,17 +8,32 @@ use axum::routing::get;
 use briareus_ghidra::{
     catalog::{CatalogRuntime, LiveCatalog},
     engine::Engine,
+    jobs::Jobs,
     mcp::Ghidra,
+    project_storage::ProjectStorage,
     projects::ProjectPool,
+    session_settings::SessionSettings,
+    supervisor::Supervisor,
+    transfer::Transfers,
 };
-use briareus_hand_core::{DiscoveryRegistry, Telemetry};
+use briareus_hand_core::{DiscoveryConfig, DiscoveryRegistry, ServiceIdentity, Telemetry};
 use briareus_mcp_runtime::private_mcp_router;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let config = config::Config::from_env()?;
+fn validate_private_runtime(config: &config::Config) -> anyhow::Result<()> {
+    ensure!(
+        config.exclusive_workers,
+        "Explicit exclusive ownership of Java workers is required"
+    );
+    ensure!(
+        !config.engine_token.is_empty() && !config.service_token.is_empty(),
+        "Native private deployment requires engine and service tokens"
+    );
+    Ok(())
+}
+
+fn validate_runtime(config: &config::Config) -> anyhow::Result<()> {
     ensure!(
         !config.worker_urls.is_empty(),
         "GHIDRA_MCP_WORKER_URLS is required"
@@ -28,16 +43,13 @@ async fn main() -> anyhow::Result<()> {
         "At most 64 configured workers are supported"
     );
     if !config.listen.ip().is_loopback() {
-        ensure!(
-            config.exclusive_workers,
-            "Explicit exclusive ownership of Java workers is required"
-        );
-        ensure!(
-            !config.engine_token.is_empty() && !config.service_token.is_empty(),
-            "Native private deployment requires engine and service tokens"
-        );
+        validate_private_runtime(config)?;
     }
-    let mut engines = config
+    Ok(())
+}
+
+fn configured_engines(config: &config::Config) -> anyhow::Result<Vec<Engine>> {
+    let engines = config
         .worker_urls
         .iter()
         .map(|url| Engine::new(url, &config.engine_token, &config.trusted_hosts))
@@ -50,192 +62,393 @@ async fn main() -> anyhow::Result<()> {
             "Duplicate native worker origins"
         );
     }
-    let transfers = match std::env::var("SERVER_MOUNT_PATH") {
-        Ok(root) => Some(briareus_ghidra::transfer::Transfers::new(
+    Ok(engines)
+}
+
+fn configured_transfers() -> anyhow::Result<Option<Transfers>> {
+    match std::env::var("SERVER_MOUNT_PATH") {
+        Ok(root) => Ok(Some(Transfers::new(
             std::path::Path::new(&root),
             std::env::var("FILE_UPLOAD_MAX_BYTES")
                 .unwrap_or_else(|_| "8589934592".into())
                 .parse()?,
-        )?),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(error) => return Err(error.into()),
-    };
-    let storage = match std::env::var("GHIDRA_PROJECTS_ROOT") {
-        Ok(root) => Some(briareus_ghidra::project_storage::ProjectStorage::new(
-            std::path::Path::new(&root),
-        )?),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(error) => return Err(error.into()),
-    };
-    let supervisor = match std::env::var("GHIDRA_WORKER_CONTROL_DIR") {
-        Ok(root) => Some(briareus_ghidra::supervisor::Supervisor::new(
-            std::path::Path::new(&root),
-        )?),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(error) => return Err(error.into()),
-    };
-    ensure!(
-        config.listen.ip().is_loopback() || supervisor.is_some(),
-        "Native private deployment requires persistent worker control storage"
-    );
-    let session_settings = match std::env::var("GHIDRA_WORKER_CONTROL_DIR") {
-        Ok(root) => Some(briareus_ghidra::session_settings::SessionSettings::open(
+        )?)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn configured_storage() -> anyhow::Result<Option<ProjectStorage>> {
+    match std::env::var("GHIDRA_PROJECTS_ROOT") {
+        Ok(root) => Ok(Some(ProjectStorage::new(std::path::Path::new(&root))?)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn configured_supervisor() -> anyhow::Result<Option<Supervisor>> {
+    match std::env::var("GHIDRA_WORKER_CONTROL_DIR") {
+        Ok(root) => Ok(Some(Supervisor::new(std::path::Path::new(&root))?)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn configured_session_settings() -> anyhow::Result<Option<SessionSettings>> {
+    match std::env::var("GHIDRA_WORKER_CONTROL_DIR") {
+        Ok(root) => Ok(Some(SessionSettings::open(
             std::path::Path::new(&root),
             std::env::var("GHIDRA_MCP_PROJECT_IDLE_TIMEOUT_SECONDS")
                 .unwrap_or_else(|_| "900".into())
                 .parse()?,
-        )?),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(error) => return Err(error.into()),
-    };
+        )?)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn configured_jobs(
+    supervisor: Option<Supervisor>,
+    allow_scripts: bool,
+) -> anyhow::Result<Option<Jobs>> {
     let jobs_root = std::env::var("GHIDRA_MCP_JOB_ROOT")
         .ok()
         .or_else(|| std::env::var("GHIDRA_WORKER_CONTROL_DIR").ok());
-    let jobs = jobs_root
+    jobs_root
         .map(|root| {
-            briareus_ghidra::jobs::Jobs::open(
+            Jobs::open(
                 std::path::Path::new(&root),
                 supervisor.clone(),
-                config.allow_scripts,
+                allow_scripts,
             )
         })
-        .transpose()?;
+        .transpose()
+        .map_err(Into::into)
+}
+
+fn fenced_engines(
+    engines: Vec<Engine>,
+    supervisor: Option<&Supervisor>,
+) -> anyhow::Result<Vec<Engine>> {
+    match supervisor {
+        None => Ok(engines),
+        Some(supervisor) => engines
+            .into_iter()
+            .enumerate()
+            .map(|(index, engine)| engine.with_worker_fence(supervisor.clone(), index))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into),
+    }
+}
+
+fn recovery_index(config: &config::Config) -> anyhow::Result<Option<usize>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        return Ok(None);
+    }
+    ensure!(
+        args.len() == 3 && args[0] == "--recover-worker" && args[2] == "--discard-unsaved",
+        "Usage: briareus-ghidra --recover-worker INDEX --discard-unsaved"
+    );
+    ensure!(
+        config.exclusive_workers,
+        "Offline recovery requires explicit exclusive worker ownership"
+    );
+    Ok(Some(args[1].parse()?))
+}
+
+async fn recover_if_requested(
+    config: &config::Config,
+    engines: &[Engine],
+    jobs: Option<&Jobs>,
+) -> anyhow::Result<bool> {
+    let Some(index) = recovery_index(config)? else {
+        return Ok(false);
+    };
+    let engine = engines
+        .get(index)
+        .ok_or_else(|| anyhow::anyhow!("unknown worker index"))?;
+    let result = engine.recover_offline(Duration::from_secs(60)).await?;
+    if let Some(jobs) = jobs {
+        jobs.reconcile_worker(index)?;
+    }
+    println!("{}", serde_json::to_string(&result)?);
+    Ok(true)
+}
+
+fn verify_ready(engines: &[Engine], jobs: Option<&Jobs>) -> anyhow::Result<()> {
+    for engine in engines {
+        engine.ensure_worker_ready()?;
+    }
+    if let Some(jobs) = jobs {
+        jobs.reconcile_restart()?;
+    }
+    Ok(())
+}
+
+fn validate_owner_services(
+    config: &config::Config,
+    supervisor: Option<&Supervisor>,
+    jobs: Option<&Jobs>,
+) -> anyhow::Result<()> {
+    ensure!(
+        config.listen.ip().is_loopback() || supervisor.is_some(),
+        "Native private deployment requires persistent worker control storage"
+    );
     ensure!(
         !config.allow_scripts || jobs.is_some(),
         "Managed script execution requires durable job storage"
     );
-    if let Some(supervisor) = &supervisor {
-        engines = engines
-            .into_iter()
-            .enumerate()
-            .map(|(index, engine)| engine.with_worker_fence(supervisor.clone(), index))
-            .collect::<Result<Vec<_>, _>>()?;
+    Ok(())
+}
+
+// This is an ownership boundary, not a second runtime service: each
+// configured owner remains independently optional and is never Panel-backed.
+struct OwnerServices {
+    engines: Vec<Engine>,
+    transfers: Option<Transfers>,
+    storage: Option<ProjectStorage>,
+    supervisor: Option<Supervisor>,
+    settings: Option<SessionSettings>,
+    jobs: Option<Jobs>,
+}
+
+impl OwnerServices {
+    fn open(config: &config::Config) -> anyhow::Result<Self> {
+        let engines = configured_engines(config)?;
+        let transfers = configured_transfers()?;
+        let storage = configured_storage()?;
+        let supervisor = configured_supervisor()?;
+        let settings = configured_session_settings()?;
+        let jobs = configured_jobs(supervisor.clone(), config.allow_scripts)?;
+        validate_owner_services(config, supervisor.as_ref(), jobs.as_ref())?;
+        let engines = fenced_engines(engines, supervisor.as_ref())?;
+        Ok(Self {
+            engines,
+            transfers,
+            storage,
+            supervisor,
+            settings,
+            jobs,
+        })
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if !args.is_empty() {
-        ensure!(
-            args.len() == 3 && args[0] == "--recover-worker" && args[2] == "--discard-unsaved",
-            "Usage: briareus-ghidra --recover-worker INDEX --discard-unsaved"
-        );
-        ensure!(
-            config.exclusive_workers,
-            "Offline recovery requires explicit exclusive worker ownership"
-        );
-        let index: usize = args[1].parse()?;
-        let engine = engines
-            .get(index)
-            .ok_or_else(|| anyhow::anyhow!("unknown worker index"))?;
-        let result = engine.recover_offline(Duration::from_secs(60)).await?;
-        if let Some(jobs) = &jobs {
-            jobs.reconcile_worker(index)?;
+
+    fn catalog_runtime(&self, scripts: bool) -> CatalogRuntime {
+        CatalogRuntime {
+            transfers: self.transfers.is_some(),
+            storage: self.storage.is_some(),
+            management: true,
+            supervisor: self.supervisor.is_some(),
+            session_settings: self.settings.is_some(),
+            jobs: self.jobs.is_some(),
+            scripts,
         }
-        println!("{}", serde_json::to_string(&result)?);
-        return Ok(());
     }
-    for engine in &engines {
-        engine.ensure_worker_ready()?;
+
+    async fn start(self, config: config::Config) -> anyhow::Result<ReadyService> {
+        verify_ready(&self.engines, self.jobs.as_ref())?;
+        let catalog =
+            agreed_catalog(&self.engines, self.catalog_runtime(config.allow_scripts)).await?;
+        let projects = ProjectPool::connect_with_storage(self.engines, self.storage).await?;
+        let telemetry = start_telemetry(&config).await?;
+        let lifecycle =
+            IdleLifecycle::new(projects.clone(), telemetry.clone(), self.settings.as_ref());
+        let handler = Ghidra {
+            catalog,
+            projects,
+            transfers: self.transfers,
+            supervisor: self.supervisor,
+            session_settings: self.settings,
+            jobs: self.jobs,
+            telemetry,
+        };
+        Ok(ReadyService::new(config, handler, lifecycle))
     }
-    if let Some(jobs) = &jobs {
-        jobs.reconcile_restart()?;
-    }
-    let runtime = CatalogRuntime {
-        transfers: transfers.is_some(),
-        storage: storage.is_some(),
-        management: true,
-        supervisor: supervisor.is_some(),
-        session_settings: session_settings.is_some(),
-        jobs: jobs.is_some(),
-        scripts: config.allow_scripts,
-    };
+}
+
+async fn start_telemetry(config: &config::Config) -> anyhow::Result<Telemetry> {
+    let telemetry_config = config.telemetry.clone();
+    Ok(tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??)
+}
+
+async fn agreed_catalog(
+    engines: &[Engine],
+    runtime: CatalogRuntime,
+) -> anyhow::Result<LiveCatalog> {
     let catalog = runtime.build(engines[0].schema().await?)?;
     // Require one agreed contract before initial publication.
     for engine in &engines[1..] {
         let other = runtime.build(engine.schema().await?)?;
         ensure!(catalog.same_contract(&other), "Worker catalogs differ");
     }
-    let catalog = LiveCatalog::new(catalog, runtime);
-    let projects = ProjectPool::connect_with_storage(engines, storage).await?;
-    let telemetry =
-        tokio::task::spawn_blocking(move || Telemetry::start(config.telemetry)).await??;
-    let (idle_stop, mut idle_stopped) = tokio::sync::watch::channel(false);
-    let idle_task = session_settings.as_ref().map(|settings| {
-        let settings = settings.clone();
-        let projects = projects.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _=idle_stopped.changed()=>break,
-                    _=tokio::time::sleep(Duration::from_secs(5))=>{
-                        if *idle_stopped.borrow(){break;}
-                        if let Ok(timeout)=settings.timeout(){projects.release_idle(timeout).await;}
-                    }
+    Ok(LiveCatalog::new(catalog, runtime))
+}
+
+async fn idle_release_loop(
+    settings: SessionSettings,
+    projects: ProjectPool,
+    mut stopped: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            _ = stopped.changed() => break,
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {
+                if *stopped.borrow() {
+                    break;
+                }
+                if let Ok(timeout) = settings.timeout() {
+                    projects.release_idle(timeout).await;
                 }
             }
-        })
+        }
+    }
+}
+
+fn start_idle_release(
+    projects: &ProjectPool,
+    settings: Option<&SessionSettings>,
+) -> (watch::Sender<bool>, Option<tokio::task::JoinHandle<()>>) {
+    let (stop, receiver) = watch::channel(false);
+    let task = settings.map(|settings| {
+        tokio::spawn(idle_release_loop(
+            settings.clone(),
+            projects.clone(),
+            receiver,
+        ))
     });
-    let shutdown_projects = projects.clone();
-    let handler = Ghidra {
-        catalog,
-        projects,
-        transfers,
-        supervisor,
-        session_settings,
-        jobs,
-        telemetry: telemetry.clone(),
-    };
-    let app = private_mcp_router(
-        handler,
-        config.identity.clone(),
-        config.discovery.environment.clone(),
-        config.private_http,
-    )
-    .route(
+    (stop, task)
+}
+
+// A lifecycle owns all cleanup of idle releases, native sessions and telemetry.
+// A still-running managed job retains its lease and is never closed underneath.
+struct IdleLifecycle {
+    projects: ProjectPool,
+    telemetry: Telemetry,
+    idle_stop: watch::Sender<bool>,
+    idle_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl IdleLifecycle {
+    fn new(
+        projects: ProjectPool,
+        telemetry: Telemetry,
+        settings: Option<&SessionSettings>,
+    ) -> Self {
+        let (idle_stop, idle_task) = start_idle_release(&projects, settings);
+        Self {
+            projects,
+            telemetry,
+            idle_stop,
+            idle_task,
+        }
+    }
+
+    async fn shutdown(self) {
+        let _ = self.idle_stop.send(true);
+        if let Some(task) = self.idle_task {
+            let _ = task.await;
+        }
+        let shutdown = self.projects.shutdown_sessions().await;
+        if shutdown["complete"] != true {
+            eprintln!("Ghidra shutdown did not close every session: {}", shutdown);
+        }
+        let _ = tokio::task::spawn_blocking(move || self.telemetry.shutdown()).await;
+    }
+}
+
+struct DiscoveryTask {
+    stop: watch::Sender<bool>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl DiscoveryTask {
+    async fn start(discovery: Option<DiscoveryRegistry>) -> anyhow::Result<Self> {
+        let (stop, receiver) = watch::channel(false);
+        let task = if let Some(discovery) = discovery {
+            discovery.announce().await?;
+            Some(Arc::new(discovery).launch(receiver))
+        } else {
+            None
+        };
+        Ok(Self { stop, task })
+    }
+
+    async fn shutdown(self) {
+        let _ = self.stop.send(true);
+        if let Some(task) = self.task {
+            let _ = task.await;
+        }
+    }
+}
+
+// Registration is deliberately after successful listener bind and agreed
+// worker catalog. Shutdown drains HTTP before releasing project ownership.
+struct ReadyService {
+    identity: ServiceIdentity,
+    discovery: DiscoveryConfig,
+    listen: std::net::SocketAddr,
+    app: axum::Router,
+    lifecycle: IdleLifecycle,
+}
+
+impl ReadyService {
+    fn new(config: config::Config, handler: Ghidra, lifecycle: IdleLifecycle) -> Self {
+        let app = private_mcp_router(
+            handler,
+            config.identity.clone(),
+            config.discovery.environment.clone(),
+            config.private_http,
+        );
+        let enabled = lifecycle.telemetry.enabled();
+        Self {
+            identity: config.identity,
+            discovery: config.discovery,
+            listen: config.listen,
+            app: observability_route(app, enabled),
+            lifecycle,
+        }
+    }
+
+    async fn serve(self) -> anyhow::Result<()> {
+        let discovery = DiscoveryRegistry::new(
+            self.discovery,
+            &self.identity,
+            &Uuid::new_v4().simple().to_string(),
+        )?;
+        let listener = tokio::net::TcpListener::bind(self.listen).await?;
+        let registration = DiscoveryTask::start(discovery).await?;
+        let result = axum::serve(listener, self.app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await;
+        registration.shutdown().await;
+        self.lifecycle.shutdown().await;
+        result?;
+        Ok(())
+    }
+}
+
+fn observability_route(app: axum::Router, enabled: bool) -> axum::Router {
+    app.route(
         "/health/observability",
-        get({
-            let enabled = telemetry.enabled();
-            move || async move {
-                axum::Json(
-                    serde_json::json!({"otel_enabled": enabled, "audit_owner": "gateway",
+        get(move || async move {
+            axum::Json(serde_json::json!({
+                "otel_enabled": enabled, "audit_owner": "gateway",
                 "enabled": false, "queued_events": 0, "accepted_events": 0,
-                "accepted_batches": 0, "failed_batches": 0, "dropped_events": 0}),
-                )
-            }
+                "accepted_batches": 0, "failed_batches": 0, "dropped_events": 0
+            }))
         }),
-    );
-    // Publish only after the actual catalog, fenced worker pool and listener are ready.
-    let discovery = DiscoveryRegistry::new(
-        config.discovery,
-        &config.identity,
-        &Uuid::new_v4().simple().to_string(),
-    )?;
-    let listener = tokio::net::TcpListener::bind(config.listen).await?;
-    let (discovery_stop, receiver) = watch::channel(false);
-    let registration = if let Some(discovery) = discovery {
-        discovery.announce().await?;
-        Some(Arc::new(discovery).launch(receiver))
-    } else {
-        None
-    };
-    let result = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await;
-    let _ = discovery_stop.send(true);
-    if let Some(registration) = registration {
-        let _ = registration.await;
+    )
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let config = config::Config::from_env()?;
+    validate_runtime(&config)?;
+    let owners = OwnerServices::open(&config)?;
+    if recover_if_requested(&config, &owners.engines, owners.jobs.as_ref()).await? {
+        return Ok(());
     }
-    let _ = idle_stop.send(true);
-    if let Some(task) = idle_task {
-        let _ = task.await;
-    }
-    // Existing HTTP requests have drained. A still-running managed job owns
-    // its lease and is never closed underneath; persist unknown on restart.
-    let shutdown = shutdown_projects.shutdown_sessions().await;
-    if shutdown["complete"] != true {
-        eprintln!("Ghidra shutdown did not close every session: {}", shutdown);
-    }
-    let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
-    result?;
-    Ok(())
+    owners.start(config).await?.serve().await
 }
 
 async fn shutdown_signal() {

@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::{
-    engine::{Arguments, Engine, EngineError},
+    engine::{Arguments, Engine, EngineError, NativeCall},
     project_storage::ProjectStorage,
 };
 
@@ -109,27 +109,134 @@ impl Drop for ProjectLease<'_> {
     }
 }
 
+fn restore_record(value: &Value) -> Result<Project, EngineError> {
+    Ok(Project {
+        name: value
+            .get("project")
+            .and_then(Value::as_str)
+            .ok_or(EngineError::InvalidResponse)?
+            .into(),
+        path: value
+            .get("project_path")
+            .and_then(Value::as_str)
+            .ok_or(EngineError::InvalidResponse)?
+            .into(),
+    })
+}
+
+fn validated_restore_result(
+    value: &Value,
+    body: &Arguments,
+    record: &Project,
+    old_id: &str,
+    new_id: &str,
+) -> Result<(), EngineError> {
+    if value.get("success") != Some(&Value::Bool(true))
+        || body.get("project_name").and_then(Value::as_str) != Some(record.name.as_str())
+        || new_id == old_id
+    {
+        return Err(EngineError::InvalidResponse);
+    }
+    Ok(())
+}
+
+fn restore_failure_is_uncertain(result: &Result<Value, EngineError>) -> bool {
+    result.is_err()
+        && !matches!(
+            result,
+            Err(EngineError::Rejected(_) | EngineError::CallerRejected(_))
+        )
+}
+
+pub use crate::engine::NativeCall as ProjectCall;
+
+impl ProjectLease<'_> {
+    async fn finalize_restore(
+        &mut self,
+        old_id: &str,
+        body: &Arguments,
+        result: Result<Value, EngineError>,
+        info: &Value,
+    ) -> Result<Value, EngineError> {
+        if info.get("has_project") == Some(&Value::Bool(false)) {
+            return self.accept_restored_project(old_id, body, result).await;
+        }
+        if self.keep_previous_project(info, &result) {
+            return result;
+        }
+        Err(EngineError::OutcomeUnknown)
+    }
+
+    fn finalize_job_request(
+        &mut self,
+        result: Result<Value, EngineError>,
+        previous: Slot,
+    ) -> Result<Value, EngineError> {
+        if result.as_ref().is_ok_and(Value::is_object) {
+            *self.state = previous;
+        } else if result.is_ok() {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        result
+    }
+}
+impl ProjectLease<'_> {
+    async fn restore_info(&self) -> Result<Value, EngineError> {
+        self.engine
+            .request(NativeCall {
+                method: Method::GET,
+                path: "/get_project_info",
+                query: &BTreeMap::new(),
+                body: None,
+                timeout: MANAGEMENT_TIMEOUT,
+            })
+            .await
+    }
+
+    async fn accept_restored_project(
+        &mut self,
+        old_id: &str,
+        body: &Arguments,
+        result: Result<Value, EngineError>,
+    ) -> Result<Value, EngineError> {
+        let mut routes = self.routes.lock().await;
+        if routes.assignments.get(old_id) != Some(&self.index) {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        routes.assignments.remove(old_id);
+        *self.state = Slot::Idle;
+        let mut value = result?;
+        let record = restore_record(&value)?;
+        let new_id = record.id()?;
+        validated_restore_result(&value, body, &record, old_id, &new_id)?;
+        routes.records.insert(new_id.clone(), record);
+        value["project_id"] = json!(new_id);
+        value["session"] = json!("available");
+        Ok(value)
+    }
+
+    fn keep_previous_project(&mut self, info: &Value, result: &Result<Value, EngineError>) -> bool {
+        if result.is_err()
+            && info.get("has_project") == Some(&Value::Bool(true))
+            && info.get("project_name").and_then(Value::as_str) == Some(self.project.name.as_str())
+        {
+            *self.state = Slot::Active(self.project.clone());
+            return true;
+        }
+        false
+    }
+}
 impl ProjectLease<'_> {
     pub(crate) fn confirmed(&self) -> bool {
         *self.state != Slot::Uncertain
     }
 
-    pub(crate) async fn request(
-        &mut self,
-        method: Method,
-        path: &str,
-        query: &BTreeMap<String, String>,
-        body: Option<&Arguments>,
-        timeout: Duration,
-    ) -> Result<Value, EngineError> {
+    pub(crate) async fn request(&mut self, call: ProjectCall<'_>) -> Result<Value, EngineError> {
         if !self.confirmed() {
             return Err(EngineError::OutcomeUnknown);
         }
         let previous = std::mem::replace(&mut *self.state, Slot::Uncertain);
-        let result = self
-            .engine
-            .request(method, path, query, body, timeout)
-            .await;
+        let result = self.engine.request(call).await;
         if result.is_ok()
             || matches!(
                 &result,
@@ -156,21 +263,15 @@ impl ProjectLease<'_> {
         let previous = std::mem::replace(&mut *self.state, Slot::Uncertain);
         let result = self
             .engine
-            .request_value(
-                request.method.clone(),
-                &request.path,
-                &request.query,
-                request.body.as_ref(),
-                request.timeout,
-            )
+            .request_value(NativeCall {
+                method: request.method.clone(),
+                path: &request.path,
+                query: &request.query,
+                body: request.body.as_ref(),
+                timeout: request.timeout,
+            })
             .await;
-        // A non-JSON script response does not prove execution completed.
-        if result.as_ref().is_ok_and(Value::is_object) {
-            *self.state = previous;
-        } else if result.is_ok() {
-            return Err(EngineError::OutcomeUnknown);
-        }
-        result
+        self.finalize_job_request(result, previous)
     }
     pub(crate) async fn post(
         &mut self,
@@ -178,95 +279,292 @@ impl ProjectLease<'_> {
         body: Arguments,
         timeout: Duration,
     ) -> Result<Value, EngineError> {
-        self.request(Method::POST, path, &BTreeMap::new(), Some(&body), timeout)
+        let query = BTreeMap::new();
+        self.request(ProjectCall {
+            method: Method::POST,
+            path,
+            query: &query,
+            body: Some(&body),
+            timeout,
+        })
+        .await
+    }
+
+    fn require_active_restore(&self) -> Result<(), EngineError> {
+        if !matches!(*self.state, Slot::Active(_)) {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        Ok(())
+    }
+
+    async fn dispatch_restore(
+        &mut self,
+        body: &Arguments,
+        timeout: Duration,
+    ) -> Result<Value, EngineError> {
+        *self.state = Slot::Uncertain;
+        self.engine
+            .request(NativeCall {
+                method: Method::POST,
+                path: "/restore_project",
+                query: &BTreeMap::new(),
+                body: Some(body),
+                timeout,
+            })
             .await
     }
-    /// The native restore closes the previous project and leaves the new one
-    /// on disk, unopened. Reconcile this lifecycle operation before releasing
-    /// the lease, including native failures that occur after the close.
+
+    /// Native restore closes the previous project and leaves the new one on disk.
     pub(crate) async fn restore(
         &mut self,
         body: Arguments,
         timeout: Duration,
     ) -> Result<Value, EngineError> {
-        if !matches!(*self.state, Slot::Active(_)) {
-            return Err(EngineError::OutcomeUnknown);
-        }
+        self.require_active_restore()?;
         let old_id = self.project.id()?;
-        *self.state = Slot::Uncertain;
-        let result = self
-            .engine
-            .request(
-                Method::POST,
-                "/restore_project",
-                &BTreeMap::new(),
-                Some(&body),
-                timeout,
-            )
-            .await;
-        if result.is_err()
-            && !matches!(
-                &result,
-                Err(EngineError::Rejected(_) | EngineError::CallerRejected(_))
-            )
-        {
+        let result = self.dispatch_restore(&body, timeout).await;
+        if restore_failure_is_uncertain(&result) {
             return result;
         }
-        let info = self
-            .engine
-            .request(
-                Method::GET,
-                "/get_project_info",
-                &BTreeMap::new(),
-                None,
-                MANAGEMENT_TIMEOUT,
-            )
-            .await?;
-        if info.get("has_project") == Some(&Value::Bool(false)) {
-            let mut routes = self.routes.lock().await;
-            if routes.assignments.get(&old_id) != Some(&self.index) {
-                return Err(EngineError::OutcomeUnknown);
-            }
-            routes.assignments.remove(&old_id);
-            *self.state = Slot::Idle;
-            let mut value = result?;
-            let record = Project {
-                name: value
-                    .get("project")
-                    .and_then(Value::as_str)
-                    .ok_or(EngineError::InvalidResponse)?
-                    .to_owned(),
-                path: value
-                    .get("project_path")
-                    .and_then(Value::as_str)
-                    .ok_or(EngineError::InvalidResponse)?
-                    .to_owned(),
-            };
-            let new_id = record.id()?;
-            if value.get("success") != Some(&Value::Bool(true))
-                || body.get("project_name").and_then(Value::as_str) != Some(record.name.as_str())
-                || new_id == old_id
-            {
-                return Err(EngineError::InvalidResponse);
-            }
-            routes.records.insert(new_id.clone(), record);
-            value["project_id"] = json!(new_id);
-            value["session"] = json!("available");
-            return Ok(value);
-        }
-        // The reviewed native restore implementation never opens a new
-        // project. A rejection before closing the original may preserve it.
-        if result.is_err()
-            && info.get("has_project") == Some(&Value::Bool(true))
-            && info.get("project_name").and_then(Value::as_str) == Some(self.project.name.as_str())
-        {
-            *self.state = Slot::Active(self.project.clone());
-            return result;
-        }
-        Err(EngineError::OutcomeUnknown)
+        let info = self.restore_info().await?;
+        self.finalize_restore(&old_id, &body, result, &info).await
     }
 }
 
+struct ProjectListing {
+    records: BTreeMap<String, Project>,
+    complete: bool,
+    reached: bool,
+}
+
+impl ProjectListing {
+    fn new() -> Self {
+        Self {
+            records: BTreeMap::new(),
+            complete: true,
+            reached: false,
+        }
+    }
+
+    fn extend(&mut self, projects: Vec<Project>) -> Result<(), EngineError> {
+        self.reached = true;
+        for project in projects {
+            self.records.insert(project.id()?, project);
+        }
+        Ok(())
+    }
+
+    fn reconcile(&mut self, routes: &mut Routes, search_dir: &str) -> Result<(), EngineError> {
+        if !self.reached && routes.records.is_empty() {
+            return Err(EngineError::Rejected(
+                "No worker could list projects".into(),
+            ));
+        }
+        if !self.complete && search_dir.is_empty() {
+            for (id, record) in &routes.records {
+                self.records
+                    .entry(id.clone())
+                    .or_insert_with(|| record.clone());
+            }
+        }
+        routes.records.extend(self.records.clone());
+        Ok(())
+    }
+}
+
+fn matches_project_query(id: &str, project: &Project, query: &str) -> bool {
+    query.is_empty()
+        || project.name.to_lowercase().contains(query)
+        || project.path.to_lowercase().contains(query)
+        || id.contains(query)
+}
+
+struct OpenCandidate<'a> {
+    id: &'a str,
+    index: usize,
+    worker: &'a Worker,
+    project: Project,
+}
+
+fn session_receipt(id: &str, index: usize, project: &Project) -> Value {
+    json!({"project_id":id,"name":project.name,"path":project.path,
+        "session":"active","worker_index":index,"in_flight":0})
+}
+
+fn touch_worker(worker: &Worker) {
+    if let Ok(mut last) = worker.last_used.lock() {
+        *last = std::time::Instant::now();
+    }
+}
+
+fn confirmed_open_result(opened: &Value, project: &Project) -> bool {
+    opened["success"] == true && opened["project"].as_str() == Some(project.name.as_str())
+}
+
+fn confirmed_open_session(info: &Value, project: &Project) -> bool {
+    info["has_project"] == true && info["project_name"].as_str() == Some(project.name.as_str())
+}
+
+pub struct WorkerControl<'a> {
+    pub supervisor: &'a crate::supervisor::Supervisor,
+    pub index: usize,
+    pub action: &'a str,
+    pub heap: Option<u32>,
+    pub timeout: Duration,
+}
+
+fn supervisor_command(
+    spec: &WorkerControl<'_>,
+    before: Option<u32>,
+    stopped: bool,
+) -> Result<crate::supervisor::Command, EngineError> {
+    use crate::supervisor::Command;
+    match spec.action {
+        "recover" if before.is_some() && !stopped => Ok(Command::Restart),
+        "stop" if before.is_some() && !stopped => Ok(Command::Stop),
+        "start" if before.is_none() && stopped => Ok(Command::Start),
+        "heap"
+            if before.is_some()
+                && !stopped
+                && spec.heap.is_some_and(|size| (128..=32768).contains(&size)) =>
+        {
+            Ok(Command::Heap(spec.heap.ok_or(EngineError::Invalid(
+                "invalid worker state or control argument",
+            ))?))
+        }
+        _ => Err(EngineError::Invalid(
+            "invalid worker state or control argument",
+        )),
+    }
+}
+
+fn control_matches_pending(
+    pending: &PendingControl,
+    spec: &WorkerControl<'_>,
+) -> Result<(), EngineError> {
+    if pending.action != spec.action || pending.heap != spec.heap {
+        return Err(EngineError::Rejected(
+            "A previous supervisor command is unconfirmed; reconcile that command first".into(),
+        ));
+    }
+    Ok(())
+}
+
+struct ControlOutcome<'a> {
+    spec: &'a WorkerControl<'a>,
+    pending: &'a PendingControl,
+    pid: Option<u32>,
+}
+
+struct CreateTarget<'a> {
+    storage: &'a ProjectStorage,
+    record: Project,
+    id: String,
+    name: &'a str,
+}
+
+impl CreateTarget<'_> {
+    fn canonical_parent(&self) -> Result<&str, EngineError> {
+        std::path::Path::new(&self.record.path)
+            .parent()
+            .and_then(|path| path.to_str())
+            .ok_or(EngineError::InvalidResponse)
+    }
+
+    fn request(&self) -> Result<Arguments, EngineError> {
+        let parent = self.canonical_parent()?;
+        Ok(Arguments::from_iter([
+            ("name".into(), json!(self.name)),
+            ("parentDir".into(), json!(parent)),
+        ]))
+    }
+
+    fn receipt(&self, index: usize) -> Value {
+        json!({"project_id":self.id,"name":self.record.name,
+            "path":self.record.path,"session":"active","worker_index":index})
+    }
+}
+
+struct DeleteTarget<'a> {
+    storage: &'a ProjectStorage,
+    record: Project,
+    id: &'a str,
+    assigned: Option<usize>,
+}
+
+impl DeleteTarget<'_> {
+    fn receipt(&self) -> Value {
+        json!({"project_id":self.id,"name":self.record.name,
+            "path":self.record.path,"deleted":true})
+    }
+
+    fn request(&self) -> Arguments {
+        Arguments::from_iter([("projectPath".into(), json!(self.record.path))])
+    }
+}
+
+fn inventory_query(search_dir: &str) -> BTreeMap<String, String> {
+    let mut query = BTreeMap::new();
+    if !search_dir.is_empty() {
+        query.insert("searchDir".into(), search_dir.into());
+    }
+    query
+}
+
+fn native_projects(value: Value) -> Result<Vec<Project>, EngineError> {
+    let records = value.get("projects").cloned().unwrap_or(value);
+    serde_json::from_value(records).map_err(|_| EngineError::InvalidResponse)
+}
+
+fn validate_engines(engines: &[Engine]) -> Result<(), EngineError> {
+    if engines.is_empty() || engines.len() > 64 {
+        return Err(EngineError::Configuration);
+    }
+    for (index, engine) in engines.iter().enumerate() {
+        if engines[..index]
+            .iter()
+            .any(|other| other.origin() == engine.origin())
+        {
+            return Err(EngineError::Configuration);
+        }
+    }
+    Ok(())
+}
+
+fn idle_worker(engine: Engine) -> Worker {
+    Worker {
+        engine,
+        state: Mutex::new(Slot::Idle),
+        enabled: AtomicBool::new(true),
+        last_used: std::sync::Mutex::new(std::time::Instant::now()),
+        pending_control: std::sync::Mutex::new(None),
+    }
+}
+
+fn unused_active_project(worker: &Worker, state: &Slot, timeout: Duration) -> Option<String> {
+    let Slot::Active(project) = state else {
+        return None;
+    };
+    if !worker.enabled.load(Ordering::Acquire)
+        || !worker
+            .last_used
+            .lock()
+            .is_ok_and(|last| last.elapsed() >= timeout)
+    {
+        return None;
+    }
+    project.id().ok()
+}
+
+fn confirmed_lease_close(state: &Slot, id: &str) -> bool {
+    matches!(state,Slot::Active(project) if project.id().is_ok_and(|value|value==id))
+}
+
+#[derive(Clone, Copy)]
+pub struct WorkerPolicy {
+    pub enabled: bool,
+    pub close: bool,
+}
 impl ProjectPool {
     /// Read descriptor metadata from every configured worker. No project
     /// lease or native mutation; publish a catalog only after all agree.
@@ -293,30 +591,9 @@ impl ProjectPool {
         engines: Vec<Engine>,
         storage: Option<ProjectStorage>,
     ) -> Result<Self, EngineError> {
-        if engines.is_empty() || engines.len() > 64 {
-            return Err(EngineError::Configuration);
-        }
-        for (index, engine) in engines.iter().enumerate() {
-            if engines[..index]
-                .iter()
-                .any(|other| other.origin() == engine.origin())
-            {
-                return Err(EngineError::Configuration);
-            }
-        }
+        validate_engines(&engines)?;
         let pool = Self {
-            workers: Arc::new(
-                engines
-                    .into_iter()
-                    .map(|engine| Worker {
-                        engine,
-                        state: Mutex::new(Slot::Idle),
-                        enabled: AtomicBool::new(true),
-                        last_used: std::sync::Mutex::new(std::time::Instant::now()),
-                        pending_control: std::sync::Mutex::new(None),
-                    })
-                    .collect(),
-            ),
+            workers: Arc::new(engines.into_iter().map(idle_worker).collect()),
             allocation: Arc::new(Mutex::new(())),
             storage,
             routes: Arc::new(Mutex::new(Routes {
@@ -328,44 +605,57 @@ impl ProjectPool {
         Ok(pool)
     }
 
+    async fn idle_metadata(worker: &Worker) -> Result<Value, EngineError> {
+        worker
+            .engine
+            .request(NativeCall {
+                method: Method::GET,
+                path: "/get_project_info",
+                query: &BTreeMap::new(),
+                body: None,
+                timeout: MANAGEMENT_TIMEOUT,
+            })
+            .await
+    }
+
+    async fn check_storage_identity(&self, worker: &Worker) -> Result<(), EngineError> {
+        if let Some(storage) = &self.storage {
+            let info = worker
+                .engine
+                .request(NativeCall {
+                    method: Method::GET,
+                    path: "/get_storage_info",
+                    query: &BTreeMap::new(),
+                    body: None,
+                    timeout: MANAGEMENT_TIMEOUT,
+                })
+                .await?;
+            storage.matches_engine(&info)?;
+        }
+        Ok(())
+    }
+
+    async fn verified_idle_worker(&self, worker: &Worker) -> Result<(), EngineError> {
+        let state = worker.state.lock().await;
+        if *state != Slot::Idle {
+            return Err(EngineError::CallerRejected(
+                "Worker pool is not idle".into(),
+            ));
+        }
+        let info = Self::idle_metadata(worker).await?;
+        self.check_storage_identity(worker).await?;
+        if info.get("has_project") != Some(&Value::Bool(false)) {
+            return Err(EngineError::Rejected(
+                "Existing engine session must be released before starting the direct router".into(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn verify_idle_workers(&self) -> Result<(), EngineError> {
         let _allocation = self.allocation.lock().await;
         for worker in self.workers.iter() {
-            let state = worker.state.lock().await;
-            if *state != Slot::Idle {
-                return Err(EngineError::CallerRejected(
-                    "Worker pool is not idle".into(),
-                ));
-            }
-            let info = worker
-                .engine
-                .request(
-                    Method::GET,
-                    "/get_project_info",
-                    &BTreeMap::new(),
-                    None,
-                    MANAGEMENT_TIMEOUT,
-                )
-                .await?;
-            if let Some(storage) = &self.storage {
-                let info = worker
-                    .engine
-                    .request(
-                        Method::GET,
-                        "/get_storage_info",
-                        &BTreeMap::new(),
-                        None,
-                        MANAGEMENT_TIMEOUT,
-                    )
-                    .await?;
-                storage.matches_engine(&info)?;
-            }
-            if info.get("has_project") != Some(&Value::Bool(false)) {
-                return Err(EngineError::Rejected(
-                    "Existing engine session must be released before starting the direct router"
-                        .into(),
-                ));
-            }
+            self.verified_idle_worker(worker).await?;
         }
         Ok(())
     }
@@ -379,7 +669,7 @@ impl ProjectPool {
         let previous = std::mem::replace(state, Slot::Uncertain);
         let result = worker
             .engine
-            .request(Method::GET, path, query, None, MANAGEMENT_TIMEOUT)
+            .request(NativeCall::get(path, query, MANAGEMENT_TIMEOUT))
             .await;
         if result.is_ok()
             || matches!(
@@ -392,6 +682,68 @@ impl ProjectPool {
         result
     }
 
+    async fn fenced_inventory_busy(
+        &self,
+        index: usize,
+        worker: &Worker,
+    ) -> Result<bool, EngineError> {
+        let assigned = self
+            .routes
+            .lock()
+            .await
+            .assignments
+            .values()
+            .any(|slot| *slot == index);
+        let pending = worker
+            .pending_control
+            .lock()
+            .map_err(|_| EngineError::OutcomeUnknown)?
+            .is_some();
+        Ok(assigned || pending)
+    }
+
+    async fn fenced_probe(
+        &self,
+        index: usize,
+        query: &BTreeMap<String, String>,
+    ) -> Result<Option<Vec<Project>>, EngineError> {
+        let worker = &self.workers[index];
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            worker
+                .engine
+                .idle_inventory(query, self.storage.as_ref(), Duration::from_secs(5)),
+        )
+        .await
+        .map_err(|_| EngineError::OutcomeUnknown)?
+    }
+
+    async fn fenced_inventory(
+        &self,
+        index: usize,
+        state: &mut Slot,
+        query: &BTreeMap<String, String>,
+    ) -> Result<Vec<Project>, EngineError> {
+        let worker = &self.workers[index];
+        if self.fenced_inventory_busy(index, worker).await? {
+            *state = Slot::Uncertain;
+            return Err(EngineError::OutcomeUnknown);
+        }
+        *state = Slot::IdleUnavailable;
+        match self.fenced_probe(index, query).await? {
+            Some(records) => {
+                *state = Slot::Idle;
+                Ok(records)
+            }
+            None => {
+                *state = Slot::Uncertain;
+                Err(EngineError::Rejected(
+                    "An engine worker has an unknown session".into(),
+                ))
+            }
+        }
+    }
+
     async fn inventory(
         &self,
         index: usize,
@@ -399,239 +751,266 @@ impl ProjectPool {
         search_dir: &str,
     ) -> Result<Vec<Project>, EngineError> {
         let worker = &self.workers[index];
-        let mut query = BTreeMap::new();
-        if !search_dir.is_empty() {
-            query.insert("searchDir".into(), search_dir.into());
-        }
+        let query = inventory_query(search_dir);
         if matches!(state, Slot::Idle | Slot::IdleUnavailable) && worker.engine.has_worker_fence() {
-            if self
-                .routes
-                .lock()
-                .await
-                .assignments
-                .values()
-                .any(|slot| *slot == index)
-                || worker
-                    .pending_control
-                    .lock()
-                    .map_err(|_| EngineError::OutcomeUnknown)?
-                    .is_some()
-            {
-                *state = Slot::Uncertain;
-                return Err(EngineError::OutcomeUnknown);
-            }
-            // Set the retryable state before awaiting: cancellation of a
-            // read-only probe is not an unknown mutation.
-            *state = Slot::IdleUnavailable;
-            let probe = tokio::time::timeout(
-                Duration::from_secs(5),
-                worker
-                    .engine
-                    .idle_inventory(&query, self.storage.as_ref(), Duration::from_secs(5)),
-            )
-            .await
-            .map_err(|_| EngineError::OutcomeUnknown)??;
-            match probe {
-                Some(records) => {
-                    *state = Slot::Idle;
-                    return Ok(records);
-                }
-                None => {
-                    *state = Slot::Uncertain;
-                    return Err(EngineError::Rejected(
-                        "An engine worker has an unknown session".into(),
-                    ));
-                }
-            }
+            return self.fenced_inventory(index, state, &query).await;
         }
         let value = Self::checked_read(worker, state, "/list_projects", &query).await?;
-        let records = value.get("projects").cloned().unwrap_or(value);
-        serde_json::from_value(records).map_err(|_| EngineError::InvalidResponse)
+        native_projects(value)
+    }
+
+    async fn gather_projects(&self, search_dir: &str) -> Result<ProjectListing, EngineError> {
+        let mut listing = ProjectListing::new();
+        for (index, worker) in self.workers.iter().enumerate() {
+            let Ok(mut state) = worker.state.try_lock() else {
+                listing.complete = false;
+                continue;
+            };
+            if *state == Slot::Uncertain {
+                listing.complete = false;
+                continue;
+            }
+            match self.inventory(index, &mut state, search_dir).await {
+                Ok(items) => listing.extend(items)?,
+                Err(_) => listing.complete = false,
+            }
+        }
+        Ok(listing)
+    }
+
+    fn project_session(&self, routes: &Routes, id: &str) -> (Option<usize>, &'static str) {
+        let index = routes.assignments.get(id).copied();
+        let session = match index {
+            None => "available",
+            Some(index) => match self.workers[index].state.try_lock() {
+                Ok(state) if matches!(*state, Slot::Active(_)) => "active",
+                Ok(_) => "uncertain",
+                Err(_) => "busy",
+            },
+        };
+        (index, session)
+    }
+
+    fn project_listing_items(
+        &self,
+        routes: &Routes,
+        listing: ProjectListing,
+        query: &str,
+    ) -> Value {
+        let needle = query.to_lowercase();
+        let mut items = Vec::new();
+        for (id, project) in listing.records {
+            if !matches_project_query(&id, &project, &needle) {
+                continue;
+            }
+            let (index, session) = self.project_session(routes, &id);
+            items.push(json!({"project_id":id,"name":project.name,
+                "path":project.path,"session":session,"worker_index":index}));
+        }
+        json!({"count":items.len(),"projects":items,
+            "worker_count":self.workers.len(),"complete":listing.complete,
+            "workers":self.worker_status(routes)})
     }
 
     pub async fn list_projects(&self, query: &str, search_dir: &str) -> Result<Value, EngineError> {
-        let mut records = BTreeMap::new();
-        let mut complete = true;
-        let mut reached = false;
-        for (index, worker) in self.workers.iter().enumerate() {
-            let Ok(mut slot) = worker.state.try_lock() else {
-                complete = false;
-                continue;
-            };
-            if *slot == Slot::Uncertain {
-                complete = false;
-                continue;
-            }
-            match self.inventory(index, &mut slot, search_dir).await {
-                Ok(items) => {
-                    reached = true;
-                    for project in items {
-                        records.insert(project.id()?, project);
-                    }
-                }
-                Err(_) => complete = false,
-            }
-        }
+        let mut listing = self.gather_projects(search_dir).await?;
         let mut routes = self.routes.lock().await;
-        if !reached && routes.records.is_empty() {
-            return Err(EngineError::Rejected(
-                "No worker could list projects".into(),
+        listing.reconcile(&mut routes, search_dir)?;
+        Ok(self.project_listing_items(&routes, listing, query))
+    }
+
+    fn require_worker_enabled(worker: &Worker) -> Result<(), EngineError> {
+        if !worker.enabled.load(Ordering::Acquire) {
+            return Err(EngineError::CallerRejected(
+                "Project worker is disabled".into(),
             ));
         }
-        if !complete && search_dir.is_empty() {
-            for (id, record) in &routes.records {
-                records.entry(id.clone()).or_insert_with(|| record.clone());
-            }
+        Ok(())
+    }
+
+    async fn existing_project(&self, id: &str, index: usize) -> Result<Value, EngineError> {
+        let worker = &self.workers[index];
+        Self::require_worker_enabled(worker)?;
+        let mut state = worker
+            .state
+            .try_lock()
+            .map_err(|_| EngineError::CallerRejected("Project is busy".into()))?;
+        if let Err(error) = worker.engine.ensure_worker_ready() {
+            *state = Slot::Uncertain;
+            return Err(error);
         }
-        routes.records.extend(records.clone());
-        let needle = query.to_lowercase();
-        let mut items = Vec::new();
-        for (id, project) in records {
-            if !needle.is_empty()
-                && !project.name.to_lowercase().contains(&needle)
-                && !project.path.to_lowercase().contains(&needle)
-                && !id.contains(&needle)
-            {
-                continue;
-            }
-            let index = routes.assignments.get(&id).copied();
-            let session = match index {
-                None => "available",
-                Some(index) => match self.workers[index].state.try_lock() {
-                    Ok(state) if matches!(*state, Slot::Active(_)) => "active",
-                    Ok(_) => "uncertain",
-                    Err(_) => "busy",
-                },
-            };
-            items.push(
-                json!({"project_id":id,"name":project.name,"path":project.path,
-                "session":session,"worker_index":index}),
-            );
+        if let Slot::Active(project) = &*state {
+            touch_worker(worker);
+            return Ok(session_receipt(id, index, project));
         }
-        Ok(
-            json!({"count":items.len(),"projects":items,"worker_count":self.workers.len(),"complete":complete,
-                "workers":self.worker_status(&routes)}),
+        Err(EngineError::Rejected(
+            "Project worker outcome is uncertain; recover explicitly".into(),
+        ))
+    }
+
+    async fn require_no_open_project(
+        candidate: &OpenCandidate<'_>,
+        state: &mut Slot,
+    ) -> Result<(), EngineError> {
+        let info = Self::checked_read(
+            candidate.worker,
+            state,
+            "/get_project_info",
+            &BTreeMap::new(),
         )
+        .await?;
+        if info.get("has_project") != Some(&Value::Bool(false)) {
+            *state = Slot::Uncertain;
+            return Err(EngineError::Rejected(
+                "An engine worker has an unknown session".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn reserve_open(&self, candidate: &OpenCandidate<'_>) {
+        let mut routes = self.routes.lock().await;
+        routes
+            .assignments
+            .insert(candidate.id.into(), candidate.index);
+        routes
+            .records
+            .insert(candidate.id.into(), candidate.project.clone());
+    }
+
+    async fn rejected_open(
+        &self,
+        candidate: &OpenCandidate<'_>,
+        state: &mut Slot,
+        error: EngineError,
+    ) -> Result<Value, EngineError> {
+        if Self::native_idle(candidate.worker).await? {
+            self.routes.lock().await.assignments.remove(candidate.id);
+            *state = Slot::Idle;
+        }
+        Err(error)
+    }
+
+    async fn dispatch_open(
+        &self,
+        candidate: &OpenCandidate<'_>,
+        state: &mut Slot,
+    ) -> Result<Value, EngineError> {
+        let body = Arguments::from_iter([("path".into(), json!(candidate.project.path))]);
+        match candidate
+            .worker
+            .engine
+            .request(NativeCall {
+                method: Method::POST,
+                path: "/open_project",
+                query: &BTreeMap::new(),
+                body: Some(&body),
+                timeout: MANAGEMENT_TIMEOUT,
+            })
+            .await
+        {
+            Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_))) => {
+                self.rejected_open(candidate, state, error).await
+            }
+            result => result,
+        }
+    }
+
+    async fn confirm_open(
+        candidate: &OpenCandidate<'_>,
+        opened: &Value,
+    ) -> Result<(), EngineError> {
+        if !confirmed_open_result(opened, &candidate.project) {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        let info = candidate
+            .worker
+            .engine
+            .request(NativeCall {
+                method: Method::GET,
+                path: "/get_project_info",
+                query: &BTreeMap::new(),
+                body: None,
+                timeout: MANAGEMENT_TIMEOUT,
+            })
+            .await?;
+        if !confirmed_open_session(&info, &candidate.project) {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        Ok(())
+    }
+
+    async fn open_candidate(
+        &self,
+        candidate: OpenCandidate<'_>,
+        state: &mut Slot,
+    ) -> Result<Value, EngineError> {
+        Self::require_no_open_project(&candidate, state).await?;
+        *state = Slot::Uncertain;
+        self.reserve_open(&candidate).await;
+        let opened = self.dispatch_open(&candidate, state).await?;
+        Self::confirm_open(&candidate, &opened).await?;
+        *state = Slot::Active(candidate.project.clone());
+        touch_worker(candidate.worker);
+        Ok(session_receipt(
+            candidate.id,
+            candidate.index,
+            &candidate.project,
+        ))
+    }
+
+    fn worker_can_open(worker: &Worker, state: &Slot) -> bool {
+        matches!(state, Slot::Idle | Slot::IdleUnavailable)
+            && worker.enabled.load(Ordering::Acquire)
+    }
+
+    async fn inventory_open_target(
+        &self,
+        id: &str,
+        index: usize,
+        state: &mut Slot,
+    ) -> Option<Project> {
+        let projects = self.inventory(index, state, "").await.ok()?;
+        projects
+            .into_iter()
+            .find(|project| project.id().is_ok_and(|value| value == id))
+    }
+
+    async fn open_on_worker(
+        &self,
+        id: &str,
+        index: usize,
+        worker: &Worker,
+    ) -> Option<Result<Value, EngineError>> {
+        let Ok(mut state) = worker.state.try_lock() else {
+            return None;
+        };
+        if !Self::worker_can_open(worker, &state) {
+            return None;
+        }
+        let project = self.inventory_open_target(id, index, &mut state).await?;
+        let candidate = OpenCandidate {
+            id,
+            index,
+            worker,
+            project,
+        };
+        Some(self.open_candidate(candidate, &mut state).await)
     }
 
     pub async fn open_project(&self, id: &str) -> Result<Value, EngineError> {
-        // Serialize only routing changes, not independent analysis calls.
         let _allocation = self
             .allocation
             .try_lock()
             .map_err(|_| EngineError::CallerRejected("Project routing is busy".into()))?;
         let existing = self.routes.lock().await.assignments.get(id).copied();
         if let Some(index) = existing {
-            if !self.workers[index].enabled.load(Ordering::Acquire) {
-                return Err(EngineError::CallerRejected(
-                    "Project worker is disabled".into(),
-                ));
-            }
-            let mut state = self.workers[index]
-                .state
-                .try_lock()
-                .map_err(|_| EngineError::CallerRejected("Project is busy".into()))?;
-            if let Err(error) = self.workers[index].engine.ensure_worker_ready() {
-                *state = Slot::Uncertain;
-                return Err(error);
-            }
-            if let Slot::Active(project) = &*state {
-                if let Ok(mut last) = self.workers[index].last_used.lock() {
-                    *last = std::time::Instant::now();
-                }
-                return Ok(
-                    json!({"project_id":id,"name":project.name,"path":project.path,
-                    "session":"active","worker_index":index,"in_flight":0}),
-                );
-            }
-            return Err(EngineError::Rejected(
-                "Project worker outcome is uncertain; recover explicitly".into(),
-            ));
+            return self.existing_project(id, index).await;
         }
         for (index, worker) in self.workers.iter().enumerate() {
-            let Ok(mut state) = worker.state.try_lock() else {
-                continue;
-            };
-            if !matches!(*state, Slot::Idle | Slot::IdleUnavailable)
-                || !worker.enabled.load(Ordering::Acquire)
-            {
-                continue;
+            if let Some(result) = self.open_on_worker(id, index, worker).await {
+                return result;
             }
-            let Ok(records) = self.inventory(index, &mut state, "").await else {
-                continue;
-            };
-            let Some(project) = records
-                .into_iter()
-                .find(|p| p.id().is_ok_and(|value| value == id))
-            else {
-                continue;
-            };
-            let info =
-                Self::checked_read(worker, &mut state, "/get_project_info", &BTreeMap::new())
-                    .await?;
-            // Never adopt an existing session by name: same names may refer to different projects.
-            if info.get("has_project") != Some(&Value::Bool(false)) {
-                *state = Slot::Uncertain;
-                return Err(EngineError::Rejected(
-                    "An engine worker has an unknown session".into(),
-                ));
-            }
-            *state = Slot::Uncertain;
-            {
-                let mut routes = self.routes.lock().await;
-                routes.assignments.insert(id.into(), index);
-                routes.records.insert(id.into(), project.clone());
-            }
-            let body = Arguments::from_iter([("path".into(), json!(project.path))]);
-            let opened = worker
-                .engine
-                .request(
-                    Method::POST,
-                    "/open_project",
-                    &BTreeMap::new(),
-                    Some(&body),
-                    MANAGEMENT_TIMEOUT,
-                )
-                .await;
-            let opened = match opened {
-                Ok(value) => value,
-                Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_))) => {
-                    if Self::native_idle(worker).await? {
-                        self.routes.lock().await.assignments.remove(id);
-                        *state = Slot::Idle;
-                    }
-                    return Err(error);
-                }
-                Err(error) => return Err(error),
-            };
-            if opened.get("success") != Some(&Value::Bool(true))
-                || opened.get("project").and_then(Value::as_str) != Some(project.name.as_str())
-            {
-                return Err(EngineError::OutcomeUnknown);
-            }
-            let info = worker
-                .engine
-                .request(
-                    Method::GET,
-                    "/get_project_info",
-                    &BTreeMap::new(),
-                    None,
-                    MANAGEMENT_TIMEOUT,
-                )
-                .await?;
-            if info.get("has_project") != Some(&Value::Bool(true))
-                || info.get("project_name").and_then(Value::as_str) != Some(project.name.as_str())
-            {
-                return Err(EngineError::OutcomeUnknown);
-            }
-            *state = Slot::Active(project.clone());
-            if let Ok(mut last) = worker.last_used.lock() {
-                *last = std::time::Instant::now();
-            }
-            return Ok(
-                json!({"project_id":id,"name":project.name,"path":project.path,
-                "session":"active","worker_index":index,"in_flight":0}),
-            );
         }
         Err(EngineError::Rejected(
             "No idle eligible worker could open this project; call list_projects first".into(),
@@ -650,22 +1029,17 @@ impl ProjectPool {
             })
     }
 
-    pub(crate) async fn lease(&self, id: &str) -> Result<ProjectLease<'_>, EngineError> {
-        let index = self.assigned_worker(id).await?;
-        let worker = &self.workers[index];
-        let mut state = worker.state.try_lock().map_err(|_| {
-            EngineError::CallerRejected("Project is busy; no request queued".into())
-        })?;
-        if !worker.enabled.load(Ordering::Acquire) {
-            return Err(EngineError::CallerRejected(
-                "Project worker is disabled".into(),
-            ));
-        }
+    fn confirmed_lease_project(
+        worker: &Worker,
+        state: &mut Slot,
+        id: &str,
+    ) -> Result<Project, EngineError> {
+        Self::require_worker_enabled(worker)?;
         if let Err(error) = worker.engine.ensure_worker_ready() {
             *state = Slot::Uncertain;
             return Err(error);
         }
-        let Slot::Active(project) = &*state else {
+        let Slot::Active(project) = state else {
             return Err(EngineError::Rejected(
                 "Project worker outcome is uncertain; recover explicitly".into(),
             ));
@@ -675,7 +1049,27 @@ impl ProjectPool {
                 "Project assignment changed".into(),
             ));
         }
-        let project = project.clone();
+        Ok(project.clone())
+    }
+
+    fn session_state(&self, index: Option<usize>) -> (&'static str, bool) {
+        match index {
+            None => ("available", false),
+            Some(index) => match self.workers[index].state.try_lock() {
+                Ok(state) if matches!(*state, Slot::Active(_)) => ("active", false),
+                Ok(_) => ("uncertain", false),
+                Err(_) => ("active", true),
+            },
+        }
+    }
+
+    pub(crate) async fn lease(&self, id: &str) -> Result<ProjectLease<'_>, EngineError> {
+        let index = self.assigned_worker(id).await?;
+        let worker = &self.workers[index];
+        let mut state = worker.state.try_lock().map_err(|_| {
+            EngineError::CallerRejected("Project is busy; no request queued".into())
+        })?;
+        let project = Self::confirmed_lease_project(worker, &mut state, id)?;
         Ok(ProjectLease {
             engine: &worker.engine,
             state,
@@ -686,19 +1080,8 @@ impl ProjectPool {
         })
     }
 
-    pub async fn call(
-        &self,
-        id: &str,
-        method: Method,
-        path: &str,
-        query: &BTreeMap<String, String>,
-        body: Option<&Arguments>,
-        timeout: Duration,
-    ) -> Result<Value, EngineError> {
-        self.lease(id)
-            .await?
-            .request(method, path, query, body, timeout)
-            .await
+    pub async fn call(&self, id: &str, request: ProjectCall<'_>) -> Result<Value, EngineError> {
+        self.lease(id).await?.request(request).await
     }
 
     pub async fn session_info(&self, id: &str) -> Result<Value, EngineError> {
@@ -708,14 +1091,7 @@ impl ProjectPool {
             .get(id)
             .ok_or_else(|| EngineError::CallerRejected("Unknown project_id".into()))?;
         let index = routes.assignments.get(id).copied();
-        let (session, running) = match index {
-            None => ("available", false),
-            Some(index) => match self.workers[index].state.try_lock() {
-                Ok(state) if matches!(*state, Slot::Active(_)) => ("active", false),
-                Ok(_) => ("uncertain", false),
-                Err(_) => ("active", true),
-            },
-        };
+        let (session, running) = self.session_state(index);
         Ok(
             json!({"project_id":id,"name":project.name,"path":project.path,
             "session":session,"worker_index":index,"running":running,
@@ -732,13 +1108,13 @@ impl ProjectPool {
     async fn native_idle(worker: &Worker) -> Result<bool, EngineError> {
         let info = worker
             .engine
-            .request(
-                Method::GET,
-                "/get_project_info",
-                &BTreeMap::new(),
-                None,
-                MANAGEMENT_TIMEOUT,
-            )
+            .request(NativeCall {
+                method: Method::GET,
+                path: "/get_project_info",
+                query: &BTreeMap::new(),
+                body: None,
+                timeout: MANAGEMENT_TIMEOUT,
+            })
             .await?;
         info.get("has_project")
             .and_then(Value::as_bool)
@@ -759,8 +1135,17 @@ impl ProjectPool {
         }).collect()
     }
 
-    /// Reap only confirmed, unused active sessions. A failed save or close
-    /// leaves the project attached/quarantined rather than discarding edits.
+    async fn release_idle_worker(&self, index: usize, worker: &Worker, timeout: Duration) -> bool {
+        let Ok(mut state) = worker.state.try_lock() else {
+            return false;
+        };
+        let Some(id) = unused_active_project(worker, &state, timeout) else {
+            return false;
+        };
+        self.save_and_close(index, &mut state, &id).await.is_ok()
+    }
+
+    /// Reap only confirmed, unused active sessions.
     pub async fn release_idle(&self, timeout: Duration) -> usize {
         if timeout.is_zero() {
             return 0;
@@ -770,48 +1155,18 @@ impl ProjectPool {
         };
         let mut released = 0;
         for (index, worker) in self.workers.iter().enumerate() {
-            let Ok(mut state) = worker.state.try_lock() else {
-                continue;
-            };
-            let Slot::Active(project) = &*state else {
-                continue;
-            };
-            if !worker.enabled.load(Ordering::Acquire)
-                || !worker
-                    .last_used
-                    .lock()
-                    .is_ok_and(|last| last.elapsed() >= timeout)
-            {
-                continue;
-            }
-            let Ok(id) = project.id() else {
-                continue;
-            };
-            if self.save_and_close(index, &mut state, &id).await.is_ok() {
+            if self.release_idle_worker(index, worker, timeout).await {
                 released += 1;
             }
         }
         released
     }
 
-    async fn save_and_close(
-        &self,
-        index: usize,
+    fn saved_result(
+        result: Result<Value, EngineError>,
         state: &mut Slot,
-        id: &str,
+        previous: Slot,
     ) -> Result<(), EngineError> {
-        let worker = &self.workers[index];
-        let previous = std::mem::replace(state, Slot::Uncertain);
-        let result = worker
-            .engine
-            .request(
-                Method::GET,
-                "/save_all_programs",
-                &BTreeMap::new(),
-                None,
-                MANAGEMENT_TIMEOUT,
-            )
-            .await;
         match result {
             Ok(value) => {
                 *state = previous;
@@ -827,12 +1182,64 @@ impl ProjectPool {
             }
             Err(error) => return Err(error),
         }
+        Ok(())
+    }
+
+    async fn save_verified_project(worker: &Worker, state: &mut Slot) -> Result<(), EngineError> {
+        let previous = std::mem::replace(state, Slot::Uncertain);
+        let result = worker
+            .engine
+            .request(NativeCall {
+                method: Method::GET,
+                path: "/save_all_programs",
+                query: &BTreeMap::new(),
+                body: None,
+                timeout: MANAGEMENT_TIMEOUT,
+            })
+            .await;
+        Self::saved_result(result, state, previous)
+    }
+
+    async fn save_and_close(
+        &self,
+        index: usize,
+        state: &mut Slot,
+        id: &str,
+    ) -> Result<(), EngineError> {
+        Self::save_verified_project(&self.workers[index], state).await?;
         self.close_locked(index, state, id).await?;
         Ok(())
     }
 
-    /// Shutdown never forcibly interrupts jobs or uncertain requests. Save and
-    /// close only known, unleased sessions; leave incomplete work recoverable.
+    async fn shutdown_worker(
+        &self,
+        index: usize,
+        worker: &Worker,
+    ) -> Result<Option<usize>, String> {
+        let Ok(mut state) = worker.state.try_lock() else {
+            return Err("busy".into());
+        };
+        match &*state {
+            Slot::Idle => Ok(None),
+            Slot::Uncertain | Slot::IdleUnavailable => Err("uncertain".into()),
+            Slot::Active(project) => {
+                let result = match project.id() {
+                    Ok(id) => self.save_and_close(index, &mut state, &id).await,
+                    Err(error) => Err(error),
+                };
+                result
+                    .map(|_| Some(index))
+                    .map_err(|error| error.to_string())
+            }
+        }
+    }
+
+    fn session_shutdown_result(closed: Vec<usize>, incomplete: Vec<Value>) -> Value {
+        json!({"complete":incomplete.is_empty(),"closed_workers":closed,
+            "incomplete":incomplete})
+    }
+
+    /// Shutdown never interrupts jobs or uncertain requests.
     pub async fn shutdown_sessions(&self) -> Value {
         let Ok(_allocation) = self.lifecycle() else {
             return json!({"complete":false,"reason":"routing busy"});
@@ -840,29 +1247,13 @@ impl ProjectPool {
         let mut closed = Vec::new();
         let mut incomplete = Vec::new();
         for (index, worker) in self.workers.iter().enumerate() {
-            let Ok(mut state) = worker.state.try_lock() else {
-                incomplete.push(json!({"worker_index":index,"reason":"busy"}));
-                continue;
-            };
-            match &*state {
-                Slot::Idle => {}
-                Slot::Uncertain | Slot::IdleUnavailable => {
-                    incomplete.push(json!({"worker_index":index,"reason":"uncertain"}))
-                }
-                Slot::Active(project) => {
-                    let result = match project.id() {
-                        Ok(id) => self.save_and_close(index, &mut state, &id).await,
-                        Err(error) => Err(error),
-                    };
-                    match result {
-                        Ok(()) => closed.push(index),
-                        Err(error) => incomplete
-                            .push(json!({"worker_index":index,"reason":error.to_string()})),
-                    }
-                }
+            match self.shutdown_worker(index, worker).await {
+                Ok(Some(index)) => closed.push(index),
+                Ok(None) => {}
+                Err(reason) => incomplete.push(json!({"worker_index":index,"reason":reason})),
             }
         }
-        json!({"complete":incomplete.is_empty(),"closed_workers":closed,"incomplete":incomplete})
+        Self::session_shutdown_result(closed, incomplete)
     }
 
     pub async fn workers(&self) -> Value {
@@ -902,33 +1293,36 @@ impl ProjectPool {
         Ok(())
     }
 
+    async fn confirmed_native_close(worker: &Worker) -> Result<(), EngineError> {
+        let result = worker
+            .engine
+            .request(NativeCall {
+                method: Method::POST,
+                path: "/close_project",
+                query: &BTreeMap::new(),
+                body: Some(&Arguments::new()),
+                timeout: MANAGEMENT_TIMEOUT,
+            })
+            .await?;
+        if result.get("success") != Some(&Value::Bool(true)) || !Self::native_idle(worker).await? {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        Ok(())
+    }
+
     async fn close_locked(
         &self,
         index: usize,
         state: &mut Slot,
         id: &str,
     ) -> Result<Value, EngineError> {
-        if !matches!(state,Slot::Active(project) if project.id().is_ok_and(|value|value==id)) {
+        if !confirmed_lease_close(state, id) {
             return Err(EngineError::Rejected(
                 "Project worker outcome is uncertain; recover explicitly".into(),
             ));
         }
         *state = Slot::Uncertain;
-        let worker = &self.workers[index];
-        let response = worker
-            .engine
-            .request(
-                Method::POST,
-                "/close_project",
-                &BTreeMap::new(),
-                Some(&Arguments::new()),
-                MANAGEMENT_TIMEOUT,
-            )
-            .await?;
-        if response.get("success") != Some(&Value::Bool(true)) || !Self::native_idle(worker).await?
-        {
-            return Err(EngineError::OutcomeUnknown);
-        }
+        Self::confirmed_native_close(&self.workers[index]).await?;
         self.routes.lock().await.assignments.remove(id);
         *state = Slot::Idle;
         Ok(json!({"project_id":id,"released":true,"closed":true}))
@@ -947,11 +1341,35 @@ impl ProjectPool {
         self.close_locked(index, &mut state, id).await
     }
 
+    fn require_recoverable_worker(state: &Slot) -> Result<(), EngineError> {
+        if matches!(state, Slot::Uncertain | Slot::IdleUnavailable) {
+            return Err(EngineError::Rejected(
+                "Worker requires explicit recovery".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn close_when_disabling(
+        &self,
+        index: usize,
+        state: &mut Slot,
+        policy: WorkerPolicy,
+    ) -> Result<(), EngineError> {
+        if !policy.enabled
+            && policy.close
+            && let Slot::Active(project) = state
+        {
+            let id = project.id()?;
+            self.close_locked(index, state, &id).await?;
+        }
+        Ok(())
+    }
+
     pub async fn set_worker_enabled(
         &self,
         index: usize,
-        enabled: bool,
-        close: bool,
+        policy: WorkerPolicy,
     ) -> Result<Value, EngineError> {
         let _allocation = self.lifecycle()?;
         let worker = self
@@ -962,24 +1380,119 @@ impl ProjectPool {
             .state
             .try_lock()
             .map_err(|_| EngineError::CallerRejected("Worker is busy".into()))?;
-        if matches!(*state, Slot::Uncertain | Slot::IdleUnavailable) {
-            return Err(EngineError::Rejected(
-                "Worker requires explicit recovery".into(),
-            ));
-        }
-        if !enabled
-            && close
-            && let Slot::Active(project) = &*state
-        {
-            let id = project.id()?;
-            self.close_locked(index, &mut state, &id).await?;
-        }
-        worker.enabled.store(enabled, Ordering::Release);
+        Self::require_recoverable_worker(&state)?;
+        self.close_when_disabling(index, &mut state, policy).await?;
+        worker.enabled.store(policy.enabled, Ordering::Release);
         drop(state);
         let routes = self.routes.lock().await;
         let mut status = self.worker_status(&routes).swap_remove(index);
         status["changed"] = json!(true);
         Ok(status)
+    }
+
+    async fn created_response(
+        worker: &Worker,
+        target: &CreateTarget<'_>,
+        result: &Value,
+    ) -> Result<(), EngineError> {
+        let info = Self::idle_metadata(worker).await?;
+        if result["success"] != true
+            || result["project_path"].as_str() != Some(&target.record.path)
+            || info["has_project"] != true
+            || info["project_name"].as_str() != Some(target.name)
+            || target.storage.presence(&target.record)? != (true, true)
+        {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        Ok(())
+    }
+
+    async fn reject_create(
+        &self,
+        worker: &Worker,
+        state: &mut Slot,
+        target: &CreateTarget<'_>,
+        error: EngineError,
+    ) -> Result<Value, EngineError> {
+        if Self::native_idle(worker).await?
+            && target.storage.presence(&target.record)? == (false, false)
+        {
+            let mut routes = self.routes.lock().await;
+            routes.assignments.remove(&target.id);
+            routes.records.remove(&target.id);
+            *state = Slot::Idle;
+        }
+        Err(error)
+    }
+
+    async fn send_create(
+        &self,
+        worker: &Worker,
+        state: &mut Slot,
+        target: &CreateTarget<'_>,
+    ) -> Result<Value, EngineError> {
+        let body = target.request()?;
+        match worker
+            .engine
+            .request(NativeCall {
+                method: Method::POST,
+                path: "/create_project",
+                query: &BTreeMap::new(),
+                body: Some(&body),
+                timeout: MANAGEMENT_TIMEOUT,
+            })
+            .await
+        {
+            Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_))) => {
+                self.reject_create(worker, state, target, error).await
+            }
+            result => result,
+        }
+    }
+
+    async fn create_candidate(
+        &self,
+        worker: &Worker,
+        index: usize,
+        state: &mut Slot,
+        target: &CreateTarget<'_>,
+    ) -> Result<Value, EngineError> {
+        if !Self::native_idle(worker).await? {
+            *state = Slot::Uncertain;
+            return Err(EngineError::OutcomeUnknown);
+        }
+        target.canonical_parent()?;
+        target.storage.require_absent(&target.record)?;
+        *state = Slot::Uncertain;
+        self.reserve_create(index, target).await;
+        let result = self.send_create(worker, state, target).await?;
+        Self::created_response(worker, target, &result).await?;
+        *state = Slot::Active(target.record.clone());
+        touch_worker(worker);
+        Ok(target.receipt(index))
+    }
+
+    async fn reserve_create(&self, index: usize, target: &CreateTarget<'_>) {
+        let mut routes = self.routes.lock().await;
+        routes.assignments.insert(target.id.clone(), index);
+        routes
+            .records
+            .insert(target.id.clone(), target.record.clone());
+    }
+
+    async fn choose_create_worker(&self, target: &CreateTarget<'_>) -> Result<Value, EngineError> {
+        for (index, worker) in self.workers.iter().enumerate() {
+            let Ok(mut state) = worker.state.try_lock() else {
+                continue;
+            };
+            if *state != Slot::Idle || !worker.enabled.load(Ordering::Acquire) {
+                continue;
+            }
+            return self
+                .create_candidate(worker, index, &mut state, target)
+                .await;
+        }
+        Err(EngineError::Rejected("No idle eligible worker".into()))
     }
 
     pub async fn create_project(&self, name: &str, parent: &str) -> Result<Value, EngineError> {
@@ -992,84 +1505,122 @@ impl ProjectPool {
         let record = storage.destination(name, parent)?;
         storage.require_absent(&record)?;
         let id = record.id()?;
-        for (index, worker) in self.workers.iter().enumerate() {
-            let Ok(mut state) = worker.state.try_lock() else {
-                continue;
-            };
-            if *state != Slot::Idle || !worker.enabled.load(Ordering::Acquire) {
-                continue;
-            }
-            if !Self::native_idle(worker).await? {
-                *state = Slot::Uncertain;
-                return Err(EngineError::OutcomeUnknown);
-            }
-            let parent = std::path::Path::new(&record.path)
-                .parent()
-                .and_then(|path| path.to_str())
-                .ok_or(EngineError::InvalidResponse)?;
-            storage.require_absent(&record)?;
-            *state = Slot::Uncertain;
-            {
-                let mut routes = self.routes.lock().await;
-                routes.assignments.insert(id.clone(), index);
-                routes.records.insert(id.clone(), record.clone());
-            }
-            let body = Arguments::from_iter([
-                ("name".into(), json!(name)),
-                ("parentDir".into(), json!(parent)),
-            ]);
-            let created = worker
-                .engine
-                .request(
-                    Method::POST,
-                    "/create_project",
-                    &BTreeMap::new(),
-                    Some(&body),
-                    MANAGEMENT_TIMEOUT,
-                )
-                .await;
-            let result = match created {
-                Ok(value) => value,
-                Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_))) => {
-                    if Self::native_idle(worker).await?
-                        && storage.presence(&record)? == (false, false)
-                    {
-                        let mut routes = self.routes.lock().await;
-                        routes.assignments.remove(&id);
-                        routes.records.remove(&id);
-                        *state = Slot::Idle;
-                    }
-                    return Err(error);
-                }
-                Err(error) => return Err(error),
-            };
-            let info = worker
-                .engine
-                .request(
-                    Method::GET,
-                    "/get_project_info",
-                    &BTreeMap::new(),
-                    None,
-                    MANAGEMENT_TIMEOUT,
-                )
-                .await?;
-            if result["success"] != true
-                || result["project_path"].as_str() != Some(&record.path)
-                || info["has_project"] != true
-                || info["project_name"].as_str() != Some(name)
-                || storage.presence(&record)? != (true, true)
-            {
-                return Err(EngineError::OutcomeUnknown);
-            }
-            *state = Slot::Active(record.clone());
-            if let Ok(mut last) = worker.last_used.lock() {
-                *last = std::time::Instant::now();
-            }
-            return Ok(
-                json!({"project_id":id,"name":record.name,"path":record.path,"session":"active","worker_index":index}),
-            );
+        self.choose_create_worker(&CreateTarget {
+            storage,
+            record,
+            id,
+            name,
+        })
+        .await
+    }
+
+    async fn delete_target<'a>(
+        &self,
+        id: &'a str,
+        storage: &'a ProjectStorage,
+    ) -> Result<DeleteTarget<'a>, EngineError> {
+        let routes = self.routes.lock().await;
+        let record = routes.records.get(id).cloned().ok_or(EngineError::Invalid(
+            "Unknown project_id; call list_projects first",
+        ))?;
+        let assigned = routes.assignments.get(id).copied();
+        if storage.presence(&record)? != (true, true) {
+            return Err(EngineError::Rejected(
+                "Project storage is incomplete; manual inspection required".into(),
+            ));
         }
-        Err(EngineError::Rejected("No idle eligible worker".into()))
+        Ok(DeleteTarget {
+            storage,
+            record,
+            id,
+            assigned,
+        })
+    }
+
+    fn idle_delete_worker(&self) -> Result<usize, EngineError> {
+        self.workers
+            .iter()
+            .enumerate()
+            .find_map(|(index, worker)| {
+                (worker.enabled.load(Ordering::Acquire)
+                    && worker
+                        .state
+                        .try_lock()
+                        .is_ok_and(|state| *state == Slot::Idle))
+                .then_some(index)
+            })
+            .ok_or_else(|| EngineError::Rejected("No idle eligible worker".into()))
+    }
+
+    async fn checked_delete_worker(
+        &self,
+        target: &DeleteTarget<'_>,
+        index: usize,
+        state: &mut Slot,
+    ) -> Result<(), EngineError> {
+        if target.assigned.is_some() {
+            self.close_locked(index, state, target.id).await?;
+        }
+        if *state != Slot::Idle || !Self::native_idle(&self.workers[index]).await? {
+            *state = Slot::Uncertain;
+            return Err(EngineError::OutcomeUnknown);
+        }
+        Ok(())
+    }
+
+    async fn send_delete(
+        &self,
+        target: &DeleteTarget<'_>,
+        index: usize,
+    ) -> Result<(), EngineError> {
+        let worker = &self.workers[index];
+        let result = worker
+            .engine
+            .request(NativeCall {
+                method: Method::POST,
+                path: "/delete_project",
+                query: &BTreeMap::new(),
+                body: Some(&target.request()),
+                timeout: MANAGEMENT_TIMEOUT,
+            })
+            .await?;
+        if result["success"] != true
+            || target.storage.presence(&target.record)? != (false, false)
+            || !Self::native_idle(worker).await?
+        {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        Ok(())
+    }
+
+    async fn finish_delete(&self, target: &DeleteTarget<'_>, state: &mut Slot) -> Value {
+        let mut routes = self.routes.lock().await;
+        routes.assignments.remove(target.id);
+        routes.records.remove(target.id);
+        *state = Slot::Idle;
+        target.receipt()
+    }
+
+    async fn delete_candidate(
+        &self,
+        target: &DeleteTarget<'_>,
+        index: usize,
+    ) -> Result<Value, EngineError> {
+        let worker = &self.workers[index];
+        let mut state = worker
+            .state
+            .try_lock()
+            .map_err(|_| EngineError::CallerRejected("Worker is busy".into()))?;
+        self.checked_delete_worker(target, index, &mut state)
+            .await?;
+        *state = Slot::Uncertain;
+        self.routes
+            .lock()
+            .await
+            .assignments
+            .insert(target.id.into(), index);
+        self.send_delete(target, index).await?;
+        Ok(self.finish_delete(target, &mut state).await)
     }
 
     pub async fn delete_project(&self, id: &str) -> Result<Value, EngineError> {
@@ -1079,198 +1630,182 @@ impl ProjectPool {
         let _allocation = self.lifecycle()?;
         self.reconcile_idle_slots().await?;
         self.require_quiescent()?;
-        let (record, assigned) = {
-            let routes = self.routes.lock().await;
-            (
-                routes.records.get(id).cloned().ok_or(EngineError::Invalid(
-                    "Unknown project_id; call list_projects first",
-                ))?,
-                routes.assignments.get(id).copied(),
-            )
-        };
-        if storage.presence(&record)? != (true, true) {
-            return Err(EngineError::Rejected(
-                "Project storage is incomplete; manual inspection required".into(),
-            ));
-        }
-        let index = match assigned {
+        let target = self.delete_target(id, storage).await?;
+        let index = match target.assigned {
             Some(index) => index,
-            None => self
-                .workers
-                .iter()
-                .enumerate()
-                .find_map(|(index, worker)| {
-                    (worker.enabled.load(Ordering::Acquire)
-                        && worker
-                            .state
-                            .try_lock()
-                            .is_ok_and(|slot| *slot == Slot::Idle))
-                    .then_some(index)
-                })
-                .ok_or_else(|| EngineError::Rejected("No idle eligible worker".into()))?,
+            None => self.idle_delete_worker()?,
         };
-        let worker = &self.workers[index];
-        let mut state = worker
-            .state
-            .try_lock()
-            .map_err(|_| EngineError::CallerRejected("Worker is busy".into()))?;
-        if assigned.is_some() {
-            self.close_locked(index, &mut state, id).await?;
-        }
-        if *state != Slot::Idle || !Self::native_idle(worker).await? {
-            *state = Slot::Uncertain;
-            return Err(EngineError::OutcomeUnknown);
-        }
-        *state = Slot::Uncertain;
-        self.routes
-            .lock()
-            .await
-            .assignments
-            .insert(id.into(), index);
-        let body = Arguments::from_iter([("projectPath".into(), json!(record.path))]);
-        let result = worker
-            .engine
-            .request(
-                Method::POST,
-                "/delete_project",
-                &BTreeMap::new(),
-                Some(&body),
-                MANAGEMENT_TIMEOUT,
-            )
-            .await?;
-        if result["success"] != true
-            || storage.presence(&record)? != (false, false)
-            || !Self::native_idle(worker).await?
-        {
-            return Err(EngineError::OutcomeUnknown);
-        }
-        let mut routes = self.routes.lock().await;
-        routes.assignments.remove(id);
-        routes.records.remove(id);
-        *state = Slot::Idle;
-        Ok(json!({"project_id":id,"name":record.name,"path":record.path,"deleted":true}))
+        self.delete_candidate(&target, index).await
     }
-    /// Reconcile the existing supervisor's observed process generation.
-    /// A busy worker is not forcibly interrupted by an ordinary control call.
-    pub async fn control_worker(
+
+    fn save_pending(
+        worker: &Worker,
+        state: &mut Slot,
+        spec: &WorkerControl<'_>,
+        before: Option<u32>,
+    ) -> Result<PendingControl, EngineError> {
+        let was_enabled = worker.enabled.swap(false, Ordering::AcqRel);
+        *state = Slot::Uncertain;
+        let pending = PendingControl {
+            action: spec.action.into(),
+            heap: spec.heap,
+            before,
+            was_enabled,
+        };
+        *worker
+            .pending_control
+            .lock()
+            .map_err(|_| EngineError::OutcomeUnknown)? = Some(pending.clone());
+        Ok(pending)
+    }
+
+    fn initial_control(
         &self,
-        supervisor: &crate::supervisor::Supervisor,
-        index: usize,
-        action: &str,
-        heap: Option<u32>,
-        timeout: Duration,
-    ) -> Result<Value, EngineError> {
-        use crate::supervisor::Command;
-        let _allocation = self.lifecycle()?;
-        let worker = self
-            .workers
-            .get(index)
-            .ok_or(EngineError::Invalid("worker_index"))?;
-        let mut state = worker.state.try_lock().map_err(|_| {
-            EngineError::CallerRejected(
-                "Worker is busy; cancel or finish the active operation first".into(),
-            )
-        })?;
+        worker: &Worker,
+        state: &mut Slot,
+        spec: &WorkerControl<'_>,
+    ) -> Result<PendingControl, EngineError> {
+        let before = spec.supervisor.pid(spec.index)?;
+        let stopped = spec.supervisor.stopped(spec.index)?;
+        let command = supervisor_command(spec, before, stopped)?;
+        let pending = Self::save_pending(worker, state, spec, before)?;
+        let send = worker
+            .engine
+            .prepare_control(spec.action, spec.heap, before)?;
+        if send {
+            spec.supervisor.send(spec.index, command)?;
+        }
+        Ok(pending)
+    }
+
+    fn choose_control(
+        &self,
+        worker: &Worker,
+        state: &mut Slot,
+        spec: &WorkerControl<'_>,
+    ) -> Result<PendingControl, EngineError> {
         let pending = worker
             .pending_control
             .lock()
             .map_err(|_| EngineError::OutcomeUnknown)?
             .clone();
-        let pending = if let Some(pending) = pending {
-            if pending.action != action || pending.heap != heap {
-                return Err(EngineError::Rejected(
-                    "A previous supervisor command is unconfirmed; reconcile that command first"
-                        .into(),
-                ));
-            }
-            // An explicit retry observes the original operation, never sends it twice.
-            pending
-        } else {
-            let before = supervisor.pid(index)?;
-            let stopped = supervisor.stopped(index)?;
-            let command = match action {
-                "recover" if before.is_some() && !stopped => Command::Restart,
-                "stop" if before.is_some() && !stopped => Command::Stop,
-                "start" if before.is_none() && stopped => Command::Start,
-                "heap"
-                    if before.is_some()
-                        && !stopped
-                        && heap.is_some_and(|v| (128..=32768).contains(&v)) =>
-                {
-                    Command::Heap(heap.unwrap())
-                }
-                _ => {
-                    return Err(EngineError::Invalid(
-                        "invalid worker state or control argument",
-                    ));
-                }
-            };
-            let was_enabled = worker.enabled.swap(false, Ordering::AcqRel);
-            *state = Slot::Uncertain;
-            let pending = PendingControl {
-                action: action.into(),
-                heap,
-                before,
-                was_enabled,
-            };
-            *worker
-                .pending_control
-                .lock()
-                .map_err(|_| EngineError::OutcomeUnknown)? = Some(pending.clone());
-            let send = worker.engine.prepare_control(action, heap, before)?;
-            if send {
-                supervisor.send(index, command)?;
-            }
-            pending
-        };
-        let before = pending.before;
-        let was_enabled = pending.was_enabled;
-        let deadline = tokio::time::Instant::now() + timeout;
+        if let Some(pending) = pending {
+            control_matches_pending(&pending, spec)?;
+            return Ok(pending);
+        }
+        self.initial_control(worker, state, spec)
+    }
+
+    async fn observe_control(
+        worker: &Worker,
+        spec: &WorkerControl<'_>,
+        pending: &PendingControl,
+        deadline: tokio::time::Instant,
+    ) -> Result<(Option<u32>, bool), EngineError> {
+        let pid = spec.supervisor.pid(spec.index)?;
+        let marker = spec.supervisor.stopped(spec.index)?;
+        if spec.action == "stop" {
+            return Ok((pid, marker && pid.is_none()));
+        }
+        let generation = pid.is_some() && pid != pending.before && !marker;
+        let heap_ok = spec.action != "heap" || spec.supervisor.heap(spec.index)? == spec.heap;
+        if !generation || !heap_ok {
+            return Ok((pid, false));
+        }
+        let budget = deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(Duration::from_secs(2));
+        Ok((
+            pid,
+            !budget.is_zero() && worker.engine.recovery_idle(budget).await,
+        ))
+    }
+
+    async fn released_worker_assignment(&self, index: usize) -> Option<String> {
+        let mut routes = self.routes.lock().await;
+        let previous = routes
+            .assignments
+            .iter()
+            .find_map(|(id, slot)| (*slot == index).then_some(id.clone()));
+        if let Some(id) = &previous {
+            routes.assignments.remove(id);
+        }
+        previous
+    }
+
+    fn worker_control_receipt(
+        outcome: &ControlOutcome<'_>,
+        previous: Option<String>,
+        enabled: bool,
+    ) -> Result<Value, EngineError> {
+        let spec = outcome.spec;
+        Ok(
+            json!({"worker_index":spec.index,"previous_project_id":previous,
+            "previous_pid":outcome.pending.before,"pid":outcome.pid,
+            "enabled":enabled,"recovered":spec.action=="recover",
+            "stopped":spec.action=="stop","started":spec.action=="start",
+            "configured_max_heap_mb":spec.supervisor.heap(spec.index)?,
+            "persisted":spec.action=="heap","restart_method":"native-supervisor",
+            "queued":0,"running":false}),
+        )
+    }
+
+    async fn finish_control(
+        &self,
+        worker: &Worker,
+        state: &mut Slot,
+        outcome: ControlOutcome<'_>,
+    ) -> Result<Value, EngineError> {
+        worker.engine.complete_control(outcome.pid)?;
+        let previous = self.released_worker_assignment(outcome.spec.index).await;
+        *state = Slot::Idle;
+        *worker
+            .pending_control
+            .lock()
+            .map_err(|_| EngineError::OutcomeUnknown)? = None;
+        let enabled = outcome.spec.action == "start"
+            || (outcome.spec.action != "stop" && outcome.pending.was_enabled);
+        worker.enabled.store(enabled, Ordering::Release);
+        Self::worker_control_receipt(&outcome, previous, enabled)
+    }
+
+    async fn wait_control(
+        &self,
+        worker: &Worker,
+        state: &mut Slot,
+        spec: &WorkerControl<'_>,
+        pending: &PendingControl,
+    ) -> Result<Value, EngineError> {
+        let deadline = tokio::time::Instant::now() + spec.timeout;
         loop {
-            let pid = supervisor.pid(index)?;
-            let marker = supervisor.stopped(index)?;
-            let ready = if action == "stop" {
-                marker && pid.is_none()
-            } else {
-                let generation = pid.is_some() && pid != before && !marker;
-                let heap_ok = action != "heap" || supervisor.heap(index)? == heap;
-                if generation && heap_ok {
-                    let budget = deadline
-                        .saturating_duration_since(tokio::time::Instant::now())
-                        .min(Duration::from_secs(2));
-                    !budget.is_zero() && worker.engine.recovery_idle(budget).await
-                } else {
-                    false
-                }
-            };
+            let (pid, ready) = Self::observe_control(worker, spec, pending, deadline).await?;
             if ready {
-                worker.engine.complete_control(pid)?;
-                let mut routes = self.routes.lock().await;
-                let previous = routes
-                    .assignments
-                    .iter()
-                    .find_map(|(id, slot)| (*slot == index).then_some(id.clone()));
-                if let Some(id) = &previous {
-                    routes.assignments.remove(id);
-                }
-                *state = Slot::Idle;
-                *worker
-                    .pending_control
-                    .lock()
-                    .map_err(|_| EngineError::OutcomeUnknown)? = None;
-                let enabled = action == "start" || (action != "stop" && was_enabled);
-                worker.enabled.store(enabled, Ordering::Release);
-                return Ok(json!({"worker_index":index,"previous_project_id":previous,
-                    "previous_pid":before,"pid":pid,"enabled":enabled,
-                    "recovered":action=="recover","stopped":action=="stop","started":action=="start",
-                    "configured_max_heap_mb":supervisor.heap(index)?,"persisted":action=="heap",
-                    "restart_method":"native-supervisor","queued":0,"running":false}));
+                return self
+                    .finish_control(worker, state, ControlOutcome { spec, pending, pid })
+                    .await;
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(EngineError::OutcomeUnknown);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    /// Reconcile the existing supervisor's observed process generation.
+    /// A busy worker is not forcibly interrupted by an ordinary control call.
+    pub async fn control_worker(&self, spec: WorkerControl<'_>) -> Result<Value, EngineError> {
+        let _allocation = self.lifecycle()?;
+        let worker = self
+            .workers
+            .get(spec.index)
+            .ok_or(EngineError::Invalid("worker_index"))?;
+        let mut state = worker.state.try_lock().map_err(|_| {
+            EngineError::CallerRejected(
+                "Worker is busy; cancel or finish the active operation first".into(),
+            )
+        })?;
+        let pending = self.choose_control(worker, &mut state, &spec)?;
+        self.wait_control(worker, &mut state, &spec, &pending).await
     }
 
     pub async fn worker_heap_settings(

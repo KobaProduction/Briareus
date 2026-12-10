@@ -289,216 +289,6 @@
       "max_nesting": 0,
       "args": 0
     },
-    "services/hands/ghidra/src/catalog.rs::Catalog::with_jobs#0": {
-      "lines": 214,
-      "branch_score": 48,
-      "max_nesting": 4,
-      "args": 4
-    },
-    "services/hands/ghidra/src/catalog.rs::Catalog::with_supervisor#0": {
-      "lines": 226,
-      "branch_score": 36,
-      "max_nesting": 3,
-      "args": 5
-    },
-    "services/hands/ghidra/src/catalog.rs::native_entry#0": {
-      "lines": 56,
-      "branch_score": 21,
-      "max_nesting": 2,
-      "args": 3
-    },
-    "services/hands/ghidra/src/catalog.rs::transfer_contract#0": {
-      "lines": 133,
-      "branch_score": 11,
-      "max_nesting": 2,
-      "args": 1
-    },
-    "services/hands/ghidra/src/catalog.rs::transfer_entries#0": {
-      "lines": 91,
-      "branch_score": 14,
-      "max_nesting": 1,
-      "args": 1
-    },
-    "services/hands/ghidra/src/dispatch.rs::NativeRequest::from_descriptor#0": {
-      "lines": 116,
-      "branch_score": 42,
-      "max_nesting": 3,
-      "args": 3
-    },
-    "services/hands/ghidra/src/firmware_job.rs::import#0": {
-      "lines": 144,
-      "branch_score": 66,
-      "max_nesting": 3,
-      "args": 6
-    },
-    "services/hands/ghidra/src/firmware_job.rs::plan#0": {
-      "lines": 72,
-      "branch_score": 21,
-      "max_nesting": 2,
-      "args": 3
-    },
-    "services/hands/ghidra/src/jobs.rs::Jobs::execute#0": {
-      "lines": 67,
-      "branch_score": 34,
-      "max_nesting": 4,
-      "args": 4
-    },
-    "services/hands/ghidra/src/jobs.rs::Jobs::run#0": {
-      "lines": 81,
-      "branch_score": 12,
-      "max_nesting": 2,
-      "args": 4
-    },
-    "services/hands/ghidra/src/jobs.rs::Jobs::start#0": {
-      "lines": 110,
-      "branch_score": 25,
-      "max_nesting": 2,
-      "args": 3
-    },
-    "services/hands/ghidra/src/jobs.rs::Jobs::start_project_analysis_with_export#0": {
-      "lines": 117,
-      "branch_score": 47,
-      "max_nesting": 5,
-      "args": 4
-    },
-    "services/hands/ghidra/src/jobs.rs::Jobs::verify_project_analysis#0": {
-      "lines": 240,
-      "branch_score": 101,
-      "max_nesting": 5,
-      "args": 4
-    },
-    "services/hands/ghidra/src/jobs.rs::Journal::open#0": {
-      "lines": 118,
-      "branch_score": 29,
-      "max_nesting": 2,
-      "args": 1
-    },
-    "services/hands/ghidra/src/main.rs::main#0": {
-      "lines": 220,
-      "branch_score": 18,
-      "max_nesting": 2,
-      "args": 0
-    },
-    "services/hands/ghidra/src/mcp.rs::Ghidra::invoke#0": {
-      "lines": 183,
-      "branch_score": 44,
-      "max_nesting": 4,
-      "args": 3
-    },
-    "services/hands/ghidra/src/mcp.rs::Ghidra::local#0": {
-      "lines": 470,
-      "branch_score": 60,
-      "max_nesting": 4,
-      "args": 4
-    },
-    "services/hands/ghidra/src/project_analysis.rs::ProjectAnalysisJob::validate#0": {
-      "lines": 60,
-      "branch_score": 40,
-      "max_nesting": 1,
-      "args": 1
-    },
-    "services/hands/ghidra/src/project_analysis.rs::export_program#0": {
-      "lines": 86,
-      "branch_score": 9,
-      "max_nesting": 2,
-      "args": 7
-    },
-    "services/hands/ghidra/src/project_analysis.rs::inventory#0": {
-      "lines": 79,
-      "branch_score": 30,
-      "max_nesting": 3,
-      "args": 3
-    },
-    "services/hands/ghidra/src/project_analysis.rs::run#0": {
-      "lines": 696,
-      "branch_score": 227,
-      "max_nesting": 5,
-      "args": 6
-    },
-    "services/hands/ghidra/src/project_analysis.rs::semantic_candidates#0": {
-      "lines": 89,
-      "branch_score": 37,
-      "max_nesting": 2,
-      "args": 6
-    },
-    "services/hands/ghidra/src/project_export.rs::export#0": {
-      "lines": 142,
-      "branch_score": 21,
-      "max_nesting": 2,
-      "args": 3
-    },
-    "services/hands/ghidra/src/project_export.rs::verify_complete_export#0": {
-      "lines": 102,
-      "branch_score": 52,
-      "max_nesting": 4,
-      "args": 4
-    },
-    "services/hands/ghidra/src/project_relations.rs::collect_services#0": {
-      "lines": 100,
-      "branch_score": 22,
-      "max_nesting": 2,
-      "args": 6
-    },
-    "services/hands/ghidra/src/project_relations.rs::dependency_closure#0": {
-      "lines": 162,
-      "branch_score": 73,
-      "max_nesting": 4,
-      "args": 4
-    },
-    "services/hands/ghidra/src/project_relations.rs::link_scope#0": {
-      "lines": 388,
-      "branch_score": 161,
-      "max_nesting": 5,
-      "args": 7
-    },
-    "services/hands/ghidra/src/project_resume.rs::PartialCheckpoint::load#0": {
-      "lines": 103,
-      "branch_score": 54,
-      "max_nesting": 5,
-      "args": 6
-    },
-    "services/hands/ghidra/src/projects.rs::ProjectPool::control_worker#0": {
-      "lines": 113,
-      "branch_score": 38,
-      "max_nesting": 3,
-      "args": 6
-    },
-    "services/hands/ghidra/src/projects.rs::ProjectPool::create_project#0": {
-      "lines": 89,
-      "branch_score": 20,
-      "max_nesting": 3,
-      "args": 3
-    },
-    "services/hands/ghidra/src/projects.rs::ProjectPool::list_projects#0": {
-      "lines": 64,
-      "branch_score": 26,
-      "max_nesting": 3,
-      "args": 3
-    },
-    "services/hands/ghidra/src/projects.rs::ProjectPool::open_project#0": {
-      "lines": 123,
-      "branch_score": 29,
-      "max_nesting": 3,
-      "args": 2
-    },
-    "services/hands/ghidra/src/transfer.rs::Transfers::export#0": {
-      "lines": 124,
-      "branch_score": 27,
-      "max_nesting": 2,
-      "args": 6
-    },
-    "services/hands/ghidra/src/transfer.rs::Transfers::import#0": {
-      "lines": 105,
-      "branch_score": 30,
-      "max_nesting": 2,
-      "args": 7
-    },
-    "services/hands/ghidra/tests/native_project_jobs.rs::setup#0": {
-      "lines": 372,
-      "branch_score": 65,
-      "max_nesting": 4,
-      "args": 1
-    },
     "services/hands/infrastructure/coolify/src/mcp.rs::run#0": {
       "lines": 101,
       "branch_score": 2,
@@ -511,29 +301,11 @@
       "max_nesting": 1,
       "args": 2
     },
-    "services/hands/observability/grafana/src/agento11y.rs::path#0": {
-      "lines": 169,
-      "branch_score": 32,
-      "max_nesting": 4,
-      "args": 3
-    },
     "services/hands/observability/grafana/src/alerting.rs::GrafanaApi::alert_routing_read#0": {
       "lines": 81,
       "branch_score": 10,
       "max_nesting": 2,
       "args": 2
-    },
-    "services/hands/observability/grafana/src/alerting.rs::GrafanaApi::alert_rules_read#0": {
-      "lines": 106,
-      "branch_score": 29,
-      "max_nesting": 3,
-      "args": 2
-    },
-    "services/hands/observability/grafana/src/alerting.rs::rule_body#0": {
-      "lines": 90,
-      "branch_score": 27,
-      "max_nesting": 3,
-      "args": 1
     },
     "services/hands/observability/grafana/src/cloud_extra.rs::azure_metric_model#0": {
       "lines": 47,
@@ -558,12 +330,6 @@
       "branch_score": 14,
       "max_nesting": 2,
       "args": 2
-    },
-    "services/hands/observability/grafana/src/dbo11y.rs::route#0": {
-      "lines": 121,
-      "branch_score": 32,
-      "max_nesting": 3,
-      "args": 3
     },
     "services/hands/observability/grafana/src/docs.rs::headings#0": {
       "lines": 39,
@@ -685,29 +451,11 @@
       "max_nesting": 1,
       "args": 3
     },
-    "services/hands/server/src/process.rs::ProcessRuntime::environment#0": {
-      "lines": 149,
-      "branch_score": 39,
-      "max_nesting": 4,
-      "args": 2
-    },
-    "services/hands/server/src/process.rs::ProcessRuntime::spawn_exec#0": {
-      "lines": 85,
-      "branch_score": 4,
-      "max_nesting": 1,
-      "args": 4
-    },
     "services/hands/server/src/terminal.rs::Jobs::terminal_status#0": {
       "lines": 81,
       "branch_score": 25,
       "max_nesting": 4,
       "args": 1
-    },
-    "services/hands/server/src/toolchain.rs::route#0": {
-      "lines": 70,
-      "branch_score": 34,
-      "max_nesting": 4,
-      "args": 4
     },
     "services/hands/server/src/toolchain/cache_eviction.rs::Pass::inspect#0": {
       "lines": 119,

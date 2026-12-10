@@ -76,6 +76,167 @@ fn sync(dir: &Dir) -> Result<(), EngineError> {
     Err(EngineError::Configuration)
 }
 
+fn previous_control(
+    pending: &Option<Pending>,
+    action: &str,
+    heap: Option<u32>,
+    before: Option<u32>,
+) -> Result<bool, EngineError> {
+    if let Some(Pending::Control {
+        action: old,
+        heap: old_heap,
+        before: old_before,
+    }) = pending
+    {
+        if old != action || *old_heap != heap || *old_before != before {
+            return Err(EngineError::Rejected(
+                "Different supervisor command is unconfirmed".into(),
+            ));
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn write_pending_bytes(
+    file: &mut cap_std::fs::File,
+    origin: &str,
+    index: usize,
+    pending: &Pending,
+) -> Result<(), EngineError> {
+    serde_json::to_writer(
+        &mut *file,
+        &Record {
+            origin: origin.into(),
+            worker_index: index,
+            pending: pending.clone(),
+        },
+    )
+    .map_err(|_| error())?;
+    file.write_all(b"\n").map_err(|_| error())?;
+    file.sync_all().map_err(|_| error())
+}
+
+fn pending_write_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+}
+
+fn lock_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    options
+}
+
+fn worker_lock(dir: &Dir, index: usize) -> Result<std::fs::File, EngineError> {
+    let name = format!("analyzer-worker-{index}.lock");
+    let file = dir.open_with(&name, &lock_options()).map_err(|_| error())?;
+    if !file.metadata().map_err(|_| error())?.is_file() {
+        return Err(error());
+    }
+    let file = file.into_std();
+    #[cfg(unix)]
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
+        |_| EngineError::Rejected("Another Ghidra router owns this native worker journal".into()),
+    )?;
+    #[cfg(not(unix))]
+    return Err(EngineError::Configuration);
+    Ok(file)
+}
+
+fn pending_read_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    options
+}
+
+fn read_pending_record(
+    dir: &Dir,
+    name: &str,
+    index: usize,
+    origin: &str,
+) -> Result<Pending, EngineError> {
+    let file = dir
+        .open_with(name, &pending_read_options())
+        .map_err(|_| error())?;
+    if !file.metadata().map_err(|_| error())?.is_file() {
+        return Err(error());
+    }
+    let mut bytes = Vec::new();
+    file.take(4097)
+        .read_to_end(&mut bytes)
+        .map_err(|_| error())?;
+    if bytes.len() > 4096 {
+        return Err(error());
+    }
+    let record: Record = serde_json::from_slice(&bytes).map_err(|_| error())?;
+    verify_record_identity(&record, index, origin)?;
+    Ok(record.pending)
+}
+
+fn verify_record_identity(record: &Record, index: usize, origin: &str) -> Result<(), EngineError> {
+    if record.origin != origin || record.worker_index != index {
+        return Err(EngineError::Rejected(
+            "Persisted worker operation belongs to a different configured origin".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn read_pending(dir: &Dir, index: usize, origin: &str) -> Result<Option<Pending>, EngineError> {
+    let name = format!("analyzer-worker-{index}.json");
+    match dir.symlink_metadata(&name) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() && meta.len() <= 4096 => {
+            Ok(Some(read_pending_record(dir, &name, index, origin)?))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => Err(error()),
+    }
+}
+
+struct RecoveryPlan {
+    action: String,
+    heap: Option<u32>,
+    before: Option<u32>,
+    command: Option<Command>,
+}
+
+struct RecoveryObservation {
+    pid: Option<u32>,
+    confirmed: bool,
+}
+
+fn recovery_command(
+    before: Option<u32>,
+    stopped: bool,
+) -> Result<(&'static str, Command), EngineError> {
+    match (before, stopped) {
+        (Some(_), false) => Ok(("recover", Command::Restart)),
+        (None, true) => Ok(("start", Command::Start)),
+        _ => Err(EngineError::Rejected(
+            "Native worker generation is unavailable".into(),
+        )),
+    }
+}
+
 impl WorkerFence {
     pub(crate) fn open(
         supervisor: Supervisor,
@@ -83,64 +244,8 @@ impl WorkerFence {
         origin: &str,
     ) -> Result<Arc<Self>, EngineError> {
         let dir = supervisor.directory()?;
-        let name = format!("analyzer-worker-{index}.lock");
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true);
-        #[cfg(unix)]
-        {
-            use cap_std::fs::OpenOptionsExt;
-            options
-                .mode(0o600)
-                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-        }
-        let lock = dir.open_with(&name, &options).map_err(|_| error())?;
-        if !lock.metadata().map_err(|_| error())?.is_file() {
-            return Err(error());
-        }
-        let lock = lock.into_std();
-        #[cfg(unix)]
-        rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
-            |_| {
-                EngineError::Rejected(
-                    "Another Ghidra router owns this native worker journal".into(),
-                )
-            },
-        )?;
-        #[cfg(not(unix))]
-        return Err(EngineError::Configuration);
-        let name = format!("analyzer-worker-{index}.json");
-        let pending = match dir.symlink_metadata(&name) {
-            Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() && meta.len() <= 4096 => {
-                let mut options = OpenOptions::new();
-                options.read(true);
-                #[cfg(unix)]
-                {
-                    use cap_std::fs::OpenOptionsExt;
-                    options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-                }
-                let file = dir.open_with(&name, &options).map_err(|_| error())?;
-                if !file.metadata().map_err(|_| error())?.is_file() {
-                    return Err(error());
-                }
-                let mut bytes = Vec::new();
-                file.take(4097)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| error())?;
-                if bytes.len() > 4096 {
-                    return Err(error());
-                }
-                let record: Record = serde_json::from_slice(&bytes).map_err(|_| error())?;
-                if record.origin != origin || record.worker_index != index {
-                    return Err(EngineError::Rejected(
-                        "Persisted worker operation belongs to a different configured origin"
-                            .into(),
-                    ));
-                }
-                Some(record.pending)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            _ => return Err(error()),
-        };
+        let lock = worker_lock(&dir, index)?;
+        let pending = read_pending(&dir, index, origin)?;
         let pid = supervisor.pid(index)?;
         Ok(Arc::new(Self {
             supervisor,
@@ -160,44 +265,9 @@ impl WorkerFence {
         if inner.failed {
             return Err(error());
         }
-        let name = format!("analyzer-worker-{}.json", self.index);
-        let result = if let Some(value) = &pending {
-            let temp = format!(".analyzer-worker-{}.tmp", Uuid::new_v4());
-            let result = (|| {
-                let mut options = OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use cap_std::fs::OpenOptionsExt;
-                    options.mode(0o600);
-                }
-                let mut file = self.dir.open_with(&temp, &options).map_err(|_| error())?;
-                serde_json::to_writer(
-                    &mut file,
-                    &Record {
-                        origin: self.origin.clone(),
-                        worker_index: self.index,
-                        pending: value.clone(),
-                    },
-                )
-                .map_err(|_| error())?;
-                file.write_all(b"\n").map_err(|_| error())?;
-                file.sync_all().map_err(|_| error())?;
-                self.dir
-                    .rename(&temp, &self.dir, &name)
-                    .map_err(|_| error())?;
-                sync(&self.dir)
-            })();
-            if result.is_err() {
-                let _ = self.dir.remove_file(&temp);
-            }
-            result
-        } else {
-            match self.dir.remove_file(&name) {
-                Ok(()) => sync(&self.dir),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(_) => Err(error()),
-            }
+        let result = match &pending {
+            Some(value) => self.persist_pending(value),
+            None => self.clear_pending(),
         };
         if result.is_err() {
             inner.failed = true;
@@ -205,6 +275,42 @@ impl WorkerFence {
         }
         inner.pending = pending;
         Ok(())
+    }
+
+    fn persist_pending(&self, value: &Pending) -> Result<(), EngineError> {
+        let temp = format!(".analyzer-worker-{}.tmp", Uuid::new_v4());
+        let target = format!("analyzer-worker-{}.json", self.index);
+        let result = self.persist_temp_record(&temp, &target, value);
+        if result.is_err() {
+            let _ = self.dir.remove_file(&temp);
+        }
+        result
+    }
+
+    fn persist_temp_record(
+        &self,
+        temp: &str,
+        target: &str,
+        value: &Pending,
+    ) -> Result<(), EngineError> {
+        let mut file = self
+            .dir
+            .open_with(temp, &pending_write_options())
+            .map_err(|_| error())?;
+        write_pending_bytes(&mut file, &self.origin, self.index, value)?;
+        self.dir
+            .rename(temp, &self.dir, target)
+            .map_err(|_| error())?;
+        sync(&self.dir)
+    }
+
+    fn clear_pending(&self) -> Result<(), EngineError> {
+        let target = format!("analyzer-worker-{}.json", self.index);
+        match self.dir.remove_file(&target) {
+            Ok(()) => sync(&self.dir),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(error()),
+        }
     }
 
     pub(crate) fn ensure_ready(&self) -> Result<(), EngineError> {
@@ -296,17 +402,7 @@ impl WorkerFence {
         if inner.failed {
             return Err(error());
         }
-        if let Some(Pending::Control {
-            action: old,
-            heap: old_heap,
-            before: old_before,
-        }) = &inner.pending
-        {
-            if old != action || *old_heap != heap || *old_before != before {
-                return Err(EngineError::Rejected(
-                    "Different supervisor command is unconfirmed".into(),
-                ));
-            }
+        if previous_control(&inner.pending, action, heap, before)? {
             return Ok(false);
         }
         self.write(
@@ -343,57 +439,120 @@ impl WorkerFence {
         engine: &Engine,
         timeout: Duration,
     ) -> Result<Value, EngineError> {
-        let pending = self.inner.lock().map_err(|_| error())?.pending.clone();
-        let (action, heap, before, command) = match pending {
-            Some(Pending::Control {
-                action,
-                heap,
-                before,
-            }) => (action, heap, before, None),
-            _ => {
-                let before = self.supervisor.pid(self.index)?;
-                let stopped = self.supervisor.stopped(self.index)?;
-                let (action, command) = match (before, stopped) {
-                    (Some(_), false) => ("recover", Command::Restart),
-                    (None, true) => ("start", Command::Start),
-                    _ => {
-                        return Err(EngineError::Rejected(
-                            "Native worker generation is unavailable".into(),
-                        ));
-                    }
-                };
-                let send = self.prepare_control(action, None, before)?;
-                (action.into(), None, before, send.then_some(command))
-            }
-        };
-        let send = command.is_some();
-        if let Some(command) = command {
+        let plan = self.recovery_plan()?;
+        let command_sent = plan.command.is_some();
+        if let Some(command) = plan.command {
             self.supervisor.send(self.index, command)?;
         }
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let pid = self.supervisor.pid(self.index)?;
-            let stopped = self.supervisor.stopped(self.index)?;
-            let confirmed = if action == "stop" {
-                stopped && pid.is_none()
-            } else {
-                let changed = pid.is_some() && pid != before && !stopped;
-                let heap_ok = action != "heap" || self.supervisor.heap(self.index)? == heap;
-                let budget = deadline
-                    .saturating_duration_since(tokio::time::Instant::now())
-                    .min(Duration::from_secs(2));
-                changed && heap_ok && !budget.is_zero() && engine.recovery_idle(budget).await
-            };
-            if confirmed {
-                self.complete_control(pid)?;
-                return Ok(
-                    json!({"worker_index":self.index,"action":action,"previous_pid":before,"pid":pid,"reconciled":true,"command_sent":send,"native_operation_replayed":false}),
-                );
+            let observation = self.recovery_observation(engine, &plan, deadline).await?;
+            if observation.confirmed {
+                self.complete_control(observation.pid)?;
+                return Ok(self.recovery_receipt(&plan, observation.pid, command_sent));
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(EngineError::OutcomeUnknown);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    fn recovery_plan(&self) -> Result<RecoveryPlan, EngineError> {
+        let pending = self.inner.lock().map_err(|_| error())?.pending.clone();
+        if let Some(Pending::Control {
+            action,
+            heap,
+            before,
+        }) = pending
+        {
+            return Ok(RecoveryPlan {
+                action,
+                heap,
+                before,
+                command: None,
+            });
+        }
+        self.fresh_recovery_plan()
+    }
+
+    fn fresh_recovery_plan(&self) -> Result<RecoveryPlan, EngineError> {
+        let before = self.supervisor.pid(self.index)?;
+        let stopped = self.supervisor.stopped(self.index)?;
+        let (action, command) = recovery_command(before, stopped)?;
+        let send = self.prepare_control(action, None, before)?;
+        Ok(RecoveryPlan {
+            action: action.into(),
+            heap: None,
+            before,
+            command: send.then_some(command),
+        })
+    }
+
+    async fn recovery_observation(
+        &self,
+        engine: &Engine,
+        plan: &RecoveryPlan,
+        deadline: tokio::time::Instant,
+    ) -> Result<RecoveryObservation, EngineError> {
+        let pid = self.supervisor.pid(self.index)?;
+        let stopped = self.supervisor.stopped(self.index)?;
+        if plan.action == "stop" {
+            return Ok(RecoveryObservation {
+                pid,
+                confirmed: stopped && pid.is_none(),
+            });
+        }
+        let changed = pid.is_some() && pid != plan.before && !stopped;
+        let heap_ok = plan.action != "heap" || self.supervisor.heap(self.index)? == plan.heap;
+        let budget = deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(Duration::from_secs(2));
+        let confirmed =
+            changed && heap_ok && !budget.is_zero() && engine.recovery_idle(budget).await;
+        Ok(RecoveryObservation { pid, confirmed })
+    }
+
+    fn recovery_receipt(&self, plan: &RecoveryPlan, pid: Option<u32>, sent: bool) -> Value {
+        json!({
+            "worker_index":self.index,"action":plan.action,
+            "previous_pid":plan.before,"pid":pid,"reconciled":true,
+            "command_sent":sent,"native_operation_replayed":false
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_requires_known_running_or_confirmed_stopped_generation() {
+        assert!(matches!(
+            recovery_command(Some(100), false),
+            Ok(("recover", Command::Restart))
+        ));
+        assert!(matches!(
+            recovery_command(None, true),
+            Ok(("start", Command::Start))
+        ));
+        assert!(recovery_command(Some(100), true).is_err());
+        assert!(recovery_command(None, false).is_err());
+    }
+
+    #[test]
+    fn durable_operation_rejects_changed_worker_origin_or_index() {
+        let record = Record {
+            origin: "http://native:8089/".into(),
+            worker_index: 2,
+            pending: Pending::Http {
+                method: "POST".into(),
+                path: "/mutate".into(),
+                pid: 100,
+            },
+        };
+        assert!(verify_record_identity(&record, 2, "http://native:8089/").is_ok());
+        assert!(verify_record_identity(&record, 1, "http://native:8089/").is_err());
+        assert!(verify_record_identity(&record, 2, "http://other/").is_err());
     }
 }

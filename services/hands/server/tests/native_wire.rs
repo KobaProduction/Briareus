@@ -1068,7 +1068,8 @@ async fn full_server_mcp_wire_policy_jobs_skills_audit_and_otel() {
         .unwrap();
     assert!(
         verification.status.success(),
-        "native Panel consumer acceptance failed: {}",
+        "native Panel consumer acceptance failed: stdout={} stderr={}",
+        format!("{}", String::from_utf8_lossy(&verification.stdout)),
         String::from_utf8_lossy(&verification.stderr)
     );
     // SAFETY: this is our own currently live subprocess, not a deployed Hand.

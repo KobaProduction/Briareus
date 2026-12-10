@@ -1,6 +1,6 @@
 //! Native adaptation of upstream alerting_manage_rules, routing and silences.
 use crate::grafana::{GrafanaApi, invalid, uid};
-use briareus_hand_core::{AccountDirectory, HandError, http::ApiSegment};
+use briareus_hand_core::{AccountDirectory, HandError, JsonHttp, http::ApiSegment};
 use reqwest::Method;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -110,7 +110,7 @@ pub struct RulesWrite {
     #[serde(default)]
     pub confirm: bool,
 }
-fn rule_body(p: &RulesWrite) -> Result<Value, HandError> {
+fn validate_rule_fields(p: &RulesWrite) -> Result<(), HandError> {
     uid(&p.folder_uid)?;
     if p.title.trim().is_empty()
         || p.rule_group.trim().is_empty()
@@ -126,62 +126,88 @@ fn rule_body(p: &RulesWrite) -> Result<Value, HandError> {
             "title, rule_group, folder_uid, org_id, for and 1..26 queries are required",
         ));
     }
-    let canonical = |value: &str, options: &[&str]| {
-        options
-            .iter()
-            .find(|x| x.eq_ignore_ascii_case(value))
-            .map(|s| s.to_string())
-            .ok_or_else(|| invalid("invalid alert rule state"))
-    };
-    let no_data = canonical(&p.no_data_state, &["Alerting", "NoData", "OK"])?;
-    let exec_err = canonical(&p.exec_err_state, &["Alerting", "Error", "OK"])?;
-    let mut refs = BTreeSet::new();
-    let mut queries = Vec::new();
-    for (i, q) in p.data.iter().enumerate() {
-        object(q)?;
-        let mut q = q.clone();
-        let ds = q["datasourceUid"]
-            .as_str()
-            .ok_or_else(|| invalid("query datasourceUid required"))?
-            .to_owned();
-        uid(&ds)?;
-        object(&q["model"])?;
-        let reference = q["refId"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| ((b'A' + i as u8) as char).to_string());
-        uid(&reference)?;
-        if !refs.insert(reference.clone()) {
-            return Err(invalid("duplicate query refId"));
-        }
-        q["refId"] = json!(reference);
-        q["model"]["refId"] = json!(reference);
-        if q.get("relativeTimeRange").is_none() {
-            q["relativeTimeRange"] = if ds == "__expr__" {
-                json!({"from":0,"to":0})
-            } else {
-                json!({"from":600,"to":0})
-            };
-        }
-        let from = q["relativeTimeRange"]["from"]
-            .as_u64()
-            .ok_or_else(|| invalid("invalid relativeTimeRange"))?;
-        let to = q["relativeTimeRange"]["to"]
-            .as_u64()
-            .ok_or_else(|| invalid("invalid relativeTimeRange"))?;
-        if from < to || from > 31 * 86400 {
-            return Err(invalid("invalid relativeTimeRange"));
-        }
-        queries.push(q);
+    Ok(())
+}
+
+fn canonical_rule_state(value: &str, options: &[&str]) -> Result<String, HandError> {
+    options
+        .iter()
+        .find(|state| state.eq_ignore_ascii_case(value))
+        .map(|state| state.to_string())
+        .ok_or_else(|| invalid("invalid alert rule state"))
+}
+
+fn rule_query_reference(
+    query: &mut Value,
+    index: usize,
+    refs: &mut BTreeSet<String>,
+) -> Result<(), HandError> {
+    let reference = query["refId"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| ((b'A' + index as u8) as char).to_string());
+    uid(&reference)?;
+    if !refs.insert(reference.clone()) {
+        return Err(invalid("duplicate query refId"));
     }
+    query["refId"] = json!(reference);
+    query["model"]["refId"] = json!(reference);
+    Ok(())
+}
+
+fn rule_query_window(query: &mut Value, datasource: &str) -> Result<(), HandError> {
+    if query.get("relativeTimeRange").is_none() {
+        query["relativeTimeRange"] = if datasource == "__expr__" {
+            json!({"from":0,"to":0})
+        } else {
+            json!({"from":600,"to":0})
+        };
+    }
+    let from = query["relativeTimeRange"]["from"]
+        .as_u64()
+        .ok_or_else(|| invalid("invalid relativeTimeRange"))?;
+    let to = query["relativeTimeRange"]["to"]
+        .as_u64()
+        .ok_or_else(|| invalid("invalid relativeTimeRange"))?;
+    if from < to || from > 31 * 86400 {
+        return Err(invalid("invalid relativeTimeRange"));
+    }
+    Ok(())
+}
+
+fn normalized_rule_query(
+    value: &Value,
+    index: usize,
+    refs: &mut BTreeSet<String>,
+) -> Result<Value, HandError> {
+    object(value)?;
+    let mut query = value.clone();
+    let ds = query["datasourceUid"]
+        .as_str()
+        .ok_or_else(|| invalid("query datasourceUid required"))?
+        .to_owned();
+    uid(&ds)?;
+    object(&query["model"])?;
+    rule_query_reference(&mut query, index, refs)?;
+    rule_query_window(&mut query, &ds)?;
+    Ok(query)
+}
+
+fn validated_rule_queries(p: &RulesWrite) -> Result<Vec<Value>, HandError> {
+    let mut refs = BTreeSet::new();
+    let queries = p
+        .data
+        .iter()
+        .enumerate()
+        .map(|(index, query)| normalized_rule_query(query, index, &mut refs))
+        .collect::<Result<Vec<_>, _>>()?;
     if !refs.contains(&p.condition) {
         return Err(invalid("condition must reference an alert query"));
     }
-    let mut body = json!({"title":p.title,"ruleGroup":p.rule_group,"folderUID":p.folder_uid,"condition":p.condition,"data":queries,"noDataState":no_data,"execErrState":exec_err,"for":p.duration,"isPaused":p.is_paused,"annotations":p.annotations,"labels":p.labels,"orgID":p.org_id});
-    if let Some(id) = &p.rule_uid {
-        uid(id)?;
-        body["uid"] = json!(id);
-    }
+    Ok(queries)
+}
+
+fn optional_rule_objects(p: &RulesWrite, body: &mut Value) -> Result<(), HandError> {
     for (key, value) in [
         ("notification_settings", &p.notification_settings),
         ("record", &p.record),
@@ -191,12 +217,31 @@ fn rule_body(p: &RulesWrite) -> Result<Value, HandError> {
             body[key] = value.clone();
         }
     }
+    Ok(())
+}
+
+fn optional_rule_fields(p: &RulesWrite, body: &mut Value) -> Result<(), HandError> {
+    if let Some(id) = &p.rule_uid {
+        uid(id)?;
+        body["uid"] = json!(id);
+    }
+    optional_rule_objects(p, body)?;
     if let Some(v) = &p.keep_firing_for {
         body["keepFiringFor"] = json!(v);
     }
     if let Some(v) = p.missing_series_evals_to_resolve {
         body["missingSeriesEvalsToResolve"] = json!(v);
     }
+    Ok(())
+}
+
+fn rule_body(p: &RulesWrite) -> Result<Value, HandError> {
+    validate_rule_fields(p)?;
+    let no_data = canonical_rule_state(&p.no_data_state, &["Alerting", "NoData", "OK"])?;
+    let exec_err = canonical_rule_state(&p.exec_err_state, &["Alerting", "Error", "OK"])?;
+    let queries = validated_rule_queries(p)?;
+    let mut body = json!({"title":p.title,"ruleGroup":p.rule_group,"folderUID":p.folder_uid,"condition":p.condition,"data":queries,"noDataState":no_data,"execErrState":exec_err,"for":p.duration,"isPaused":p.is_paused,"annotations":p.annotations,"labels":p.labels,"orgID":p.org_id});
+    optional_rule_fields(p, &mut body)?;
     object(&body)?;
     Ok(body)
 }
@@ -379,108 +424,134 @@ fn validate_policy_tree(v: &Value, depth: usize, count: &mut usize) -> Result<()
     Ok(())
 }
 
+async fn read_rule_group(c: &JsonHttp, p: &RulesRead) -> Result<Value, HandError> {
+    if p.datasource_uid.is_some() {
+        return Err(invalid("only Grafana-managed rule groups supported"));
+    }
+    let path = rule_group_path(&p.folder_uid, &p.rule_group)?;
+    Ok(c.json_response(Method::GET, &path, &[], None).await?.body)
+}
+
+async fn read_rule_config(c: &JsonHttp, p: &RulesRead) -> Result<Value, HandError> {
+    let id = selected(p.rule_uid.as_deref())?;
+    if p.datasource_uid.is_some() {
+        return Err(invalid("get supports Grafana-managed rules only"));
+    }
+    c.json(
+        Method::GET,
+        &route(PROVISION, &["alert-rules", id]),
+        &[],
+        None,
+    )
+    .await
+}
+
+async fn read_rule_versions(c: &JsonHttp, p: &RulesRead) -> Result<Value, HandError> {
+    let id = selected(p.rule_uid.as_deref())?;
+    if p.datasource_uid.is_some() {
+        return Err(invalid("versions supports Grafana-managed rules only"));
+    }
+    c.json(
+        Method::GET,
+        &[
+            "api", "ruler", "grafana", "api", "v1", "rule", id, "versions",
+        ],
+        &[],
+        None,
+    )
+    .await
+}
+
+fn rule_list_source(p: &RulesRead) -> Result<&str, HandError> {
+    if !(1..=200).contains(&p.rule_limit)
+        || p.limit_alerts > 200
+        || p.states.len() > 6
+        || p.cursor.len() > 2048
+        || (!p.search_folder.is_empty() && !p.folder_uid.is_empty())
+        || !matches!(p.rule_type.as_str(), "" | "alerting" | "recording")
+    {
+        return Err(invalid("invalid alert filter or limit"));
+    }
+    if !p.folder_uid.is_empty() {
+        uid(&p.folder_uid)?;
+    }
+    let ds = p.datasource_uid.as_deref().unwrap_or("grafana");
+    uid(ds)?;
+    Ok(ds)
+}
+
+fn rule_list_states<'a>(
+    p: &'a RulesRead,
+    query: &mut Vec<(&'static str, &'a str)>,
+) -> Result<(), HandError> {
+    for state in &p.states {
+        if !matches!(
+            state.as_str(),
+            "firing" | "pending" | "normal" | "recovering" | "nodata" | "error"
+        ) {
+            return Err(invalid("invalid alert state"));
+        }
+        query.push(("state", state.as_str()));
+    }
+    Ok(())
+}
+
+fn append_rule_list_filters<'a>(p: &'a RulesRead, query: &mut Vec<(&'static str, &'a str)>) {
+    for (key, value) in [
+        ("folder_uid", &p.folder_uid),
+        ("rule_group", &p.rule_group),
+        ("search.folder", &p.search_folder),
+        ("search.rule_name", &p.search_rule_name),
+        ("rule_type", &p.rule_type),
+        ("group_next_token", &p.cursor),
+    ] {
+        if !value.is_empty() {
+            query.push((key, value.as_str()));
+        }
+    }
+}
+
+fn rule_list_query<'a>(
+    p: &'a RulesRead,
+    limit: &'a str,
+    alerts: &'a str,
+) -> Result<Vec<(&'static str, &'a str)>, HandError> {
+    let mut query = vec![
+        ("includeInternalLabels", "true"),
+        ("rule_limit", limit),
+        ("limit_alerts", alerts),
+    ];
+    append_rule_list_filters(p, &mut query);
+    rule_list_states(p, &mut query)?;
+    Ok(query)
+}
+
+async fn list_rules(c: &JsonHttp, p: &RulesRead) -> Result<Value, HandError> {
+    let ds = rule_list_source(p)?;
+    let limit = p.rule_limit.to_string();
+    let alerts = p.limit_alerts.to_string();
+    let query = rule_list_query(p, &limit, &alerts)?;
+    let data = c
+        .json(
+            Method::GET,
+            &["api", "prometheus", ds, "api", "v1", "rules"],
+            &query,
+            None,
+        )
+        .await?;
+    if data["status"].as_str() != Some("success") {
+        return Err(HandError::InvalidResponse);
+    }
+    Ok(data)
+}
 impl<D: AccountDirectory> GrafanaApi<D> {
     pub async fn alert_rules_read(&self, p: &RulesRead) -> Result<Value, HandError> {
         let client = self.client(&p.account_id).await?;
         match p.operation.as_str() {
-            "get_group" => {
-                if p.datasource_uid.is_some() {
-                    return Err(invalid("only Grafana-managed rule groups supported"));
-                }
-                let path = rule_group_path(&p.folder_uid, &p.rule_group)?;
-                Ok(client
-                    .json_response(Method::GET, &path, &[], None)
-                    .await?
-                    .body)
-            }
-            "get" => {
-                let id = selected(p.rule_uid.as_deref())?;
-                if p.datasource_uid.is_some() {
-                    return Err(invalid("get supports Grafana-managed rules only"));
-                }
-                let config = client
-                    .json(
-                        Method::GET,
-                        &route(PROVISION, &["alert-rules", id]),
-                        &[],
-                        None,
-                    )
-                    .await?;
-                Ok(config)
-            }
-            "versions" => {
-                let id = selected(p.rule_uid.as_deref())?;
-                if p.datasource_uid.is_some() {
-                    return Err(invalid("versions supports Grafana-managed rules only"));
-                }
-                client
-                    .json(
-                        Method::GET,
-                        &[
-                            "api", "ruler", "grafana", "api", "v1", "rule", id, "versions",
-                        ],
-                        &[],
-                        None,
-                    )
-                    .await
-            }
-            "list" => {
-                if !(1..=200).contains(&p.rule_limit)
-                    || p.limit_alerts > 200
-                    || p.states.len() > 6
-                    || p.cursor.len() > 2048
-                    || (!p.search_folder.is_empty() && !p.folder_uid.is_empty())
-                    || !matches!(p.rule_type.as_str(), "" | "alerting" | "recording")
-                {
-                    return Err(invalid("invalid alert filter or limit"));
-                }
-                if !p.folder_uid.is_empty() {
-                    uid(&p.folder_uid)?;
-                }
-                let ds = p.datasource_uid.as_deref().unwrap_or("grafana");
-                uid(ds)?;
-                let lim = p.rule_limit.to_string();
-                let alerts = p.limit_alerts.to_string();
-                let mut q = vec![
-                    ("includeInternalLabels", "true"),
-                    ("rule_limit", lim.as_str()),
-                    ("limit_alerts", alerts.as_str()),
-                ];
-                for (k, v) in [
-                    ("folder_uid", &p.folder_uid),
-                    ("rule_group", &p.rule_group),
-                    ("search.folder", &p.search_folder),
-                    ("search.rule_name", &p.search_rule_name),
-                    ("rule_type", &p.rule_type),
-                    ("group_next_token", &p.cursor),
-                ] {
-                    if !v.is_empty() {
-                        q.push((k, v.as_str()));
-                    }
-                }
-                for state in &p.states {
-                    if !matches!(
-                        state.as_str(),
-                        "firing" | "pending" | "normal" | "recovering" | "nodata" | "error"
-                    ) {
-                        return Err(invalid("invalid alert state"));
-                    }
-                    q.push(("state", state.as_str()));
-                }
-                let data = client
-                    .json(
-                        Method::GET,
-                        &["api", "prometheus", ds, "api", "v1", "rules"],
-                        &q,
-                        None,
-                    )
-                    .await?;
-                if data["status"].as_str() != Some("success") {
-                    return Err(HandError::InvalidResponse);
-                }
-                // Keep native groups/token, never silently discard rules on older Grafana.
-                Ok(data)
-            }
+            "get_group" => read_rule_group(&client, p).await,
+            "get" => read_rule_config(&client, p).await,
+            "versions" => read_rule_versions(&client, p).await,
+            "list" => list_rules(&client, p).await,
             _ => Err(invalid(
                 "operation must be list, get, versions or get_group",
             )),
@@ -892,5 +963,99 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             }
             _ => Err(invalid("operation must be create, update or delete")),
         }
+    }
+}
+
+#[cfg(test)]
+mod rule_contracts {
+    use super::*;
+
+    fn request() -> RulesWrite {
+        serde_json::from_value(json!({
+            "account_id": "fixture", "operation": "create",
+            "title": "CPU", "rule_group": "ops", "folder_uid": "ops",
+            "condition": "A", "data": [{"datasourceUid": "prom", "model": {"expr": "up"}}],
+            "no_data_state": "NoData", "exec_err_state": "Error",
+            "for": "5m", "org_id": 1
+        }))
+        .expect("valid rule request")
+    }
+
+    #[test]
+    fn rule_body_generates_consistent_reference_and_time_window() {
+        let p = request();
+        let body = rule_body(&p).unwrap();
+        assert_eq!(body["data"][0]["refId"], "A");
+        assert_eq!(body["data"][0]["model"]["refId"], "A");
+        assert_eq!(
+            body["data"][0]["relativeTimeRange"],
+            json!({"from": 600, "to": 0})
+        );
+        assert_eq!(body["noDataState"], "NoData");
+        assert_eq!(body["execErrState"], "Error");
+    }
+
+    #[test]
+    fn duplicate_refs_and_missing_condition_fail_before_provider_write() {
+        let mut p = request();
+        p.data
+            .push(json!({"datasourceUid": "prom", "refId": "A", "model": {}}));
+        assert!(rule_body(&p).is_err());
+        p.data.truncate(1);
+        p.condition = "not-a-query".into();
+        assert!(rule_body(&p).is_err());
+    }
+
+    #[test]
+    fn relative_windows_reject_inverted_ranges_and_default_for_expressions() {
+        let mut p = request();
+        p.data[0]["relativeTimeRange"] = json!({"from": 1, "to": 5});
+        assert!(rule_body(&p).is_err());
+        p.data[0]
+            .as_object_mut()
+            .unwrap()
+            .remove("relativeTimeRange");
+        p.data[0]["datasourceUid"] = json!("__expr__");
+        let body = rule_body(&p).unwrap();
+        assert_eq!(
+            body["data"][0]["relativeTimeRange"],
+            json!({"from": 0, "to": 0})
+        );
+    }
+
+    #[test]
+    fn optional_rule_fields_preserve_native_keys_and_bounds() {
+        let mut p = request();
+        p.rule_uid = Some("selected".into());
+        p.keep_firing_for = Some("10m".into());
+        p.record = Some(json!({"metric": "cpu:rate"}));
+        let body = rule_body(&p).unwrap();
+        assert_eq!(body["uid"], "selected");
+        assert_eq!(body["keepFiringFor"], "10m");
+        assert_eq!(body["record"]["metric"], "cpu:rate");
+    }
+
+    #[test]
+    fn list_rule_filters_keep_state_and_reject_cross_filter_ambiguity() {
+        let mut p: RulesRead =
+            serde_json::from_value(json!({"account_id": "fixture", "operation": "list"})).unwrap();
+        p.states = vec!["firing".into(), "recovering".into()];
+        assert_eq!(rule_list_source(&p).unwrap(), "grafana");
+        let q = rule_list_query(&p, "200", "0").unwrap();
+        assert_eq!(q.iter().filter(|(k, _)| *k == "state").count(), 2);
+        p.search_folder = "ops".into();
+        p.folder_uid = "folder".into();
+        assert!(rule_list_source(&p).is_err());
+    }
+
+    #[test]
+    fn alert_list_rejects_unknown_status_and_invalid_limits() {
+        let mut p: RulesRead =
+            serde_json::from_value(json!({"account_id": "fixture", "operation": "list"})).unwrap();
+        p.states.push("undocumented-status".into());
+        assert!(rule_list_query(&p, "200", "0").is_err());
+        p.states.clear();
+        p.rule_limit = 201;
+        assert!(rule_list_source(&p).is_err());
     }
 }
