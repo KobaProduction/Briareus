@@ -24,9 +24,9 @@ export default {
   skills: {
     "webhookTitle": "GitHub automatic updates",
     "webhookHint": "Sync this library after a GitHub push to the configured branch. The repository is inherited from this library. Saving its secret enables automatic updates.",
-    "webhookUrl": "Full GitHub webhook HTTPS URL",
+    "webhookUrl": "Webhook URL",
     "webhookCopyUrl": "Copy full URL",
-    "webhookUrlUnavailable": "Skills Manager has no confirmed public HTTPS URL yet. Verify the separate ingress domain and TLS on port 8001; GitHub requires an absolute URL.",
+    "webhookUrlUnavailable": "Coolify has not provided the Skills Manager HTTPS address. Once domain and TLS are configured, it will appear here automatically. No manual URL input is needed.",
     "githubEditHint": "Edit source skills in GitHub (directly or through an agent with repository access). This library is read-only here; updating pulls the latest source.",
     "webhookBranch": "GitHub branch",
     "webhookSecret": "GitHub signature secret",

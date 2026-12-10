@@ -95,10 +95,22 @@ fn default_enabled() -> bool {
     true
 }
 
-/// Coolify owns the host and TLS; never guess an address from the Control Panel origin.
+/// Coolify generates an unsuffixed service URL for the _8001 Compose route.
+/// Resolve from system-owned routing only, never from Control Panel or Host.
 fn public_url(source: &str) -> Option<String> {
-    let candidate = std::env::var("SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001").ok()?;
-    verified_url(source, &candidate)
+    let generated = std::env::var("SERVICE_URL_SKILLS_MANAGER_MCP_HAND").ok();
+    let explicit = std::env::var("SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001").ok();
+    configured_public_url(source, generated.as_deref(), explicit.as_deref())
+}
+
+fn configured_public_url(
+    source: &str,
+    generated: Option<&str>,
+    explicit: Option<&str>,
+) -> Option<String> {
+    generated
+        .and_then(|origin| verified_url(source, origin))
+        .or_else(|| explicit.and_then(|origin| verified_url(source, origin)))
 }
 
 fn verified_url(source: &str, candidate: &str) -> Option<String> {
@@ -363,6 +375,23 @@ mod tests {
         SourceSpec,
         database::{Database, DatabaseSettings},
     };
+
+    #[test]
+    fn webhook_url_uses_coolify_runtime_name_and_never_uses_an_untrusted_host() {
+        let expected = "https://skills.example.org/webhooks/github/library";
+        assert_eq!(
+            configured_public_url("library", Some("https://skills.example.org/"), Some("/")),
+            Some(expected.into())
+        );
+        assert_eq!(
+            configured_public_url("library", Some("http://insecure.example/"), None),
+            None
+        );
+        assert_eq!(
+            configured_public_url("library", None, Some("https://skills.example.org/")),
+            Some(expected.into())
+        );
+    }
 
     #[test]
     fn webhook_url_is_absolute_and_uses_only_the_configured_https_origin() {

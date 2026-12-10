@@ -80,10 +80,13 @@ signing secret. Saving first-time configuration enables automatic updates.
 The Hand uses the library's existing repository; no extra repository field or
 GitHub Actions workflow path is required.
 
-The Hand returns a **complete HTTPS Payload URL** constructed from Coolify's
-`SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001` managed origin and the library ID.
-The UI shows no relative URL or invented hostname: when the ingress has no
-valid HTTPS origin, the URL is unavailable until Coolify DNS/TLS is configured.
+The Hand returns a **complete HTTPS Payload URL** from Coolify's
+runtime `SERVICE_URL_SKILLS_MANAGER_MCP_HAND` and the selected library ID.
+Coolify generates that unsuffixed runtime value from the owner Compose
+directive `SERVICE_URL_SKILLS_MANAGER_MCP_HAND_8001: /`.
+The UI presents the complete URL as non-editable text with a Copy button,
+not a form field or a relative path. If the ingress has no valid HTTPS origin,
+the URL remains explicitly unavailable until Coolify DNS/TLS is configured.
 In GitHub repository Settings → Webhooks select `application/json`, enable
 TLS verification and select **Pushes**. This separate ingress routes only to
 the webhook-only listener on port 8001; the private MCP/admin port 8000 stays

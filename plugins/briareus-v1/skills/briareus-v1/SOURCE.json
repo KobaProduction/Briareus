@@ -70,7 +70,7 @@
     "services/hands/radare2/README.md": "7cfe2460f8694414c91fa1003205db30d7ad35abb81faffdf0063e4aac7c2e79",
     "services/hands/serena/README.md": "712ace6565805e718160e743898c25ee0be18817d4aca33340e44531f790c954",
     "services/hands/server/README.md": "299c6b0ecf76dfb9fc8aed6ec2bfd5937e10796a8f0ba3e0f3c37d30af60d843",
-    "services/hands/skills-manager/README.md": "d57baec9c58024044c56b7dabb5fea99472bb259d70da36d8bd7ef720d089876",
+    "services/hands/skills-manager/README.md": "ea3901cf4922ce99e5b04d5bf2e5ff5827950eac397beea784ab913309a8c6e6",
     "services/hands/svc/github/README.md": "417b44c8f6fde38ba2423256a7eea688360e412b08a17a58f17048ad83ccabac",
     "services/hands/svc/gitlab/README.md": "25305f6f921234a46e854c6933403543ecb46d9b79795b5d6a332ef7a701533f",
     "services/hands/web/playwright/README.md": "74663d6cd3cc2a7b9f5a06c3dce36a045d4f82aea10657c6d957aa0eaaa7b7fa"
@@ -144,7 +144,7 @@
     "services/hands/radare2/README.md": "7cfe2460f8694414c91fa1003205db30d7ad35abb81faffdf0063e4aac7c2e79",
     "services/hands/serena/README.md": "58e78119635a66972360c66691c9ea7571d559f48d90c83648a60c915d5db97f",
     "services/hands/server/README.md": "db91e0a3d5892d7f725e3ad597ee989b1b2db6e736b47fe376f844c3fa795038",
-    "services/hands/skills-manager/README.md": "d57baec9c58024044c56b7dabb5fea99472bb259d70da36d8bd7ef720d089876",
+    "services/hands/skills-manager/README.md": "ea3901cf4922ce99e5b04d5bf2e5ff5827950eac397beea784ab913309a8c6e6",
     "services/hands/svc/github/README.md": "0636f5ddb4a34d060b7d6ca245f8b5fdbcfef3a0155ed65e1b97d91d0027c2da",
     "services/hands/svc/gitlab/README.md": "35f036b30332838fc6bdad60e1b5bd6b83f461b185324075b44b164e48374029",
     "services/hands/web/playwright/README.md": "d2b00b785e083642b078aba5aaecb7767acb32cf58bdac3c77ca1180a95be12f"

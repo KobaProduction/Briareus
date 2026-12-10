@@ -99,12 +99,12 @@ async function save(): Promise<void> {
     <p v-if="data?.needs_rekey" role="alert" class="text-sm text-destructive">{{ t("skills.webhookRekeyWarning") }}</p>
     <p v-if="notice" role="status" class="text-sm text-muted-foreground">{{ notice }}</p>
     <template v-if="data">
-      <label class="block space-y-1 text-sm">
-        <span>{{ t("skills.webhookUrl") }}</span>
-        <input :value="data.url || ''" readonly class="w-full rounded-md border border-input bg-muted px-3 py-2 font-mono text-xs" />
-      </label>
-      <p v-if="!data.url" role="status" class="text-xs text-muted-foreground">{{ t("skills.webhookUrlUnavailable") }}</p>
-      <Button size="sm" variant="outline" :disabled="busy || !data.url" @click="copy(data.url!)">{{ t("skills.webhookCopyUrl") }}</Button>
+      <div class="space-y-2">
+        <p class="text-sm font-medium">{{ t("skills.webhookUrl") }}</p>
+        <output v-if="data.url" class="block select-all break-all rounded-md border border-border bg-muted px-3 py-2 font-mono text-xs" aria-live="polite">{{ data.url }}</output>
+        <p v-else role="status" class="text-xs text-muted-foreground">{{ t("skills.webhookUrlUnavailable") }}</p>
+        <Button size="sm" variant="outline" :disabled="busy || !data.url" @click="copy(data.url!)">{{ t("skills.webhookCopyUrl") }}</Button>
+      </div>
       <label class="block space-y-1 text-sm">
         <span>{{ t("skills.webhookBranch") }}</span>
         <input v-model.trim="branch" maxlength="128" placeholder="main" :disabled="busy || !writable" class="w-full rounded-md border border-input bg-background px-3 py-2" />

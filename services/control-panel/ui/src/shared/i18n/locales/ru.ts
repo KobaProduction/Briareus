@@ -24,9 +24,9 @@ export default {
   skills: {
     "webhookTitle": "Автообновление из GitHub",
     "webhookHint": "Синхронизация выбранной библиотеки после push в указанную ветку GitHub. Репозиторий берётся из настроек библиотеки; после сохранения секрета автообновление включается автоматически.",
-    "webhookUrl": "Полный HTTPS URL для GitHub",
+    "webhookUrl": "Адрес вебхука",
     "webhookCopyUrl": "Скопировать полный URL",
-    "webhookUrlUnavailable": "Публичный HTTPS URL ещё не предоставлен Skills Manager. Проверьте домен и TLS отдельного ingress на порту 8001; относительный путь нельзя указывать в GitHub.",
+    "webhookUrlUnavailable": "Skills Manager ещё не получил HTTPS-адрес от Coolify. После настройки домена и TLS адрес появится здесь автоматически — вручную вводить ничего не нужно.",
     "githubEditHint": "Исходные навыки изменяются в GitHub (напрямую или агентом с доступом к репозиторию). Здесь они доступны только для чтения; обновление подтягивает изменения.",
     "webhookBranch": "Ветка GitHub",
     "webhookSecret": "Секрет подписи GitHub",

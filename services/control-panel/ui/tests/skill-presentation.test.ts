@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
 import type { SourceInfo } from "../src/shared/api/skills"
 import { skillCountForm, skillLabel, normalizeSkillSearch, upstreamStatus, versionKind, versionPosition } from "../src/pages/services/knowledge/skills-manager/skill-presentation"
 
@@ -47,5 +48,15 @@ describe("Skills Manager human-friendly presentation", () => {
     // clean imported candidate for an unrelated active version.
     s.revisions[1]!.parent_revision = active
     expect(upstreamStatus(s, "2".repeat(40))).toBe("available")
+  })
+})
+
+describe("Skills Manager webhook URL presentation", () => {
+  test("displays the owner-generated URL as output, not an editable field", () => {
+    const panel = readFileSync(new URL("../src/pages/services/knowledge/skills-manager/SkillWebhookPanel.vue", import.meta.url), "utf8")
+    expect(panel).toContain('<output v-if="data.url"')
+    expect(panel).toContain('@click="copy(data.url!)"')
+    expect(panel).not.toContain('input :value="data.url"')
+    expect(panel).not.toContain('v-model="webhookOrigin"')
   })
 })
