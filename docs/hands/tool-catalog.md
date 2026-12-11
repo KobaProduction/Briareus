@@ -31,14 +31,23 @@ or group selection must not duplicate tools per target/account or implicitly
 grant write permission. Keep the supported inventory distinct from the
 effective published inventory.
 
-Publish only admitted capabilities in tools/list by default, and independently
-check every invocation, including old cached tool names and composite/indirect
-calls. **Grafana exception (operator decision 2026-12-10):** publish all 145
-supported tools while the owner policy is readable, including disabled write
-operations; `tools/call` independently denies policy-blocked calls with an
-explicit instruction to enable access in Control Panel → Connections. This
-discoverability exception never grants permission. Policy unavailability must
-not expose an unfiltered catalog or grant access.
+By default, Hands publish policy-admitted capabilities in `tools/list`.
+**Grafana module/permission separation (operator correction 2026-12-11):**
+the module switch alone controls tool discovery. Enabling a module publishes
+all its registered read **and write** tools, regardless of permission to
+execute them; disabling it removes every tool in that module. Individual
+execution denials also do not alter visibility. No hardcoded list of
+"core tools" is used to filter discovery: module membership comes from
+the owner catalog. The current default set of modules publishes 31 tools
+(24 permitted reads plus seven visible but denied writes), instead of the
+full 145-tool inventory. The administrator chooses denied, per-call MCP
+user approval, or automatic write admission independently. A client without
+elicitation support fails closed; neither a denied write nor an excluded tool
+may reach Grafana. One-call consent is not persistent access.
+Chat-wide or time-limited reusable grants require an independently verified
+caller/session identity and revocation boundary; see [#610](https://github.com/KobaProduction/Briareus/issues/610).
+Independently validate every `tools/call`, including stale cached names and
+composite/indirect calls. Policy failure must not broaden discovery or execution.
 Expose explicit dependency and unsupported-operation outcomes. Apply revisions
 atomically, preserve settings across restarts and upgrades, and never broaden
 access implicitly through migration. Administrator views may inspect the full

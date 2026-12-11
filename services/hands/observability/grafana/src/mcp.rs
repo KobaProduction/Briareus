@@ -92,6 +92,7 @@ pub struct GrafanaHand {
     telemetry: Telemetry,
     tool_router: ToolRouter<Self>,
     policy: crate::policy_store::PolicyStore,
+    consent: crate::consent::ConsentChallenges,
 }
 
 #[tool_router(router = tool_router)]
@@ -108,6 +109,7 @@ impl GrafanaHand {
             telemetry,
             tool_router,
             policy,
+            consent: Default::default(),
         })
     }
 
@@ -127,6 +129,47 @@ impl GrafanaHand {
         let result: Result<(), HandError> = Err(error);
         self.telemetry
             .record_outcome("grafana", tool, started, result.as_ref().map(|_| ()));
+    }
+
+    async fn policy_admission(
+        &self,
+        request: &rmcp::model::CallToolRequestParams,
+        context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+        tool: &rmcp::model::Tool,
+    ) -> Result<Option<rmcp::model::CallToolResponse>, &'static str> {
+        let policy = self
+            .policy
+            .read()
+            .await
+            .map_err(|_| "Grafana owner policy unavailable")?;
+        if crate::policy::allows_call(&policy, tool, request.arguments.as_ref()) {
+            return Ok(None);
+        }
+        if !policy.can_request_approval(tool.name.as_ref()) {
+            return Err(
+                "Grafana tool disabled by the administrator. Enable the category or operation in Control Panel → Connections → Grafana.",
+            );
+        }
+        match self.consent.check(request, context, policy.revision).await {
+            crate::consent::Decision::Pending(response) => Ok(Some(response)),
+            crate::consent::Decision::Denied(reason) => Err(reason),
+            crate::consent::Decision::Approved => {
+                // A revocation or changed policy during an approval round-trip
+                // invalidates consent. No broadening beyond one exact call.
+                let current = self
+                    .policy
+                    .read()
+                    .await
+                    .map_err(|_| "Grafana owner policy unavailable")?;
+                if current.revision == policy.revision
+                    && current.can_request_approval(tool.name.as_ref())
+                {
+                    Ok(None)
+                } else {
+                    Err("Grafana policy changed during approval; operation denied")
+                }
+            }
+        }
     }
 
     #[tool(
@@ -3641,38 +3684,30 @@ impl ServerHandler for GrafanaHand {
             .get(&request.name)
             .ok_or_else(|| rmcp::ErrorData::invalid_params("tool not found", None))?;
         let started = Instant::now();
-        let decision = self
-            .policy
-            .read()
-            .await
-            .map_err(|_| HandError::Configuration)
-            .and_then(|policy| {
-                if crate::policy::allows_call(&policy, tool, request.arguments.as_ref()) {
-                    Ok(())
-                } else {
-                    Err(HandError::Invalid("Grafana tool is disabled by the administrator. Enable the required category, tool or write permission in Briareus Control Panel → Connections → Grafana account settings.".into()))
-                }
-            });
-        if let Err(error) = decision {
-            let account = request
-                .arguments
-                .as_ref()
-                .and_then(|a| a.get("account_id"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let message = if matches!(error, HandError::Invalid(_)) {
-                "Grafana tool is disabled by the administrator. Enable the required category, tool or write permission in Briareus Control Panel → Connections → Grafana account settings."
-            } else {
-                "Grafana policy is unavailable; tool execution denied."
-            };
-            self.record_rejection(tool.name.as_ref(), account, started, error);
-            return Ok(
-                rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(message)])
-                    .into(),
-            );
+        match self.policy_admission(&request, &context, tool).await {
+            Ok(Some(pending)) => return Ok(pending),
+            Ok(None) => {}
+            Err(message) => {
+                let account = request
+                    .arguments
+                    .as_ref()
+                    .and_then(|a| a.get("account_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                self.record_rejection(
+                    tool.name.as_ref(),
+                    account,
+                    started,
+                    HandError::Invalid(message.to_owned()),
+                );
+                return Ok(rmcp::model::CallToolResult::error(vec![
+                    rmcp::model::ContentBlock::text(message),
+                ])
+                .into());
+            }
         }
-        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(tcc).await
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        self.tool_router.call(call).await
     }
 
     async fn list_tools(
@@ -3680,14 +3715,19 @@ impl ServerHandler for GrafanaHand {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
-        // Keep supported capabilities discoverable even when execution policy
-        // denies a category or write operation. Read policy first so a failed
-        // owner store never turns an unavailable policy into open admission.
-        self.policy.read().await.map_err(|_| {
+        // Module visibility is independent of write permission. Only tools
+        // belonging to enabled modules enter the MCP client catalog; denied
+        // operations remain discoverable but fail closed on invocation.
+        let policy = self.policy.read().await.map_err(|_| {
             rmcp::ErrorData::internal_error("Grafana tool policy unavailable", None)
         })?;
         let mut result = rmcp::model::ListToolsResult {
-            tools: self.tool_router.list_all(),
+            tools: self
+                .tool_router
+                .list_all()
+                .into_iter()
+                .filter(|tool| policy.publishes_name(tool.name.as_ref()))
+                .collect(),
             ..Default::default()
         };
         if context
@@ -3740,7 +3780,7 @@ impl ServerHandler for GrafanaHand {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(Implementation::new("grafana", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Grafana Hand; use an explicit account_id. Mutations require explicit confirmation and provider permissions; All supported tools remain discoverable, including disabled write operations. Each invocation independently rechecks the owner policy and denied tools return an explicit Control Panel settings error. Provider permissions and confirmation remain mandatory.")
+            .with_instructions("Grafana Hand; use an explicit account_id. Mutations require explicit confirmation and provider permissions; Enabled modules expose all their read/write tools in the MCP catalog. Disabled modules are omitted. Write permissions and per-tool execution denies are enforced on calls, not discovery. One-time approvals use MCP Elicitation when supported, otherwise fail closed. Provider permissions and confirmation remain mandatory.")
     }
 }
 
@@ -3882,15 +3922,23 @@ mod catalog_policy_contracts {
         let published = |p: &Policy| {
             tools
                 .iter()
-                .filter(|t| p.allows_name(t.name.as_ref()))
+                .filter(|t| p.publishes_name(t.name.as_ref()))
                 .map(|t| t.name.as_ref())
                 .collect::<std::collections::BTreeSet<_>>()
         };
         let initial = published(&policy);
-        assert_eq!(initial.len(), 24);
+        assert_eq!(initial.len(), 31);
         assert!(initial.contains("grafana_query_prometheus"));
         assert!(!initial.contains("grafana_query_loki_logs"));
-        assert!(!initial.contains("grafana_alerting_routing_write"));
+        assert!(initial.contains("grafana_alerting_routing_write"));
+        assert!(!crate::policy::allows_call(
+            &policy,
+            tools
+                .iter()
+                .find(|t| t.name == "grafana_alerting_routing_write")
+                .unwrap(),
+            None
+        ));
         let stale_tool = tools
             .iter()
             .find(|t| t.name == "grafana_query_prometheus")
@@ -3899,18 +3947,24 @@ mod catalog_policy_contracts {
             revision: policy.revision,
             enabled_categories: policy.enabled_categories.clone(),
             writes_enabled: false,
+            ask_for_write_permission: None,
+            write_permissions: None,
             disabled_tools: Some(vec!["grafana_query_prometheus".to_owned()]),
         }
         .apply(&policy)
         .unwrap();
-        assert!(!published(&policy).contains("grafana_query_prometheus"));
-        assert!(!published(&policy).contains("grafana_run_panel_query"));
+        assert!(published(&policy).contains("grafana_query_prometheus"));
+        assert!(published(&policy).contains("grafana_run_panel_query"));
+        assert!(!policy.allows_name("grafana_query_prometheus"));
+        assert!(!policy.allows_name("grafana_run_panel_query"));
         assert!(!crate::policy::allows_call(&policy, stale_tool, None));
         assert!(
             PolicyUpdate {
                 revision: 1,
                 enabled_categories: policy.enabled_categories.clone(),
                 writes_enabled: true,
+                ask_for_write_permission: None,
+                write_permissions: None,
                 disabled_tools: None,
             }
             .apply(&policy)
@@ -3920,6 +3974,8 @@ mod catalog_policy_contracts {
             revision: policy.revision,
             enabled_categories: policy.enabled_categories.clone(),
             writes_enabled: false,
+            ask_for_write_permission: None,
+            write_permissions: None,
             disabled_tools: Some(vec![]),
         }
         .apply(&policy)

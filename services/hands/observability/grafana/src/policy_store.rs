@@ -177,6 +177,8 @@ impl PolicyStore {
                 enabled_categories: serde_json::from_str(categories)
                     .map_err(|_| Failure::Storage)?,
                 writes_enabled: *writes,
+                ask_for_write_permission: false,
+                write_permissions: Default::default(),
                 revision: *rev,
                 disabled_tools: vec![],
             }
@@ -307,6 +309,8 @@ mod tests {
         PolicyUpdate {
             enabled_categories: p.enabled_categories.clone(),
             writes_enabled: p.writes_enabled,
+            ask_for_write_permission: None,
+            write_permissions: None,
             revision: p.revision,
             disabled_tools,
         }
@@ -550,6 +554,8 @@ mod http_contract {
             revision: first.revision - 1,
             enabled_categories: first.enabled_categories.clone(),
             writes_enabled: false,
+            ask_for_write_permission: None,
+            write_permissions: None,
             disabled_tools: None,
         };
         assert_eq!(
@@ -565,6 +571,8 @@ mod http_contract {
             revision: first.revision,
             enabled_categories: first.enabled_categories.clone(),
             writes_enabled: false,
+            ask_for_write_permission: None,
+            write_permissions: None,
             disabled_tools: Some(vec!["grafana_query_prometheus".to_owned()]),
         };
         let updated = owner(reqwest::Method::PUT)
@@ -591,6 +599,8 @@ mod http_contract {
             revision: updated.revision,
             enabled_categories: updated.enabled_categories.clone(),
             writes_enabled: true,
+            ask_for_write_permission: None,
+            write_permissions: None,
             disabled_tools: None,
         };
         let retained = owner(reqwest::Method::PUT)

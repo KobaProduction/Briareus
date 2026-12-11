@@ -685,14 +685,100 @@ async fn assert_retired_private_routes_absent(f: &Fixture) {
     }
 }
 
-#[tokio::test]
-async fn admin_accounts_settings_audit_and_identity() {
-    let (delete, post, put) = (
-        reqwest::Method::DELETE,
-        reqwest::Method::POST,
-        reqwest::Method::PUT,
+async fn verify_grafana_write_policy(f: &Fixture) {
+    let put = reqwest::Method::PUT;
+    let interactive = f.mutate(put.clone(), "/settings/grafana",
+        json!({"enabled_categories":["Alerting","Connection","Dashboard","Datasources","Navigation","Prometheus","RunPanelQuery","Search"],
+            "writes_enabled":false,"ask_for_write_permission":true,"disabled_tools":[],"revision":3}),
+        StatusCode::OK).await;
+    assert_eq!(interactive["ask_for_write_permission"], true);
+    assert_eq!(interactive["published_tools"].as_array().unwrap().len(), 31);
+    assert_eq!(interactive["effective_tools"].as_array().unwrap().len(), 24);
+    let auto = f.mutate(put.clone(), "/settings/grafana",
+        json!({"enabled_categories":["Alerting","Connection","Dashboard","Datasources","Navigation","Prometheus","RunPanelQuery","Search"],
+            "writes_enabled":true,"ask_for_write_permission":false,"revision":4}),
+        StatusCode::OK).await;
+    assert_eq!(auto["ask_for_write_permission"], false);
+    assert_eq!(auto["published_tools"], auto["effective_tools"]);
+    let overrides = f.mutate(put.clone(), "/settings/grafana",
+        json!({"enabled_categories":["Alerting","Connection","Dashboard","Datasources","Navigation","Prometheus","RunPanelQuery","Search"],
+            "writes_enabled":false,"ask_for_write_permission":false,"revision":5,
+            "write_permissions":{"grafana_update_dashboard":"ask","grafana_create_folder":"allow","grafana_alerting_rules_write":"deny"}}),
+        StatusCode::OK).await;
+    assert_eq!(overrides["published_tools"].as_array().unwrap().len(), 31);
+    assert!(
+        overrides["effective_tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "grafana_create_folder")
     );
-    let f = Fixture::start().await;
+    assert!(
+        !overrides["effective_tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "grafana_update_dashboard")
+    );
+    assert_eq!(
+        overrides["write_permissions"]["grafana_update_dashboard"],
+        "ask"
+    );
+    let legacy = f.mutate(put.clone(), "/settings/grafana",
+        json!({"enabled_categories":["Alerting","Connection","Dashboard","Datasources","Navigation","Prometheus","RunPanelQuery","Search"],
+            "writes_enabled":false,"revision":6}), StatusCode::OK).await;
+    assert_eq!(legacy["write_permissions"], overrides["write_permissions"]);
+    f.mutate(put.clone(), "/settings/grafana",
+        json!({"enabled_categories":["Alerting","Connection","Dashboard","Datasources","Navigation","Prometheus","RunPanelQuery","Search"],
+            "writes_enabled":false,"revision":7,"write_permissions":{"grafana_query_prometheus":"allow"}}),
+        StatusCode::UNPROCESSABLE_ENTITY).await;
+}
+
+async fn verify_grafana_admin_policy(f: &Fixture) {
+    let put = reqwest::Method::PUT;
+    let g = f.get("/settings/grafana").await;
+    assert_eq!(g["available_tools"].as_array().unwrap().len(), 145);
+    assert_eq!(g["effective_tools"].as_array().unwrap().len(), 24);
+    let p = json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":g["revision"],
+        "disabled_tools":["grafana_query_sql"]});
+    assert_eq!(
+        f.mutate(put.clone(), "/settings/grafana", p.clone(), StatusCode::OK)
+            .await["revision"],
+        2
+    );
+    f.mutate(put.clone(), "/settings/grafana", p, StatusCode::CONFLICT)
+        .await;
+    let updated = f
+        .mutate(
+            put.clone(),
+            "/settings/grafana",
+            json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":2}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(updated["disabled_tools"], json!(["grafana_query_sql"]));
+    assert!(
+        !updated["effective_tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n == "grafana_query_sql")
+    );
+    f.mutate(put.clone(), "/settings/grafana",
+        json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":3,"disabled_tools":["unknown"]}),
+        StatusCode::UNPROCESSABLE_ENTITY).await;
+
+    f.mutate(
+        put.clone(),
+        "/settings/grafana",
+        json!({"enabled_categories":["unknown"],"writes_enabled":false,"revision":3}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    verify_grafana_write_policy(f).await;
+}
+
+async fn verify_panel_identity(f: &Fixture) {
     assert_eq!(
         f.http
             .get(format!("{}{API}/dashboard", f.base))
@@ -718,6 +804,15 @@ async fn admin_accounts_settings_audit_and_identity() {
         json!({"authenticated":true,"username":"Fixture User","subject":"fixture-sub"})
     );
     assert_eq!(f.get("/bootstrap").await["node"]["id"], "fixture-node");
+}
+
+async fn verify_panel_identity_and_accounts(f: &Fixture) {
+    let (delete, post, put) = (
+        reqwest::Method::DELETE,
+        reqwest::Method::POST,
+        reqwest::Method::PUT,
+    );
+    verify_panel_identity(f).await;
     let payload = json!({"provider":"github","auth_type":"github_token","alias":"Fixture","credential":"fixture-secret"});
     assert_eq!(
         f.http
@@ -769,49 +864,14 @@ async fn admin_accounts_settings_audit_and_identity() {
         serde_json::to_value(resolved.account.commit_identity).unwrap(),
         commit_identity
     );
-    assert_retired_private_routes_absent(&f).await;
+    assert_retired_private_routes_absent(f).await;
     f.mutate(delete.clone(), &path, json!({}), StatusCode::OK)
         .await;
     assert_eq!(f.get("/accounts").await["count"], 0);
-    let g = f.get("/settings/grafana").await;
-    assert_eq!(g["available_tools"].as_array().unwrap().len(), 145);
-    assert_eq!(g["effective_tools"].as_array().unwrap().len(), 24);
-    let p = json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":g["revision"],
-        "disabled_tools":["grafana_query_sql"]});
-    assert_eq!(
-        f.mutate(put.clone(), "/settings/grafana", p.clone(), StatusCode::OK)
-            .await["revision"],
-        2
-    );
-    f.mutate(put.clone(), "/settings/grafana", p, StatusCode::CONFLICT)
-        .await;
-    let updated = f
-        .mutate(
-            put.clone(),
-            "/settings/grafana",
-            json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":2}),
-            StatusCode::OK,
-        )
-        .await;
-    assert_eq!(updated["disabled_tools"], json!(["grafana_query_sql"]));
-    assert!(
-        !updated["effective_tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n == "grafana_query_sql")
-    );
-    f.mutate(put.clone(), "/settings/grafana",
-        json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":3,"disabled_tools":["unknown"]}),
-        StatusCode::UNPROCESSABLE_ENTITY).await;
+}
 
-    f.mutate(
-        put.clone(),
-        "/settings/grafana",
-        json!({"enabled_categories":["unknown"],"writes_enabled":false,"revision":3}),
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
+async fn verify_general_admin_settings(f: &Fixture) {
+    let put = reqwest::Method::PUT;
     let settings = f.get("/settings").await;
     assert_eq!(
         settings["github"]["commit_identity"],
@@ -847,6 +907,14 @@ async fn admin_accounts_settings_audit_and_identity() {
         reset["github"]["commit_identity"],
         json!({"name":"","email":""})
     );
+}
+
+#[tokio::test]
+async fn admin_accounts_settings_audit_and_identity() {
+    let f = Fixture::start().await;
+    verify_panel_identity_and_accounts(&f).await;
+    verify_grafana_admin_policy(&f).await;
+    verify_general_admin_settings(&f).await;
     retired_calls_routes_are_unavailable(&f).await;
     assert!(f.get("/dashboard").await.get("calls").is_none());
     let focused = f.get("/dashboard/workspace").await;
@@ -855,7 +923,7 @@ async fn admin_accounts_settings_audit_and_identity() {
     assert!(focused.get("accounts").is_none());
     assert!(focused.get("analysis").is_none());
     assert!(focused.get("calls").is_none());
-    let telemetry=f.mutate(post.clone(),"/telemetry",json!({"events":[{"id":"fixture","name":"event","level":"info","occurredAt":"2026-01-01T00:00:00Z","route":"/test","attributes":{"password":"secret"}}]}),StatusCode::OK).await;
+    let telemetry=f.mutate(reqwest::Method::POST,"/telemetry",json!({"events":[{"id":"fixture","name":"event","level":"info","occurredAt":"2026-01-01T00:00:00Z","route":"/test","attributes":{"password":"secret"}}]}),StatusCode::OK).await;
     assert_eq!(telemetry["accepted"], 1);
     f.db.close().await;
 }

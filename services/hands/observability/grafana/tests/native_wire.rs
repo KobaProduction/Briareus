@@ -998,6 +998,9 @@ struct McpClient {
 }
 impl McpClient {
     async fn connect(url: String, ui_extension: bool) -> Self {
+        Self::connect_protocol(url, ui_extension, "2025-03-26").await
+    }
+    async fn connect_protocol(url: String, ui_extension: bool, protocol: &str) -> Self {
         let http = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(9))
@@ -1007,11 +1010,22 @@ impl McpClient {
         if ui_extension {
             capabilities["extensions"] = json!({"io.modelcontextprotocol/ui":{}});
         }
+        // 2026-07-28 uses per-request metadata and no initialize exchange.
+        if protocol == "2026-07-28" {
+            return Self {
+                http,
+                url,
+                session: None,
+                request_id: 2,
+                capabilities,
+                protocol_version: protocol.to_owned(),
+            };
+        }
         let response = http
             .post(&url)
             .header("Accept", "application/json, text/event-stream")
             .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-                "params":{"protocolVersion":"2025-03-26","capabilities":capabilities,
+                "params":{"protocolVersion":protocol,"capabilities":capabilities,
                     "clientInfo":{"name":"native-grafana-contract","version":"1"}}
             }))
             .send()
@@ -1063,6 +1077,12 @@ impl McpClient {
             .post(&self.url)
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", &self.protocol_version);
+        if self.protocol_version == "2026-07-28" {
+            request = request.header("Mcp-Method", method);
+            if method == "tools/call" {
+                request = request.header("Mcp-Name", params["name"].as_str().unwrap());
+            }
+        }
         if let Some(session) = self.session.as_deref() {
             request = request.header("Mcp-Session-Id", session);
         }
@@ -1073,12 +1093,13 @@ impl McpClient {
             .send()
             .await
             .unwrap();
+        let status = response.status();
+        let body = response.text().await.unwrap();
         assert!(
-            response.status().is_success(),
-            "Grafana {method} HTTP {}",
-            response.status()
+            status.is_success(),
+            "Grafana {method} HTTP {status}: {body}"
         );
-        let value = sse_json(&response.text().await.unwrap());
+        let value = sse_json(&body);
         assert_eq!(value["id"], id, "{method}: {value}");
         value
     }
@@ -1118,15 +1139,25 @@ fn non_get_count(f: &TestRuntime) -> usize {
 }
 
 #[tokio::test]
-async fn disabled_write_tools_stay_visible_but_fail_at_invocation() {
+async fn restricted_tools_are_hidden_and_stale_calls_are_denied() {
     let fixture = TestRuntime::start(false, false, false, false).await;
     let mut mcp = McpClient::connect(fixture.mcp(), false).await;
     let list = mcp.request("tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
     assert_eq!(
         tools.len(),
-        145,
-        "read-only policy must not hide capabilities"
+        31,
+        "enabled modules publish all read and write methods"
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "grafana_query_prometheus")
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "grafana_list_datasources")
     );
     assert!(
         tools
@@ -1134,7 +1165,7 @@ async fn disabled_write_tools_stay_visible_but_fail_at_invocation() {
             .any(|tool| tool["name"] == "grafana_create_folder")
     );
     assert!(
-        tools
+        !tools
             .iter()
             .any(|tool| tool["name"] == "grafana_query_loki_logs")
     );
@@ -1153,6 +1184,265 @@ async fn disabled_write_tools_stay_visible_but_fail_at_invocation() {
         0,
         "denied write must not reach provider"
     );
+}
+
+#[tokio::test]
+async fn module_switch_hides_its_read_and_write_tools_but_not_other_modules() {
+    use briareus_grafana_policy::{Policy, WritePermission};
+    let fixture = TestRuntime::start(false, false, false, false).await;
+    let mut mcp = McpClient::connect(fixture.mcp(), false).await;
+    let initial = mcp.request("tools/list", json!({})).await;
+    assert_eq!(initial["result"]["tools"].as_array().unwrap().len(), 31);
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new().filename(fixture._dir.path().join("grafana-policy.sqlite")),
+    )
+    .await
+    .unwrap();
+    let mut policy = Policy::core_read_only();
+    policy
+        .enabled_categories
+        .retain(|module| module != "Dashboard");
+    policy.revision = 2;
+    sqlx::query("UPDATE tool_policy SET policy_json=?1, revision=?2 WHERE id=1")
+        .bind(serde_json::to_string(&policy).unwrap())
+        .bind(policy.revision)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let hidden = mcp.request("tools/list", json!({})).await;
+    let catalog = hidden["result"]["tools"].as_array().unwrap();
+    assert!(
+        !catalog
+            .iter()
+            .any(|tool| tool["name"] == "grafana_get_dashboard_by_uid")
+    );
+    assert!(
+        !catalog
+            .iter()
+            .any(|tool| tool["name"] == "grafana_update_dashboard")
+    );
+    assert!(
+        catalog
+            .iter()
+            .any(|tool| tool["name"] == "grafana_query_prometheus")
+    );
+    let stale = mcp
+        .call("update_dashboard", account(json!({})), false)
+        .await;
+    assert!(stale.to_string().contains("Control Panel"));
+    assert_eq!(non_get_count(&fixture), 0);
+    policy
+        .enabled_categories
+        .extend(["Dashboard".to_owned(), "Loki".to_owned()]);
+    policy.revision = 3;
+    sqlx::query("UPDATE tool_policy SET policy_json=?1, revision=?2 WHERE id=1")
+        .bind(serde_json::to_string(&policy).unwrap())
+        .bind(policy.revision)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let shown = mcp.request("tools/list", json!({})).await;
+    let catalog = shown["result"]["tools"].as_array().unwrap();
+    assert!(
+        catalog
+            .iter()
+            .any(|tool| tool["name"] == "grafana_get_dashboard_by_uid")
+    );
+    assert!(
+        catalog
+            .iter()
+            .any(|tool| tool["name"] == "grafana_update_dashboard")
+    );
+    assert!(
+        catalog
+            .iter()
+            .any(|tool| tool["name"] == "grafana_query_loki_logs")
+    );
+    // One explicit operation grant is independent of the global deny mode.
+    policy
+        .write_permissions
+        .insert("grafana_create_folder".into(), WritePermission::Allow);
+    policy.revision = 4;
+    sqlx::query("UPDATE tool_policy SET policy_json=?1, revision=?2 WHERE id=1")
+        .bind(serde_json::to_string(&policy).unwrap())
+        .bind(policy.revision)
+        .execute(&pool)
+        .await
+        .unwrap();
+    mcp.call(
+        "create_folder",
+        account(json!({"title":"per-tool-fixture", "confirm":true})),
+        true,
+    )
+    .await;
+    assert_eq!(non_get_count(&fixture), 1);
+    mcp.call("update_dashboard", account(json!({})), false)
+        .await;
+    assert_eq!(
+        non_get_count(&fixture),
+        1,
+        "unrelated write unexpectedly reached Grafana"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn opted_in_approval_only_publishes_selected_dashboard_writes_and_binds_retry() {
+    use briareus_grafana_policy::Policy;
+    let fixture = TestRuntime::start(false, false, false, false).await;
+    let database = fixture._dir.path().join("grafana-policy.sqlite");
+    let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(database))
+        .await
+        .unwrap();
+    let mut policy = Policy::core_read_only();
+    policy.ask_for_write_permission = true;
+    policy.revision = 2;
+    sqlx::query("UPDATE tool_policy SET policy_json=?1, revision=?2 WHERE id=1")
+        .bind(serde_json::to_string(&policy).unwrap())
+        .bind(policy.revision)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let mut mcp = McpClient::connect_protocol(fixture.mcp(), false, "2026-07-28").await;
+    let list = mcp.request("tools/list", json!({})).await;
+    let advertised = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(advertised.len(), 31);
+    assert!(
+        advertised
+            .iter()
+            .any(|t| t["name"] == "grafana_update_dashboard")
+    );
+    assert!(
+        !advertised
+            .iter()
+            .any(|t| t["name"] == "grafana_query_loki_logs")
+    );
+    assert!(
+        !advertised
+            .iter()
+            .any(|t| t["name"] == "grafana_create_annotation")
+    );
+    let args = account(json!({"title":"approved-synthetic", "confirm":true}));
+    let pending = mcp
+        .request(
+            "tools/call",
+            json!({"name":"grafana_create_folder","arguments":args}),
+        )
+        .await;
+    assert_eq!(
+        pending["result"]["resultType"], "input_required",
+        "{pending}"
+    );
+    let nonce = pending["result"]["requestState"].as_str().unwrap();
+    assert_eq!(non_get_count(&fixture), 0);
+    let approved = mcp
+        .request(
+            "tools/call",
+            json!({
+                "name":"grafana_create_folder", "arguments": args,
+                "requestState":nonce,
+                "inputResponses":{"approval":{"action":"accept","content":{"approved":true}}}
+            }),
+        )
+        .await;
+    assert_ne!(approved["result"]["isError"], true, "{approved}");
+    assert_eq!(non_get_count(&fixture), 1);
+    let replay = mcp
+        .request(
+            "tools/call",
+            json!({
+                "name":"grafana_create_folder", "arguments": args,
+                "requestState":nonce,
+                "inputResponses":{"approval":{"action":"accept","content":{"approved":true}}}
+            }),
+        )
+        .await;
+    assert_eq!(replay["result"]["isError"], true);
+    assert_eq!(
+        non_get_count(&fixture),
+        1,
+        "replayed consent reached Grafana provider"
+    );
+}
+
+#[tokio::test]
+async fn module_switch_changes_read_and_write_visibility_without_changing_write_rights() {
+    use briareus_grafana_policy::Policy;
+    let fixture = TestRuntime::start(false, false, false, false).await;
+    let database = fixture._dir.path().join("grafana-policy.sqlite");
+    let mut mcp = McpClient::connect(fixture.mcp(), false).await;
+    let before = mcp.request("tools/list", json!({})).await;
+    let tools = before["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 31);
+    assert!(
+        tools
+            .iter()
+            .any(|t| t["name"] == "grafana_update_dashboard")
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|t| t["name"] == "grafana_get_dashboard_by_uid")
+    );
+    let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(database))
+        .await
+        .unwrap();
+    let mut policy = Policy::core_read_only();
+    policy
+        .enabled_categories
+        .retain(|module| module != "Dashboard");
+    policy.revision += 1;
+    sqlx::query("UPDATE tool_policy SET policy_json=?1, revision=?2 WHERE id=1")
+        .bind(serde_json::to_string(&policy).unwrap())
+        .bind(policy.revision)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let hidden = mcp.request("tools/list", json!({})).await;
+    let hidden_tools = hidden["result"]["tools"].as_array().unwrap();
+    assert_eq!(hidden_tools.len(), 24);
+    assert!(
+        !hidden_tools
+            .iter()
+            .any(|t| t["name"] == "grafana_update_dashboard")
+    );
+    assert!(
+        !hidden_tools
+            .iter()
+            .any(|t| t["name"] == "grafana_get_dashboard_by_uid")
+    );
+    let stale = mcp
+        .call(
+            "create_folder",
+            account(json!({"title":"blocked", "confirm":true})),
+            false,
+        )
+        .await;
+    assert!(stale.to_string().contains("disabled"));
+    assert_eq!(non_get_count(&fixture), 0);
+    policy.enabled_categories.push("Dashboard".into());
+    policy.enabled_categories.push("Snapshot".into());
+    policy.disabled_tools.push("grafana_create_snapshot".into());
+    policy.revision += 1;
+    sqlx::query("UPDATE tool_policy SET policy_json=?1, revision=?2 WHERE id=1")
+        .bind(serde_json::to_string(&policy).unwrap())
+        .bind(policy.revision)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let resumed = mcp.request("tools/list", json!({})).await;
+    let list = resumed["result"]["tools"].as_array().unwrap();
+    assert_eq!(list.len(), 35);
+    assert!(list.iter().any(|t| t["name"] == "grafana_get_snapshot"));
+    assert!(list.iter().any(|t| t["name"] == "grafana_create_snapshot"));
+    // Tool-level execution exclusion never becomes a catalog exclusion.
+    let rejected = mcp
+        .call("create_snapshot", account(json!({"name":"blocked"})), false)
+        .await;
+    assert!(rejected.to_string().contains("disabled"));
+    assert_eq!(non_get_count(&fixture), 0);
+    pool.close().await;
 }
 
 #[tokio::test]

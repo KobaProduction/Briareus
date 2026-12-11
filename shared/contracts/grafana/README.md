@@ -5,5 +5,9 @@ The catalog contains tool name, category, conservative read-only annotation and
 declared discovery dependencies, not full MCP schemas. The native Hand checks
 the entire projection against its registered tools and upstream inventory on
 startup; changed capabilities require updating this catalog and its contract
-tests. The same predicate drives discovery and invocation. The UI preview is
-advisory; the Hand enforces current authority. Existing account resolution and audit ownership transfer remains tracked in #594.
+tests. Module membership controls discovery: every read/write method in an enabled
+module appears in the MCP catalog, while every method in a disabled module
+disappears. Per-tool execution exclusions and write permissions do **not**
+control discovery. Invocation authority is checked separately using the
+current owner policy, including per-tool `deny` / `ask` / `allow` overrides.
+The UI preview is advisory; the Hand enforces current authority. Existing account resolution and audit ownership transfer remains tracked in #594.

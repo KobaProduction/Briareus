@@ -67,31 +67,41 @@ management client of the fixed private, service-token-authenticated policy
 endpoint. Policy scope is node-wide, not per-account.
 Core groups (connection, metrics, search, dashboards, datasources, stored
 panel queries, navigation and alerting) are enabled by default in read-only
-mode. Optional categories and writes are opt-in. Write operations still
-require provider RBAC and explicit confirmation.
+mode. Optional categories and writes are opt-in. The administrator chooses
+**Deny execution**, **Ask in chat** or **Allow automatically** for writes;
+permissions always remain scoped to enabled modules and individual exclusions.
+Write operations still require provider RBAC and their own explicit confirmation.
 
 The [shared Grafana policy contract](https://github.com/KobaProduction/Briareus/blob/v1/shared/contracts/grafana/README.md)
-owns the classified catalog and common admission predicate. `tools/list` publishes all 145 supported tools whenever the owner policy can
-be read, including disabled writes; `tools/call` independently reads the latest
-owner policy and rejects disabled methods with an explicit Control Panel settings
-message. No provider request is made for denied calls, and an unavailable owner
+owns the classified catalog and common admission predicate. `tools/list`
+publishes **all read/write tools in enabled modules**, independently of
+write permissions and individual tool-execution exclusions. Disabled modules
+remove every one of their tools from discovery. The current default modules
+publish 31 tools (24 allowed reads and seven denied writes), not the complete
+145-tool inventory. `tools/call` checks current policy and rejects disabled
+modules, forbidden individual tools and unapproved writes before contacting
+Grafana. In Ask mode an eligible write prompts for one-time consent through
+MCP Elicitation, or fails closed on clients that cannot request consent. No provider request is made for denied calls, and an unavailable owner
 policy still fails closed at discovery and invocation. Administrators can exclude individual tools within an
 enabled category. Group switch, exclusions, writes and dependencies intersect.
 The Hand checks its classified inventory against actual tool metadata at
 startup. Policy reads fail closed on owner-storage failure, not on absence of
-Control Panel. Account resolution still uses the Panel and remains
-separate migration debt under #594. Public MCP invocation audit has moved
+Control Panel. Account resolution uses Grafana Hand-owned encrypted account state, independently
+of the Control Panel. Owner-local provider credentials and policy remain
+authoritative without the administration UI/API. Public MCP invocation audit has moved
 to Gateway; Grafana continues direct OTLP export and owner-managed policy.
 
 The connection editor groups the full 145-tool inventory by user task, with
 expandable categories, individual exclusions and an effective-admission count.
-The core read-only preset **admits** 24 tools without individual exclusions,
-while the full 145-tool catalog stays discoverable. Actual saved settings may differ. Presets do
+The core read-only preset **publishes** 31 tools and **admits** 24 reads;
+all 145 supported tools remain visible in the Control Panel administrator
+view, not in agent context. Individual per-tool denial disables execution
+without hiding the tool as long as its module remains enabled. Actual saved settings may differ. Presets do
 not clear individual exclusions or implicitly grant writes. Revision-checked
 updates preserve exclusions omitted by older UI clients. Saving does not
-restart Grafana or change its datasources. Tool discoverability no longer changes after a policy update, so refreshing the
-MCP client is not required merely to reveal a disabled tool. Invocations still
-check the latest policy; existing MCP clients may separately cache the catalog. Changes govern new invocations, not already admitted operations.
+restart Grafana or change its datasources. Tool discoverability changes with owner policy; clients may need to refresh
+their MCP tool catalog after policy changes. Invocations always check the latest
+policy, including previously cached tool names. Changes govern new invocations, not already admitted operations.
 
 ### Existing policy cutover
 

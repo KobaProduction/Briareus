@@ -36,8 +36,10 @@ The Grafana connection account editor has a Permissions section that is a
 client of the Grafana Hand's private management contract. The Hand owns durable policy in its own PostgreSQL schema,
 including enabled categories, individual tool exclusions, write permission and
 revision. The panel displays the full supported inventory and effective permitted-call
-count; the Hand lists all supported tools when its policy is readable, but
-independently rejects disallowed calls before reaching Grafana. Stale updates return HTTP 409. An older UI
+count; the Hand lists all read and write tools of enabled modules while the
+full inventory stays in the administrator editor. Write permissions and
+per-tool execution denials do not change discovery; the Hand independently
+rejects forbidden calls before reaching Grafana. Stale updates return HTTP 409. An older UI
 omitting the exclusions cannot clear them. The owner policy is common to all Grafana connections on the node; no
 per-account grant is fabricated.
 

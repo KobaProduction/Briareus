@@ -1,3 +1,4 @@
+mod consent;
 mod grafana;
 mod mcp;
 

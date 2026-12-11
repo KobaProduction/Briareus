@@ -9,9 +9,12 @@ export interface GrafanaToolRule {
   requires_categories?: string[]
   requires_any_tools?: string[]
 }
+export type GrafanaWritePermission = "deny" | "ask" | "allow"
 export interface GrafanaPolicy {
   enabled_categories: string[]
   writes_enabled: boolean
+  ask_for_write_permission?: boolean
+  write_permissions?: Record<string, GrafanaWritePermission>
   revision: number
   disabled_tools?: string[]
 }
@@ -20,6 +23,7 @@ export interface GrafanaPolicySnapshot extends GrafanaPolicy {
   core_categories: string[]
   available_tools?: GrafanaToolRule[]
   effective_tools?: string[]
+  published_tools?: string[]
 }
 
 export interface SignozGrant {
