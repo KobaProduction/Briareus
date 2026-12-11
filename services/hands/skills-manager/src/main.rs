@@ -1,6 +1,7 @@
 //! Skills Manager composition root; Gateway remains the public authorization owner.
 mod config;
 mod mcp;
+mod polling;
 mod webhook;
 
 use std::{net::SocketAddr, sync::Arc};
@@ -87,12 +88,9 @@ async fn main() -> anyhow::Result<()> {
     let store = SkillStore::new(db.clone());
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(config.telemetry)).await??;
-    let identity_key = briareus_skills_contracts::SkillsIdentityKey::new(
-        &config.service_token,
-        &config.discovery.environment,
-    );
-    let handler = SkillsManager::new(store.clone(), telemetry.clone()).with_identity(identity_key);
+    let handler = SkillsManager::new(store.clone(), telemetry.clone());
     let webhook_app = webhook::router(store.clone(), &config.service_token)?;
+    let polling_task = tokio::spawn(polling::worker(store.clone()));
     let app = hand_router(
         handler,
         store,
@@ -115,6 +113,8 @@ async fn main() -> anyhow::Result<()> {
         None
     };
     let result = serve_endpoints(config.listen, app, webhook_app).await;
+    polling_task.abort();
+    let _ = polling_task.await;
     let _ = stop.send(true);
     if let Some(registration) = registration {
         let _ = registration.await;

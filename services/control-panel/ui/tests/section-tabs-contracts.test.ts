@@ -41,7 +41,6 @@ describe("shared SectionTabs native Reka semantics (#598)", () => {
     ["pages/services/web/playwright/PlaywrightPage.vue", ["BrowserOperator", "ManagedSessions"]],
     ["pages/settings/SettingsPage.vue", ["InterfaceSettingsPanel", "TelemetryPanel"]],
     ["widgets/provider-configuration/ProviderConfiguration.vue", ["AccountsPanel", "VcsPolicyPanel", "GrafanaPolicyPanel", "SignozPolicyPanel"]],
-    ["pages/services/knowledge/skills-manager/SkillsManagerPage.vue", ["SkillPermissionsPanel"]],
   ]
   for (const [path, contentTags] of consumers) {
     test(path + " provides the active panel inside SectionTabs", () => {
@@ -54,12 +53,10 @@ describe("shared SectionTabs native Reka semantics (#598)", () => {
     })
   }
 
-  test("Skills Manager permission editor keeps its visited/v-show lifecycle", () => {
+  test("Skills Manager intentionally uses one direct catalog screen", () => {
     const { source, template } = vue("pages/services/knowledge/skills-manager/SkillsManagerPage.vue")
-    expect(source).toContain('const permissionsVisited = ref(false)')
-    expect(source).toContain('watch(section, value => { if (value === "permissions") permissionsVisited.value = true })')
-    const permissions = find(find(template, "SectionTabs")[0], "SkillPermissionsPanel")[0]
-    expect(permissions).toBeTruthy()
-    expect((permissions!.props ?? []).some(prop => prop.name === "show")).toBe(true)
+    expect(find(template, "SectionTabs")).toHaveLength(0)
+    expect(find(template, "AppSelect")).toHaveLength(1)
+    expect(source).not.toContain("SkillPermissionsPanel")
   })
 })

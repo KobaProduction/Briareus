@@ -5,6 +5,7 @@ mod delegation;
 mod editor;
 mod export;
 mod import;
+pub mod polling;
 mod registry;
 pub mod routes;
 mod store;

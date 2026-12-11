@@ -57,7 +57,7 @@ test("webhook secret can be saved before activation without misleadingly enablin
   expect(webhookAutoUpdateEligible(disabled)).toBe(false)
   expect(canSaveWebhookSettings(config, true, false, "main", generatedSecret)).toBe(true)
   const edited = { ...source, revisions: [{ ...source.revisions[0]!, parent_revision: "previous" }] }
-  expect(webhookAutoUpdateEligible(edited)).toBe(false)
+  expect(webhookAutoUpdateEligible(edited)).toBe(true)
   expect(webhookAutoUpdateEligible({ ...source, active: null })).toBe(false)
   expect(webhookAutoUpdateEligible({ ...source, revisions: [{ ...source.revisions[0]!, approved: false }] })).toBe(false)
 })

@@ -1383,20 +1383,10 @@ async fn server_panel_wire() {
 
 mod fanout;
 
-#[tokio::test]
-async fn skills_admin_and_private_reader_boundary() {
-    use briareus_skills_registry::{SourceSpec, import_files};
+async fn seed_approved_skills_fixture(f: &Fixture) -> String {
+    use briareus_skills_registry::{Settings, SourceSpec, import_files};
     use std::collections::BTreeMap;
-    let f = Fixture::start().await;
-    let create = json!({"id":"fixture","repository":"example/workflows","marketplace_root":""});
-    let unauth = f
-        .http
-        .post(format!("{}{API}/skills/sources", f.base))
-        .json(&create)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    let create = json!({"id":"fixture","kind":"github","repository":"example/workflows","marketplace_root":""});
     let created = f
         .mutate(
             reqwest::Method::POST,
@@ -1407,7 +1397,7 @@ async fn skills_admin_and_private_reader_boundary() {
         .await;
     assert_eq!(created["generation"], 0);
     let spec: SourceSpec = serde_json::from_value(created["source"].clone()).unwrap();
-    let files:BTreeMap<_,_>=[
+    let files: BTreeMap<_,_> = [
         (".agents/plugins/marketplace.json",r#"{"plugins":[{"name":"fixture","source":{"source":"local","path":"plugins/fixture"}}]}"#),
         ("plugins/fixture/plugin.json",r#"{"name":"fixture","version":"1","skills":"skills"}"#),
         ("plugins/fixture/skills/demo/SKILL.md","---\nname: demo\ndescription: Fixture skill\n---\nApproved instructions.\n"),
@@ -1418,127 +1408,124 @@ async fn skills_admin_and_private_reader_boundary() {
         .stage_snapshot("fixture", 0, snapshot)
         .await
         .unwrap();
-    let private = format!("{}/internal/skills/sources", f.base);
-    let r = f
-        .http
-        .get(&private)
-        .bearer_auth(TOKEN)
-        .send()
+    f.skills_store
+        .activate("fixture", 1, digest.clone())
         .await
         .unwrap();
-    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
-    let r = f
-        .http
-        .get(&private)
-        .bearer_auth(SERVICE)
-        .send()
+    f.skills_store
+        .configure(
+            "fixture",
+            2,
+            Settings {
+                enabled: true,
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
-    assert_eq!(r.status(), StatusCode::OK);
-    assert_eq!(r.json::<Value>().await.unwrap(), json!([]));
-    let candidate = f
-        .get(&format!("/skills/sources/fixture/review?revision={digest}"))
-        .await;
-    assert_eq!(candidate[0]["name"], "demo");
-    f.mutate(
-        reqwest::Method::POST,
-        "/skills/sources/fixture/activate",
-        json!({"generation":1,"revision":digest}),
-        StatusCode::OK,
-    )
-    .await;
-    f.mutate(
-        reqwest::Method::PUT,
-        "/skills/sources/fixture/settings",
-        json!({"generation":2,"settings":{"enabled":true}}),
-        StatusCode::OK,
-    )
-    .await;
-    let r = f
-        .http
-        .get(&private)
-        .bearer_auth(SERVICE)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.json::<Value>().await.unwrap()[0]["source"], "fixture");
-    // The binary export remains a protected, explicit route; no public writer.
-    let export_path = "/skills/sources/fixture/export";
-    let mut export =
-        json!({"generation":3,"revision":digest,"target":{"kind":"package","package":"fixture"}});
+    digest
+}
+
+#[tokio::test]
+async fn skills_admin_and_private_reader_boundary() {
+    let f = Fixture::start().await;
+    let create = json!({"id":"fixture","kind":"github","repository":"example/workflows","marketplace_root":""});
     let unauth = f
         .http
-        .post(format!("{}{API}{export_path}", f.base))
-        .json(&export)
+        .post(format!("{}{API}/skills/sources", f.base))
+        .json(&create)
         .send()
         .await
         .unwrap();
     assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
-    let refused = f
-        .req(reqwest::Method::POST, export_path)
-        .json(&export)
-        .send()
-        .await
-        .unwrap();
-    assert!(refused.status().is_client_error());
-    assert_ne!(
-        refused
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok()),
-        Some("application/zip")
-    );
-    export["allow_private"] = json!(true);
-    let downloaded = f
-        .req(reqwest::Method::POST, export_path)
-        .json(&export)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(downloaded.status(), StatusCode::OK);
-    assert_eq!(downloaded.headers()["content-type"], "application/zip");
-    assert_eq!(downloaded.headers()["cache-control"], "no-store");
-    let archive = downloaded.bytes().await.unwrap();
-    assert!(archive.starts_with(b"PK\x03\x04"));
-    assert!(
-        archive
-            .windows(b"Approved instructions.".len())
-            .any(|w| w == b"Approved instructions.")
-    );
-    assert!(
-        archive
-            .windows(b"plugin.json".len())
-            .any(|w| w == b"plugin.json")
-    );
-    export["generation"] = json!(2);
-    f.mutate(
-        reqwest::Method::POST,
-        export_path,
-        export,
-        StatusCode::CONFLICT,
-    )
-    .await;
+    let digest = seed_approved_skills_fixture(&f).await;
+    check_skills_private_reads(&f, &digest).await;
+    check_skills_disable(&f, &digest).await;
+    check_skills_reenable(&f).await;
+}
 
+async fn check_skills_private_reads(f: &Fixture, digest: &str) {
+    let private = format!("{}/internal/skills/sources", f.base);
+    assert_eq!(
+        f.http
+            .get(&private)
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let reader = f
+        .http
+        .get(&private)
+        .bearer_auth(SERVICE)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reader.status(), StatusCode::OK);
+    assert_eq!(
+        reader.json::<Value>().await.unwrap()[0]["source"],
+        "fixture"
+    );
+    let browser = f
+        .get(&format!("/skills/sources/fixture/review?revision={digest}"))
+        .await;
+    assert_eq!(browser[0]["name"], "demo");
     let url =
         format!("{private}/fixture/read?revision={digest}&package=fixture&name=demo&path=SKILL.md");
-    let r = f.http.get(&url).bearer_auth(SERVICE).send().await.unwrap();
-    assert_eq!(r.status(), StatusCode::OK);
+    let read = f.http.get(&url).bearer_auth(SERVICE).send().await.unwrap();
+    assert_eq!(read.status(), StatusCode::OK);
     assert!(
-        r.json::<Value>().await.unwrap()["data"]
+        read.json::<Value>().await.unwrap()["data"]
             .as_str()
             .unwrap()
             .contains("Approved instructions.")
     );
+}
+
+async fn check_skills_disable(f: &Fixture, digest: &str) {
+    let private = format!("{}/internal/skills/sources", f.base);
+    let url =
+        format!("{private}/fixture/read?revision={digest}&package=fixture&name=demo&path=SKILL.md");
+    let visibility = "/skills/sources/fixture/visibility";
+    let disabled = f.mutate(reqwest::Method::PUT,visibility,
+        json!({"generation":3,"target":{"kind":"skill","package":"fixture","name":"demo"},"enabled":false}),StatusCode::OK).await;
+    assert_eq!(
+        disabled["settings"]["disabled_skills"],
+        json!(["fixture/demo"])
+    );
+    let bootstrap = format!("{private}/fixture/bootstrap");
+    let result: Value = f
+        .http
+        .get(&bootstrap)
+        .bearer_auth(SERVICE)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(result["skills"], json!([]));
+    f.mutate(reqwest::Method::PUT,visibility,
+        json!({"generation":4,"target":{"kind":"skill","package":"fixture","name":"demo"},"enabled":true}),StatusCode::OK).await;
     f.mutate(
         reqwest::Method::PUT,
-        "/skills/sources/fixture/settings",
-        json!({"generation":3,"settings":{"enabled":false}}),
+        visibility,
+        json!({"generation":5,"target":{"kind":"package","package":"fixture"},"enabled":false}),
+        StatusCode::OK,
+    )
+    .await;
+    f.mutate(
+        reqwest::Method::PUT,
+        visibility,
+        json!({"generation":6,"target":{"kind":"source"},"enabled":false}),
         StatusCode::OK,
     )
     .await;
     assert_eq!(
         f.http
-            .get(url)
+            .get(&url)
             .bearer_auth(SERVICE)
             .send()
             .await
@@ -1548,229 +1535,113 @@ async fn skills_admin_and_private_reader_boundary() {
     );
 }
 
-#[tokio::test]
-async fn skills_local_editor_http_contract() {
-    let f = Fixture::start().await;
-    let base = "/skills/sources/local-fixture";
-    let created = f
-        .mutate(
-            reqwest::Method::POST,
-            "/skills/sources",
-            json!({"id":"local-fixture","kind":"local"}),
-            StatusCode::OK,
-        )
-        .await;
-    assert_eq!(created["source"]["kind"], "local");
-    let payload = json!({"generation":0,"parent":null,"edit":{
-        "operation":"create_skill","package":"local","name":"demo",
-        "description":"Local workflow","body":"Original instructions."
-    }});
-    let draft_path = format!("{base}/draft");
-    let unauth = f
+async fn check_skills_reenable(f: &Fixture) {
+    let visibility = "/skills/sources/fixture/visibility";
+    let private = format!("{}/internal/skills/sources", f.base);
+    let bootstrap = format!("{private}/fixture/bootstrap");
+    f.mutate(
+        reqwest::Method::PUT,
+        visibility,
+        json!({"generation":7,"target":{"kind":"source"},"enabled":true}),
+        StatusCode::OK,
+    )
+    .await;
+    f.mutate(
+        reqwest::Method::PUT,
+        visibility,
+        json!({"generation":8,"target":{"kind":"package","package":"fixture"},"enabled":true}),
+        StatusCode::OK,
+    )
+    .await;
+    let visible: Value = f
         .http
-        .post(format!("{}{API}{draft_path}", f.base))
-        .json(&payload)
+        .get(&bootstrap)
+        .bearer_auth(SERVICE)
         .send()
         .await
+        .unwrap()
+        .json()
+        .await
         .unwrap();
-    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
-    let first = f
-        .mutate(
-            reqwest::Method::POST,
-            &draft_path,
-            payload.clone(),
-            StatusCode::OK,
-        )
-        .await;
-    let digest = first["revisions"][0]["digest"].as_str().unwrap();
-    assert_eq!(first["active"], Value::Null);
-    assert_eq!(first["revisions"][0]["commit"], Value::Null);
+    assert_eq!(visible["skills"].as_array().unwrap().len(), 1);
+    f.mutate(reqwest::Method::PUT,visibility,
+        json!({"generation":9,"target":{"kind":"package","package":"not-in-source"},"enabled":true}),StatusCode::NOT_FOUND).await;
     f.mutate(
-        reqwest::Method::POST,
-        &draft_path,
-        payload,
+        reqwest::Method::PUT,
+        visibility,
+        json!({"generation":8,"target":{"kind":"source"},"enabled":true}),
         StatusCode::CONFLICT,
     )
     .await;
-    f.mutate(
-        reqwest::Method::POST,
-        &format!("{base}/activate"),
-        json!({"generation":1,"revision":digest}),
-        StatusCode::OK,
-    )
-    .await;
-    f.mutate(reqwest::Method::PUT,&format!("{base}/settings"),json!({"generation":2,"settings":{
-        "enabled":true,"mandatory":[{"skill":{"package":"local","name":"demo"},"scope":{"kind":"all"},"priority":5}]
-    }}),StatusCode::OK).await;
-    let original = format!(
-        "{}/internal/skills/sources/local-fixture/read?revision={digest}&package=local&name=demo&path=SKILL.md",
-        f.base
-    );
-    let second = f
-        .mutate(
-            reqwest::Method::POST,
-            &draft_path,
-            json!({"generation":3,"parent":digest,"edit":{
-                "operation":"put_text","skill":{"package":"local","name":"demo"},"path":"SKILL.md",
-                "text":"---\nname: demo\ndescription: Revised workflow\n---\nRevised instructions."
-            }}),
-            StatusCode::OK,
-        )
-        .await;
-    let new_digest = second["revisions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["digest"] != digest)
-        .unwrap()["digest"]
-        .as_str()
-        .unwrap();
-    assert_eq!(second["active"], digest);
-    let read = f
-        .http
-        .get(&original)
-        .bearer_auth(SERVICE)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(read.status(), StatusCode::OK);
-    assert!(
-        read.json::<Value>().await.unwrap()["data"]
-            .as_str()
-            .unwrap()
-            .contains("Original instructions.")
-    );
-    let review = f.get(&format!("{base}/review?revision={new_digest}")).await;
-    assert_eq!(review[0]["description"], "Revised workflow");
-    assert_eq!(review[0]["parent_revision"], digest);
-    f.mutate(
-        reqwest::Method::POST,
-        &format!("{base}/activate"),
-        json!({"generation":4,"revision":new_digest}),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(
-        f.http
-            .get(&original)
-            .bearer_auth(SERVICE)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
-    let disabled=f.mutate(reqwest::Method::PUT,&format!("{base}/settings"),json!({"generation":5,"settings":{
-        "enabled":true,"disabled_skills":["local/demo"],"mandatory":[{"skill":{"package":"local","name":"demo"},"scope":{"kind":"all"},"priority":5}]
-    }}),StatusCode::OK).await;
-    assert_eq!(
-        disabled["settings"]["mandatory"].as_array().unwrap().len(),
-        1
-    );
-    let url = format!("{}/internal/skills/sources/local-fixture/bootstrap", f.base);
-    let bootstrap = f
-        .http
-        .get(&url)
-        .bearer_auth(SERVICE)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-    assert_eq!(bootstrap["skills"], json!([]));
-    assert_eq!(bootstrap["mandatory"], json!([]));
-    f.mutate(reqwest::Method::PUT,&format!("{base}/settings"),json!({"generation":6,"settings":{
-        "enabled":true,"mandatory":[{"skill":{"package":"local","name":"demo"},"scope":{"kind":"all"},"priority":5}]
-    }}),StatusCode::OK).await;
-    let bootstrap = f
-        .http
-        .get(&url)
-        .bearer_auth(SERVICE)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-    assert_eq!(bootstrap["skills"][0]["revision"], new_digest);
-    assert_eq!(bootstrap["mandatory"][0]["priority"], 5);
+    assert_eq!(f.skills_store.info("fixture").await.unwrap().generation, 9);
 }
 
 #[tokio::test]
-async fn skills_grants_are_browser_only_and_operator_identity_is_not_caller_controlled() {
-    use briareus_skills_contracts::*;
+async fn skills_retired_local_editor_policy_and_export_routes_fail_closed() {
     let f = Fixture::start().await;
-    let key = SkillsIdentityKey::new("fixture-token", "fixture-node").unwrap();
-    let actor = key
-        .verify(
-            &key.issue("agent", "client", "Agent", unix_now().unwrap() + 600)
-                .unwrap(),
+    let local = f
+        .mutate(
+            reqwest::Method::POST,
+            "/skills/sources",
+            json!({"id":"local-fixture","kind":"local","repository":"","marketplace_root":""}),
+            StatusCode::UNPROCESSABLE_ENTITY,
         )
-        .unwrap();
-    f.skills_store.observe_client(&actor).await.unwrap();
-    let before = f.skills_store.delegation_state().await.unwrap();
-    let path = format!("/skills/permissions/{}", actor.client().id);
-    let payload = GrantUpdate {
-        generation: before.generation,
-        grants: vec![SkillGrant {
-            permission: SkillPermission::Edit,
-            scope: GrantScope::source("fixture"),
-        }],
-        updates_enabled: None,
-        forget: false,
-    };
-    for (method, suffix) in [
+        .await;
+    assert!(local.get("error").is_some());
+    for (method, path) in [
+        (reqwest::Method::POST, "/skills/sources/fixture/stage"),
+        (reqwest::Method::POST, "/skills/sources/fixture/draft"),
+        (reqwest::Method::POST, "/skills/sources/fixture/activate"),
+        (reqwest::Method::PUT, "/skills/sources/fixture/settings"),
+        (reqwest::Method::POST, "/skills/sources/fixture/export"),
+        (reqwest::Method::DELETE, "/skills/sources/fixture/revision"),
         (reqwest::Method::GET, "/skills/permissions"),
-        (reqwest::Method::GET, "/skills/sources"),
-        (reqwest::Method::POST, "/skills/sources/fixture/sync"),
-        (reqwest::Method::PUT, path.as_str()),
+        (reqwest::Method::PUT, "/skills/permissions/client"),
     ] {
         let response = f
-            .http
-            .request(method, format!("{}{API}{suffix}", f.base))
-            .bearer_auth(TOKEN)
-            .header("Origin", ORIGIN)
-            .json(&payload)
+            .req(method, path)
+            .json(&json!({"generation":0}))
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
     }
-    assert_eq!(f.skills_store.delegation_state().await.unwrap(), before);
-    // The operator endpoint must forward the verified session principal.
-    // The fixture has no enabled approved GitHub source, so no sync occurs.
-    let browser_sync = f
-        .req(reqwest::Method::POST, "/skills/sources/fixture/sync")
+    let sources = f.get("/skills/sources").await;
+    assert_eq!(sources, json!([]));
+}
+
+#[tokio::test]
+async fn skills_mutating_routes_reject_external_bearers_and_fake_operator() {
+    use briareus_skills_contracts::*;
+    let f = Fixture::start().await;
+    let state = f.skills_store.delegation_state().await.unwrap();
+    for (method, path) in [
+        (reqwest::Method::GET, "/skills/sources"),
+        (reqwest::Method::POST, "/skills/sources/fixture/import"),
+        (reqwest::Method::POST, "/skills/sources/fixture/sync"),
+        (reqwest::Method::PUT, "/skills/sources/fixture/visibility"),
+    ] {
+        let response = f
+            .http
+            .request(method, format!("{}{API}{path}", f.base))
+            .bearer_auth(TOKEN)
+            .header("Origin", ORIGIN)
+            .json(&json!({"generation":0,"target":{"kind":"source"},"enabled":true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    let bogus = f
+        .req(reqwest::Method::POST, "/skills/sources/fixture/import")
         .header(SKILLS_OPERATOR_HEADER, principal_key("forged", "operator"))
-        .json(&serde_json::json!({"generation":0}))
+        .json(&json!({"generation":0}))
         .send()
         .await
         .unwrap();
-    assert_eq!(browser_sync.status(), StatusCode::NOT_FOUND);
-    let response = f
-        .req(reqwest::Method::PUT, &path)
-        .header(SKILLS_OPERATOR_HEADER, principal_key("forged", "operator"))
-        .json(&payload)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "{}",
-        response.text().await.unwrap()
-    );
-    let after = f.skills_store.delegation_state().await.unwrap();
-    assert_eq!(after.clients[0].grants, payload.grants);
-    assert_eq!(
-        after.events.last().unwrap().actor,
-        principal_key("fixture-sub", "fixture")
-    );
-    assert_eq!(
-        f.get("/skills/permissions").await["generation"],
-        after.generation
-    );
+    assert_eq!(bogus.status(), StatusCode::NOT_FOUND);
+    assert_eq!(f.skills_store.delegation_state().await.unwrap(), state);
+    assert_eq!(f.get("/skills/sources").await, json!([]));
 }
 
 #[tokio::test]

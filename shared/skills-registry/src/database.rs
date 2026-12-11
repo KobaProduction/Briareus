@@ -136,6 +136,10 @@ impl Database {
                     .execute(&mut *tx)
                     .await
                     .map_err(|_| anyhow!("Skills Manager webhook schema initialization failed"))?;
+                sqlx::raw_sql(include_str!("polling.sql"))
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| anyhow!("Skills Manager polling schema initialization failed"))?;
                 tx.commit().await?;
             }};
         }
@@ -185,10 +189,16 @@ impl Database {
                 sqlx::raw_sql(include_str!("webhook.sql"))
                     .execute(&mut *tx)
                     .await?;
+                sqlx::raw_sql(include_str!("polling.sql"))
+                    .execute(&mut *tx)
+                    .await?;
                 tx.commit().await?;
             }
             Self::Sqlite(pool) => {
                 sqlx::raw_sql(include_str!("webhook.sql"))
+                    .execute(pool)
+                    .await?;
+                sqlx::raw_sql(include_str!("polling.sql"))
                     .execute(pool)
                     .await?;
             }

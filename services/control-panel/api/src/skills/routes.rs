@@ -8,30 +8,24 @@ use axum::{
     Router,
     extract::{Request, State},
     response::Response,
-    routing::{delete, get, post, put},
+    routing::{get, post, put},
 };
 
 pub(crate) fn admin_routes() -> Router<AdminState> {
     Router::new()
-        .route("/admin/api/skills/permissions", get(admin))
-        .route("/admin/api/skills/permissions/{client}", put(admin))
         .route("/admin/api/skills/sources", get(admin).post(admin))
-        .route(
-            "/admin/api/skills/sources/{source}",
-            get(admin).delete(admin),
-        )
-        .route("/admin/api/skills/sources/{source}/stage", post(admin))
+        .route("/admin/api/skills/sources/{source}", get(admin))
+        .route("/admin/api/skills/sources/{source}/import", post(admin))
         .route("/admin/api/skills/sources/{source}/sync", post(admin))
+        .route("/admin/api/skills/sources/{source}/visibility", put(admin))
+        .route(
+            "/admin/api/skills/sources/{source}/polling",
+            get(admin).put(admin),
+        )
         .route(
             "/admin/api/skills/sources/{source}/webhook",
             get(admin).put(admin),
         )
-        .route("/admin/api/skills/sources/{source}/upstream", get(admin))
-        .route("/admin/api/skills/sources/{source}/export", post(admin))
-        .route("/admin/api/skills/sources/{source}/draft", post(admin))
-        .route("/admin/api/skills/sources/{source}/activate", post(admin))
-        .route("/admin/api/skills/sources/{source}/settings", put(admin))
-        .route("/admin/api/skills/sources/{source}/revision", delete(admin))
         .route("/admin/api/skills/sources/{source}/review", get(admin))
         .route(
             "/admin/api/skills/sources/{source}/review/files",
@@ -65,9 +59,10 @@ async fn relay(
         .await
         .map_err(|_| ApiError::validation("invalid request body"))?;
     let operator = if from == "/admin/api/skills/"
-        && (suffix.starts_with("permissions/")
+        && (suffix.ends_with("/import")
             || suffix.ends_with("/sync")
-            || (parts.method == axum::http::Method::PUT && suffix.ends_with("/webhook")))
+            || (parts.method == axum::http::Method::PUT
+                && (suffix.ends_with("/webhook") || suffix.ends_with("/polling"))))
     {
         let principal = parts
             .extensions

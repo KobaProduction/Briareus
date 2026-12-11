@@ -9,20 +9,16 @@ delegated to the five owner Hands through fixed private typed clients.
 SQLite local fixtures and active administration tables are Panel-owned through SQLx and the versioned
 [native schema](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/migrations/README.md); revisions 0008–0009 retire Panel audit and historical owner-compatibility tables. No Python runtime is needed.
 
-The [Skills Manager Hand](../../hands/skills-manager/README.md) owns staged
-GitHub imports, revision approval, configuration and persisted snapshots.
-Control Panel forwards admitted administrative requests to the fixed
-private Hand origin with the node service token. It neither owns the skill
-domain nor queries the Hand-owned schema. Compatibility internal reader
-routes only forward reads; the Hand does not use them. Legacy migration
-0006 tables retain their original rows for recovery; the Hand freezes legacy
-writes when it commits the schema transfer. The
-browser administration route and schema are preserved. Skills administration
-(including grant changes) requires a verified Gateway browser-session ticket;
-ordinary external access bearers are rejected for these routes. The API
-derives the operator identity from the admitted principal, never a request
-header supplied by the caller. Grant persistence and enforcement belong to
-the [Hand](../../hands/skills-manager/README.md#delegated-administration-591).
+The [Skills Manager Hand](../../hands/skills-manager/README.md) is the
+independent owner of GitHub library imports, approved snapshots, source and
+skill availability, and signed webhook synchronization. The authenticated
+Panel API is only a typed proxy: source list/create, one-step import,
+operator sync, source/package/skill visibility, active content reads and
+write-only webhook settings. Retired Skills Manager draft, manual approval,
+policy, ZIP export, and per-client delegation routes are no longer exposed.
+The previous registry rows and metadata remain for recovery; no migration
+resets the owner schema. Verified Gateway browser sessions and node roles
+continue to protect every administration request.
 
 Gateway is the sole OIDC authority. API has no OIDC configuration, verifier,
 provider token exchange or provisioning credential. It uses the authenticated
@@ -118,10 +114,8 @@ Transport outage/recovery diagnostics use bounded OTLP attributes and stderr;
 sustained failures warn after 15 seconds, with reminders no more often than
 every 300 seconds.
 
-The authenticated Skills Manager proxy also forwards explicit upstream checks
-and local ZIP exports to the Hand. Only the export route accepts a bounded
-32 MiB binary response with ZIP media type and signature; other management
-responses retain their JSON limits. Export responses are non-cacheable.
+The authenticated Skills Manager proxy handles JSON source import, visibility,
+webhook configuration and active content reads. It has no ZIP download route.
 
 ## Server-owned SSD cache administration (#598)
 

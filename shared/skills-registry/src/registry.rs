@@ -1,5 +1,5 @@
-//! Versioned operator-owned registry state; persistence uses this typed domain.
-//! Staging does not publish; approval pins a content digest and preserves history.
+//! Typed active GitHub snapshots and legacy migration-compatible metadata.
+//! GitHub refresh retains only one active snapshot; digests protect reads.
 use super::*;
 use schemars::JsonSchema;
 use std::collections::{BTreeMap, BTreeSet};
@@ -212,9 +212,6 @@ impl SourceState {
             return Err(SkillError::Disabled);
         }
         let (_, active) = self.active_snapshot()?.ok_or(SkillError::Disabled)?;
-        if active.parent_revision.is_some() {
-            return Err(SkillError::Conflict);
-        }
         if snapshot.source != self.spec
             || snapshot.parent_revision.is_some()
             || snapshot.commit.is_none()
@@ -222,16 +219,30 @@ impl SourceState {
             return Err(SkillError::InvalidSource);
         }
         snapshot.validate()?;
-        if snapshot.commit == active.commit {
+        if snapshot.commit == active.commit
+            && active.parent_revision.is_none()
+            && self.revisions.len() == 1
+            && self.settings.mandatory.is_empty()
+            && self.settings.public_skills.is_empty()
+        {
             return Ok(None);
         }
-        self.settings.validate(Some(&snapshot))?;
+        let mut settings = self.settings.clone();
+        settings
+            .disabled_packages
+            .retain(|package| snapshot.packages.contains_key(package));
+        settings.disabled_skills.retain(|path| {
+            path.split_once('/')
+                .is_some_and(|(package, name)| snapshot.skill(package, name).is_ok())
+        });
+        // Legacy publication and mandatory-policy settings do not belong to
+        // the read-only GitHub mirror and must not block upstream changes.
+        settings.public_skills.clear();
+        settings.mandatory.clear();
+        settings.validate(Some(&snapshot))?;
         let digest = snapshot.digest()?;
-        let draft_parents: BTreeSet<String> = self
-            .revisions
-            .values()
-            .filter_map(|revision| revision.snapshot.parent_revision.clone())
-            .collect();
+        // GitHub is the source of truth. No stored history or editable drafts.
+        self.revisions.clear();
         self.revisions.insert(
             digest.clone(),
             Revision {
@@ -239,12 +250,8 @@ impl SourceState {
                 snapshot,
             },
         );
-        self.revisions.retain(|candidate, revision| {
-            candidate == &digest
-                || !revision.approved
-                || revision.snapshot.parent_revision.is_some()
-                || draft_parents.contains(candidate)
-        });
+
+        self.settings = settings;
         self.active = Some(digest.clone());
         self.generation = next;
         Ok(Some(digest))

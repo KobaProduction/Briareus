@@ -3,13 +3,13 @@
 use super::*;
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, Request, State},
+    extract::{Path, Query, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post, put},
+    routing::{get, post, put},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -73,6 +73,7 @@ pub fn router(store: SkillStore, token: &str) -> anyhow::Result<Router> {
     Ok(admin_routes()
         .merge(internal_routes())
         .merge(webhook_admin)
+        .merge(super::polling::admin_routes())
         .layer(middleware::from_fn_with_state(authorization, authorize))
         .with_state(store))
 }
@@ -80,31 +81,6 @@ pub fn router(store: SkillStore, token: &str) -> anyhow::Result<Router> {
 #[serde(deny_unknown_fields)]
 struct Generation {
     generation: u64,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Stage {
-    generation: u64,
-    commit: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Draft {
-    generation: u64,
-    parent: Option<String>,
-    edit: DraftEdit,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Activation {
-    generation: u64,
-    revision: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Configuration {
-    generation: u64,
-    settings: Settings,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,33 +130,18 @@ impl ReadQuery {
         }
     }
 }
-#[derive(Serialize)]
-struct Removed {
-    removed: bool,
-}
-
 fn admin_routes() -> Router<SkillStore> {
     Router::new()
-        .route("/private/skills/permissions", get(permissions))
-        .route("/private/skills/permissions/{client}", put(set_permissions))
         .route("/private/skills/sources", get(admin_sources).post(create))
+        .route("/private/skills/sources/{source}", get(info))
         .route(
-            "/private/skills/sources/{source}",
-            get(info).delete(remove_source),
+            "/private/skills/sources/{source}/import",
+            post(import_github),
         )
-        .route("/private/skills/sources/{source}/stage", post(stage))
         .route("/private/skills/sources/{source}/sync", post(sync))
-        .route("/private/skills/sources/{source}/upstream", get(upstream))
-        .route("/private/skills/sources/{source}/export", post(export))
         .route(
-            "/private/skills/sources/{source}/draft",
-            post(draft).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
-        )
-        .route("/private/skills/sources/{source}/activate", post(activate))
-        .route("/private/skills/sources/{source}/settings", put(configure))
-        .route(
-            "/private/skills/sources/{source}/revision",
-            delete(remove_revision),
+            "/private/skills/sources/{source}/visibility",
+            put(visibility),
         )
         .route("/private/skills/sources/{source}/review", get(review))
         .route(
@@ -202,28 +163,6 @@ fn internal_routes() -> Router<SkillStore> {
         .route("/private/skills/readers/sources/{source}/files", get(files))
         .route("/private/skills/readers/sources/{source}/read", get(read))
 }
-async fn permissions(
-    State(s): State<SkillStore>,
-) -> std::result::Result<Json<DelegationState>, ApiError> {
-    Ok(Json(s.delegation_state().await?))
-}
-async fn set_permissions(
-    State(s): State<SkillStore>,
-    Path(client): Path<String>,
-    headers: axum::http::HeaderMap,
-    Json(request): Json<GrantUpdate>,
-) -> std::result::Result<Json<DelegationState>, ApiError> {
-    let mut values = headers.get_all(SKILLS_OPERATOR_HEADER).iter();
-    let actor = values
-        .next()
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| valid_principal_key(v))
-        .ok_or(SkillError::Denied)?;
-    if values.next().is_some() {
-        return Err(SkillError::Denied.into());
-    }
-    Ok(Json(s.update_grants(actor, &client, request).await?))
-}
 async fn admin_sources(
     State(s): State<SkillStore>,
 ) -> std::result::Result<Json<Vec<SourceInfo>>, ApiError> {
@@ -233,6 +172,9 @@ async fn create(
     State(s): State<SkillStore>,
     Json(spec): Json<SourceSpec>,
 ) -> std::result::Result<Json<SourceInfo>, ApiError> {
+    if spec.kind != SourceKind::Github {
+        return Err(SkillError::InvalidSource.into());
+    }
     Ok(Json(s.create(spec).await?))
 }
 async fn info(
@@ -241,37 +183,72 @@ async fn info(
 ) -> std::result::Result<Json<SourceInfo>, ApiError> {
     Ok(Json(s.info(&source).await?))
 }
-async fn upstream(
-    State(s): State<SkillStore>,
-    Path(source): Path<String>,
-    Query(q): Query<Generation>,
-) -> std::result::Result<Json<UpstreamCommit>, ApiError> {
-    Ok(Json(s.upstream_commit(&source, q.generation).await?))
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VisibilityUpdate {
+    generation: u64,
+    enabled: bool,
+    target: VisibilityTarget,
 }
-async fn export(
-    State(s): State<SkillStore>,
-    Path(source): Path<String>,
-    Json(q): Json<ExportRequest>,
-) -> std::result::Result<Response, ApiError> {
-    let bytes = s.export(&source, q).await?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/zip"),
-            (header::CONTENT_DISPOSITION, "attachment"),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        bytes,
-    )
-        .into_response())
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum VisibilityTarget {
+    Source,
+    Package { package: String },
+    Skill { package: String, name: String },
 }
-async fn stage(
+
+async fn import_github(
     State(s): State<SkillStore>,
     Path(source): Path<String>,
-    Json(q): Json<Stage>,
+    Json(q): Json<Generation>,
 ) -> std::result::Result<Json<SourceInfo>, ApiError> {
-    Ok(Json(s.stage_github(&source, q.generation, q.commit).await?))
+    Ok(Json(s.import_github(&source, q.generation).await?))
 }
+
+async fn visibility(
+    State(s): State<SkillStore>,
+    Path(source): Path<String>,
+    Json(q): Json<VisibilityUpdate>,
+) -> std::result::Result<Json<SourceInfo>, ApiError> {
+    let current = s.info(&source).await?;
+    if current.generation != q.generation {
+        return Err(SkillError::Conflict.into());
+    }
+    let mut settings = current.settings;
+    let active = current.active.ok_or(SkillError::Disabled)?;
+    let skills = s.review(&source, &active).await?;
+    match q.target {
+        VisibilityTarget::Source => settings.enabled = q.enabled,
+        VisibilityTarget::Package { package } => {
+            if !skills.iter().any(|skill| skill.package == package) {
+                return Err(SkillError::NotFound.into());
+            }
+            if q.enabled {
+                settings.disabled_packages.remove(&package);
+            } else {
+                settings.disabled_packages.insert(package);
+            }
+        }
+        VisibilityTarget::Skill { package, name } => {
+            if !skills
+                .iter()
+                .any(|skill| skill.package == package && skill.name == name)
+            {
+                return Err(SkillError::NotFound.into());
+            }
+            let key = format!("{package}/{name}");
+            if q.enabled {
+                settings.disabled_skills.remove(&key);
+            } else {
+                settings.disabled_skills.insert(key);
+            }
+        }
+    }
+    Ok(Json(s.configure(&source, q.generation, settings).await?))
+}
+
 async fn sync(
     State(s): State<SkillStore>,
     Path(source): Path<String>,
@@ -292,47 +269,6 @@ async fn sync(
     Ok(Json(
         s.sync_github(&source, q.generation, None, Some(operator.to_owned()))
             .await?,
-    ))
-}
-async fn draft(
-    State(s): State<SkillStore>,
-    Path(source): Path<String>,
-    Json(q): Json<Draft>,
-) -> std::result::Result<Json<SourceInfo>, ApiError> {
-    Ok(Json(
-        s.stage_edit(&source, q.generation, q.parent, q.edit)
-            .await?,
-    ))
-}
-async fn activate(
-    State(s): State<SkillStore>,
-    Path(source): Path<String>,
-    Json(q): Json<Activation>,
-) -> std::result::Result<Json<SourceInfo>, ApiError> {
-    Ok(Json(s.activate(&source, q.generation, q.revision).await?))
-}
-async fn configure(
-    State(s): State<SkillStore>,
-    Path(source): Path<String>,
-    Json(q): Json<Configuration>,
-) -> std::result::Result<Json<SourceInfo>, ApiError> {
-    Ok(Json(s.configure(&source, q.generation, q.settings).await?))
-}
-async fn remove_source(
-    State(s): State<SkillStore>,
-    Path(source): Path<String>,
-    Query(q): Query<Generation>,
-) -> std::result::Result<Json<Removed>, ApiError> {
-    s.remove_source(&source, q.generation).await?;
-    Ok(Json(Removed { removed: true }))
-}
-async fn remove_revision(
-    State(s): State<SkillStore>,
-    Path(source): Path<String>,
-    Query(q): Query<Activation>,
-) -> std::result::Result<Json<SourceInfo>, ApiError> {
-    Ok(Json(
-        s.remove_revision(&source, q.generation, q.revision).await?,
     ))
 }
 async fn review(
@@ -402,4 +338,79 @@ async fn read(
         s.read(&source, &q.revision, &q.key(), &q.path, q.offset, q.limit)
             .await?,
     ))
+}
+
+#[cfg(test)]
+mod read_only_routes_tests {
+    use super::*;
+    use crate::database::{Database, DatabaseSettings};
+
+    #[tokio::test]
+    async fn private_routes_exclude_skill_editing_and_require_github_import() {
+        let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+            .await
+            .unwrap();
+        db.initialize_empty().await.unwrap();
+        db.prepare_webhooks().await.unwrap();
+        let store = SkillStore::new(db.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = format!("http://{}", listener.local_addr().unwrap());
+        let app = router(store, "fixture-service-token").unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for path in [
+            "/private/skills/permissions",
+            "/private/skills/permissions/client",
+            "/private/skills/sources/catalog/stage",
+            "/private/skills/sources/catalog/draft",
+            "/private/skills/sources/catalog/activate",
+            "/private/skills/sources/catalog/export",
+            "/private/skills/sources/catalog/revision",
+            "/private/skills/sources/catalog/upstream",
+        ] {
+            let response = client
+                .get(format!("{root}{path}"))
+                .bearer_auth("fixture-service-token")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND, "{path}");
+        }
+        let local = serde_json::json!({"id":"local-new","kind":"local","repository":"","marketplace_root":""});
+        let denied = client
+            .post(format!("{root}/private/skills/sources"))
+            .bearer_auth("fixture-service-token")
+            .json(&local)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+        let github = serde_json::json!({"id":"catalog","kind":"github","repository":"Example/Workflow","marketplace_root":""});
+        let created = client
+            .post(format!("{root}/private/skills/sources"))
+            .bearer_auth("fixture-service-token")
+            .json(&github)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.status(), reqwest::StatusCode::OK);
+        let stale_import = client
+            .post(format!("{root}/private/skills/sources/catalog/import"))
+            .bearer_auth("fixture-service-token")
+            .json(&serde_json::json!({"generation":123}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale_import.status(), reqwest::StatusCode::CONFLICT);
+        let pending_visibility = client
+            .put(format!("{root}/private/skills/sources/catalog/visibility"))
+            .bearer_auth("fixture-service-token")
+            .json(&serde_json::json!({"generation":0,"target":{"kind":"source"},"enabled":true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pending_visibility.status(), reqwest::StatusCode::NOT_FOUND);
+        server.abort();
+        db.close().await;
+    }
 }

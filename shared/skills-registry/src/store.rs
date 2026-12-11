@@ -82,6 +82,7 @@ const SNAPSHOT: &str = "SELECT snapshot_json FROM skill_revisions WHERE id=$1";
 const UPDATE: &str = "UPDATE skill_sources SET generation=$1,active_revision=$2,metadata_json=$3 WHERE id=$4 AND generation=$5";
 enum Change {
     Stage(Snapshot),
+    Install(Snapshot),
     Sync {
         snapshot: Snapshot,
         operator: Option<String>,
@@ -101,6 +102,62 @@ enum Change {
     RemoveSource,
 }
 type MigrationRow = (String, String, String, String);
+fn revision_insert(
+    source: &str,
+    state: &SourceState,
+    digest: &str,
+) -> Result<(String, String, String)> {
+    Ok((
+        format!("{source}:{digest}"),
+        digest.to_owned(),
+        serialize_snapshot(state.snapshot(digest)?)?,
+    ))
+}
+
+fn sync_snapshot(
+    state: &mut SourceState,
+    before: &SourceInfo,
+    expected: u64,
+    snapshot: Snapshot,
+) -> Result<Option<(String, Vec<String>)>> {
+    let previous_active = before.active.clone();
+    let revision = state.sync_upstream(expected, snapshot)?;
+    if revision.is_none() || state.info().active == previous_active {
+        return Ok(None);
+    }
+    let digest = revision.ok_or(SkillError::Integrity)?;
+    let updated = state.info();
+    let retired = before
+        .revisions
+        .iter()
+        .filter(|old| !updated.revisions.iter().any(|now| now.digest == old.digest))
+        .map(|old| old.digest.clone())
+        .collect();
+    Ok(Some((digest, retired)))
+}
+
+fn install_snapshot(
+    state: &mut SourceState,
+    expected: u64,
+    snapshot: Snapshot,
+) -> Result<Option<String>> {
+    let before = state.info();
+    if before.source.kind != SourceKind::Github
+        || before.active.is_some()
+        || snapshot.parent_revision.is_some()
+        || snapshot.commit.is_none()
+    {
+        return Err(SkillError::InvalidSource);
+    }
+    let digest = state.stage(expected, snapshot)?;
+    let new_revision = (state.info().generation != expected).then(|| digest.clone());
+    state.activate(state.info().generation, &digest)?;
+    let mut settings = state.info().settings;
+    settings.enabled = true;
+    state.configure(state.info().generation, settings)?;
+    Ok(new_revision)
+}
+
 fn validate_transfer(id: &str, info: SourceInfo, rows: &[MigrationRow]) -> Result<()> {
     let mut snapshots = BTreeMap::new();
     for (key, source, digest, body) in rows {
@@ -282,12 +339,22 @@ impl SkillStore {
         actor: Option<VerifiedSkillClient>,
         operator: Option<String>,
     ) -> Result<SourceInfo> {
+        if actor.is_some() == operator.is_some() {
+            return Err(SkillError::Denied);
+        }
         let branch = self.configured_branch(source).await?;
         self.sync_github_with_reference(source, expected, actor, operator, branch.as_deref())
             .await
     }
 
     /// Refresh the branch explicitly configured for this signed library webhook.
+    /* Internal reconciliation is not an operator action and creates no audit event. */
+    pub async fn sync_github_polling(&self, source: &str, expected: u64) -> Result<SourceInfo> {
+        let branch = self.configured_branch(source).await?;
+        self.sync_github_with_reference(source, expected, None, None, branch.as_deref())
+            .await
+    }
+
     pub async fn sync_github_branch(
         &self,
         source: &str,
@@ -310,7 +377,7 @@ impl SkillStore {
         operator: Option<String>,
         branch: Option<&str>,
     ) -> Result<SourceInfo> {
-        if actor.is_some() == operator.is_some()
+        if actor.is_some() && operator.is_some()
             || operator.as_ref().is_some_and(|id| !valid_principal_key(id))
         {
             return Err(SkillError::Denied);
@@ -345,7 +412,7 @@ impl SkillStore {
             .iter()
             .find(|r| Some(&r.digest) == before.active.as_ref())
             .ok_or(SkillError::Integrity)?;
-        if !current.approved || current.parent_revision.is_some() {
+        if !current.approved {
             return Err(SkillError::Conflict);
         }
 
@@ -355,7 +422,12 @@ impl SkillStore {
             }
             None => super::import::fetch_github_head(&before.source).await?,
         };
-        if current.commit.as_deref() == Some(commit.as_str()) {
+        if current.commit.as_deref() == Some(commit.as_str())
+            && current.parent_revision.is_none()
+            && before.revisions.len() == 1
+            && before.settings.public_skills.is_empty()
+            && before.settings.mandatory.is_empty()
+        {
             // No source mutation, but still reject a revoked client or a
             // stale generation after the potentially slow remote request.
             if self.info(source).await?.generation != expected {
@@ -761,26 +833,23 @@ impl SkillStore {
             Change::Draft { .. } | Change::DraftBatch { .. } | Change::Patch(_) => unreachable!(),
             Change::Sync { snapshot, operator } => {
                 operator_update = operator;
-                let original = before.active.clone();
-                let new_revision = state.sync_upstream(expected, snapshot)?;
-                if new_revision.is_none() || state.info().active == original {
+                let Some((digest, previous)) =
+                    sync_snapshot(&mut state, &before, expected, snapshot)?
+                else {
                     self.recheck_edit_authority(auth.as_ref()).await?;
                     return Ok(before);
-                }
-                let digest = new_revision.ok_or(SkillError::Integrity)?;
-                let updated = state.info();
-                retired = before
-                    .revisions
-                    .iter()
-                    .filter(|old| !updated.revisions.iter().any(|now| now.digest == old.digest))
-                    .map(|old| format!("{source}:{}", old.digest))
+                };
+                retired = previous
+                    .into_iter()
+                    .map(|old| format!("{source}:{old}"))
                     .collect();
                 if !before.revisions.iter().any(|r| r.digest == digest) {
-                    insert = Some((
-                        format!("{source}:{digest}"),
-                        digest.clone(),
-                        serialize_snapshot(state.snapshot(&digest)?)?,
-                    ));
+                    insert = Some(revision_insert(source, &state, &digest)?);
+                }
+            }
+            Change::Install(snapshot) => {
+                if let Some(digest) = install_snapshot(&mut state, expected, snapshot)? {
+                    insert = Some(revision_insert(source, &state, &digest)?);
                 }
             }
             Change::Stage(snapshot) => {
@@ -892,6 +961,32 @@ impl SkillStore {
             return Err(SkillError::Conflict);
         }
         Ok(bytes)
+    }
+
+    /// Import one GitHub library as an enabled, approved snapshot.
+    /// Source registration precedes this operation, but the revision and its
+    /// active enablement are committed in the same owner transaction.
+    pub async fn import_github(&self, source: &str, expected: u64) -> Result<SourceInfo> {
+        let _slot = self
+            .imports
+            .try_acquire()
+            .map_err(|_| SkillError::Unavailable)?;
+        let info = self.info(source).await?;
+        if info.generation != expected {
+            return Err(SkillError::Conflict);
+        }
+        if info.source.kind != SourceKind::Github || info.active.is_some() {
+            return Err(SkillError::InvalidSource);
+        }
+        let branch = self.configured_branch(source).await?;
+        let commit = match branch.as_deref() {
+            Some(reference) => {
+                super::import::fetch_github_head_ref(&info.source, reference).await?
+            }
+            None => super::import::fetch_github_head(&info.source).await?,
+        };
+        let snapshot = fetch_github_archive(info.source, commit).await?;
+        self.edit(source, expected, Change::Install(snapshot)).await
     }
 
     pub async fn stage_github(
@@ -1031,5 +1126,90 @@ impl SkillStore {
         self.full(source)
             .await?
             .review_read(revision, key, path, offset, limit)
+    }
+}
+
+#[cfg(test)]
+mod read_only_catalog_tests {
+    use super::*;
+    use crate::database::{Database, DatabaseSettings};
+
+    #[tokio::test]
+    async fn github_import_is_one_atomic_approved_enabled_snapshot() {
+        let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+            .await
+            .unwrap();
+        db.initialize_empty().await.unwrap();
+        let store = SkillStore::new(db.clone());
+        let spec = SourceSpec {
+            kind: SourceKind::Github,
+            id: "catalog".into(),
+            repository: "Example/Workflow".into(),
+            marketplace_root: String::new(),
+        };
+        let before = store.create(spec.clone()).await.unwrap();
+        let files: BTreeMap<String, Vec<u8>> = [
+            (".agents/plugins/marketplace.json", r#"{"plugins":[{"name":"example","source":{"source":"local","path":"plugins/example"}}]}"#),
+            ("plugins/example/plugin.json", r#"{"name":"example","version":"1","skills":"skills"}"#),
+            ("plugins/example/skills/demo/SKILL.md", "---\nname: demo\ndescription: Fixture skill\n---\nInstructions.\n"),
+        ]
+        .into_iter()
+        .map(|(path, content)| (path.to_owned(), content.as_bytes().to_vec()))
+        .collect();
+        let snapshot = import_files(spec.clone(), "a".repeat(40), files.clone()).unwrap();
+        let initial = store.info("catalog").await.unwrap();
+        assert_eq!(before, initial);
+        assert!(initial.active.is_none());
+        assert!(!initial.settings.enabled);
+        assert_eq!(
+            store
+                .edit("catalog", 1, Change::Install(snapshot.clone()))
+                .await,
+            Err(SkillError::Conflict)
+        );
+        assert_eq!(store.info("catalog").await.unwrap(), initial);
+        let imported = store
+            .edit("catalog", 0, Change::Install(snapshot.clone()))
+            .await
+            .unwrap();
+        assert_eq!(imported.generation, 3);
+        assert!(imported.settings.enabled);
+        assert_eq!(imported.revisions.len(), 1);
+        assert!(imported.revisions[0].approved);
+        assert_eq!(imported.active, Some(imported.revisions[0].digest.clone()));
+        let available = store.bootstrap("catalog", None).await.unwrap();
+        assert_eq!(available.skills.len(), 1);
+        assert_eq!(available.skills[0].name, "demo");
+        assert_eq!(
+            store
+                .edit("catalog", imported.generation, Change::Install(snapshot))
+                .await,
+            Err(SkillError::InvalidSource)
+        );
+        assert_eq!(store.info("catalog").await.unwrap(), imported);
+        let old_digest = imported.active.as_ref().unwrap().clone();
+        let replacement = import_files(spec, "b".repeat(40), files).unwrap();
+        let current = store
+            .edit(
+                "catalog",
+                imported.generation,
+                Change::Sync {
+                    snapshot: replacement,
+                    operator: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(current.revisions.len(), 1);
+        assert_ne!(current.active.as_ref(), Some(&old_digest));
+        assert!(matches!(
+            store.stored_snapshot("catalog", &old_digest).await,
+            Err(SkillError::NotFound)
+        ));
+        assert_eq!(
+            store.bootstrap("catalog", None).await.unwrap().skills.len(),
+            1
+        );
+        db.close().await;
     }
 }

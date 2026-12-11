@@ -49,18 +49,6 @@
       "max_nesting": 2,
       "args": 0
     },
-    "services/control-panel/api/src/acceptance.rs::skills_admin_and_private_reader_boundary#0": {
-      "lines": 163,
-      "branch_score": 0,
-      "max_nesting": 0,
-      "args": 0
-    },
-    "services/control-panel/api/src/acceptance.rs::skills_local_editor_http_contract#0": {
-      "lines": 147,
-      "branch_score": 0,
-      "max_nesting": 0,
-      "args": 0
-    },
     "services/control-panel/api/src/acceptance/fanout.rs::exercise_fanout#0": {
       "lines": 82,
       "branch_score": 1,
@@ -398,8 +386,8 @@
       "args": 0
     },
     "services/hands/skills-manager/src/mcp.rs::tests::private_streamable_http_lists_and_calls_read_only_tools#0": {
-      "lines": 363,
-      "branch_score": 8,
+      "lines": 244,
+      "branch_score": 6,
       "max_nesting": 2,
       "args": 0
     },
@@ -752,8 +740,8 @@
       "args": 3
     },
     "shared/skills-registry/src/store.rs::SkillStore::edit_authorized#0": {
-      "lines": 115,
-      "branch_score": 15,
+      "lines": 112,
+      "branch_score": 14,
       "max_nesting": 2,
       "args": 5
     },

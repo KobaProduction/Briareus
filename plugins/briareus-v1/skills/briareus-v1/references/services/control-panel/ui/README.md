@@ -226,10 +226,9 @@ claim a successful write; a successful retry closes the dialog and retains the
 existing notification contract. Account-conflict handling still offers the
 existing explicit reload action.
 
-Skills Manager's Add source and New skill forms likewise display their
-owner-reported error and mandatory refresh warning inside the open modal,
-and cannot be dismissed mid-mutation. These changes do not bypass the Skills
-Hand's revision, approval or permission checks. The browser-only
+Skills Manager's Connect GitHub source form retains errors and its exact
+source generation; a failed network import leaves a recoverable unimported
+source instead of claiming activation. The browser-only
 `tests/check-modal-feedback-598.html` fixture tests synthetic provider save
 failure, pending write, retry, keyboard close, and 320px RU geometry. Its
 fixture API is mocked and blocks production HTTP; it is not evidence that
@@ -416,62 +415,35 @@ unchanged.
 
 ### Skills Manager administration
 
-The Knowledge / Skills Manager screen is organized around direct tasks rather
-than an API representation: **Marketplace**, **Library**, **Versions**,
-**Policies** and **Permissions**. The source and active-version status are available in a compact toolbar;
-revision selection is in the Versions task view rather than a misleading
-"active version" drop-down. Exact revision digests and file hashes are behind
-explicit Technical details, not shown in the normal browsing path. Readable
-package and skill titles are presentation-only; the API still receives exact
-identifiers. The selected active version controls availability switches.
-A retained draft can be inspected but cannot be served until separately
-approved. When selected, switch controls are disabled with a focusable
-explanation, not shown as newly revoked settings.
+The Knowledge / Skills Manager screen is intentionally a **single focused
+catalog**, not an MCP skill authoring environment. The operator connects a
+public GitHub library, sees its packages and skill descriptions, enables or
+disables source/packages/skills, and optionally configures signed webhook
+updates or presses **Update library**. Imported content is authored in GitHub;
+no local editor, approval/revision UI, mandatory policy management,
+per-client permission grants, ZIP exporter, or plugin installation is exposed.
 
-Marketplace has compact package cards with a hover/focus summary, a click/touch
-popover of every skill and description, a one-click navigation to the filtered
-Library, enabled counts and bounded ZIP export. GitHub **Check for updates**
-resolves the source's default HEAD explicitly; it is **not** automatic polling,
-nor a separate per-package update. When the source has a newer upstream commit,
-**Import update** stages that exact commit as an immutable draft and opens the
-Versions view for review; it never activates it. If that pinned upstream commit
-is already retained as an imported candidate, **Review update** selects the
-existing revision without re-import. When it matches the active revision,
-there is no new update. History limits and conflict failures remain explicit;
-manual pinned-commit import is still under Versions / Source settings. The Packages view distinguishes the MCP registry from standard ChatGPT Marketplace installation, with guidance for importing the GitHub marketplace and its separately managed client sync. Local-skill ZIP export remains optional.
+A source can be registered before its import succeeds. The UI offers a retry
+for unimported GitHub sources; a successful import validates one upstream
+snapshot and atomically activates/enables it. Existing local libraries are
+visible read-only and can have their existing availability toggled, but no
+new local libraries or skills can be authored. Revision digests and legacy
+policy state remain in owner storage for integrity and recovery.
 
-Library settings for GitHub sources has an explicit, default-on
-**Automatically update library** switch, separate from the write-only
-signing secret. The owner returns both the saved operator preference and
-actual readiness; an unready or unconfigured source does not silently reset
-the switch. The complete copyable HTTPS Payload URL comes from the
-Gateway-authenticated node origin, not Coolify or the browser origin.
-Once a secret has been saved it is never returned to the UI.
+Source selection is a dynamic Reka UI Select component, built with the
+existing semantic Tailwind tokens and keyboard-accessible primitives. It
+lists source IDs from the owner response; no source name is hardcoded. The
+Skills Manager MCP itself publishes only five read tools, so removing the UI
+controls does not leave delegated write operations exposed to agents.
 
-Library has a direct **Update library** action for enabled, already-approved GitHub sources. It calls the Hand owner-scoped `/sync` endpoint once, which checks upstream and atomically switches the active revision; no operator-supplied commit and no automatic polling. A current source is a no-op; modified active snapshots, full revision history or incompatible rules require review. Only the local editor protects unsaved work before starting an update; GitHub content is displayed read-only.
+The full HTTPS webhook URL uses the authenticated Gateway node origin; the
+signing secret remains write-only and the previously persisted auto-update
+choice is preserved. The independent webhook worker continues without a
+running Control Panel. UI acceptance requires RU/EN and wide/320–390px
+browser states, source search, package/skill toggles, import failure/retry,
+state reconciliation and no viewport-wide overflow. The isolated browser
+fixture is synthetic and never a substitute for connected production login.
 
-Library starts with compact, collapsible package groups. Filtering, package
-navigation and the selected editor keep their prior guards. A source/package
-can suspend a skill without resetting its own switch; a focusable pause hint
-explains the effective state. A file's exact SHA-256 and infrequent destructive
-operations live behind Details and actions. Local editing is opened explicitly, not displayed by default; saving text creates a candidate. GitHub files appear as read-only previews with a source-repository link, never an editable-looking field. Activation, source/version deletion and export still use the existing confirmation/consent flows. Policies have their own task view and keep exact
-service IDs internally.
-
-Permissions shows a **default-off for new clients** GitHub update switch, saved with the current client grants and revision check; existing explicitly saved choices are preserved. It governs the limited source-update tool, not advanced import/activate grants. This page presents **verified MCP client connections**, not individual agents: the OAuth user display name is labelled as the account, and the exact client identity is behind Connection details (with an exact identity in confirmations). The same owner-backed grants, scope hierarchy,
-revision check, revocation and invocation audit are preserved; the audit and
-removal of a registered client are secondary disclosures. The user can grant
-access at whole library, source, package or skill scope, with source-wide
-requirements still enforced by the Hand. No new runtime dependency on Control
-Panel is introduced.
-
-UI acceptance requires RU/EN, wide desktop and 320–390px mobile widths, keyboard
-and touch disclosure, source/package and skill disabled states, pending drafts,
-explicit checking/importing updates, revision switching, permissions editing,
-conflict handling and verified code-free horizontal fit. Isolated browser
-fixtures use synthetic API responses, not production credentials or source
-mutations. Real connected/browser acceptance remains a distinct gate after
-publication. Existing byte-verified editor, ZIP export and user/source data
-must remain intact.
 
 ### SigNoz alert permissions
 

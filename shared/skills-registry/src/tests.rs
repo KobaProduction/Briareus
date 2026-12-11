@@ -839,10 +839,13 @@ fn safe_update_rejects_modified_disabled_and_incompatible_sources() {
         .unwrap();
     let d = edited.stage(3, edit).unwrap();
     edited.activate(4, &d).unwrap();
-    assert_eq!(
-        edited.sync_upstream(5, snapshot('b', "Second")),
-        Err(SkillError::Conflict)
-    );
+    let replacement = edited
+        .sync_upstream(5, snapshot('b', "Second"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(edited.info().active, Some(replacement));
+    assert_eq!(edited.info().revisions.len(), 1);
+    assert!(edited.info().revisions[0].parent_revision.is_none());
     let mut protected = original.clone();
     let mut settings = protected.info().settings;
     settings.mandatory.push(MandatoryRule {

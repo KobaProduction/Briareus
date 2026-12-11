@@ -1,21 +1,24 @@
 # Skills Manager registry
 
-Hand-owned domain and persistence library, extracted from the former Control
-Panel registry. Its only production consumer is Skills Manager. Control Panel
-uses the library as a dev-dependency for an independent HTTP fixture and
-legacy database transfer tests, never for runtime storage or domain operations.
+Hand-owned PostgreSQL domain and persistence for imported GitHub libraries.
+The Control Panel is an optional authenticated client; MCP reads require no
+Control Panel connection or GitHub request. The schema and digest identifiers
+remain compatible with the legacy registry transfer (migration 0006).
 
-The immutable snapshot format and revision identifiers remain compatible
-with Control Panel migration 0006. The owner uses the existing PostgreSQL connection settings with a fixed
-`skills_manager` schema and an atomic first-start transfer. It authenticates
-its private management router independently of the panel. See the [owner cutover procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover).
-The separate Cargo lock supports reproducible native domain tests.
+A GitHub source has **one current, fully validated active snapshot**. On a new
+commit, Skills Manager replaces that snapshot transactionally; superseded
+imported versions and legacy drafts are removed during a successful sync.
+The SHA-256 digest and generation are concurrency/integrity tokens, **not**
+an editable history, publication workflow, or user-facing version catalog.
+GitHub remains the sole source of historical versions and authoring.
 
-The owner also builds bounded local skill-only ZIP exports from active
-approved snapshots, with generation checks, explicit private-content consent
-and original file SHA-256 verification. Export has no publication side effect.
+A per-source owner-local schedule (default 60 minutes) checks the selected
+GitHub branch even when a webhook delivery is missed. `skill_poll_configs`
+keeps only the interval, next due time and latest check status; it is not an
+action log. The signed webhook inbox remains a bounded technical retry queue
+for delivery idempotency, not a publication history. Both update mechanisms
+operate independently of the Control Panel. Agents can only read the active
+snapshot; no editing, export, delegated permissions or publish APIs are exposed.
 
-Delegated writes use the same domain store, snapshot validation and source
-generation CAS as operator writes. The additive owner-local delegation table
-and commit-time permission/audit transaction are described by the
-[Hand's delegation contract](../../services/hands/skills-manager/README.md#delegated-administration-591).
+See the [Skills Manager owner contract](../../services/hands/skills-manager/README.md)
+and [registry cutover](../../services/hands/skills-manager/README.md#existing-registry-cutover).

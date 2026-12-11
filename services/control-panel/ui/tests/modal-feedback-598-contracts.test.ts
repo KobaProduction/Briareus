@@ -38,16 +38,18 @@ describe("Control Panel shared modal mutation/error contracts (#598)", () => {
     expect(firstModal).toContain(':disabled="saving || credentialReading')
   })
 
-  test("Skills Manager create source and create skill dialogs expose owner errors without dismissing pending writes", () => {
-    const { template } = sfc("pages/services/knowledge/skills-manager/SkillsManagerPage.vue")
-    for (const name of ["createSourceOpen", "createSkillOpen"]) {
-      const start = template.indexOf('<AppDialog :open="' + name + '"')
-      expect(start).toBeGreaterThan(-1)
-      const modal = template.slice(start, template.indexOf("</AppDialog>", start))
-      expect(modal).toContain(':busy="m.busy"')
-      expect(modal).toContain('v-if="m.error" role="alert"')
-      expect(modal).toContain('v-if="m.refreshRequired"')
-      expect(modal).toContain(':disabled="m.busy"')
-    }
+  test("Skills Manager connects GitHub libraries with guarded error feedback and no skill editor", () => {
+    const { script, template } = sfc("pages/services/knowledge/skills-manager/SkillsManagerPage.vue")
+    const start = template.indexOf('<AppDialog :open="createOpen"')
+    expect(start).toBeGreaterThan(-1)
+    const modal = template.slice(start, template.indexOf("</AppDialog>", start))
+    expect(modal).toContain(':busy="m.busy"')
+    expect(modal).toContain('v-if="m.error" role="alert"')
+    expect(modal).toContain('v-if="m.refreshRequired"')
+    expect(modal).toContain(':disabled="m.busy"')
+    expect(modal).toContain('@submit.prevent="submitSource"')
+    expect(script).toContain('if (await m.createGithub(spec))')
+    expect(template).not.toContain('createSkillOpen')
+    expect(template).not.toContain('SkillPackagePreview')
   })
 })

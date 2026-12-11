@@ -116,11 +116,10 @@ fn default_enabled() -> bool {
 fn source_ready(info: &SourceInfo) -> bool {
     info.source.kind == SourceKind::Github
         && info.settings.enabled
-        && info.revisions.iter().any(|revision| {
-            Some(&revision.digest) == info.active.as_ref()
-                && revision.approved
-                && revision.parent_revision.is_none()
-        })
+        && info
+            .revisions
+            .iter()
+            .any(|revision| Some(&revision.digest) == info.active.as_ref() && revision.approved)
 }
 
 fn valid_secret(value: &str) -> bool {
@@ -490,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn readiness_requires_enabled_approved_unedited_active_revision() {
+    fn readiness_requires_enabled_approved_active_snapshot() {
         let mut info = SourceInfo {
             source: SourceSpec {
                 id: "fixture".into(),
@@ -522,7 +521,7 @@ mod tests {
         assert!(!source_ready(&info));
         info.revisions[0].approved = true;
         info.revisions[0].parent_revision = Some("original".into());
-        assert!(!source_ready(&info));
+        assert!(source_ready(&info));
     }
 
     #[tokio::test]
