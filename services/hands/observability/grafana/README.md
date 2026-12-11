@@ -113,8 +113,8 @@ hide tools in enabled modules. Changes to tool visibility require the MCP
 client's catalog refresh; changes to invocation permission are effective
 immediately. A policy edit never restarts the provider or mutates Grafana data.
 
-**Agent-level ChatGPT inline approvals:** the separate
-[inline chat decision workflow](../../../../docs/hands/inline-chat-approvals.md)
+**Grafana-only, opt-in agent-level ChatGPT inline approvals:** the
+[Grafana inline write decision workflow](../../../../docs/hands/inline-chat-approvals.md)
 lets the agent describe a scoped **write** action, present a short inline
 confirmation and resume after a new user message. When explicitly enabled
 in the administrator, eligible Ask-mode writes return a structured

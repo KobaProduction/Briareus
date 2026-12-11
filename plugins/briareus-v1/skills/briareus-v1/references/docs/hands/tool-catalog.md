@@ -62,31 +62,6 @@ unless notification-driven rediscovery has been proven for that client.
 The [Grafana owner contract](../../services/hands/observability/grafana/README.md#runtime-policy-and-safety)
 defines the first managed exposure implementation.
 
-## Inline agent approvals versus owner authorization
-
-The operator-approved [inline chat decision workflow](inline-chat-approvals.md)
-is for **non-read operations only**, when the owning admin explicitly selects
-inline requests. Reads proceed without consent prompts (subject to normal
-module, account and policy access). It uses a compact control **inside the
-assistant's message**. Its click produces
-an actual new user-role message, so the agent can resume the pending task
-with a clearly delimited scope, operation and optional one-hour work window.
-This interaction belongs to the **chat user-turn** layer; a callback that
-calls an MCP tool directly or only changes the button's label is not equivalent.
-The agent must verify the message and preserve the original target/exclusions.
-A duration is an upper bound on agent intent, not a background timer or a
-server-side capability.
-
-Crucially, a plain user-role message cannot authenticate a Grafana Hand
-permission grant. The owner continues to enforce its own policy, current
-revision, provider RBAC and explicit per-operation confirmation. A genuinely
-reusable one-hour server grant needs a separately authenticated actor,
-scoped session principal/resource/tools, expiry, revocation and an auditable
-admission boundary; **none exists yet in V1 Grafana**. Never switch global
-write permissions to Allow to simulate it. Platform-native tool approvals,
-MCP Elicitation and MCP Apps are independent mechanisms: neither their
-appearance nor their absence changes the meaning of an inline user turn.
-
 ## Mandatory MCP tool result contract
 
 All Briareus-owned Hands must use the **standard MCP JSON-RPC `tools/call`

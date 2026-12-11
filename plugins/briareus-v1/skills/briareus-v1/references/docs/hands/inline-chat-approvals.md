@@ -1,25 +1,32 @@
-# Inline chat decisions and scoped work authorization — Briareus V1
+# Grafana-only inline write prompts — Briareus V1
 
-**Owner decision (2026-12-11, revised):** **Read operations never require
-inline confirmation.** For edits, deletion and other mutations, show a compact
-confirmation **inside the assistant's chat message** only when the owning
-service's admin configuration selects the inline-request mode. Grafana's
-configurable agent work window defaults to **60 minutes** (15/30/60) and
-pending requests can be reset by the administrator.
+**Owner: Grafana Hand only (2026-12-11).** This is **not a platform-wide
+Briareus approval policy**. Do not apply it to Server, GitHub, GitLab,
+Coolify, SigNoz, Playwright, or any other Hand. They retain their own
+authorization contracts, without extra inline prompts from this document.
+
+**Read operations never require an inline approval.** For a Grafana write
+(edit, deletion, or other state mutation), propose a compact confirmation
+**inside the assistant's chat message** only when Grafana's owner policy
+is `Ask` and **Inline** is enabled, and the Hand explicitly returns
+`approval_mode:inline` with `executed:false`. Grafana's configurable
+agent work window defaults to **60 minutes** (15/30/60); the admin can reset
+pending requests.
 The confirmed client behavior is: clicking the inline control **submits a new
 user-authored turn** to the existing conversation; the agent then resumes the
 task and can call its ordinary connected tools. This is different from an MCP
 App iframe, MCP Elicitation or the platform's separate, bottom-positioned
 MCP **tool-use approval** dialog.
 
-This workflow applies to work through all Briareus Hands, not only Grafana.
-The existing [Grafana owner permission policy](../../services/hands/observability/grafana/README.md#runtime-policy-and-safety)
-is **independent** of chat decisions and must not be bypassed.
+The [Grafana owner permission policy](../../services/hands/observability/grafana/README.md#runtime-policy-and-safety)
+remains authoritative. An inline decision communicates user intent to the
+agent; it does not bypass MCP write admission or create an authenticated
+server-side write lease.
 
 ## What to present to the operator
 
-After inspecting the relevant tool, resource and intended change, the assistant
-writes a **small contextual request**, not a generic permission button or
+Only after an eligible Grafana inline proposal and review of its target,
+the assistant writes a **small contextual request**, not a generic permission button or
 large configuration form. Include:
 
 - **Purpose:** what the agent is trying to accomplish and why it needs the

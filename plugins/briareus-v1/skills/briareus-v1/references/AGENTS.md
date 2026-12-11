@@ -18,16 +18,13 @@ migration and does not make the Panel a required MCP service.
 
 For Control Panel frontend work, the binding [local UI development workflow](docs/operations/local-ui-development.md) requires a local Vite/browser loop with an isolated real API fixture where possible. Agents must **not repeatedly invoke CI/CD, full aggregate Quality Gates or production deployment just to check UI edits**. Run targeted local tests during iteration; perform the existing mandatory full native Quality Gate at a coherent release boundary. If real external OAuth login is indispensable, request the operator's participation instead of weakening deployed authentication.
 
-For operator approvals in ChatGPT, follow the binding
-[inline chat decision workflow](docs/hands/inline-chat-approvals.md):
-**never request approval for reads**. Ask only before edits, deletion or other
-state-changing actions, and only when the owning service's configured
-permission mode requires an inline decision. Keep the request brief and
-send a **new user turn** after clicking; resume only within the approved
-scope and duration. A user
-message expressing a configured write-only work window is an agent instruction, not a
-server-side grant. Never substitute it for MCP authorization, silently change
-node-wide write permissions, or invoke a protected write from the button.
+**Scope boundary — Grafana only:** Inline chat approval is an optional,
+Grafana Hand-owned workflow for an eligible **write** in its administrator-
+configured `Ask + Inline` mode. It is **not** a general Briareus approval
+requirement. Never request Grafana-style inline confirmation for ordinary
+reads or other Hands (Server, GitHub, GitLab, Coolify, SigNoz, etc.).
+Each Hand follows only its own existing owner permission and confirmation
+contracts. A chat message does not override the relevant Hand's authorization.
 
 For public MCP tool changes, follow the binding [catalog contract](docs/hands/tool-catalog.md): one semantic operation, explicit target selection, owner-managed exposure and invocation enforcement.
 

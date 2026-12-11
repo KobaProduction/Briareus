@@ -41,25 +41,14 @@ Git, testing, development and deployment methods independently.
 5. Do not require a checkout of the Briareus repository or the independent
    AI Agent Workflow repository for ordinary MCP calls.
 
-## Inline user approval in ChatGPT
+## Hand-specific confirmation scope
 
-**Reads never require approval.** For edits, deletion and other mutations,
-ask inline only when the owner admin config enables it. Show the Hand,
-account/resource, proposed change and configured deadline (Grafana: default
-**one hour**), with **Approve** and **Decline**.
-
-Grafana `approval_required` + `approval_mode:inline` + `executed:false`
-is an unexecuted write proposal. Use its tool/target/minutes in a short
-message. A button calls `GenUI.issueNewTurn` **synchronously on click** to
-submit a real user-role turn; never call an MCP write from the button.
-After approval, verify scope, deadline and current owner permissions before
-proceeding. Re-ask for changed targets or expired decisions.
-
-**Chat consent is not a trusted server grant.** Do not bypass owner
-Ask/Deny, fabricate an approval or enable node-wide writes for an hour.
-The native ChatGPT tool permission popup and MCP Apps remain independent.
-See `references/docs/hands/inline-chat-approvals.md` and
-`references/docs/hands/tool-catalog.md`.
+**Never apply Grafana's optional inline approval workflow to other MCP
+Hands.** Only Grafana's explicit `approval_mode:inline` on an eligible
+Ask-mode write authorizes presenting that specific inline decision.
+Read calls and other Hands follow their own existing owner policies;
+there is no platform-wide inline prompt requirement. Chat text is not
+a server-side grant. See Grafana's owner reference only when using Grafana.
 
 ## For modifying Briareus V1 itself
 
