@@ -39,8 +39,7 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
-#[path = "../tests/native/schema_fixture.rs"]
-mod schema_fixture;
+use crate::schema_fixture;
 
 const ORIGIN: &str = "https://panel.fixture.test";
 const TOKEN: &str = "fixture-user";

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { confirmAction, requestConfirmation } from "@/shared/ui/confirmation"
+import { createUuid } from "@/shared/lib/uuid"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { Select } from "ant-design-vue"
 import {
@@ -148,7 +149,7 @@ function setConnectionInfoOpen(open: boolean): void {
   connectionInfoOpen.value = true
   const page = selectedId.value, url = selectedPage.value?.url ?? ""
   if (connectionScheme.value !== "https" || !capabilityEnabled("connection_info") || !page) return
-  const id = `security:${crypto.randomUUID()}`
+  const id = `security:${createUuid()}`
   if (!send({ type: "connection_info", page_id: page, request_id: id, url })) return
   connectionInfoPending.value = { id, page, url }
   connectionInfoTimer = window.setTimeout(() => { connectionInfoPending.value = null }, 3500)
@@ -184,7 +185,7 @@ const canReopen = computed(() => live.value && !runtimeAction.value && !reopenin
 function reopenClosedPage(): void {
   if (!canReopen.value) return
   settingsOpen.value = false
-  const requestId = crypto.randomUUID()
+  const requestId = createUuid()
   if (send({ type: "reopen_closed_page", request_id: requestId }))
     reopening.value = { requestId, selectedId: selectedId.value, correlated: capabilityEnabled("correlated_restore") }
   else browserError.value = String(t("browser.reconnecting"))
@@ -591,7 +592,7 @@ function navigate(): void {
   const value = addressDraft.value.trim()
   const pageId = selectedId.value
   if (!value || !pageId || addressComposing.value || pendingNavigation.value || pendingSelection.value || runtimeAction.value) return
-  const requestId = `navigate:${crypto.randomUUID()}`
+  const requestId = `navigate:${createUuid()}`
   addressUnconfirmed.value = true
   if (canNavigate.value && send({ type: "navigate", url: value, page_id: pageId, request_id: requestId }))
     pendingNavigation.value = { requestId, pageId }
@@ -625,7 +626,7 @@ function showSelectionPreview(): void {
 function selectPage(pageId: string): void {
   allTabsOpen.value = false
   if (!live.value || pageId === selectedId.value) return
-  const requestId = capabilityEnabled("correlated_selection") ? `select:${crypto.randomUUID()}` : ""
+  const requestId = capabilityEnabled("correlated_selection") ? `select:${createUuid()}` : ""
   if (!send({ type: "select_page", page_id: pageId, ...(requestId ? { request_id: requestId } : {}) })) return
   pendingSelection.value = pageId
   pendingSelectionRequest = requestId
@@ -892,7 +893,7 @@ function clearPendingCopies(): void {
 function copySelection(cut: boolean): void {
   const page = selectedId.value
   if (!page || !live.value || framePageId.value !== page || pendingNavigation.value) return
-  const id = crypto.randomUUID()
+  const id = createUuid()
   const timer = window.setTimeout(() => { discardCopy(id); clipboardFailure() }, 10_000)
   pendingCopies.set(id, { page, cut, timer })
   if (!send({ type: "clipboard_read", page_id: page, request_id: id })) discardCopy(id)
@@ -936,7 +937,7 @@ function acknowledgeRefresh(requestId?: string): void {
 }
 function requestBrowserRefresh(): void {
   if (refreshPending || pendingSelection.value || pendingNavigation.value || !ws || ws.readyState !== WebSocket.OPEN) return
-  const requestId = capabilityEnabled("correlated_refresh") ? `refresh:${crypto.randomUUID()}` : ""
+  const requestId = capabilityEnabled("correlated_refresh") ? `refresh:${createUuid()}` : ""
   refreshPending = send({ type: "refresh_state", ...(requestId ? { request_id: requestId } : {}) })
   refreshRequest = refreshPending ? requestId : ""
   refreshDeadline = refreshPending ? Date.now() + 45_000 : 0

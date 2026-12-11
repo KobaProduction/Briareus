@@ -75,8 +75,8 @@ onMounted(refresh)
       <p v-if="!visibleAccounts.length" role="status" class="text-sm text-muted-foreground">{{ t("providerPermissions.accountUnavailable") }}</p>
     </template>
     <div class="flex flex-wrap gap-2">
-      <Button :disabled="busy || !dirty" @click="save">{{ t("grafanaPolicy.save") }}</Button>
-      <Button variant="outline" :disabled="busy" @click="refresh">{{ t("grafanaPolicy.reload") }}</Button>
+      <Button :disabled="busy || !dirty" @click="save">{{ t("common.save") }}</Button>
+      <Button variant="outline" :disabled="busy" @click="refresh">{{ t("common.refresh") }}</Button>
     </div>
   </div>
 </template>

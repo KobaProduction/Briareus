@@ -1,5 +1,7 @@
 # Native local V1 orchestration
 
+For Control Panel frontend work, the dedicated [isolated real API + Vite/HMR rig](../../docs/operations/local-ui-development.md) avoids Docker, ZITADEL and OAuth. It is compile-time feature-gated and never changes production authorization.
+
 This Rust CLI replaces the legacy Python local launcher and the local-only
 ZITADEL bootstrap glue. All commands work against the existing canonical
 repository and its ignored `.local/briareus-v1` state. No service is started

@@ -1,5 +1,5 @@
 /** Isolated no-credentials, no-provider-requests fixture for provider Connections. */
-import { createApp, h, defineAsyncComponent, ref } from "vue"
+import { createApp, h, defineAsyncComponent, ref, reactive } from "vue"
 import { TooltipProvider } from "reka-ui"
 import { ConfigProvider } from "ant-design-vue"
 import { panelPinia } from "@/shared/state/pinia"
@@ -27,21 +27,22 @@ const { i18n, setLocale } = await import("@/shared/i18n")
 const { uiPreferences } = await import("@/shared/lib/preferences")
 const { navigation } = await import("@/shared/navigation/router")
 const { accountStore } = await import("@/entities/provider-account")
-const fixture = { writes: 0, checks: 0, tests: 0 }
+const fixture = reactive({ writes: 0, checks: 0, tests: 0, policyWrites: 0, policyInFlight: 0, policyMaxInFlight: 0, failNextPolicy: false, policyLog: [] as number[] })
 Object.assign(window, { providerConnectionsFixture: fixture })
 const now = "2026-12-10T00:00:00Z"
 let records: AccountRecord[] = [{ id: "fixture-primary", provider, alias: `Production-like ${provider}`, auth_type: {
   grafana: "grafana_service_token", signoz: "signoz_api_key", coolify: "coolify_api_token",
 }[provider], base_url: `https://${provider}.example.test`, external_id: null, verify_tls: true, ca_cert_pem: null,
   enabled: true, created_at: now, updated_at: now }]
-const categories = ["Dashboard", "Prometheus", "Alerting", "Loki", "Plugins", "SQL", "OnCall", "Datasources"]
+const categories = ["API", "Admin", "Agent Observability", "Alerting", "Annotations", "Asserts", "Assistant", "Azure Monitor", "Cloud Logging", "CloudWatch", "Config", "Connection", "Dashboard", "Database Observability", "Datasources", "Docs", "Elasticsearch/OpenSearch", "Examples", "Graphite", "Incident", "InfluxDB", "Loki", "Navigation", "Notebook", "OnCall", "Plugins", "Prometheus", "Provisioning", "Pyroscope", "Quickwit", "Rendering", "RunPanelQuery", "SQL", "Search", "Snapshot", "Tempo", "User", "X-Ray"]
+const coreCategories = ["Alerting", "Connection", "Dashboard", "Datasources", "Navigation", "Prometheus", "RunPanelQuery", "Search"]
 const tools = Array.from({ length: 145 }, (_, n) => ({
   name: "grafana_fixture_" + String(n + 1).padStart(3, "0"), category: categories[n % categories.length]!, read_only: n % 3 === 0,
 }))
-let grafanaPolicy: GrafanaPolicySnapshot = { enabled_categories: ["Dashboard", "Prometheus", "Alerting", "Datasources"],
+let grafanaPolicy: GrafanaPolicySnapshot = { enabled_categories: coreCategories,
   writes_enabled: false, disabled_tools: [], revision: 1, available_categories: categories,
-  core_categories: ["Dashboard", "Prometheus", "Alerting", "Datasources"],
-  available_tools: tools, effective_tools: tools.filter(t => t.read_only && ["Dashboard", "Prometheus", "Alerting", "Datasources"].includes(t.category)).map(t => t.name) }
+  core_categories: coreCategories,
+  available_tools: tools, effective_tools: tools.filter(t => t.read_only && coreCategories.includes(t.category)).map(t => t.name) }
 let signozPolicy: SignozPolicy = { grants: [], revision: 1 }
 accountsApi.accounts = async () => ({ accounts: records, count: records.length })
 accountsApi.verifyAccount = async () => ({ ok: true })
@@ -56,8 +57,25 @@ function saveAccount(payload: AccountPayload, id: string): AccountRecord {
 accountsApi.createAccount = async payload => { const r = saveAccount(payload, "fixture-created"); records = [...records, r]; return r }
 accountsApi.updateAccount = async (current, payload) => { const r = saveAccount(payload, current.id); records = records.map(a => a.id === r.id ? r : a); return r }
 accountsApi.deleteAccount = async () => { throw new Error("Fixture forbids account deletion") }
-settingsApi.grafanaPolicy = async () => grafanaPolicy
-settingsApi.updateGrafanaPolicy = async payload => { grafanaPolicy = { ...grafanaPolicy, ...payload, revision: grafanaPolicy.revision + 1 }; return grafanaPolicy }
+settingsApi.grafanaPolicy = async () => ({ ...grafanaPolicy })
+settingsApi.updateGrafanaPolicy = async payload => {
+  fixture.policyWrites++
+  fixture.policyInFlight++
+  fixture.policyMaxInFlight = Math.max(fixture.policyMaxInFlight, fixture.policyInFlight)
+  await new Promise(resolve => setTimeout(resolve, 70))
+  try {
+    if (fixture.failNextPolicy) {
+      fixture.failNextPolicy = false
+      throw new Error("Synthetic policy write failed")
+    }
+    if (payload.revision !== grafanaPolicy.revision) throw new Error("Synthetic revision conflict")
+    grafanaPolicy = { ...grafanaPolicy, ...payload, revision: grafanaPolicy.revision + 1 }
+    fixture.policyLog.push(grafanaPolicy.revision)
+    return { ...grafanaPolicy }
+  } finally {
+    fixture.policyInFlight--
+  }
+}
 settingsApi.signozPolicy = async () => signozPolicy
 settingsApi.updateSignozPolicy = async payload => { signozPolicy = { ...payload, revision: signozPolicy.revision + 1 }; fixture.tests++; return signozPolicy }
 setLocale(params.get("lang") === "en" ? "en" : "ru")
@@ -70,6 +88,7 @@ const app = createApp({ render: () => h("div", { class: "min-h-screen bg-backgro
   h("div", { class: "mx-auto mb-4 flex max-w-screen-xl flex-wrap gap-2 text-xs" }, [
     h("button", { class: "rounded border px-3 py-2", onClick: () => setLocale(i18n.global.locale.value === "ru" ? "en" : "ru") }, "RU / EN"),
     h("button", { class: "rounded border px-3 py-2", onClick: () => uiPreferences.theme.value = uiPreferences.theme.value === "dark" ? "light" : "dark" }, "Light / dark"),
+    h("output", { id: "fixture-policy-status", class: "ml-auto text-muted-foreground" }, `Policy writes: ${fixture.policyWrites} · in flight: ${fixture.policyInFlight} · max: ${fixture.policyMaxInFlight} · revision: ${grafanaPolicy.revision}`),
   ]),
   h("main", { class: "mx-auto max-w-screen-xl" }, [h(component, { provider: chosen.value, name: chosen.value === "grafana" ? "Grafana" : chosen.value === "signoz" ? "SigNoz" : "Coolify" })]),
 ]) })

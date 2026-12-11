@@ -15,6 +15,8 @@ pub mod frontend_telemetry;
 pub mod grafana_policy;
 pub mod identity;
 pub mod internal;
+#[cfg(feature = "local-ui-dev")]
+pub mod local_ui_dev;
 pub mod playwright_admin;
 pub mod policies;
 pub mod provider_verify;
@@ -23,6 +25,13 @@ pub mod runtime;
 pub mod server_admin;
 pub mod skills;
 pub mod snapshots;
+
+#[cfg(any(test, feature = "local-ui-dev"))]
+use crate::database::Database;
+
+#[cfg(any(test, feature = "local-ui-dev"))]
+#[path = "../tests/native/schema_fixture.rs"]
+pub(crate) mod schema_fixture;
 
 #[cfg(test)]
 mod acceptance;

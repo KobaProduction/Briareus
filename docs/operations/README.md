@@ -9,6 +9,7 @@ This directory contains **procedures**, separate from architectural ownership:
 - [Storage and browser lifecycle](storage-and-browser.md) — persistent data boundaries and Chromium/Playwright separation.
 - [Database migrations and recovery](database-and-recovery.md) — explicit backends and rollback.
 - [Test and acceptance levels](testing.md) — local, CI, integration and runtime proof.
+- [Local Control Panel UI development](local-ui-development.md) — mandatory Vite/HMR, isolated real API without OAuth, browser acceptance before release.
 - [Git, workspace and agent coordination](git-and-worktrees.md) — one canonical repository and temporary linked worktrees.
 
 Each owner is discovered from `services/**/docker-compose.yaml`; its generated Coolify entrypoint is in the same directory. There is no central deployment manifest. The historic `deploy/coolify` monolith is **not** a V1 deployment recipe.

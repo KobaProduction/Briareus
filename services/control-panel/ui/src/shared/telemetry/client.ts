@@ -3,6 +3,7 @@ import { defineStore } from "pinia"
 import { panelPinia } from "@/shared/state/pinia"
 
 import { runtimeConfig } from "@/shared/config/runtime"
+import { createUuid } from "@/shared/lib/uuid"
 import { sessionAvailable, sessionRequest, invalidateIdentity } from "@/shared/auth/identity"
 import { telemetryExport } from "./export"
 import { uiPreferences } from "@/shared/lib/preferences"
@@ -212,7 +213,7 @@ function event(
   options: { level?: TelemetryLevel; durationMs?: number } = {},
 ): FrontendTelemetryEvent {
   const item: FrontendTelemetryEvent = {
-    id: crypto.randomUUID(),
+    id: createUuid(),
     name,
     level: options.level ?? "info",
     occurredAt: new Date().toISOString(),

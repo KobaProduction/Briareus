@@ -18,6 +18,10 @@ actual resource; source layout alone does not update existing deployment setting
 
 No backend container is required to build or start the frontend.
 
+## Local connected development
+
+For UI edits, agents must first run the [native loopback API + Vite/HMR workflow](../../../docs/operations/local-ui-development.md) and validate the actual browser route and mobile/desktop states. Never repeatedly deploy CI/Coolify solely to inspect small UI changes. The test-only Rust API fixture runs real admin handlers and SQLite with synthetic browser identity, without OAuth or production dependencies. Full native release validation remains mandatory before publication.
+
 ## Runtime modes
 
 ### Preview

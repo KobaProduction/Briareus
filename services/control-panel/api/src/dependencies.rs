@@ -50,7 +50,7 @@ pub struct Directory {
     environment: Arc<str>,
     http: reqwest::Client,
     cached: Arc<Mutex<CachedAvailability>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "local-ui-dev"))]
     fixture: Option<Arc<Mutex<BTreeSet<String>>>>,
 }
 impl Directory {
@@ -69,11 +69,11 @@ impl Directory {
                 .timeout(Duration::from_millis(750))
                 .build()?,
             cached: Arc::new(Mutex::new(None)),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "local-ui-dev"))]
             fixture: None,
         })
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "local-ui-dev"))]
     pub(crate) fn fixture(active: Arc<Mutex<BTreeSet<String>>>) -> Self {
         let config = DiscoveryConfig {
             enabled: false,
@@ -112,7 +112,7 @@ impl Directory {
             .is_ok_and(|p| p.ready && p.environment == *self.environment && p.service == *id)
     }
     pub async fn snapshot(&self) -> Vec<Availability> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "local-ui-dev"))]
         if let Some(active) = &self.fixture {
             let active = active.lock().await;
             return self
@@ -286,7 +286,7 @@ impl Hands {
             browser: Backend::new("http://playwright-mcp-hand:8000/mcp", 30)?,
         })
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "local-ui-dev"))]
     pub(crate) fn fixture(directory: Directory, url: &str) -> Self {
         Self {
             directory,

@@ -5,7 +5,16 @@ edition = "2024"
 rust-version = "1.95"
 publish = false
 
+[features]
+local-ui-dev = ["dep:tower"]
+
+[[bin]]
+name = "briareus-local-ui-dev"
+path = "src/bin/local_ui_dev.rs"
+required-features = ["local-ui-dev"]
+
 [dependencies]
+tower = { version = "0.5", features = ["util"], optional = true }
 briareus-grafana-policy = { path = "../../../shared/contracts/grafana" }
 briareus-owner-accounts = { path = "../../../shared/owner-accounts" }
 anyhow = "1"

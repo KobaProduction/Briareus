@@ -15,6 +15,8 @@ export default defineConfig(({ mode }) => {
       alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
     },
     server: {
+      // Restrict dev Host headers to loopback and the private Server workspace.
+      allowedHosts: ["localhost", "127.0.0.1", "server-mcp-hand"],
       proxy: {
         "/api": {
           target: backend,

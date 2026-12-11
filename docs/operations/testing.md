@@ -1,5 +1,7 @@
 # Validation and acceptance — V1
 
+For Control Panel UI changes, follow the binding [local development and browser acceptance procedure](local-ui-development.md) **before** publication. Iterate with local Vite/HMR, an isolated API where relevant and targeted tests. Do not repeatedly run full CI/CD or production deployments to preview visual changes. The final full native release gate and required hooks remain mandatory, not a per-edit feedback loop.
+
 Tests answer different questions; do not treat a single green check as production acceptance.
 
 1. **Source/static:** native service catalog/Dockerfile/Compose consistency, Rustfmt, Clippy, Rust tests, UI type/build checks and independent fork-owned upstream Serena runtime checks.

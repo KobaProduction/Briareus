@@ -16,6 +16,8 @@ use authenticated owner snapshots and shared events rather than per-tab polling
 or redundant Refresh actions. This decision is independent of #594 runtime
 migration and does not make the Panel a required MCP service.
 
+For Control Panel frontend work, the binding [local UI development workflow](docs/operations/local-ui-development.md) requires a local Vite/browser loop with an isolated real API fixture where possible. Agents must **not repeatedly invoke CI/CD, full aggregate Quality Gates or production deployment just to check UI edits**. Run targeted local tests during iteration; perform the existing mandatory full native Quality Gate at a coherent release boundary. If real external OAuth login is indispensable, request the operator's participation instead of weakening deployed authentication.
+
 For public MCP tool changes, follow the binding [catalog contract](docs/hands/tool-catalog.md): one semantic operation, explicit target selection, owner-managed exposure and invocation enforcement.
 
 Read any adjacent owner domain required by the change; never substitute a historical migration note for an active owner contract.
