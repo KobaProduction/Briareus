@@ -16,7 +16,6 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 base64 = "0.22"
 cap-std = "4.0.3"
 briareus-hand-core = { path = "../../../shared/hand-core" }
-briareus-cache = { path = "../../../shared/cache" }
 briareus-mcp-runtime = { path = "../../../shared/mcp-runtime" }
 briareus-service-discovery-rs = { path = "../../../shared/service-discovery" }
 briareus-service-catalog = { path = "../../../shared/services/catalog" }

@@ -23,6 +23,13 @@ pub struct Account<'a> {
     pub credential: &'a str,
 }
 
+#[derive(Clone, Copy)]
+pub enum SignozGrantMode {
+    Denied,
+    RulesOnly,
+    RulesAndNotifications,
+}
+
 pub struct PgTestFixture {
     root: tempfile::TempDir,
     bin: PathBuf,
@@ -33,7 +40,7 @@ pub struct PgTestFixture {
 }
 
 impl PgTestFixture {
-    pub async fn start(owner: Owner, account: Option<Account<'_>>) -> Self {
+    fn postgres_bins() -> PathBuf {
         let bin = PathBuf::from(
             std::env::var("BRIAREUS_TEST_PG_BIN_DIR")
                 .expect("disposable PostgreSQL toolchain required: BRIAREUS_TEST_PG_BIN_DIR"),
@@ -42,6 +49,10 @@ impl PgTestFixture {
             bin.is_absolute() && bin.join("initdb").is_file() && bin.join("pg_ctl").is_file(),
             "a disposable PostgreSQL initdb/pg_ctl toolchain is required"
         );
+        bin
+    }
+
+    fn temporary_cluster() -> (tempfile::TempDir, PathBuf, PathBuf, u16) {
         let root = tempfile::Builder::new()
             .prefix("briareus-owner-fixture-")
             .tempdir_in("/tmp")
@@ -52,8 +63,11 @@ impl PgTestFixture {
         let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = reservation.local_addr().unwrap().port();
         drop(reservation);
+        (root, data, socket, port)
+    }
 
-        let init = Command::new(bin.join("initdb"))
+    fn initdb(bin: &std::path::Path, data: &std::path::Path) {
+        let result = Command::new(bin.join("initdb"))
             .args([
                 "--no-instructions",
                 "--auth-local=trust",
@@ -62,34 +76,57 @@ impl PgTestFixture {
                 "postgres",
                 "-D",
             ])
-            .arg(&data)
+            .arg(data)
             .output()
             .expect("cannot start disposable initdb");
         assert!(
-            init.status.success(),
+            result.status.success(),
             "disposable initdb failed: {}",
-            String::from_utf8_lossy(&init.stderr)
+            String::from_utf8_lossy(&result.stderr)
         );
-        let start = Command::new(bin.join("pg_ctl"))
+    }
+
+    fn startup_command(
+        bin: &std::path::Path,
+        root: &std::path::Path,
+        socket: &std::path::Path,
+        data: &std::path::Path,
+        port: u16,
+    ) -> Command {
+        let mut command = Command::new(bin.join("pg_ctl"));
+        command
             .arg("-D")
-            .arg(&data)
+            .arg(data)
             .arg("-o")
             .arg(format!(
                 "-c listen_addresses=127.0.0.1 -c unix_socket_directories={} -p {port}",
-                socket.display(),
+                socket.display()
             ))
             .arg("-l")
-            .arg(root.path().join("postgres.log"))
-            .args(["-w", "start"])
+            .arg(root.join("postgres.log"))
+            .args(["-w", "start"]);
+        command
+    }
+
+    fn launch_postgres(
+        bin: &std::path::Path,
+        root: &std::path::Path,
+        socket: &std::path::Path,
+        data: &std::path::Path,
+        port: u16,
+    ) {
+        let result = Self::startup_command(bin, root, socket, data, port)
             .output()
             .expect("cannot launch disposable PostgreSQL");
         assert!(
-            start.status.success(),
+            result.status.success(),
             "disposable postgres failed: {}",
-            String::from_utf8_lossy(&start.stderr)
+            String::from_utf8_lossy(&result.stderr)
         );
+    }
 
-        let pool = PgPoolOptions::new()
+    async fn owner_pool(owner: Owner, port: u16) -> PgPool {
+        PgPoolOptions::new()
             .max_connections(3)
             .connect_with(
                 PgConnectOptions::new_without_pgpass()
@@ -101,54 +138,105 @@ impl PgTestFixture {
                     .options([("search_path", owner.schema())]),
             )
             .await
-            .expect("disposable PostgreSQL unavailable");
-        OwnerStore::prepare_empty(&pool, owner).await.unwrap();
-        if matches!(owner, Owner::Github | Owner::Gitlab) {
-            sqlx::query("INSERT INTO git_runtime_policy(id,revision,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled) VALUES(1,1,TRUE,TRUE,FALSE)")
-                .execute(&pool).await.unwrap();
+            .expect("disposable PostgreSQL unavailable")
+    }
+
+    async fn prepare_policy(pool: &PgPool, owner: Owner) {
+        OwnerStore::prepare_empty(pool, owner).await.unwrap();
+        let statement = match owner {
+            Owner::Github | Owner::Gitlab => Some(
+                "INSERT INTO git_runtime_policy(id,revision,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled) VALUES(1,1,TRUE,TRUE,FALSE)",
+            ),
+            Owner::Signoz => {
+                Some("INSERT INTO signoz_alert_policy(id,revision,grants_json) VALUES(1,1,'[]')")
+            }
+            _ => None,
+        };
+        if let Some(statement) = statement {
+            sqlx::query(statement).execute(pool).await.unwrap();
         }
-        if owner == Owner::Signoz {
-            sqlx::query(
-                "INSERT INTO signoz_alert_policy(id,revision,grants_json) VALUES(1,1,'[]')",
-            )
-            .execute(&pool)
+    }
+
+    fn auth_type(owner: Owner) -> &'static str {
+        match owner {
+            Owner::Coolify => "coolify_api_token",
+            Owner::Github => "github_token",
+            Owner::Gitlab => "private_token",
+            Owner::Grafana => "grafana_service_token",
+            Owner::Signoz => "signoz_api_key",
+        }
+    }
+
+    fn imported_public(owner: Owner, account: &Account<'_>) -> AccountPublic {
+        AccountPublic {
+            id: account.id.into(),
+            alias: account.alias.into(),
+            provider: owner.provider().into(),
+            auth_type: Self::auth_type(owner).into(),
+            base_url: account.base_url.into(),
+            external_id: None,
+            verify_tls: true,
+            ca_cert_pem: None,
+            enabled: true,
+            created_at: "2026-12-07T01:00:00Z".into(),
+            updated_at: "2026-12-07T01:00:00Z".into(),
+            commit_identity: None,
+            revision: 1,
+        }
+    }
+
+    async fn stage_account(store: &OwnerStore, owner: Owner, account: Account<'_>) {
+        store
+            .stage(ImportAccount {
+                public: Self::imported_public(owner, &account),
+                credential: Zeroizing::new(account.credential.into()),
+            })
             .await
             .unwrap();
-        }
-        let key = Zeroizing::new(fernet::Fernet::generate_key());
-        let store = OwnerStore::new(pool.clone(), owner, &key).await.unwrap();
-        if let Some(account) = account {
-            let auth_type = match owner {
-                Owner::Coolify => "coolify_api_token",
-                Owner::Github => "github_token",
-                Owner::Gitlab => "private_token",
-                Owner::Grafana => "grafana_service_token",
-                Owner::Signoz => "signoz_api_key",
-            };
-            store
-                .stage(ImportAccount {
-                    public: AccountPublic {
-                        id: account.id.into(),
-                        alias: account.alias.into(),
-                        provider: owner.provider().into(),
-                        auth_type: auth_type.into(),
-                        base_url: account.base_url.into(),
-                        external_id: None,
-                        verify_tls: true,
-                        ca_cert_pem: None,
-                        enabled: true,
-                        created_at: "2026-12-07T01:00:00Z".into(),
-                        updated_at: "2026-12-07T01:00:00Z".into(),
-                        commit_identity: None,
-                        revision: 1,
-                    },
-                    credential: Zeroizing::new(account.credential.into()),
-                })
-                .await
-                .unwrap();
-        }
+    }
+
+    async fn activate(store: &OwnerStore) {
         let (count, digest) = store.manifest().await.unwrap();
         store.activate(count, &digest).await.unwrap();
+    }
+
+    fn signoz_grants(mode: SignozGrantMode) -> Vec<SignozGrant> {
+        match mode {
+            SignozGrantMode::Denied => Vec::new(),
+            SignozGrantMode::RulesOnly | SignozGrantMode::RulesAndNotifications => {
+                vec![SignozGrant {
+                    account_id: ACCOUNT_ID.into(),
+                    account_revision: "2026-12-07T01:00:00Z".into(),
+                    test_notifications_enabled: matches!(
+                        mode,
+                        SignozGrantMode::RulesAndNotifications
+                    ),
+                }]
+            }
+        }
+    }
+
+    async fn stage_requested_account(
+        store: &OwnerStore,
+        owner: Owner,
+        account: Option<Account<'_>>,
+    ) {
+        if let Some(account) = account {
+            Self::stage_account(store, owner, account).await;
+        }
+    }
+
+    pub async fn start(owner: Owner, account: Option<Account<'_>>) -> Self {
+        let bin = Self::postgres_bins();
+        let (root, data, socket, port) = Self::temporary_cluster();
+        Self::initdb(&bin, &data);
+        Self::launch_postgres(&bin, root.path(), &socket, &data, port);
+        let pool = Self::owner_pool(owner, port).await;
+        Self::prepare_policy(&pool, owner).await;
+        let key = Zeroizing::new(fernet::Fernet::generate_key());
+        let store = OwnerStore::new(pool.clone(), owner, &key).await.unwrap();
+        Self::stage_requested_account(&store, owner, account).await;
+        Self::activate(&store).await;
         Self {
             root,
             bin,
@@ -161,19 +249,11 @@ impl PgTestFixture {
 
     /// Change the disposable SigNoz policy through owner-local CAS, not a
     /// simulated Control Panel HTTP service.
-    pub async fn set_signoz_grant(&self, writes: bool, test_notifications: bool) {
+    pub async fn set_signoz_grant(&self, mode: SignozGrantMode) {
         let current = self.store.signoz_policy().await.unwrap();
         let policy = SignozRuntimePolicy {
             revision: current.revision + 1,
-            grants: if writes {
-                vec![SignozGrant {
-                    account_id: ACCOUNT_ID.into(),
-                    account_revision: "2026-12-07T01:00:00Z".into(),
-                    test_notifications_enabled: test_notifications,
-                }]
-            } else {
-                Vec::new()
-            },
+            grants: Self::signoz_grants(mode),
         };
         self.store
             .update_signoz_policy(current.revision, policy)

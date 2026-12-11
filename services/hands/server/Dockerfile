@@ -1,8 +1,6 @@
 # Native Server MCP, preserving the existing project toolchain and volume layout.
 FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src
-COPY shared/cache/Cargo.toml shared/cache/Cargo.toml
-COPY shared/cache/src/lib.rs shared/cache/src/lib.rs
 COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml
 COPY shared/telemetry/src/lib.rs shared/telemetry/src/lib.rs
 COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml

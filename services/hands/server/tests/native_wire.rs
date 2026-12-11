@@ -18,7 +18,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     net::TcpListener as StdListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -66,32 +66,34 @@ fn resp_array(values: &[String]) -> Vec<u8> {
     }
     result
 }
+fn resp_length(line: &str, prefix: char) -> usize {
+    line.strip_prefix(prefix)
+        .expect("RESP header prefix")
+        .trim()
+        .parse()
+        .expect("RESP header length")
+}
+
+async fn read_bulk(reader: &mut BufReader<TcpStream>) -> std::io::Result<String> {
+    let mut line = String::new();
+    reader.read_line(&mut line).await?;
+    let len = resp_length(&line, '$');
+    let mut bytes = vec![0; len + 2];
+    reader.read_exact(&mut bytes).await?;
+    assert!(bytes.ends_with(b"\r\n"));
+    bytes.truncate(len);
+    Ok(String::from_utf8(bytes).unwrap())
+}
+
 async fn read_command(reader: &mut BufReader<TcpStream>) -> std::io::Result<Option<Vec<String>>> {
     let mut line = String::new();
     if reader.read_line(&mut line).await? == 0 {
         return Ok(None);
     }
-    let count: usize = line
-        .strip_prefix('*')
-        .expect("RESP array header")
-        .trim()
-        .parse()
-        .unwrap();
+    let count = resp_length(&line, '*');
     let mut args = Vec::with_capacity(count);
     for _ in 0..count {
-        line.clear();
-        reader.read_line(&mut line).await?;
-        let len: usize = line
-            .strip_prefix('$')
-            .expect("RESP bulk header")
-            .trim()
-            .parse()
-            .unwrap();
-        let mut bytes = vec![0; len + 2];
-        reader.read_exact(&mut bytes).await?;
-        assert!(bytes.ends_with(b"\r\n"));
-        bytes.truncate(len);
-        args.push(String::from_utf8(bytes).unwrap());
+        args.push(read_bulk(reader).await?);
     }
     Ok(Some(args))
 }
@@ -105,86 +107,126 @@ impl Drop for ValkeyServer {
     }
 }
 impl ValkeyServer {
+    fn set_fixture_value(state: &mut FixtureState, args: &[String]) -> Vec<u8> {
+        assert!(
+            args[1].starts_with("briareus:v1:services:fixture:"),
+            "unexpected Valkey key {}",
+            args[1]
+        );
+        if args[1].contains(":lease:") {
+            assert_eq!(&args[3..], ["EX", "20"]);
+        }
+        state.values.insert(args[1].clone(), args[2].clone());
+        b"+OK\r\n".to_vec()
+    }
+
+    fn scan_fixture_values(state: &FixtureState, args: &[String]) -> Vec<u8> {
+        let prefix = args[3].trim_end_matches('*');
+        let matching: Vec<String> = state
+            .values
+            .keys()
+            .filter(|key| key.starts_with(prefix))
+            .cloned()
+            .collect();
+        let mut reply = b"*2\r\n$1\r\n0\r\n".to_vec();
+        reply.extend(resp_array(&matching));
+        reply
+    }
+
+    fn get_fixture_value(state: &mut FixtureState, args: &[String]) -> Vec<u8> {
+        state.reads.push(args[1].clone());
+        state
+            .values
+            .get(&args[1])
+            .map_or_else(|| b"$-1\r\n".to_vec(), |value| resp_bulk(value))
+    }
+
+    fn delete_fixture_value(state: &mut FixtureState, args: &[String]) -> Vec<u8> {
+        if state.values.remove(&args[1]).is_some() {
+            b":1\r\n".to_vec()
+        } else {
+            b":0\r\n".to_vec()
+        }
+    }
+
+    fn authenticated_reply(state: &mut FixtureState, args: &[String]) -> Vec<u8> {
+        match args.first().map(String::as_str).unwrap_or("") {
+            "GET" if args.len() == 2 => Self::get_fixture_value(state, args),
+            "CLIENT" if args.get(1).map(String::as_str) == Some("SETINFO") => b"+OK\r\n".to_vec(),
+            "SET" if args.len() >= 3 => Self::set_fixture_value(state, args),
+            "DEL" if args.len() == 2 => Self::delete_fixture_value(state, args),
+            "SCAN" if args.len() >= 4 => Self::scan_fixture_values(state, args),
+            _ => b"-ERR unexpected fixture command\r\n".to_vec(),
+        }
+    }
+
+    fn fixture_reply(
+        state: &mut FixtureState,
+        args: &[String],
+        authenticated: &mut bool,
+    ) -> Vec<u8> {
+        if args == ["AUTH", "default", TOKEN] {
+            *authenticated = true;
+            return b"+OK\r\n".to_vec();
+        }
+        if !*authenticated {
+            return b"-NOAUTH\r\n".to_vec();
+        }
+        Self::authenticated_reply(state, args)
+    }
+
+    async fn serve_client(socket: tokio::net::TcpStream, shared: Arc<Mutex<FixtureState>>) {
+        let mut reader = BufReader::new(socket);
+        let mut authenticated = false;
+        while let Ok(Some(args)) = read_command(&mut reader).await {
+            let response = {
+                let mut state = shared.lock().unwrap();
+                Self::fixture_reply(&mut state, &args, &mut authenticated)
+            };
+            if reader.get_mut().write_all(&response).await.is_err() {
+                break;
+            }
+        }
+    }
+
+    async fn serve_listener(listener: TcpListener, shared: Arc<Mutex<FixtureState>>) {
+        while let Ok((socket, _)) = listener.accept().await {
+            tokio::spawn(Self::serve_client(socket, Arc::clone(&shared)));
+        }
+    }
+
     async fn start(shared: Arc<Mutex<FixtureState>>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let task = tokio::spawn(async move {
-            loop {
-                let Ok((socket, _)) = listener.accept().await else {
-                    break;
-                };
-                let shared = Arc::clone(&shared);
-                tokio::spawn(async move {
-                    let mut reader = BufReader::new(socket);
-                    let mut authenticated = false;
-                    while let Ok(Some(args)) = read_command(&mut reader).await {
-                        let command = args.first().map(String::as_str).unwrap_or("");
-                        let response = {
-                            let mut state = shared.lock().unwrap();
-                            match command {
-                                "AUTH" if args == ["AUTH", "default", TOKEN] => {
-                                    authenticated = true;
-                                    b"+OK\r\n".to_vec()
-                                }
-                                _ if !authenticated => b"-NOAUTH\r\n".to_vec(),
-                                "GET" if args.len() == 2 => {
-                                    state.reads.push(args[1].clone());
-                                    state
-                                        .values
-                                        .get(&args[1])
-                                        .map_or_else(|| b"$-1\r\n".to_vec(), |v| resp_bulk(v))
-                                }
-                                "CLIENT" if args.get(1).map(String::as_str) == Some("SETINFO") => {
-                                    b"+OK\r\n".to_vec()
-                                }
-                                "SET" if args.len() >= 3 => {
-                                    assert!(
-                                        args[1].starts_with("briareus:v1:services:fixture:"),
-                                        "unexpected Valkey key {}",
-                                        args[1]
-                                    );
-                                    if args[1].contains(":lease:") {
-                                        assert_eq!(&args[3..], ["EX", "20"]);
-                                    }
-                                    state.values.insert(args[1].clone(), args[2].clone());
-                                    b"+OK\r\n".to_vec()
-                                }
-                                "DEL" if args.len() == 2 => {
-                                    if state.values.remove(&args[1]).is_some() {
-                                        b":1\r\n".to_vec()
-                                    } else {
-                                        b":0\r\n".to_vec()
-                                    }
-                                }
-                                "SCAN" if args.len() >= 4 => {
-                                    let pattern = &args[3];
-                                    let prefix = pattern.trim_end_matches('*');
-                                    let matching: Vec<String> = state
-                                        .values
-                                        .keys()
-                                        .filter(|k| k.starts_with(prefix))
-                                        .cloned()
-                                        .collect();
-                                    let mut reply = b"*2\r\n$1\r\n0\r\n".to_vec();
-                                    reply.extend(resp_array(&matching));
-                                    reply
-                                }
-                                _ => b"-ERR unexpected fixture command\r\n".to_vec(),
-                            }
-                        };
-                        if reader.get_mut().write_all(&response).await.is_err() {
-                            break;
-                        }
-                    }
-                });
-            }
-        });
+        let task = tokio::spawn(Self::serve_listener(listener, shared));
         Self { port, task }
     }
 }
 
 #[derive(Clone)]
 struct TelemetryState(Arc<Mutex<FixtureState>>);
+fn capture_otel(
+    shared: &Arc<Mutex<FixtureState>>,
+    path: &str,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Response {
+    assert_eq!(
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("Bearer fixture-otel-token"),
+    );
+    shared
+        .lock()
+        .unwrap()
+        .otlp
+        .entry(path.to_owned())
+        .or_default()
+        .push(body.to_vec());
+    StatusCode::OK.into_response()
+}
+
 async fn telemetry_handler(
     State(TelemetryState(shared)): State<TelemetryState>,
     method: Method,
@@ -194,20 +236,7 @@ async fn telemetry_handler(
 ) -> Response {
     let path = uri.path();
     if method == Method::POST && path.starts_with("/v1/") {
-        assert_eq!(
-            headers
-                .get(header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok()),
-            Some("Bearer fixture-otel-token")
-        );
-        shared
-            .lock()
-            .unwrap()
-            .otlp
-            .entry(path.to_owned())
-            .or_default()
-            .push(body.to_vec());
-        return StatusCode::OK.into_response();
+        return capture_otel(&shared, path, &headers, body);
     }
     shared.lock().unwrap().unexpected_http += 1;
     StatusCode::NOT_FOUND.into_response()
@@ -232,139 +261,9 @@ impl TelemetryServer {
         Self { url, task }
     }
 }
-/// Disposable localhost PostgreSQL for owner-backed Server wire acceptance.
-/// No production DSN, node password or existing data is ever used.
-struct TestPostgres {
-    root: tempfile::TempDir,
-    bin: PathBuf,
-    port: u16,
-    _pool: sqlx::PgPool,
-}
-impl TestPostgres {
-    async fn start() -> Self {
-        let bin = std::env::var("BRIAREUS_TEST_PG_BIN_DIR")
-            .map(PathBuf::from)
-            .or_else(|_| {
-                let output = Command::new("pg_config").arg("--bindir").output()?;
-                if !output.status.success() {
-                    return Err(std::io::Error::other("pg_config --bindir failed"));
-                }
-                Ok(PathBuf::from(
-                    String::from_utf8_lossy(&output.stdout).trim(),
-                ))
-            })
-            .expect("disposable PostgreSQL binaries required (BRIAREUS_TEST_PG_BIN_DIR)");
-        assert!(
-            bin.is_absolute() && bin.join("initdb").is_file() && bin.join("pg_ctl").is_file(),
-            "a disposable PostgreSQL initdb/pg_ctl toolchain is required"
-        );
-        let root = tempfile::Builder::new()
-            .prefix("briareus-server-owner-wire-")
-            .tempdir_in("/tmp")
-            .unwrap();
-        let data = root.path().join("data");
-        let socket = root.path().join("socket");
-        fs::create_dir(&socket).unwrap();
-        let port = unused_port();
-        let init = Command::new(bin.join("initdb"))
-            .args([
-                "--no-instructions",
-                "--auth-local=trust",
-                "--auth-host=trust",
-                "-U",
-                "postgres",
-                "-D",
-            ])
-            .arg(&data)
-            .output()
-            .expect("cannot start disposable initdb");
-        assert!(
-            init.status.success(),
-            "disposable initdb failed: {}",
-            String::from_utf8_lossy(&init.stderr)
-        );
-        let start = Command::new(bin.join("pg_ctl"))
-            .arg("-D")
-            .arg(&data)
-            .arg("-o")
-            .arg(format!(
-                "-c listen_addresses=127.0.0.1 -c unix_socket_directories={} -p {port}",
-                socket.display()
-            ))
-            .arg("-l")
-            .arg(root.path().join("postgres.log"))
-            .args(["-w", "start"])
-            .output()
-            .expect("cannot launch disposable PostgreSQL");
-        assert!(
-            start.status.success(),
-            "disposable postgres failed: {}",
-            String::from_utf8_lossy(&start.stderr)
-        );
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(2)
-            .connect_with(
-                sqlx::postgres::PgConnectOptions::new_without_pgpass()
-                    .host("127.0.0.1")
-                    .port(port)
-                    .username("postgres")
-                    .password("synthetic-test-password")
-                    .database("postgres"),
-            )
-            .await
-            .expect("disposable PostgreSQL unavailable");
-        sqlx::query(
-            "CREATE TABLE public.runtime_settings (
-                id INTEGER PRIMARY KEY,
-                terminal_max_concurrent_processes INTEGER NOT NULL,
-                terminal_max_exec_timeout_seconds INTEGER NOT NULL,
-                terminal_max_job_runtime_seconds INTEGER NOT NULL
-            )",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query("INSERT INTO public.runtime_settings VALUES (1,1,10,30)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::raw_sql(include_str!("../migrations/0001_owner_terminal_policy.sql"))
-            .execute(&pool)
-            .await
-            .expect("owner policy migration rejected fixture");
-        Self {
-            root,
-            bin,
-            port,
-            _pool: pool,
-        }
-    }
-
-    fn set_env(&self, command: &mut Command) {
-        command
-            .env("POSTGRES_HOST", "127.0.0.1")
-            .env("POSTGRES_PORT", self.port.to_string())
-            .env("POSTGRES_USERNAME", "postgres")
-            .env("POSTGRES_DATABASE", "postgres")
-            .env("POSTGRES_PASSWORD", "synthetic-test-password");
-    }
-}
-impl Drop for TestPostgres {
-    fn drop(&mut self) {
-        let stopped = Command::new(self.bin.join("pg_ctl"))
-            .arg("-D")
-            .arg(self.root.path().join("data"))
-            .args(["-m", "immediate", "-w", "stop"])
-            .output()
-            .is_ok_and(|r| r.status.success());
-        if !stopped {
-            let empty = tempfile::tempdir().unwrap();
-            let retained = std::mem::replace(&mut self.root, empty).keep();
-            eprintln!("Review disposable PostgreSQL process before cleaning {retained:?}");
-        }
-    }
-}
-
+#[path = "support/postgres.rs"]
+pub mod owner_pg;
+use owner_pg::TestPostgres;
 struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
@@ -394,20 +293,34 @@ struct McpClient {
     id: u32,
 }
 impl McpClient {
-    async fn connect(url: String) -> Self {
-        let http = reqwest::Client::builder()
+    fn client() -> reqwest::Client {
+        reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(15))
             .build()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn initialization_payload() -> Value {
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-03-26","capabilities":{},
+            "clientInfo":{"name":"native-server-wire","version":"1"}
+        }})
+    }
+
+    fn session_id(response: &reqwest::Response) -> Option<String> {
+        response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    }
+
+    async fn initialize(http: &reqwest::Client, url: &str) -> Option<String> {
         let response = http
-            .post(&url)
+            .post(url)
             .header("Accept", "application/json, text/event-stream")
-            .json(
-                &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-             "protocolVersion":"2025-03-26","capabilities":{},
-             "clientInfo":{"name":"native-server-wire","version":"1"}}}),
-            )
+            .json(&Self::initialization_payload())
             .send()
             .await
             .unwrap();
@@ -416,13 +329,26 @@ impl McpClient {
             "MCP init HTTP {}",
             response.status()
         );
-        let session = response
-            .headers()
-            .get("mcp-session-id")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
+        let session = Self::session_id(&response);
         let frame = mcp_json(&response.text().await.unwrap());
         assert_eq!(frame["result"]["serverInfo"]["version"], "git-a1b2c3d4e5f6");
+        session
+    }
+
+    fn session_request(&self) -> reqwest::RequestBuilder {
+        let request = self
+            .http
+            .post(&self.url)
+            .header("Accept", "application/json, text/event-stream");
+        match self.session.as_deref() {
+            Some(session) => request.header("Mcp-Session-Id", session),
+            None => request,
+        }
+    }
+
+    async fn connect(url: String) -> Self {
+        let http = Self::client();
+        let session = Self::initialize(&http, &url).await;
         Self {
             http,
             url,
@@ -431,16 +357,10 @@ impl McpClient {
         }
     }
     async fn request(&mut self, method: &str, params: Value) -> Value {
-        let mut request = self
-            .http
-            .post(&self.url)
-            .header("Accept", "application/json, text/event-stream");
-        if let Some(session) = self.session.as_deref() {
-            request = request.header("Mcp-Session-Id", session);
-        }
         let id = self.id;
         self.id += 1;
-        let result = request
+        let result = self
+            .session_request()
             .json(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
             .send()
             .await
@@ -466,6 +386,22 @@ impl McpClient {
     }
 }
 
+fn catalog_fields_match(expected: &[Value], actual: &[Value]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for (definition, tool) in expected.iter().zip(actual) {
+        let name = definition["name"].as_str().unwrap();
+        names.insert(name.to_owned());
+        for (key, value) in definition.as_object().unwrap() {
+            assert_eq!(
+                tool.get(key),
+                Some(value),
+                "Server MCP tool={name} field={key}"
+            );
+        }
+    }
+    names
+}
+
 async fn inspect_catalog(client: &mut McpClient) -> BTreeSet<String> {
     let listing = client.request("tools/list", json!({})).await;
     let tools = listing["result"]["tools"]
@@ -477,21 +413,351 @@ async fn inspect_catalog(client: &mut McpClient) -> BTreeSet<String> {
         expected.len(),
         "Server public MCP tool catalog size"
     );
-    let mut names = BTreeSet::new();
-    for (definition, actual) in expected.iter().zip(tools) {
-        let name = definition["name"].as_str().unwrap();
-        names.insert(name.to_owned());
-        for (key, value) in definition.as_object().unwrap() {
-            assert_eq!(
-                actual.get(key),
-                Some(value),
-                "Server MCP tool={name} field={key}"
-            );
-        }
-    }
+    let names = catalog_fields_match(&expected, tools);
     assert_eq!(names.len(), 31);
     names
 }
+struct ToolChecks<'a> {
+    client: &'a mut McpClient,
+    seen: BTreeSet<String>,
+}
+
+impl<'a> ToolChecks<'a> {
+    fn new(client: &'a mut McpClient) -> Self {
+        Self {
+            client,
+            seen: BTreeSet::new(),
+        }
+    }
+
+    async fn call(&mut self, name: &'static str, args: Value, error: bool) -> Value {
+        self.seen.insert(name.into());
+        self.client.tool(name, args, error).await
+    }
+
+    async fn workflow_and_workspace(&mut self) {
+        let workflow = self.call("read_project_workflow", json!({}), false).await;
+        assert!(
+            workflow["result"]
+                .as_str()
+                .is_some_and(|text| text.contains("name: server-project-workflow"))
+        );
+        self.call("file_status", json!({}), false).await;
+        self.call("workspace_list", json!({}), false).await;
+        self.call("workspace_create", json!({"workspace_id":"fixture"}), false)
+            .await;
+        self.call("workspace_info", json!({"workspace_id":"fixture"}), false)
+            .await;
+        self.call("file_mkdir", json!({"path":"projects/fixture/test"}), false)
+            .await;
+    }
+
+    async fn assert_file_digest(&mut self, path: &str) {
+        let hash = format!("{:x}", Sha256::digest(b"abc"));
+        assert_eq!(
+            self.call("file_hash", json!({"path":path}), false).await["sha256"],
+            hash
+        );
+    }
+
+    async fn assert_written_file(&mut self, path: &str) {
+        self.call(
+            "file_write_text",
+            json!({"path":path,"content":"abc"}),
+            false,
+        )
+        .await;
+        assert_eq!(
+            self.call("file_info", json!({"path":path}), false).await["size_bytes"],
+            3
+        );
+        assert_eq!(
+            self.call("file_read", json!({"path":path}), false).await["data_base64"],
+            "YWJj"
+        );
+        self.assert_file_digest(path).await;
+    }
+
+    async fn assert_appended_file(&mut self, path: &str) {
+        self.call(
+            "file_write",
+            json!({
+                "path":path,"data_base64":STANDARD.encode(b"d"),"offset":3
+            }),
+            false,
+        )
+        .await;
+        assert_eq!(
+            self.call("file_read", json!({"path":path}), false).await["data_base64"],
+            "YWJjZA=="
+        );
+    }
+
+    async fn file_content(&mut self) {
+        let path = "projects/fixture/test/a.txt";
+        self.assert_written_file(path).await;
+        assert_eq!(
+            self.call("file_list", json!({"path":"projects/fixture/test"}), false,)
+                .await["count"],
+            1
+        );
+        self.assert_appended_file(path).await;
+    }
+
+    async fn copy_and_move_file(&mut self, path: &str) {
+        self.call(
+            "file_copy",
+            json!({
+                "source":path,"destination":format!("{path}.copy")
+            }),
+            false,
+        )
+        .await;
+        self.call(
+            "file_move",
+            json!({
+                "source":format!("{path}.copy"),"destination":format!("{path}.move")
+            }),
+            false,
+        )
+        .await;
+        self.call("file_delete", json!({"path":format!("{path}.move")}), false)
+            .await;
+    }
+
+    async fn file_mutations(&mut self) {
+        let path = "projects/fixture/test/a.txt";
+        self.copy_and_move_file(path).await;
+        self.call(
+            "file_ingest",
+            json!({
+                "file":{"download_url":"https://127.0.0.1/secret"},
+                "destination":format!("{path}.ingest")
+            }),
+            true,
+        )
+        .await;
+    }
+
+    async fn cache_status(&mut self) {
+        let inventory = self.call("build_cache_status", json!({}), false).await;
+        assert!(inventory["entries"].is_array());
+        // Synthetic mount is not canonical SSD: even dry-run must fail closed.
+        self.call("build_cache_prune", json!({"apply":false}), true)
+            .await;
+    }
+
+    async fn assert_initial_registry(&mut self) {
+        self.call("terminal_status", json!({}), false).await;
+        let status = self.call("terminal_status", json!({}), false).await;
+        assert_eq!(status["workspaces"], 1);
+        assert_eq!(
+            self.call("workspace_list", json!({}), false).await["workspaces"][0]["workspace_id"],
+            "fixture"
+        );
+        assert_eq!(
+            self.call("job_list", json!({}), false).await["jobs"],
+            json!([])
+        );
+    }
+
+    async fn initial_terminal(&mut self) {
+        self.assert_initial_registry().await;
+        let exec = self
+            .call(
+                "terminal_exec",
+                json!({
+                    "workspace_id":"fixture","command":"printf wire-ok","timeout_seconds":100
+                }),
+                false,
+            )
+            .await;
+        assert_eq!(exec["stdout"], "wire-ok");
+        assert_eq!(exec["exit_code"], 0);
+        assert_eq!(exec["timeout_seconds"].as_f64(), Some(10.0));
+    }
+
+    async fn policy_get(&self, http: &reqwest::Client, admin: &str) {
+        let response = http
+            .get(admin)
+            .header(header::HOST, "server-mcp-hand:8000")
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let initial: Value = response.json().await.unwrap();
+        assert_eq!(initial["revision"], 1);
+        assert_eq!(initial["policy"]["max_exec_timeout_seconds"], 10);
+    }
+
+    async fn policy_write(
+        http: &reqwest::Client,
+        admin: &str,
+        revision: u64,
+        timeout: u64,
+        expected: reqwest::StatusCode,
+    ) {
+        let response = http
+            .put(admin)
+            .header(header::HOST, "server-mcp-hand:8000")
+            .bearer_auth(TOKEN)
+            .json(&json!({"revision":revision,"policy":policy(timeout)}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+
+    async fn assert_timeout(&mut self, expected: f64) {
+        let result = self
+            .call(
+                "terminal_exec",
+                json!({
+                    "workspace_id":"fixture","command":"true"
+                }),
+                false,
+            )
+            .await;
+        assert_eq!(result["timeout_seconds"].as_f64(), Some(expected));
+    }
+
+    async fn owner_policy(&mut self, shared: &Arc<Mutex<FixtureState>>, origin: &str) {
+        // The synthetic OTLP collector is not an execution-policy authority.
+        let admin = format!("{origin}/internal/server/terminal-policy");
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        self.policy_get(&http, &admin).await;
+        Self::policy_write(&http, &admin, 1, 7, reqwest::StatusCode::OK).await;
+        self.assert_timeout(7.0).await;
+        Self::policy_write(&http, &admin, 1, 10, reqwest::StatusCode::CONFLICT).await;
+        Self::policy_write(&http, &admin, 2, 10, reqwest::StatusCode::OK).await;
+        self.assert_timeout(10.0).await;
+        assert_no_panel_policy_reads(shared);
+    }
+
+    async fn configure_started_job(&mut self, id: &str) {
+        self.call("job_status", json!({"job_id":id}), false).await;
+        self.call("job_list", json!({"workspace_id":"fixture"}), false)
+            .await;
+        self.call(
+            "job_resize",
+            json!({"job_id":id,"cols":90,"rows":24}),
+            false,
+        )
+        .await;
+        self.call(
+            "job_write",
+            json!({"job_id":id,"data":"wire-fixture\n"}),
+            false,
+        )
+        .await;
+    }
+
+    async fn start_interactive_job(&mut self) -> String {
+        let job = self
+            .call(
+                "job_start",
+                json!({
+                    "workspace_id":"fixture",
+                    "command":"read line; printf 'received:%s' \"$line\"; sleep 20",
+                    "interactive":true
+                }),
+                false,
+            )
+            .await;
+        let id = job["job_id"].as_str().expect("native job_id").to_owned();
+        self.configure_started_job(&id).await;
+        id
+    }
+
+    async fn next_output(&mut self, id: &str, cursor: u64) -> Value {
+        self.call(
+            "job_read",
+            json!({
+                "job_id":id,"cursor":cursor,"wait_seconds":0.5
+            }),
+            false,
+        )
+        .await
+    }
+
+    fn extend_output(output: &mut String, cursor: &mut u64, read: &Value) -> bool {
+        if let Some(chunk) = read["output"].as_str() {
+            output.push_str(chunk);
+        }
+        *cursor = read["next_cursor"].as_u64().unwrap_or(*cursor);
+        output.contains("received:wire-fixture")
+    }
+
+    async fn receive_interactive_output(&mut self, id: &str) {
+        let mut cursor = 0_u64;
+        let mut output = String::new();
+        for _ in 0..15 {
+            let read = self.next_output(id, cursor).await;
+            if Self::extend_output(&mut output, &mut cursor, &read) {
+                break;
+            }
+        }
+        assert!(
+            output.contains("received:wire-fixture"),
+            "PTY process data: {output}"
+        );
+    }
+
+    async fn assert_job_cancelled(&mut self, job: Value) {
+        assert_eq!(
+            self.call("job_status", job.clone(), false).await["state"],
+            "running"
+        );
+        assert_eq!(
+            self.call("job_cancel", job.clone(), false).await["state"],
+            "cancelled"
+        );
+        self.call("job_wait", job.clone(), false).await;
+        assert_eq!(self.call("job_delete", job, false).await["deleted"], true);
+    }
+
+    async fn finish_interactive_job(&mut self, id: &str) {
+        self.call(
+            "terminal_exec",
+            json!({
+                "workspace_id":"fixture","command":"true"
+            }),
+            true,
+        )
+        .await;
+        self.assert_job_cancelled(json!({"job_id":id})).await;
+    }
+
+    async fn assert_invalid_file_calls(&mut self) {
+        self.call("file_info", json!({"path":"../../outside"}), true)
+            .await;
+        self.call("file_info", json!({"path":"missing-file"}), true)
+            .await;
+        self.call("file_status", json!({"unexpected":true}), true)
+            .await;
+    }
+
+    async fn cleanup_and_errors(&mut self) {
+        assert_eq!(
+            self.call("job_cleanup", json!({"dry_run":true}), false)
+                .await["dry_run"],
+            true
+        );
+        assert_eq!(
+            self.call("workspace_delete", json!({"workspace_id":"fixture"}), false)
+                .await["deleted"],
+            true
+        );
+        self.call("workspace_create", json!({"workspace_id":"fixture"}), false)
+            .await;
+        self.call("job_cleanup", json!({}), false).await;
+        self.call("workspace_delete", json!({"workspace_id":"fixture"}), false)
+            .await;
+        self.assert_invalid_file_calls().await;
+    }
+}
+
 fn assert_no_panel_policy_reads(shared: &Arc<Mutex<FixtureState>>) {
     let state = shared.lock().unwrap();
     assert_eq!(state.unexpected_http, 0, "unexpected Panel HTTP callback");
@@ -509,208 +775,25 @@ async fn exercise_tools(
     shared: &Arc<Mutex<FixtureState>>,
     origin: &str,
 ) -> BTreeSet<String> {
-    let mut seen = BTreeSet::new();
-    macro_rules! call {
-        ($name:literal,$args:expr) => {{
-            seen.insert($name.to_owned());
-            client.tool($name, $args, false).await
-        }};
-        ($name:literal,$args:expr,error) => {{
-            seen.insert($name.to_owned());
-            client.tool($name, $args, true).await
-        }};
-    }
-    let workflow = call!("read_project_workflow", json!({}));
-    assert!(
-        workflow["result"]
-            .as_str()
-            .is_some_and(|s| s.contains("name: server-project-workflow"))
-    );
-    call!("file_status", json!({}));
-    call!("workspace_list", json!({}));
-    call!("workspace_create", json!({"workspace_id":"fixture"}));
-    call!("workspace_info", json!({"workspace_id":"fixture"}));
-    call!("file_mkdir", json!({"path":"projects/fixture/test"}));
-    let path = "projects/fixture/test/a.txt";
-    call!("file_write_text", json!({"path":path,"content":"abc"}));
-    assert_eq!(call!("file_info", json!({"path":path}))["size_bytes"], 3);
-    assert_eq!(
-        call!("file_read", json!({"path":path}))["data_base64"],
-        "YWJj"
-    );
-    let hash = format!("{:x}", Sha256::digest(b"abc"));
-    assert_eq!(call!("file_hash", json!({"path":path}))["sha256"], hash);
-    assert_eq!(
-        call!("file_list", json!({"path":"projects/fixture/test"}))["count"],
-        1
-    );
-    call!(
-        "file_write",
-        json!({"path":path,"data_base64":STANDARD.encode(b"d"),"offset":3})
-    );
-    assert_eq!(
-        call!("file_read", json!({"path":path}))["data_base64"],
-        "YWJjZA=="
-    );
-    call!(
-        "file_copy",
-        json!({"source":path,"destination":format!("{path}.copy")})
-    );
-    call!(
-        "file_move",
-        json!({"source":format!("{path}.copy"),"destination":format!("{path}.move")})
-    );
-    call!("file_delete", json!({"path":format!("{path}.move")}));
-    call!(
-        "file_ingest",
-        json!({"file":{"download_url":"https://127.0.0.1/secret"},
-        "destination":format!("{path}.ingest")}),
-        error
-    );
-    let inventory = call!("build_cache_status", json!({}));
-    assert!(inventory["entries"].is_array());
-    // This synthetic Server mount is intentionally NOT the canonical SSD path.
-    // Prune must fail closed even for a requested dry run.
-    call!("build_cache_prune", json!({"apply":false}), error);
-    call!("terminal_status", json!({}));
-    let status = call!("terminal_status", json!({}));
-    assert_eq!(status["workspaces"], 1);
-    assert_eq!(
-        call!("workspace_list", json!({}))["workspaces"][0]["workspace_id"],
-        "fixture"
-    );
-    assert_eq!(call!("job_list", json!({}))["jobs"], json!([]));
-    let exec = call!(
-        "terminal_exec",
-        json!({
-            "workspace_id":"fixture","command":"printf wire-ok","timeout_seconds":100
-        })
-    );
-    assert_eq!(exec["stdout"], "wire-ok");
-    assert_eq!(exec["exit_code"], 0);
-    assert_eq!(exec["timeout_seconds"].as_f64(), Some(10.0));
-    // The Panel is up as an unrelated OTLP fixture, but the Server must not
-    // fetch its execution policy or the old Valkey permission cache.
-    let admin = format!("{origin}/internal/server/terminal-policy");
-    let policy_http = reqwest::Client::builder().no_proxy().build().unwrap();
-    let get = policy_http
-        .get(&admin)
-        .header(header::HOST, "server-mcp-hand:8000")
-        .bearer_auth(TOKEN)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(get.status(), reqwest::StatusCode::OK);
-    let initial: Value = get.json().await.unwrap();
-    assert_eq!(initial["revision"], 1);
-    assert_eq!(initial["policy"]["max_exec_timeout_seconds"], 10);
-
-    // Every command observes latest owner-local PostgreSQL state.
-    let change = policy_http
-        .put(&admin)
-        .header(header::HOST, "server-mcp-hand:8000")
-        .bearer_auth(TOKEN)
-        .json(&json!({"revision":1,"policy":policy(7)}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(change.status(), reqwest::StatusCode::OK);
-    let updated = call!(
-        "terminal_exec",
-        json!({"workspace_id":"fixture","command":"true"})
-    );
-    assert_eq!(updated["timeout_seconds"].as_f64(), Some(7.0));
-    // A competing stale revision cannot silently override the owner.
-    let stale = policy_http
-        .put(&admin)
-        .header(header::HOST, "server-mcp-hand:8000")
-        .bearer_auth(TOKEN)
-        .json(&json!({"revision":1,"policy":policy(10)}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(stale.status(), reqwest::StatusCode::CONFLICT);
-    let restore = policy_http
-        .put(&admin)
-        .header(header::HOST, "server-mcp-hand:8000")
-        .bearer_auth(TOKEN)
-        .json(&json!({"revision":2,"policy":policy(10)}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(restore.status(), reqwest::StatusCode::OK);
-    let recovered = call!(
-        "terminal_exec",
-        json!({"workspace_id":"fixture","command":"true"})
-    );
-    assert_eq!(recovered["timeout_seconds"].as_f64(), Some(10.0));
-    assert_no_panel_policy_reads(shared);
-    let job = call!(
-        "job_start",
-        json!({
-            "workspace_id":"fixture","command":"read line; printf 'received:%s' \"$line\"; sleep 20",
-            "interactive":true
-        })
-    );
-    let job_id = job["job_id"].as_str().expect("native job_id");
-    let jid = json!({"job_id":job_id});
-    call!("job_status", jid.clone());
-    call!("job_list", json!({"workspace_id":"fixture"}));
-    call!("job_resize", json!({"job_id":job_id,"cols":90,"rows":24}));
-    call!(
-        "job_write",
-        json!({"job_id":job_id,"data":"wire-fixture\n"})
-    );
-    let mut cursor = 0_u64;
-    let mut output = String::new();
-    for _ in 0..15 {
-        let read = call!(
-            "job_read",
-            json!({"job_id":job_id,"cursor":cursor,"wait_seconds":0.5})
-        );
-        if let Some(chunk) = read["output"].as_str() {
-            output.push_str(chunk);
-        }
-        cursor = read["next_cursor"].as_u64().unwrap_or(cursor);
-        if output.contains("received:wire-fixture") {
-            break;
-        }
-    }
-    assert!(
-        output.contains("received:wire-fixture"),
-        "PTY process data: {output}"
-    );
-    call!(
-        "terminal_exec",
-        json!({"workspace_id":"fixture","command":"true"}),
-        error
-    );
-    assert_eq!(call!("job_status", jid.clone())["state"], "running");
-    assert_eq!(call!("job_cancel", jid.clone())["state"], "cancelled");
-    call!("job_wait", jid.clone());
-    assert_eq!(call!("job_delete", jid.clone())["deleted"], true);
-    assert_eq!(
-        call!("job_cleanup", json!({"dry_run":true}))["dry_run"],
-        true
-    );
-    assert_eq!(
-        call!("workspace_delete", json!({"workspace_id":"fixture"}))["deleted"],
-        true
-    );
-    call!("workspace_create", json!({"workspace_id":"fixture"}));
-    call!("job_cleanup", json!({}));
-    call!("workspace_delete", json!({"workspace_id":"fixture"}));
-    call!("file_info", json!({"path":"../../outside"}), error);
-    call!("file_info", json!({"path":"missing-file"}), error);
-    call!("file_status", json!({"unexpected":true}), error);
-    seen
+    let mut session = ToolChecks::new(client);
+    session.workflow_and_workspace().await;
+    session.file_content().await;
+    session.file_mutations().await;
+    session.cache_status().await;
+    session.initial_terminal().await;
+    session.owner_policy(shared, origin).await;
+    let job = session.start_interactive_job().await;
+    session.receive_interactive_output(&job).await;
+    session.finish_interactive_job(&job).await;
+    session.cleanup_and_errors().await;
+    session.seen
 }
-async fn exercise_resources(client: &mut McpClient) {
+async fn inspect_skill_resource(client: &mut McpClient) -> String {
     let resources = client.request("resources/list", json!({})).await;
     assert!(
         resources["result"]["resources"]
             .as_array()
-            .is_some_and(|r| r
+            .is_some_and(|items| items
                 .iter()
                 .any(|entry| entry["uri"] == "skill://server-project-workflow/SKILL.md"))
     );
@@ -718,6 +801,10 @@ async fn exercise_resources(client: &mut McpClient) {
     let skill = client.request("resources/read", json!({"uri":uri})).await;
     let content = skill["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(content.contains("name: server-project-workflow"));
+    content.to_owned()
+}
+
+async fn inspect_skill_manifest(client: &mut McpClient, content: &str) {
     let manifest = client
         .request(
             "resources/read",
@@ -733,29 +820,51 @@ async fn exercise_resources(client: &mut McpClient) {
         manifest["files"][0]["hash"],
         format!("sha256:{:x}", Sha256::digest(content.as_bytes()))
     );
+}
+
+async fn inspect_prompts(client: &mut McpClient) {
     let prompts = client.request("prompts/list", json!({})).await;
     assert!(!prompts["result"]["prompts"].as_array().unwrap().is_empty());
     let prompt = client
         .request("prompts/get", json!({"name":"project_workflow"}))
         .await;
     assert!(!prompt["result"]["messages"].as_array().unwrap().is_empty());
+}
+
+async fn inspect_prompt_and_skills(client: &mut McpClient) {
+    inspect_prompts(client).await;
     let skills = client.request("skills/list", json!({})).await;
     assert!(
         skills["result"]["skills"]
             .as_array()
-            .is_some_and(|s| !s.is_empty())
+            .is_some_and(|skills| !skills.is_empty())
     );
-    let skill = client.request("skills/get", json!({"uri":uri})).await;
+    let skill = client
+        .request(
+            "skills/get",
+            json!({"uri":"skill://server-project-workflow/SKILL.md"}),
+        )
+        .await;
     assert!(
-        skill.get("error").is_none_or(|e| e.is_null()),
+        skill.get("error").is_none_or(|error| error.is_null()),
         "skills/get: {skill}"
     );
+}
+
+async fn inspect_workflow_tool(client: &mut McpClient) {
     let fallback = client.tool("read_project_workflow", json!({}), false).await;
     assert!(
         fallback["result"]
             .as_str()
-            .is_some_and(|s| s.contains("name: server-project-workflow"))
+            .is_some_and(|text| text.contains("name: server-project-workflow"))
     );
+}
+
+async fn exercise_resources(client: &mut McpClient) {
+    let content = inspect_skill_resource(client).await;
+    inspect_skill_manifest(client, &content).await;
+    inspect_prompt_and_skills(client).await;
+    inspect_workflow_tool(client).await;
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -843,9 +952,9 @@ struct MetricExport {
     #[prost(message, repeated, tag = "1")]
     resource_metrics: Vec<ResourceMetrics>,
 }
-fn decode_telemetry(state: &FixtureState) -> (Vec<Span>, Vec<LogRecord>, BTreeSet<String>) {
+fn trace_spans(state: &FixtureState) -> Vec<Span> {
     use prost::Message;
-    let traces = state
+    state
         .otlp
         .get("/v1/traces")
         .into_iter()
@@ -857,8 +966,12 @@ fn decode_telemetry(state: &FixtureState) -> (Vec<Span>, Vec<LogRecord>, BTreeSe
         })
         .flat_map(|resource| resource.scope_spans)
         .flat_map(|scope| scope.spans)
-        .collect();
-    let logs = state
+        .collect()
+}
+
+fn log_records(state: &FixtureState) -> Vec<LogRecord> {
+    use prost::Message;
+    state
         .otlp
         .get("/v1/logs")
         .into_iter()
@@ -866,8 +979,12 @@ fn decode_telemetry(state: &FixtureState) -> (Vec<Span>, Vec<LogRecord>, BTreeSe
         .flat_map(|bytes| LogExport::decode(bytes.as_slice()).unwrap().resource_logs)
         .flat_map(|resource| resource.scope_logs)
         .flat_map(|scope| scope.log_records)
-        .collect();
-    let metrics = state
+        .collect()
+}
+
+fn metric_names(state: &FixtureState) -> BTreeSet<String> {
+    use prost::Message;
+    state
         .otlp
         .get("/v1/metrics")
         .into_iter()
@@ -880,67 +997,124 @@ fn decode_telemetry(state: &FixtureState) -> (Vec<Span>, Vec<LogRecord>, BTreeSe
         .flat_map(|resource| resource.scope_metrics)
         .flat_map(|scope| scope.metrics)
         .map(|metric| metric.name)
-        .collect();
-    (traces, logs, metrics)
+        .collect()
+}
+
+struct TelemetryEvidence {
+    spans: Vec<Span>,
+    logs: Vec<LogRecord>,
+    metrics: BTreeSet<String>,
+}
+
+impl TelemetryEvidence {
+    fn new(state: &FixtureState) -> Self {
+        let (spans, logs, metrics) = decode_telemetry(state);
+        Self {
+            spans,
+            logs,
+            metrics,
+        }
+    }
+
+    fn rejected_spans(&self) -> Vec<&Span> {
+        self.spans
+            .iter()
+            .filter(|span| {
+                span.attributes.iter().any(|attribute| {
+                    attribute.key == "mcp.outcome"
+                        && attribute
+                            .value
+                            .as_ref()
+                            .is_some_and(|value| value.string_value == "caller_rejected")
+                })
+            })
+            .collect()
+    }
+
+    fn correlated(&self, rejected: &[&Span]) -> bool {
+        self.logs.iter().any(|record| {
+            rejected
+                .iter()
+                .any(|span| !span.trace_id.is_empty() && span.trace_id == record.trace_id)
+        })
+    }
+
+    fn required_signal_metadata(&self) -> bool {
+        self.logs
+            .iter()
+            .any(|record| record.severity_text == "WARNING")
+            && self
+                .logs
+                .iter()
+                .any(|record| record.severity_text == "ERROR")
+            && ["mcp.tool.calls", "mcp.tool.errors", "mcp.tool.rejections"]
+                .iter()
+                .all(|name| self.metrics.contains(*name))
+    }
+
+    fn complete(&self, rejected: &[&Span]) -> bool {
+        !rejected.is_empty()
+            && rejected
+                .iter()
+                .all(|span| span.status.as_ref().is_none_or(|status| status.code == 0))
+            && self
+                .spans
+                .iter()
+                .any(|span| span.status.as_ref().is_some_and(|status| status.code == 2))
+            && self.required_signal_metadata()
+            && self.correlated(rejected)
+    }
+
+    fn diagnostics(&self, rejected: &[&Span]) -> String {
+        let errors = self
+            .spans
+            .iter()
+            .any(|span| span.status.as_ref().is_some_and(|status| status.code == 2));
+        let warning = self
+            .logs
+            .iter()
+            .any(|record| record.severity_text == "WARNING");
+        let error_log = self
+            .logs
+            .iter()
+            .any(|record| record.severity_text == "ERROR");
+        format!(
+            "rejected={} errors={errors} WARN={warning} ERROR={error_log} metrics={:?} correlated={}",
+            rejected.len(),
+            self.metrics,
+            self.correlated(rejected)
+        )
+    }
+}
+
+fn assert_telemetry_private(state: &FixtureState) {
+    assert!(
+        state.otlp.values().flatten().all(|body| !body
+            .windows(b"wire-fixture".len())
+            .any(|part| part == b"wire-fixture")),
+        "private terminal payload exported"
+    );
+}
+
+fn telemetry_observation(state: &FixtureState) -> (bool, String) {
+    let evidence = TelemetryEvidence::new(state);
+    let rejected = evidence.rejected_spans();
+    let completed = evidence.complete(&rejected);
+    if completed {
+        assert_telemetry_private(state);
+    }
+    (completed, evidence.diagnostics(&rejected))
+}
+
+type DecodedTelemetry = (Vec<Span>, Vec<LogRecord>, BTreeSet<String>);
+
+fn decode_telemetry(state: &FixtureState) -> DecodedTelemetry {
+    (trace_spans(state), log_records(state), metric_names(state))
 }
 async fn check_telemetry(shared: &Arc<Mutex<FixtureState>>) {
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
-        let (completed, diagnostics) = {
-            let state = shared.lock().unwrap();
-            let (spans, logs, metrics) = decode_telemetry(&state);
-            let rejected: Vec<_> = spans
-                .iter()
-                .filter(|span| {
-                    span.attributes.iter().any(|a| {
-                        a.key == "mcp.outcome"
-                            && a.value
-                                .as_ref()
-                                .is_some_and(|v| v.string_value == "caller_rejected")
-                    })
-                })
-                .collect();
-            let status_ok = rejected
-                .iter()
-                .all(|span| span.status.as_ref().is_none_or(|status| status.code == 0));
-            let has_error = spans
-                .iter()
-                .any(|span| span.status.as_ref().is_some_and(|status| status.code == 2));
-            let has_warning = logs.iter().any(|record| record.severity_text == "WARNING");
-            let has_error_log = logs.iter().any(|record| record.severity_text == "ERROR");
-            let has_metrics = ["mcp.tool.calls", "mcp.tool.errors", "mcp.tool.rejections"]
-                .iter()
-                .all(|name| metrics.contains(*name));
-            let correlated = logs.iter().any(|record| {
-                rejected
-                    .iter()
-                    .any(|span| !span.trace_id.is_empty() && span.trace_id == record.trace_id)
-            });
-            let completed = !rejected.is_empty()
-                && status_ok
-                && has_error
-                && has_warning
-                && has_error_log
-                && has_metrics
-                && correlated;
-            if completed {
-                assert!(
-                    state.otlp.values().flatten().all(|body| {
-                        !body
-                            .windows(b"wire-fixture".len())
-                            .any(|part| part == b"wire-fixture")
-                    }),
-                    "private terminal payload exported"
-                );
-            }
-            (
-                completed,
-                format!(
-                    "rejected={} errors={has_error} WARN={has_warning} ERROR={has_error_log} metrics={metrics:?} correlated={correlated}",
-                    rejected.len()
-                ),
-            )
-        };
+        let (completed, diagnostics) = telemetry_observation(&shared.lock().unwrap());
         if completed {
             break;
         }
@@ -948,82 +1122,62 @@ async fn check_telemetry(shared: &Arc<Mutex<FixtureState>>) {
         sleep(Duration::from_millis(80)).await;
     }
 }
-#[tokio::test]
-async fn full_server_mcp_wire_policy_jobs_skills_audit_and_otel() {
-    let shared = Arc::new(Mutex::new(FixtureState::new()));
-    let collector = TelemetryServer::start(Arc::clone(&shared)).await;
-    let cache = ValkeyServer::start(Arc::clone(&shared)).await;
-    let postgres = TestPostgres::start().await;
-    let isolated = tempfile::tempdir().unwrap();
-    let port = unused_port();
-    let workspace = isolated.path().join("workspace");
-    let home = isolated.path().join("home");
-    let cache_root = isolated.path().join("cache");
-    let log_file = isolated.path().join("server.log");
-    let out = fs::File::create(&log_file).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_briareus-server"));
-    command
-        .env_clear()
-        .env(
-            "PATH",
-            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()),
-        )
-        .env("SERVER_MOUNT_PATH", &workspace)
-        .env("TERMINAL_HOME", &home)
-        .env("TERMINAL_CACHE_ROOT", &cache_root)
-        .env("BRIAREUS_SERVICE_TOKEN", TOKEN)
-        .env("DEPLOYMENT_ENVIRONMENT", "fixture")
-        .env("BIND_HOST", "127.0.0.1")
-        .env("PORT", port.to_string())
-        .env("RUST_MCP_DISCOVERY_ENABLED", "true")
-        .env("VALKEY_URL", format!("redis://127.0.0.1:{}/0", cache.port))
-        .env("VALKEY_USERNAME", "default")
-        .env("VALKEY_PASSWORD", TOKEN)
-        .env("OTEL_ENDPOINT", &collector.url)
-        .env("OTEL_BEARER_TOKEN", OTEL_TOKEN)
-        .env("OTEL_METRIC_EXPORT_INTERVAL_MS", "1000")
-        .env("SOURCE_COMMIT", "A1B2C3D4E5F6A7B8")
-        .env("TERMINAL_AUTO_CLEANUP_ENABLED", "false")
-        .stdout(Stdio::from(out.try_clone().unwrap()))
-        .stderr(Stdio::from(out));
-    postgres.set_env(&mut command);
-    let mut process = Process(command.spawn().unwrap());
-    let url = format!("http://127.0.0.1:{port}");
-    let http = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(12);
-    loop {
-        assert!(
-            process.0.try_wait().unwrap().is_none(),
-            "Server exited before readiness: {}",
-            fs::read_to_string(&log_file).unwrap_or_default()
-        );
-        if let Ok(response) = http.get(format!("{url}/health")).send().await
-            && response.status().is_success()
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "Server readiness timed out: {}",
-            fs::read_to_string(&log_file).unwrap_or_default()
-        );
-        sleep(Duration::from_millis(60)).await;
+struct WireHarness {
+    shared: Arc<Mutex<FixtureState>>,
+    _collector: TelemetryServer,
+    cache: ValkeyServer,
+    _postgres: TestPostgres,
+    _isolated: tempfile::TempDir,
+    process: Process,
+    url: String,
+    http: reqwest::Client,
+    log_file: PathBuf,
+}
+
+impl WireHarness {
+    fn command_environment(command: &mut Command, isolated: &Path, port: u16) {
+        command
+            .env_clear()
+            .env(
+                "PATH",
+                std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()),
+            )
+            .env("SERVER_MOUNT_PATH", isolated.join("workspace"))
+            .env("TERMINAL_HOME", isolated.join("home"))
+            .env("TERMINAL_CACHE_ROOT", isolated.join("cache"))
+            .env("BRIAREUS_SERVICE_TOKEN", TOKEN)
+            .env("DEPLOYMENT_ENVIRONMENT", "fixture")
+            .env("BIND_HOST", "127.0.0.1")
+            .env("PORT", port.to_string())
+            .env("TERMINAL_AUTO_CLEANUP_ENABLED", "false");
     }
-    let discovery: Value = http
-        .get(format!("{url}/health/discovery"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(discovery["ready"], true);
-    {
-        let state = shared.lock().unwrap();
+
+    fn command_integrations(
+        command: &mut Command,
+        cache: &ValkeyServer,
+        collector: &TelemetryServer,
+    ) {
+        command
+            .env("RUST_MCP_DISCOVERY_ENABLED", "true")
+            .env("VALKEY_URL", format!("redis://127.0.0.1:{}/0", cache.port))
+            .env("VALKEY_USERNAME", "default")
+            .env("VALKEY_PASSWORD", TOKEN)
+            .env("OTEL_ENDPOINT", &collector.url)
+            .env("OTEL_BEARER_TOKEN", OTEL_TOKEN)
+            .env("OTEL_METRIC_EXPORT_INTERVAL_MS", "1000")
+            .env("SOURCE_COMMIT", "A1B2C3D4E5F6A7B8");
+    }
+
+    fn http_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap()
+    }
+
+    fn assert_discovery_inventory(&self) {
+        let state = self.shared.lock().unwrap();
         let inventory = state
             .values
             .get("briareus:v1:services:fixture:inventory:server")
@@ -1032,77 +1186,212 @@ async fn full_server_mcp_wire_policy_jobs_skills_audit_and_otel() {
             serde_json::from_str::<Value>(inventory).unwrap(),
             json!({"id":"server","name":"Server","group":"infrastructure"})
         );
-        assert!(state.values.keys().any(|k| k.contains(":lease:server:")));
-    }
-    let mut client = McpClient::connect(format!("{url}/mcp")).await;
-    let catalog = inspect_catalog(&mut client).await;
-    let called = exercise_tools(&mut client, &shared, &url).await;
-    assert_eq!(
-        called, catalog,
-        "every captured Server MCP tool must be invoked"
-    );
-    exercise_resources(&mut client).await;
-    let fallback = McpClient::connect(format!("{url}/mcp")).await;
-    drop(fallback);
-    // Retain original administrative HTTP consumer acceptance in a live Rust
-    // API integration test, with this disposable Server and synthetic Valkey.
-    let api_manifest =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../control-panel/api/Cargo.toml");
-    let verification = tokio::process::Command::new("cargo")
-        .args(["test", "--locked", "--manifest-path"])
-        .arg(&api_manifest)
-        .args([
-            "--lib",
-            "acceptance::server_panel_wire",
-            "--",
-            "--ignored",
-            "--exact",
-        ])
-        .env("BRIAREUS_TEST_SERVER_FIXTURE_ORIGIN", &url)
-        .env(
-            "BRIAREUS_TEST_SERVER_FIXTURE_CACHE_PORT",
-            cache.port.to_string(),
-        )
-        .output()
-        .await
-        .unwrap();
-    assert!(
-        verification.status.success(),
-        "native Panel consumer acceptance failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&verification.stdout),
-        String::from_utf8_lossy(&verification.stderr)
-    );
-    // SAFETY: this is our own currently live subprocess, not a deployed Hand.
-    assert_eq!(
-        unsafe { libc::kill(process.0.id() as i32, libc::SIGTERM) },
-        0
-    );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        if let Some(status) = process.0.try_wait().unwrap() {
-            break status;
-        }
         assert!(
-            Instant::now() < deadline,
-            "Server failed graceful shutdown: {}",
-            fs::read_to_string(&log_file).unwrap_or_default()
+            state
+                .values
+                .keys()
+                .any(|key| key.contains(":lease:server:"))
         );
-        sleep(Duration::from_millis(50)).await;
-    };
-    assert!(
-        status.success(),
-        "Server graceful shutdown: {}",
-        fs::read_to_string(&log_file).unwrap_or_default()
-    );
-    assert_no_panel_policy_reads(&shared);
-    assert!(
-        !shared
-            .lock()
+    }
+
+    fn panel_manifest() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../control-panel/api/Cargo.toml")
+    }
+
+    fn consumer_command(&self) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new("cargo");
+        command
+            .args(["test", "--locked", "--manifest-path"])
+            .arg(Self::panel_manifest())
+            .args([
+                "--lib",
+                "acceptance::server_panel_wire",
+                "--",
+                "--ignored",
+                "--exact",
+            ])
+            .env("BRIAREUS_TEST_SERVER_FIXTURE_ORIGIN", &self.url)
+            .env(
+                "BRIAREUS_TEST_SERVER_FIXTURE_CACHE_PORT",
+                self.cache.port.to_string(),
+            );
+        command
+    }
+
+    fn server_command(
+        isolated: &Path,
+        port: u16,
+        cache: &ValkeyServer,
+        panel: &TelemetryServer,
+        postgres: &TestPostgres,
+    ) -> Command {
+        let out = fs::File::create(isolated.join("server.log")).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_briareus-server"));
+        Self::command_environment(&mut command, isolated, port);
+        Self::command_integrations(&mut command, cache, panel);
+        command
+            .stdout(Stdio::from(out.try_clone().unwrap()))
+            .stderr(Stdio::from(out));
+        postgres.set_env(&mut command);
+        command
+    }
+
+    async fn fixtures(
+        shared: &Arc<Mutex<FixtureState>>,
+    ) -> (TelemetryServer, ValkeyServer, TestPostgres) {
+        let panel = TelemetryServer::start(Arc::clone(shared)).await;
+        let cache = ValkeyServer::start(Arc::clone(shared)).await;
+        let postgres = TestPostgres::start().await;
+        (panel, cache, postgres)
+    }
+
+    async fn launch(
+        isolated: &tempfile::TempDir,
+        panel: &TelemetryServer,
+        cache: &ValkeyServer,
+        postgres: &TestPostgres,
+    ) -> (Process, String, reqwest::Client, PathBuf) {
+        let port = unused_port();
+        let log_file = isolated.path().join("server.log");
+        let mut command = Self::server_command(isolated.path(), port, cache, panel, postgres);
+        let mut process = Process(command.spawn().unwrap());
+        let url = format!("http://127.0.0.1:{port}");
+        let http = Self::http_client();
+        Self::await_readiness(&mut process, &http, &url, &log_file).await;
+        (process, url, http, log_file)
+    }
+
+    fn assert_alive(process: &mut Process, log: &Path) {
+        assert!(
+            process.0.try_wait().unwrap().is_none(),
+            "Server exited before readiness: {}",
+            fs::read_to_string(log).unwrap_or_default()
+        );
+    }
+
+    async fn start() -> Self {
+        let shared = Arc::new(Mutex::new(FixtureState::new()));
+        let (panel, cache, postgres) = Self::fixtures(&shared).await;
+        let isolated = tempfile::tempdir().unwrap();
+        let (process, url, http, log_file) =
+            Self::launch(&isolated, &panel, &cache, &postgres).await;
+        Self {
+            shared,
+            _collector: panel,
+            cache,
+            _postgres: postgres,
+            _isolated: isolated,
+            process,
+            url,
+            http,
+            log_file,
+        }
+    }
+
+    async fn await_readiness(process: &mut Process, http: &reqwest::Client, url: &str, log: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            Self::assert_alive(process, log);
+            if let Ok(response) = http.get(format!("{url}/health")).send().await
+                && response.status().is_success()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Server readiness timed out: {}",
+                fs::read_to_string(log).unwrap_or_default()
+            );
+            sleep(Duration::from_millis(60)).await;
+        }
+    }
+
+    async fn check_discovery(&self) {
+        let discovery: Value = self
+            .http
+            .get(format!("{}/health/discovery", self.url))
+            .send()
+            .await
             .unwrap()
-            .values
-            .keys()
-            .any(|key| key.contains(":lease:server:")),
-        "Server lease not withdrawn"
-    );
-    check_telemetry(&shared).await;
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(discovery["ready"], true);
+        self.assert_discovery_inventory();
+    }
+
+    async fn verify_panel_consumer(&self) {
+        // Real administrative client runs against the disposable Server.
+        let output = self.consumer_command().output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "native Panel consumer acceptance failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    async fn wait_shutdown(&mut self) -> std::process::ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = self.process.0.try_wait().unwrap() {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Server failed graceful shutdown: {}",
+                fs::read_to_string(&self.log_file).unwrap_or_default()
+            );
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn shutdown(&mut self) {
+        // SAFETY: this PID belongs to the synthetic subprocess created above.
+        assert_eq!(
+            unsafe { libc::kill(self.process.0.id() as i32, libc::SIGTERM) },
+            0
+        );
+        let status = self.wait_shutdown().await;
+        assert!(
+            status.success(),
+            "Server graceful shutdown: {}",
+            fs::read_to_string(&self.log_file).unwrap_or_default()
+        );
+    }
+
+    fn assert_owner_isolation(&self) {
+        assert_no_panel_policy_reads(&self.shared);
+        let state = self.shared.lock().unwrap();
+        assert!(
+            !state
+                .values
+                .keys()
+                .any(|key| key.contains(":lease:server:")),
+            "Server lease not withdrawn",
+        );
+    }
+
+    async fn exercise_contract(&mut self) {
+        self.check_discovery().await;
+        let mut client = McpClient::connect(format!("{}/mcp", self.url)).await;
+        let catalog = inspect_catalog(&mut client).await;
+        let called = exercise_tools(&mut client, &self.shared, &self.url).await;
+        assert_eq!(
+            called, catalog,
+            "every captured Server MCP tool must be invoked"
+        );
+        exercise_resources(&mut client).await;
+        let fallback = McpClient::connect(format!("{}/mcp", self.url)).await;
+        drop(fallback);
+        self.verify_panel_consumer().await;
+        self.shutdown().await;
+        self.assert_owner_isolation();
+        check_telemetry(&self.shared).await;
+    }
+}
+
+#[tokio::test]
+async fn full_server_mcp_wire_policy_jobs_skills_audit_and_otel() {
+    let mut fixture = WireHarness::start().await;
+    fixture.exercise_contract().await;
 }

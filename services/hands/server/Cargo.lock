@@ -221,16 +221,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "briareus-cache"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "thiserror",
- "tokio",
- "url",
-]
-
-[[package]]
 name = "briareus-hand-core"
 version = "0.1.0"
 dependencies = [
@@ -263,7 +253,6 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
- "briareus-cache",
  "briareus-hand-core",
  "briareus-mcp-runtime",
  "briareus-service-catalog",

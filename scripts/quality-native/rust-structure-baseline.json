@@ -385,24 +385,6 @@
       "max_nesting": 3,
       "args": 5
     },
-    "services/hands/observability/signoz/src/mcp.rs::run#0": {
-      "lines": 87,
-      "branch_score": 2,
-      "max_nesting": 1,
-      "args": 0
-    },
-    "services/hands/observability/signoz/tests/native_mcp_contracts.rs::check_catalog_and_wire#0": {
-      "lines": 166,
-      "branch_score": 6,
-      "max_nesting": 2,
-      "args": 1
-    },
-    "services/hands/observability/signoz/tests/native_network_safety.rs::real_binary_rejects_untrusted_origins_and_bounds_provider_errors#0": {
-      "lines": 233,
-      "branch_score": 7,
-      "max_nesting": 2,
-      "args": 0
-    },
     "services/hands/serena/src/mcp.rs::run#0": {
       "lines": 84,
       "branch_score": 3,
@@ -414,66 +396,6 @@
       "branch_score": 6,
       "max_nesting": 2,
       "args": 0
-    },
-    "services/hands/server/src/git_push.rs::Execution::hooks_match#0": {
-      "lines": 56,
-      "branch_score": 23,
-      "max_nesting": 2,
-      "args": 1
-    },
-    "services/hands/server/src/git_push.rs::PushRequest::valid_wire#0": {
-      "lines": 29,
-      "branch_score": 21,
-      "max_nesting": 0,
-      "args": 1
-    },
-    "services/hands/server/src/jobs.rs::Jobs::start_inner#0": {
-      "lines": 162,
-      "branch_score": 16,
-      "max_nesting": 4,
-      "args": 3
-    },
-    "services/hands/server/src/main.rs::main#0": {
-      "lines": 164,
-      "branch_score": 28,
-      "max_nesting": 4,
-      "args": 0
-    },
-    "services/hands/server/src/mcp.rs::Hand::sync_dispatch#0": {
-      "lines": 93,
-      "branch_score": 1,
-      "max_nesting": 1,
-      "args": 3
-    },
-    "services/hands/server/src/terminal.rs::Jobs::terminal_status#0": {
-      "lines": 81,
-      "branch_score": 25,
-      "max_nesting": 4,
-      "args": 1
-    },
-    "services/hands/server/src/toolchain/cache_eviction.rs::Pass::inspect#0": {
-      "lines": 119,
-      "branch_score": 5,
-      "max_nesting": 2,
-      "args": 5
-    },
-    "services/hands/server/src/toolchain/cache_eviction.rs::prune_at#0": {
-      "lines": 184,
-      "branch_score": 37,
-      "max_nesting": 4,
-      "args": 6
-    },
-    "services/hands/server/src/toolchain/cache_ownership.rs::inventory#0": {
-      "lines": 92,
-      "branch_score": 40,
-      "max_nesting": 6,
-      "args": 2
-    },
-    "services/hands/server/tests/native_wire.rs::exercise_tools#0": {
-      "lines": 197,
-      "branch_score": 5,
-      "max_nesting": 2,
-      "args": 3
     },
     "services/hands/skills-manager/src/mcp.rs::tests::private_streamable_http_lists_and_calls_read_only_tools#0": {
       "lines": 363,

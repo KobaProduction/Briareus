@@ -1,7 +1,9 @@
 //! Durable V1 job records, bounded log output and PTY-backed process jobs.
 use crate::rejection::{RequestRejected, require_request};
 use crate::{
-    process::{ProcessGroup, ProcessRuntime, bounded_seconds, return_code, rounded, terminate},
+    process::{
+        ProcessGroup, ProcessRuntime, Slot, bounded_seconds, return_code, rounded, terminate,
+    },
     settings::Policy,
     workspace::project_identifier,
 };
@@ -50,7 +52,7 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Record {
     pub job_id: String,
     pub workspace_id: String,
@@ -75,7 +77,95 @@ pub struct Record {
     #[serde(default)]
     pub timeout_seconds: f64,
 }
+struct PreparedJob {
+    request: StartRequest,
+    workspace_id: String,
+    cwd: PathBuf,
+    budget: Duration,
+    command: tokio::process::Command,
+    reader: Arc<AsyncFd<OwnedFd>>,
+    master: Option<Arc<AsyncFd<OwnedFd>>>,
+}
+
+type AsyncReadFd = Arc<AsyncFd<OwnedFd>>;
+type PipeEnds = (AsyncReadFd, OwnedFd);
+type JobIo = (AsyncReadFd, Option<AsyncReadFd>);
+
+struct LaunchedJob {
+    record: Record,
+    budget: Duration,
+    child: tokio::process::Child,
+    group: ProcessGroup,
+    reader: Arc<AsyncFd<OwnedFd>>,
+    master: Option<Arc<AsyncFd<OwnedFd>>>,
+    log: File,
+    slot: Slot,
+}
+
+struct JobMonitor {
+    jobs: Jobs,
+    start: LaunchedJob,
+    cancellation: mpsc::Receiver<Duration>,
+    events: Arc<JobEvents>,
+}
+
+struct JobOutcome {
+    status: Result<std::process::ExitStatus>,
+    timed_out: bool,
+}
+
 impl Record {
+    fn started(plan: &PreparedJob, id: String, pid: i32, log_path: PathBuf) -> Self {
+        let time = now();
+        Self {
+            job_id: id,
+            workspace_id: plan.workspace_id.clone(),
+            command: plan.request.command.clone(),
+            cwd: plan.cwd.to_string_lossy().into_owned(),
+            interactive: plan.request.interactive,
+            label: plan.request.label.clone(),
+            state: "running".into(),
+            created_at: time,
+            started_at: time,
+            pid: Some(pid),
+            log_path,
+            timeout_seconds: plan.budget.as_secs_f64(),
+            ..Self::default()
+        }
+    }
+
+    fn complete(&mut self, outcome: JobOutcome, incomplete: bool) {
+        self.ended_at = Some(now());
+        self.exit_code = outcome.status.ok().map(return_code);
+        self.signal_number = self.exit_code.filter(|code| *code < 0).map(|code| -code);
+        self.state = if outcome.timed_out {
+            "timed_out"
+        } else if self.state == "cancelling" {
+            "cancelled"
+        } else if self.exit_code == Some(0) {
+            "completed"
+        } else {
+            "failed"
+        }
+        .into();
+        self.log_truncated |= incomplete;
+        self.pid = None;
+    }
+
+    fn retention_time(&self) -> f64 {
+        self.ended_at.unwrap_or(self.created_at)
+    }
+
+    fn expired(&self, cutoff: f64) -> bool {
+        !active(&self.state) && self.retention_time() <= cutoff
+    }
+
+    fn output_bytes(&self) -> u64 {
+        fs::metadata(&self.log_path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0)
+    }
+
     fn public(&self) -> Value {
         json!({
             "job_id":self.job_id, "workspace_id":self.workspace_id,
@@ -85,7 +175,7 @@ impl Record {
             "created_at":timestamp(self.created_at), "started_at":timestamp(self.started_at),
             "ended_at":self.ended_at.and_then(timestamp),
             "duration_seconds":rounded(self.ended_at.unwrap_or_else(now)-self.started_at),
-            "output_bytes":fs::metadata(&self.log_path).map(|m|m.len()).unwrap_or(0),
+            "output_bytes":self.output_bytes(),
             "output_truncated":self.log_truncated, "timeout_seconds":self.timeout_seconds
         })
     }
@@ -157,56 +247,466 @@ fn default_rows() -> u16 {
     40
 }
 
+enum OutputSnapshot {
+    Ready {
+        record: Box<Record>,
+        size: u64,
+        file: File,
+    },
+    Pending(watch::Receiver<()>),
+}
+
+impl OutputSnapshot {
+    fn page(record: Record, size: u64, mut file: File, cursor: u64, limit: usize) -> Result<Value> {
+        // Read outside the registry lock; an opened file survives retention deletion.
+        file.seek(SeekFrom::Start(cursor))?;
+        let mut data = Vec::new();
+        file.take((limit as u64).min(size - cursor))
+            .read_to_end(&mut data)?;
+        let next = cursor + data.len() as u64;
+        Ok(json!({
+            "job_id":record.job_id,"cursor":cursor,"next_cursor":next,
+            "output":String::from_utf8_lossy(&data),"total_output_bytes":size,
+            "state":record.state,"eof":!active(&record.state) && next>=size,
+            "output_truncated":record.log_truncated
+        }))
+    }
+}
+
+struct LogContext {
+    jobs: Jobs,
+    id: String,
+    limit: u64,
+    events: Arc<JobEvents>,
+}
+
+struct LogDrain {
+    fd: Arc<AsyncFd<OwnedFd>>,
+    log: tokio::fs::File,
+    stop: oneshot::Receiver<()>,
+    context: LogContext,
+    total: u64,
+    truncated: bool,
+    buffer: [u8; 65536],
+}
+
+fn read_descriptor(fd: &impl AsRawFd, bytes: &mut [u8]) -> io::Result<usize> {
+    // SAFETY: the owned descriptor and writable buffer remain valid for this syscall.
+    let count = unsafe { libc::read(fd.as_raw_fd(), bytes.as_mut_ptr().cast(), bytes.len()) };
+    if count < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(count as usize)
+    }
+}
+
+impl LogDrain {
+    fn new(
+        fd: Arc<AsyncFd<OwnedFd>>,
+        log: File,
+        context: LogContext,
+        stop: oneshot::Receiver<()>,
+    ) -> Self {
+        Self {
+            fd,
+            log: tokio::fs::File::from_std(log),
+            stop,
+            context,
+            total: 0,
+            truncated: false,
+            buffer: [0; 65536],
+        }
+    }
+
+    async fn read_chunk(&mut self) -> Result<Option<usize>> {
+        loop {
+            let mut ready = tokio::select! {
+                biased;
+                _ = &mut self.stop => return Ok(None),
+                ready = self.fd.readable() => ready?,
+            };
+            let read = ready.try_io(|fd| read_descriptor(fd, &mut self.buffer));
+            drop(ready);
+            match read {
+                Err(_) => continue,
+                Ok(Err(error)) if error.raw_os_error() == Some(libc::EIO) => return Ok(Some(0)),
+                Ok(result) => return Ok(Some(result?)),
+            }
+        }
+    }
+
+    async fn publish_truncation(&mut self) -> Result<()> {
+        self.truncated = true;
+        let jobs = self.context.jobs.clone();
+        let id = self.context.id.clone();
+        tokio::task::spawn_blocking(move || jobs.mark_log_truncated(&id)).await??;
+        Ok(())
+    }
+
+    async fn append(&mut self, length: usize) -> Result<()> {
+        let copy = length.min(self.context.limit.saturating_sub(self.total) as usize);
+        if copy > 0 {
+            self.log.write_all(&self.buffer[..copy]).await?;
+            // Only notify after pending Tokio writes become reader-visible.
+            self.log.flush().await?;
+            self.total += copy as u64;
+        }
+        if copy != length && !self.truncated {
+            self.publish_truncation().await?;
+        }
+        if copy > 0 {
+            self.context.events.output.send_replace(());
+        }
+        Ok(())
+    }
+
+    async fn run(mut self) -> Result<bool> {
+        let drained = loop {
+            match self.read_chunk().await? {
+                None => break false,
+                Some(0) => break true,
+                Some(length) => self.append(length).await?,
+            }
+        };
+        self.log.sync_all().await?;
+        Ok(drained)
+    }
+}
+
+async fn wait_for_job(
+    child: &mut tokio::process::Child,
+    group: &ProcessGroup,
+    budget: Duration,
+    mut cancellation: mpsc::Receiver<Duration>,
+) -> JobOutcome {
+    tokio::select! {
+        status = timeout(budget, child.wait()) => match status {
+            Ok(status) => JobOutcome {
+                status: status.map_err(anyhow::Error::from), timed_out: false,
+            },
+            Err(_) => JobOutcome {
+                status: terminate(child, group, Duration::from_secs(2)).await, timed_out: true,
+            },
+        },
+        grace = cancellation.recv() => JobOutcome {
+            status: terminate(child, group,
+                grace.unwrap_or(Duration::from_secs(1))).await,
+            timed_out: false,
+        },
+    }
+}
+
+async fn await_drain(
+    reader: &mut tokio::task::JoinHandle<Result<bool>>,
+    stop: oneshot::Sender<()>,
+) -> bool {
+    let result = match timeout(Duration::from_secs(2), &mut *reader).await {
+        Ok(result) => result,
+        Err(_) => {
+            // Stop at the next descriptor wait, never abort an in-flight write.
+            let _ = stop.send(());
+            reader.await
+        }
+    };
+    !matches!(result, Ok(Ok(true)))
+}
+
+struct JobCompletion {
+    jobs: Jobs,
+    id: String,
+    outcome: JobOutcome,
+    incomplete: bool,
+    slot: Slot,
+    events: Arc<JobEvents>,
+}
+
+impl JobCompletion {
+    async fn persist_and_notify(self) {
+        let JobCompletion {
+            jobs,
+            id,
+            outcome,
+            incomplete,
+            slot,
+            events,
+        } = self;
+        let result =
+            tokio::task::spawn_blocking(move || jobs.finish_job(&id, outcome, incomplete, slot))
+                .await;
+        if !matches!(result, Ok(Ok(()))) {
+            eprintln!("Server job final metadata could not be persisted");
+        }
+        // Completion events follow durable metadata, log drain and slot release.
+        events.finish();
+    }
+}
+
+struct ProcessObservation<'a> {
+    child: &'a mut tokio::process::Child,
+    group: &'a ProcessGroup,
+    budget: Duration,
+    cancellation: mpsc::Receiver<Duration>,
+    reader: &'a mut tokio::task::JoinHandle<Result<bool>>,
+    stop: oneshot::Sender<()>,
+}
+
+struct JobPipeline {
+    jobs: Jobs,
+    id: String,
+    events: Arc<JobEvents>,
+    child: tokio::process::Child,
+    group: ProcessGroup,
+    budget: Duration,
+    cancellation: mpsc::Receiver<Duration>,
+    reader: tokio::task::JoinHandle<Result<bool>>,
+    stop: oneshot::Sender<()>,
+    slot: Slot,
+}
+
+struct JobFinalizer {
+    jobs: Jobs,
+    id: String,
+    events: Arc<JobEvents>,
+    slot: Slot,
+}
+
+impl JobFinalizer {
+    async fn finalize(self, outcome: JobOutcome, incomplete: bool) {
+        JobCompletion {
+            jobs: self.jobs,
+            id: self.id,
+            outcome,
+            incomplete,
+            slot: self.slot,
+            events: self.events,
+        }
+        .persist_and_notify()
+        .await;
+    }
+}
+
+impl JobPipeline {
+    fn launch_log(
+        descriptor: Arc<AsyncFd<OwnedFd>>,
+        log: File,
+        context: LogContext,
+    ) -> (tokio::task::JoinHandle<Result<bool>>, oneshot::Sender<()>) {
+        let (stop, receiver) = oneshot::channel();
+        let reader = tokio::spawn(LogDrain::new(descriptor, log, context, receiver).run());
+        (reader, stop)
+    }
+
+    fn launch(
+        start: LaunchedJob,
+        context: LogContext,
+        jobs: Jobs,
+        events: Arc<JobEvents>,
+        cancellation: mpsc::Receiver<Duration>,
+    ) -> Self {
+        let id = start.record.job_id.clone();
+        let (reader, stop) = Self::launch_log(start.reader, start.log, context);
+        Self {
+            jobs,
+            id,
+            events,
+            child: start.child,
+            group: start.group,
+            budget: start.budget,
+            cancellation,
+            reader,
+            stop,
+            slot: start.slot,
+        }
+    }
+
+    async fn finish(mut self) {
+        let finalizer = JobFinalizer {
+            jobs: self.jobs,
+            id: self.id,
+            slot: self.slot,
+            events: self.events,
+        };
+        let (outcome, incomplete) = JobMonitor::observe_process(ProcessObservation {
+            child: &mut self.child,
+            group: &self.group,
+            budget: self.budget,
+            cancellation: self.cancellation,
+            reader: &mut self.reader,
+            stop: self.stop,
+        })
+        .await;
+        finalizer.finalize(outcome, incomplete).await;
+    }
+}
+
+impl JobMonitor {
+    fn log_context(&self, id: &str) -> LogContext {
+        LogContext {
+            limit: self.jobs.runtime.settings.max_job_log_bytes,
+            jobs: self.jobs.clone(),
+            id: id.into(),
+            events: self.events.clone(),
+        }
+    }
+
+    async fn observe_process(phase: ProcessObservation<'_>) -> (JobOutcome, bool) {
+        let outcome =
+            wait_for_job(phase.child, phase.group, phase.budget, phase.cancellation).await;
+        phase.group.finish().await;
+        let incomplete = await_drain(phase.reader, phase.stop).await;
+        (outcome, incomplete)
+    }
+
+    fn start_pipeline(self) -> JobPipeline {
+        let id = self.start.record.job_id.clone();
+        let context = self.log_context(&id);
+        JobPipeline::launch(
+            self.start,
+            context,
+            self.jobs,
+            self.events,
+            self.cancellation,
+        )
+    }
+
+    async fn run(self) {
+        self.start_pipeline().finish().await;
+    }
+}
+
+impl Entry {
+    fn started(
+        record: Record,
+        cancel: mpsc::Sender<Duration>,
+        master: Option<Arc<AsyncFd<OwnedFd>>>,
+        events: Arc<JobEvents>,
+    ) -> Self {
+        Self {
+            record,
+            running: Some(Running {
+                cancel,
+                master,
+                events,
+            }),
+        }
+    }
+
+    fn subscribe_output(&self) -> Option<watch::Receiver<()>> {
+        self.running
+            .as_ref()
+            .map(|running| running.events.output.subscribe())
+    }
+
+    fn output_snapshot(&self, cursor: u64, deadline: Instant) -> Result<OutputSnapshot> {
+        // Subscription and size check remain under the same registry lock.
+        let output = self.subscribe_output();
+        let size = self.record.output_bytes();
+        if size <= cursor && active(&self.record.state) && Instant::now() < deadline {
+            return Ok(OutputSnapshot::Pending(
+                output.ok_or_else(|| anyhow::anyhow!("job process unavailable"))?,
+            ));
+        }
+        require_request!(
+            cursor <= size,
+            "cursor {cursor} is beyond retained output size {size}"
+        );
+        Ok(OutputSnapshot::Ready {
+            record: Box::new(self.record.clone()),
+            size,
+            file: File::open(&self.record.log_path)?,
+        })
+    }
+
+    fn cancel(&mut self, root: &Path, grace: Duration) -> Result<()> {
+        let running = self
+            .running
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("job process unavailable"))?;
+        if self.record.state != "cancelling" {
+            let mut record = self.record.clone();
+            record.state = "cancelling".into();
+            persist(root, &record)?;
+            self.record = record;
+            // Persist first, then signal without await to avoid stranded cancellation.
+            let _ = running.cancel.try_send(grace);
+        }
+        Ok(())
+    }
+}
+
 impl Jobs {
+    fn validate_retained_record(record: &Record, item: &fs::DirEntry, id: &str) -> Result<()> {
+        ensure!(
+            record.job_id == id && project_identifier(&record.workspace_id).is_ok(),
+            "invalid stored job identity"
+        );
+        ensure!(
+            record.log_path == item.path().join("output.log"),
+            "invalid stored job log path"
+        );
+        ensure!(
+            record.created_at.is_finite() && record.started_at.is_finite(),
+            "invalid stored timestamps"
+        );
+        Ok(())
+    }
+
+    fn recover_record(root: &Path, item: &fs::DirEntry, id: &str) -> Result<Record> {
+        let mut record: Record =
+            serde_json::from_reader(File::open(item.path().join("metadata.json"))?)?;
+        Self::validate_retained_record(&record, item, id)?;
+        if active(&record.state) {
+            record.state = "interrupted".into();
+            record.ended_at = Some(now());
+            record.pid = None;
+            persist(root, &record)?;
+        }
+        Ok(record)
+    }
+
+    fn optional_record(root: &Path, item: &fs::DirEntry, id: &str) -> Option<Record> {
+        match Self::recover_record(root, item, id) {
+            Ok(record) => Some(record),
+            Err(_) => {
+                eprintln!("retained Server job could not be loaded");
+                None
+            }
+        }
+    }
+
+    fn restore_candidate(root: &Path, item: fs::DirEntry) -> Result<Option<(String, Entry)>> {
+        if !item.file_type()?.is_dir() {
+            return Ok(None);
+        }
+        let id = item.file_name().to_string_lossy().into_owned();
+        if !valid_id(&id) {
+            return Ok(None);
+        }
+        Ok(Self::optional_record(root, &item, &id).map(|record| {
+            (
+                id,
+                Entry {
+                    record,
+                    running: None,
+                },
+            )
+        }))
+    }
+
+    fn restore_records(root: &Path) -> Result<BTreeMap<String, Entry>> {
+        let mut entries = BTreeMap::new();
+        for item in fs::read_dir(root)? {
+            if let Some((id, entry)) = Self::restore_candidate(root, item?)? {
+                entries.insert(id, entry);
+            }
+        }
+        Ok(entries)
+    }
+
     pub fn open(runtime: ProcessRuntime) -> Result<Self> {
         let root = runtime.settings.home.join(".terminal/jobs");
         fs::create_dir_all(&root)?;
-        let mut entries = BTreeMap::new();
-        for item in fs::read_dir(&root)? {
-            let item = item?;
-            if !item.file_type()?.is_dir() {
-                continue;
-            }
-            let id = item.file_name().to_string_lossy().into_owned();
-            if !valid_id(&id) {
-                continue;
-            }
-            let path = item.path().join("metadata.json");
-            let read = || -> Result<Record> {
-                let mut record: Record = serde_json::from_reader(File::open(&path)?)?;
-                ensure!(
-                    record.job_id == id && project_identifier(&record.workspace_id).is_ok(),
-                    "invalid stored job identity"
-                );
-                ensure!(
-                    record.log_path == item.path().join("output.log"),
-                    "invalid stored job log path"
-                );
-                ensure!(
-                    record.created_at.is_finite() && record.started_at.is_finite(),
-                    "invalid stored timestamps"
-                );
-                if active(&record.state) {
-                    record.state = "interrupted".into();
-                    record.ended_at = Some(now());
-                    record.pid = None;
-                    persist(&root, &record)?;
-                }
-                Ok(record)
-            };
-            match read() {
-                Ok(record) => {
-                    entries.insert(
-                        id,
-                        Entry {
-                            record,
-                            running: None,
-                        },
-                    );
-                }
-                Err(_) => eprintln!("retained Server job could not be loaded"),
-            }
-        }
+        let entries = Self::restore_records(&root)?;
         Ok(Self {
             runtime,
             root,
@@ -234,6 +734,31 @@ impl Jobs {
         records.sort_by(|a, b| b.created_at.total_cmp(&a.created_at));
         Ok(records)
     }
+    fn matches_filter(record: &Record, workspace_id: &str, state: &str) -> bool {
+        (workspace_id.is_empty() || record.workspace_id == workspace_id)
+            && (state.is_empty() || record.state == state)
+    }
+
+    fn selected_records(&self, workspace_id: &str, state: &str) -> Result<Vec<Record>> {
+        Ok(self
+            .records()?
+            .into_iter()
+            .filter(|record| Self::matches_filter(record, workspace_id, state))
+            .collect())
+    }
+
+    fn job_page(records: &[Record], offset: usize, limit: usize) -> Value {
+        let total = records.len();
+        let jobs: Vec<_> = records
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(Record::public)
+            .collect();
+        json!({"jobs":jobs,"count":jobs.len(),"total":total,"offset":offset,
+            "limit":limit,"truncated":offset.saturating_add(jobs.len()) < total})
+    }
+
     pub fn list(
         &self,
         workspace_id: &str,
@@ -249,25 +774,8 @@ impl Jobs {
             (1..=1000).contains(&limit),
             "limit must be between 1 and 1000"
         );
-        let records: Vec<_> = self
-            .records()?
-            .into_iter()
-            .filter(|r| {
-                (workspace_id.is_empty() || r.workspace_id == workspace_id)
-                    && (state.trim().is_empty() || r.state == state.trim())
-            })
-            .collect();
-        let total = records.len();
-        let jobs: Vec<_> = records
-            .iter()
-            .skip(offset)
-            .take(limit)
-            .map(Record::public)
-            .collect();
-        Ok(
-            json!({"jobs":jobs, "count":jobs.len(), "total":total, "offset":offset,
-            "limit":limit, "truncated":offset.saturating_add(jobs.len()) < total}),
-        )
+        let records = self.selected_records(workspace_id, state.trim())?;
+        Ok(Self::job_page(&records, offset, limit))
     }
     pub async fn start(&self, request: StartRequest, policy: Policy) -> Result<Value> {
         // Setup includes durable metadata and process/PTY creation. A job
@@ -275,167 +783,141 @@ impl Jobs {
         let jobs = self.clone();
         tokio::task::spawn_blocking(move || jobs.start_inner(request, policy)).await?
     }
-    fn start_inner(&self, request: StartRequest, policy: Policy) -> Result<Value> {
-        let workspace_id = project_identifier(&request.workspace_id)?.to_owned();
-        let cwd = self.runtime.cwd(&workspace_id, &request.cwd)?;
-        let budget = bounded_seconds(
+    fn job_budget(request: &StartRequest, policy: Policy) -> Result<Duration> {
+        bounded_seconds(
             request
                 .timeout_seconds
                 .unwrap_or(policy.max_job_runtime_seconds as f64),
             policy.max_job_runtime_seconds,
-        )?;
-        let mut cmd = self.runtime.command(&request.command, &cwd, request.env)?;
-        let (reader, master) = if request.interactive {
-            let (master, slave) = pty(request.cols, request.rows)?;
-            cmd.stdin(Stdio::from(slave.try_clone()?))
-                .stdout(Stdio::from(slave.try_clone()?))
-                .stderr(Stdio::from(slave));
-            // SAFETY: fd 0 is the configured slave after setsid; ioctl is a
-            // direct syscall, with no locks or allocations in the child.
-            unsafe {
-                cmd.pre_exec(|| {
-                    if libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
+        )
+    }
+
+    fn prepare_start(&self, mut request: StartRequest, policy: Policy) -> Result<PreparedJob> {
+        let workspace_id = project_identifier(&request.workspace_id)?.to_owned();
+        let cwd = self.runtime.cwd(&workspace_id, &request.cwd)?;
+        let budget = Self::job_budget(&request, policy)?;
+        let mut command = self
+            .runtime
+            .command(&request.command, &cwd, request.env.take())?;
+        let (reader, master) = configure_job_io(&mut command, &request)?;
+        Ok(PreparedJob {
+            request,
+            workspace_id,
+            cwd,
+            budget,
+            command,
+            reader,
+            master,
+        })
+    }
+
+    fn launch_prepared(
+        &self,
+        mut plan: PreparedJob,
+        id: String,
+        slot: Slot,
+    ) -> Result<LaunchedJob> {
+        let log_path = self.root.join(&id).join("output.log");
+        let log = File::create_new(&log_path)?;
+        let child = plan.command.spawn()?;
+        let group = ProcessGroup::new(&child)?;
+        let record = Record::started(&plan, id, group.pid(), log_path);
+        persist(&self.root, &record)?;
+        // Parent-side pipe/slave copies must close before reading output.
+        drop(plan.command);
+        Ok(LaunchedJob {
+            record,
+            budget: plan.budget,
+            child,
+            group,
+            reader: plan.reader,
+            master: plan.master,
+            log,
+            slot,
+        })
+    }
+
+    fn launch_job(&self, plan: PreparedJob, slot: Slot) -> Result<LaunchedJob> {
+        let id = Uuid::new_v4().simple().to_string();
+        let directory = self.root.join(&id);
+        fs::create_dir(&directory)?;
+        let launched = self.launch_prepared(plan, id, slot);
+        if launched.is_err() {
+            let _ = fs::remove_dir_all(&directory);
+        }
+        launched
+    }
+
+    fn insert_started(
+        &self,
+        started: &mut LaunchedJob,
+        cancel: mpsc::Sender<Duration>,
+        events: Arc<JobEvents>,
+    ) -> Result<()> {
+        self.lock()?.insert(
+            started.record.job_id.clone(),
+            Entry::started(
+                started.record.clone(),
+                cancel,
+                started.master.take(),
+                events,
+            ),
+        );
+        Ok(())
+    }
+
+    fn register_job(&self, mut started: LaunchedJob) -> Result<Value> {
+        let result = started.record.public();
+        let (cancel, cancellation) = mpsc::channel(1);
+        let events = Arc::new(JobEvents::new());
+        self.insert_started(&mut started, cancel, events.clone())?;
+        tokio::spawn(
+            JobMonitor {
+                jobs: self.clone(),
+                start: started,
+                cancellation,
+                events,
             }
-            (master.clone(), Some(master))
+            .run(),
+        );
+        Ok(result)
+    }
+
+    fn finish_job(
+        &self,
+        id: &str,
+        outcome: JobOutcome,
+        incomplete: bool,
+        slot: Slot,
+    ) -> Result<()> {
+        let mut entries = self.lock()?;
+        let persisted = if let Some(entry) = entries.get_mut(id) {
+            entry.record.complete(outcome, incomplete);
+            entry.running = None;
+            persist(&self.root, &entry.record)
         } else {
-            let (reader, writer) = pipe()?;
-            cmd.stdin(Stdio::null())
-                .stdout(Stdio::from(writer.try_clone()?))
-                .stderr(Stdio::from(writer));
-            (reader, None)
+            Ok(())
         };
+        // Release admission before unlocking, even on storage failure.
+        drop(slot);
+        persisted
+    }
+
+    fn mark_log_truncated(&self, id: &str) -> Result<()> {
+        if let Some(entry) = self.lock()?.get_mut(id) {
+            entry.record.log_truncated = true;
+            persist(&self.root, &entry.record)?;
+        }
+        Ok(())
+    }
+
+    fn start_inner(&self, request: StartRequest, policy: Policy) -> Result<Value> {
+        let prepared = self.prepare_start(request, policy)?;
         let slot = self
             .runtime
             .admission
             .acquire(policy.max_concurrent_processes)?;
-        let id = Uuid::new_v4().simple().to_string();
-        let dir = self.root.join(&id);
-        fs::create_dir(&dir)?;
-        let log_path = dir.join("output.log");
-        let setup = (|| -> Result<_> {
-            let log = File::create_new(&log_path)?;
-            let child = cmd.spawn()?;
-            let group = ProcessGroup::new(&child)?;
-            let time = now();
-            let record = Record {
-                job_id: id.clone(),
-                workspace_id,
-                command: request.command,
-                cwd: cwd.to_string_lossy().into_owned(),
-                interactive: request.interactive,
-                label: request.label,
-                state: "running".into(),
-                created_at: time,
-                started_at: time,
-                ended_at: None,
-                exit_code: None,
-                signal_number: None,
-                pid: Some(group.pid()),
-                log_path,
-                log_truncated: false,
-                timeout_seconds: budget.as_secs_f64(),
-            };
-            persist(&self.root, &record)?;
-            Ok((log, child, group, record))
-        })();
-        drop(cmd); // Release parent-side pipe/slave copies before awaiting output.
-        let (log, mut child, group, record) = match setup {
-            Ok(values) => values,
-            Err(error) => {
-                let _ = fs::remove_dir_all(&dir);
-                return Err(error);
-            }
-        };
-        let result = record.public();
-        let (cancel, mut cancellation) = mpsc::channel(1);
-        let events = Arc::new(JobEvents::new());
-        self.lock()?.insert(
-            id.clone(),
-            Entry {
-                record,
-                running: Some(Running {
-                    cancel,
-                    master,
-                    events: events.clone(),
-                }),
-            },
-        );
-        let jobs = self.clone();
-        let max_log = self.runtime.settings.max_job_log_bytes;
-        tokio::spawn(async move {
-            let (stop_reader, stop) = oneshot::channel();
-            let mut reader = tokio::spawn(read_log(
-                reader,
-                log,
-                max_log,
-                jobs.clone(),
-                id.clone(),
-                events.clone(),
-                stop,
-            ));
-            let outcome = tokio::select! {
-                status = timeout(budget, child.wait()) => {
-                    match status {
-                        Ok(status) => (status.map_err(anyhow::Error::from), false),
-                        Err(_) => (terminate(&mut child, &group, Duration::from_secs(2)).await, true)
-                    }
-                }
-                grace = cancellation.recv() => {
-                    (terminate(&mut child, &group, grace.unwrap_or(Duration::from_secs(1))).await, false)
-                }
-            };
-            group.finish().await;
-            let drained = match timeout(Duration::from_secs(2), &mut reader).await {
-                Ok(result) => result,
-                Err(_) => {
-                    // Stop at the next descriptor wait, never abort an
-                    // in-flight file write. Join before publishing EOF.
-                    let _ = stop_reader.send(());
-                    reader.await
-                }
-            };
-            let incomplete = !matches!(drained, Ok(Ok(true)));
-            let finalized = tokio::task::spawn_blocking(move || -> Result<()> {
-                let mut entries = jobs.lock()?;
-                let persisted = if let Some(entry) = entries.get_mut(&id) {
-                    let record = &mut entry.record;
-                    record.ended_at = Some(now());
-                    record.exit_code = outcome.0.ok().map(return_code);
-                    record.signal_number =
-                        record.exit_code.filter(|code| *code < 0).map(|code| -code);
-                    record.state = if outcome.1 {
-                        "timed_out"
-                    } else if record.state == "cancelling" {
-                        "cancelled"
-                    } else if record.exit_code == Some(0) {
-                        "completed"
-                    } else {
-                        "failed"
-                    }
-                    .into();
-                    record.log_truncated |= incomplete;
-                    record.pid = None;
-                    entry.running = None;
-                    persist(&jobs.root, record)
-                } else {
-                    Ok(())
-                };
-                // Release admission before unlocking even on persistence error.
-                drop(slot);
-                persisted
-            })
-            .await;
-            if !matches!(finalized, Ok(Ok(()))) {
-                eprintln!("Server job final metadata could not be persisted");
-            }
-            // Publish only after log finalization, metadata and admission release.
-            events.finish();
-        });
-        Ok(result)
+        self.register_job(self.launch_job(prepared, slot)?)
     }
     pub async fn wait(&self, id: &str, seconds: f64) -> Result<Value> {
         require_request!(seconds.is_finite(), "wait timeout must be finite");
@@ -493,21 +975,30 @@ impl Jobs {
         if !active(&entry.record.state) {
             return Ok(Some(entry.record.public()));
         }
-        let running = entry
-            .running
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("job process unavailable"))?;
-        if entry.record.state != "cancelling" {
-            let mut record = entry.record.clone();
-            record.state = "cancelling".into();
-            persist(&self.root, &record)?;
-            entry.record = record;
-            // Do not separate the persisted transition from the signal by an
-            // await: a disconnected cancellation caller must not strand it.
-            let _ = running.cancel.try_send(grace);
-        }
+        entry.cancel(&self.root, grace)?;
         Ok(None)
     }
+    fn read_limit(&self, requested: Option<usize>) -> usize {
+        let maximum = self.runtime.settings.max_job_read_bytes;
+        requested
+            .filter(|size| *size != 0)
+            .unwrap_or(maximum)
+            .min(maximum)
+    }
+
+    async fn read_observation(
+        &self,
+        id: &str,
+        cursor: u64,
+        limit: usize,
+        deadline: Instant,
+    ) -> Result<Observation> {
+        let jobs = self.clone();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || jobs.observe_output(&id, cursor, limit, deadline))
+            .await?
+    }
+
     pub async fn read(
         &self,
         id: &str,
@@ -516,28 +1007,23 @@ impl Jobs {
         wait: f64,
     ) -> Result<Value> {
         require_request!(wait.is_finite(), "wait timeout must be finite");
-        let limit = max_bytes
-            .filter(|v| *v != 0)
-            .unwrap_or(self.runtime.settings.max_job_read_bytes)
-            .min(self.runtime.settings.max_job_read_bytes);
+        let limit = self.read_limit(max_bytes);
         let deadline = Instant::now() + Duration::from_secs_f64(wait.clamp(0.0, 30.0));
         loop {
-            let jobs = self.clone();
-            let id = id.to_owned();
-            let observation = tokio::task::spawn_blocking(move || {
-                jobs.observe_output(&id, cursor, limit, deadline)
-            })
-            .await??;
-            match observation {
+            match self.read_observation(id, cursor, limit, deadline).await? {
                 Observation::Ready(value) => return Ok(value),
                 Observation::Pending(mut output) => {
-                    // Only new retained bytes, completion, or the requested
-                    // deadline can trigger another read.
+                    // New retained bytes, completion, or deadline trigger the next read.
                     let _ = timeout_at(deadline, output.changed()).await;
                 }
             }
         }
     }
+    fn output_snapshot(&self, id: &str, cursor: u64, deadline: Instant) -> Result<OutputSnapshot> {
+        let entries = self.lock()?;
+        Self::lookup(&entries, id)?.output_snapshot(cursor, deadline)
+    }
+
     fn observe_output(
         &self,
         id: &str,
@@ -545,42 +1031,12 @@ impl Jobs {
         limit: usize,
         deadline: Instant,
     ) -> Result<Observation> {
-        let (record, size, mut file) = {
-            let entries = self.lock()?;
-            let entry = Self::lookup(&entries, id)?;
-            // Subscribe before checking file size. The version covers a write
-            // racing the size check, including before the first await.
-            let output = entry
-                .running
-                .as_ref()
-                .map(|running| running.events.output.subscribe());
-            let record = &entry.record;
-            let size = fs::metadata(&record.log_path).map(|m| m.len()).unwrap_or(0);
-            if size > cursor || !active(&record.state) || Instant::now() >= deadline {
-                require_request!(
-                    cursor <= size,
-                    "cursor {cursor} is beyond retained output size {size}"
-                );
-                (record.clone(), size, File::open(&record.log_path)?)
-            } else {
-                return Ok(Observation::Pending(
-                    output.ok_or_else(|| anyhow::anyhow!("job process unavailable"))?,
-                ));
-            }
-        };
-        // The opened file stays valid across retention deletion. Reading
-        // potentially megabytes must not hold the global job-registry lock.
-        file.seek(SeekFrom::Start(cursor))?;
-        let mut data = Vec::new();
-        file.take((limit as u64).min(size - cursor))
-            .read_to_end(&mut data)?;
-        let next = cursor + data.len() as u64;
-        Ok(Observation::Ready(json!({
-            "job_id":record.job_id, "cursor":cursor, "next_cursor":next,
-            "output":String::from_utf8_lossy(&data), "total_output_bytes":size,
-            "state":record.state, "eof":!active(&record.state) && next>=size,
-            "output_truncated":record.log_truncated
-        })))
+        match self.output_snapshot(id, cursor, deadline)? {
+            OutputSnapshot::Ready { record, size, file } => Ok(Observation::Ready(
+                OutputSnapshot::page(*record, size, file, cursor, limit)?,
+            )),
+            OutputSnapshot::Pending(output) => Ok(Observation::Pending(output)),
+        }
     }
     fn master(&self, id: &str) -> Result<Arc<AsyncFd<OwnedFd>>> {
         let entries = self.lock()?;
@@ -629,7 +1085,7 @@ impl Jobs {
         entries.remove(&id);
         Ok(json!({"job_id":id,"deleted":true,"reason":reason,"freed_bytes":bytes}))
     }
-    pub fn cleanup(&self, hours: u64, dry_run: bool, limit: usize) -> Result<Value> {
+    fn cleanup_candidates(&self, hours: u64, limit: usize) -> Result<Vec<Record>> {
         require_request!(
             (1..=87600).contains(&hours),
             "older_than_hours must be between 1 and 87600"
@@ -642,18 +1098,17 @@ impl Jobs {
         let mut records: Vec<_> = self
             .records()?
             .into_iter()
-            .filter(|r| !active(&r.state) && r.ended_at.unwrap_or(r.created_at) <= cutoff)
+            .filter(|record| record.expired(cutoff))
             .collect();
-        records.sort_by(|a, b| {
-            a.ended_at
-                .unwrap_or(a.created_at)
-                .total_cmp(&b.ended_at.unwrap_or(b.created_at))
-        });
+        records.sort_by(|a, b| a.retention_time().total_cmp(&b.retention_time()));
         records.truncate(limit);
-        let ids: Vec<_> = records.iter().map(|r| r.job_id.clone()).collect();
+        Ok(records)
+    }
+
+    fn cleanup_selected(&self, ids: &[String], dry_run: bool) -> Result<(u64, u64)> {
         let mut candidate_bytes = 0;
         let mut freed_bytes = 0;
-        for id in &ids {
+        for id in ids {
             candidate_bytes += tree_size(&self.root.join(id))?;
             if !dry_run {
                 freed_bytes += self.delete(id, "retention_expired")?["freed_bytes"]
@@ -661,10 +1116,16 @@ impl Jobs {
                     .unwrap_or(0);
             }
         }
-        Ok(
-            json!({"dry_run":dry_run,"older_than_hours":hours,"job_ids":ids,"count":ids.len(),
-            "candidate_bytes":candidate_bytes,"freed_bytes":freed_bytes,"reason":"retention_expired"}),
-        )
+        Ok((candidate_bytes, freed_bytes))
+    }
+
+    pub fn cleanup(&self, hours: u64, dry_run: bool, limit: usize) -> Result<Value> {
+        let records = self.cleanup_candidates(hours, limit)?;
+        let ids: Vec<_> = records.iter().map(|record| record.job_id.clone()).collect();
+        let (candidate_bytes, freed_bytes) = self.cleanup_selected(&ids, dry_run)?;
+        Ok(json!({"dry_run":dry_run,"older_than_hours":hours,
+            "job_ids":ids,"count":ids.len(),"candidate_bytes":candidate_bytes,
+            "freed_bytes":freed_bytes,"reason":"retention_expired"}))
     }
 }
 fn persist(root: &Path, record: &Record) -> Result<()> {
@@ -695,6 +1156,45 @@ pub fn tree_size(path: &Path) -> Result<u64> {
     }
     Ok(total)
 }
+fn attach_terminal(command: &mut tokio::process::Command, request: &StartRequest) -> Result<JobIo> {
+    let (master, slave) = pty(request.cols, request.rows)?;
+    command
+        .stdin(Stdio::from(slave.try_clone()?))
+        .stdout(Stdio::from(slave.try_clone()?))
+        .stderr(Stdio::from(slave));
+    // SAFETY: fd 0 is the configured slave after setsid; ioctl is a
+    // direct syscall, without locks or allocations in the child.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok((master.clone(), Some(master)))
+}
+
+fn attach_pipe(command: &mut tokio::process::Command) -> Result<JobIo> {
+    let (reader, writer) = pipe()?;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(writer.try_clone()?))
+        .stderr(Stdio::from(writer));
+    Ok((reader, None))
+}
+
+fn configure_job_io(
+    command: &mut tokio::process::Command,
+    request: &StartRequest,
+) -> Result<JobIo> {
+    if request.interactive {
+        attach_terminal(command, request)
+    } else {
+        attach_pipe(command)
+    }
+}
+
 fn nonblocking(fd: OwnedFd) -> Result<Arc<AsyncFd<OwnedFd>>> {
     // SAFETY: valid owned descriptor; fcntl modifies its file status flags.
     let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
@@ -709,15 +1209,15 @@ fn nonblocking(fd: OwnedFd) -> Result<Arc<AsyncFd<OwnedFd>>> {
         |error| anyhow::anyhow!("could not register job descriptor: {error}"),
     )?))
 }
-fn pipe() -> Result<(Arc<AsyncFd<OwnedFd>>, OwnedFd)> {
+fn pipe() -> Result<PipeEnds> {
     let (reader, writer) = std::io::pipe()?;
     Ok((nonblocking(reader.into())?, writer.into()))
 }
-fn pty(cols: u16, rows: u16) -> Result<(Arc<AsyncFd<OwnedFd>>, OwnedFd)> {
+fn allocate_pty() -> Result<(OwnedFd, OwnedFd)> {
     let mut master = -1;
     let mut slave = -1;
     // SAFETY: pointers refer to writable fd integers; no optional termios.
-    if unsafe {
+    let result = unsafe {
         libc::openpty(
             &mut master,
             &mut slave,
@@ -725,17 +1225,26 @@ fn pty(cols: u16, rows: u16) -> Result<(Arc<AsyncFd<OwnedFd>>, OwnedFd)> {
             std::ptr::null(),
             std::ptr::null(),
         )
-    } < 0
-    {
+    };
+    if result < 0 {
         return Err(io::Error::last_os_error().into());
     }
     // SAFETY: openpty returned new descriptors and ownership transfers here.
-    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
-    for fd in [&master, &slave] {
-        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-            return Err(io::Error::last_os_error().into());
-        }
+    Ok(unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) })
+}
+
+fn mark_pty_close_on_exec(fd: &OwnedFd) -> Result<()> {
+    // SAFETY: fcntl owns the live descriptor; only close-on-exec flag changes.
+    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error().into());
     }
+    Ok(())
+}
+
+fn pty(cols: u16, rows: u16) -> Result<PipeEnds> {
+    let (master, slave) = allocate_pty()?;
+    mark_pty_close_on_exec(&master)?;
+    mark_pty_close_on_exec(&slave)?;
     resize(master.as_raw_fd(), cols, rows)?;
     Ok((nonblocking(master)?, slave))
 }
@@ -755,70 +1264,4 @@ fn resize(fd: i32, cols: u16, rows: u16) -> Result<()> {
         return Err(io::Error::last_os_error().into());
     }
     Ok(())
-}
-async fn read_log(
-    fd: Arc<AsyncFd<OwnedFd>>,
-    log: File,
-    limit: u64,
-    jobs: Jobs,
-    id: String,
-    events: Arc<JobEvents>,
-    mut stop: oneshot::Receiver<()>,
-) -> Result<bool> {
-    let mut log = tokio::fs::File::from_std(log);
-    let mut total = 0u64;
-    let mut truncated = false;
-    let mut buffer = [0u8; 65536];
-    let drained = loop {
-        let mut ready = tokio::select! {
-            biased;
-            _ = &mut stop => break false,
-            ready = fd.readable() => ready?,
-        };
-        let read = ready.try_io(|inner| {
-            // SAFETY: the owned descriptor and writable buffer remain valid.
-            let n =
-                unsafe { libc::read(inner.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
-            if n < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(n as usize)
-            }
-        });
-        drop(ready);
-        let n = match read {
-            Err(_) => continue,
-            Ok(Err(e)) if e.raw_os_error() == Some(libc::EIO) => break true, // closed PTY slave
-            Ok(result) => result?,
-        };
-        if n == 0 {
-            break true;
-        }
-        let copy = n.min(limit.saturating_sub(total) as usize);
-        if copy != 0 {
-            log.write_all(&buffer[..copy]).await?;
-            // Tokio File may buffer a pending write. Publish only after the
-            // bytes are actually visible to an independent file reader.
-            log.flush().await?;
-            total += copy as u64;
-        }
-        if copy != n && !truncated {
-            truncated = true;
-            let jobs = jobs.clone();
-            let id = id.clone();
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                if let Some(entry) = jobs.lock()?.get_mut(&id) {
-                    entry.record.log_truncated = true;
-                    persist(&jobs.root, &entry.record)?;
-                }
-                Ok(())
-            })
-            .await??;
-        }
-        if copy != 0 {
-            events.output.send_replace(());
-        }
-    };
-    log.sync_all().await?;
-    Ok(drained)
 }

@@ -1,6 +1,8 @@
 //! Complete offline SigNoz MCP, audit, alert-policy and telemetry wire contract.
 //! Uses the real binary and disposable local panel/provider/collector fixtures.
 #![cfg(unix)]
+#[path = "support/mcp.rs"]
+mod mcp_fixture;
 #[path = "../../../../../shared/owner-accounts/tests/support/ephemeral.rs"]
 mod owner_pg;
 use briareus_owner_accounts::Owner;
@@ -165,17 +167,13 @@ fn mutation(state: &FixtureState, payload: Value, status: u16) -> Response {
     if status >= 400 {
         return respond(
             StatusCode::from_u16(status).unwrap(),
-            json!({
-                "status":"error", "error":{"message":"synthetic-private-upstream-error"}
-            }),
+            json!({"status":"error","error":{"message":"synthetic-private-upstream-error"}}),
         );
     }
     if state.logical_failure {
         return respond(
             StatusCode::OK,
-            json!({
-                "status":"error", "error":{"message":"must-not-leak-logical-error"}
-            }),
+            json!({"status":"error","error":{"message":"must-not-leak-logical-error"}}),
         );
     }
     respond(
@@ -219,45 +217,96 @@ fn decode_logs(bytes: &[u8]) -> Vec<SeenLog> {
         })
         .collect()
 }
-async fn handler(
-    State(HandlerState { role, shared }): State<HandlerState>,
-    method: Method,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    body: Bytes,
+fn collect_otlp(
+    shared: &Arc<Mutex<FixtureState>>,
+    path: &str,
+    headers: &HeaderMap,
+    body: &Bytes,
 ) -> Response {
-    let path = uri.path();
-    if let Role::Collector = role {
-        let captured = OtlpCapture {
-            path: path.into(),
-            len: body.len(),
-            authorized: headers
-                .get(header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                == Some(OTLP_BEARER),
-            secret_found: contains(&body, KEY.as_bytes())
-                || contains(&body, PANEL_TOKEN.as_bytes())
-                || contains(&body, b"severity_text = "),
-            logs: if path == "/v1/logs" {
-                decode_logs(&body)
-            } else {
-                Vec::new()
-            },
-        };
-        shared.lock().unwrap().otlp.push(captured);
-        return StatusCode::OK.into_response();
-    }
-    let authorized = match role {
-        Role::Provider => headers.get("signoz-api-key").and_then(|v| v.to_str().ok()) == Some(KEY),
-        Role::Collector => unreachable!(),
+    let capture = OtlpCapture {
+        path: path.into(),
+        len: body.len(),
+        authorized: headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            == Some(OTLP_BEARER),
+        secret_found: contains(body, KEY.as_bytes())
+            || contains(body, PANEL_TOKEN.as_bytes())
+            || contains(body, b"severity_text = "),
+        logs: if path == "/v1/logs" {
+            decode_logs(body)
+        } else {
+            Vec::new()
+        },
     };
+    shared.lock().unwrap().otlp.push(capture);
+    StatusCode::OK.into_response()
+}
+
+fn provider_get_reply(path: &str, uri: &str) -> Response {
+    if let Some(data) = alert_get(path) {
+        respond(StatusCode::OK, data)
+    } else if path.starts_with("/api/v1/fields/") {
+        respond(StatusCode::OK, json!({"data":{"path":uri}}))
+    } else {
+        respond(StatusCode::NOT_FOUND, json!({}))
+    }
+}
+
+fn provider_patch_reply(state: &FixtureState, value: &Value) -> Response {
+    let mut merged = rule();
+    if let Some(patch) = value.as_object() {
+        merged.as_object_mut().unwrap().extend(patch.clone());
+    }
+    mutation(state, merged, 200)
+}
+
+fn provider_delete_reply(state: &FixtureState) -> Response {
+    if state.logical_failure {
+        mutation(state, Value::Null, 200)
+    } else {
+        StatusCode::NO_CONTENT.into_response()
+    }
+}
+
+fn provider_reply(
+    state: &FixtureState,
+    method: Method,
+    path: &str,
+    uri: &str,
+    value: &Value,
+) -> Response {
+    match method {
+        Method::GET => provider_get_reply(path, uri),
+        Method::POST if ["/api/v5/query_range", "/api/v1/services"].contains(&path) => {
+            respond(StatusCode::OK, json!({"data":{"request":value}}))
+        }
+        Method::POST if path == "/api/v2/rules" => mutation(state, rule(), state.create_status),
+        Method::POST if path == "/api/v2/rules/test" => respond(
+            StatusCode::OK,
+            json!({"status":"success","data":{"alertCount":1,"message":"notification sent"}}),
+        ),
+        Method::PATCH => provider_patch_reply(state, value),
+        Method::DELETE => provider_delete_reply(state),
+        _ => respond(StatusCode::NOT_FOUND, json!({})),
+    }
+}
+
+fn handle_provider(
+    shared: &Arc<Mutex<FixtureState>>,
+    method: Method,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Response {
+    let authorized = headers.get("signoz-api-key").and_then(|v| v.to_str().ok()) == Some(KEY);
     if !authorized {
         return respond(StatusCode::UNAUTHORIZED, json!({}));
     }
     let value = if body.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&body).expect("synthetic JSON fixture request")
+        serde_json::from_slice(body).expect("synthetic JSON fixture request")
     };
     let mut state = shared.lock().unwrap();
     state.requests.push(Request {
@@ -265,43 +314,19 @@ async fn handler(
         path: uri.to_string(),
         payload: value.clone(),
     });
-    match (role, method) {
-        (Role::Provider, Method::GET) => {
-            if let Some(data) = alert_get(path) {
-                respond(StatusCode::OK, data)
-            } else if path.starts_with("/api/v1/fields/") {
-                respond(StatusCode::OK, json!({"data":{"path":uri.to_string()}}))
-            } else {
-                respond(StatusCode::NOT_FOUND, json!({}))
-            }
-        }
-        (Role::Provider, Method::POST)
-            if ["/api/v5/query_range", "/api/v1/services"].contains(&path) =>
-        {
-            respond(StatusCode::OK, json!({"data":{"request":value}}))
-        }
-        (Role::Provider, Method::POST) if path == "/api/v2/rules" => {
-            mutation(&state, rule(), state.create_status)
-        }
-        (Role::Provider, Method::POST) if path == "/api/v2/rules/test" => respond(
-            StatusCode::OK,
-            json!({"status":"success","data":{"alertCount":1,"message":"notification sent"}}),
-        ),
-        (Role::Provider, Method::PATCH) => {
-            let mut merged = rule();
-            if let Some(patch) = value.as_object() {
-                merged.as_object_mut().unwrap().extend(patch.clone());
-            }
-            mutation(&state, merged, 200)
-        }
-        (Role::Provider, Method::DELETE) => {
-            if state.logical_failure {
-                mutation(&state, Value::Null, 200)
-            } else {
-                StatusCode::NO_CONTENT.into_response()
-            }
-        }
-        _ => respond(StatusCode::NOT_FOUND, json!({})),
+    provider_reply(&state, method, uri.path(), &uri.to_string(), &value)
+}
+
+async fn handler(
+    State(HandlerState { role, shared }): State<HandlerState>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    match role {
+        Role::Collector => collect_otlp(&shared, uri.path(), &headers, &body),
+        Role::Provider => handle_provider(&shared, method, &uri, &headers, &body),
     }
 }
 struct FixtureServer {
@@ -341,14 +366,6 @@ fn unused_port() -> u16 {
         .port()
 }
 
-fn mcp_json(body: &str) -> Value {
-    serde_json::from_str(body).unwrap_or_else(|_| {
-        body.lines()
-            .filter_map(|line| line.strip_prefix("data: "))
-            .find_map(|data| serde_json::from_str::<Value>(data).ok())
-            .expect("MCP JSON/SSE frame")
-    })
-}
 struct McpClient {
     http: reqwest::Client,
     url: String,
@@ -362,30 +379,7 @@ impl McpClient {
             .timeout(Duration::from_secs(8))
             .build()
             .unwrap();
-        let response = http
-            .post(&url)
-            .header("Accept", "application/json, text/event-stream")
-            .json(
-                &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-                    "protocolVersion":"2025-03-26","capabilities":{},
-                    "clientInfo":{"name":"native-signon-contract","version":"1"}
-                }}),
-            )
-            .send()
-            .await
-            .unwrap();
-        assert!(
-            response.status().is_success(),
-            "MCP init HTTP {}",
-            response.status()
-        );
-        let session = response
-            .headers()
-            .get("mcp-session-id")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let result = mcp_json(&response.text().await.unwrap());
-        assert_eq!(result["result"]["serverInfo"]["name"], "signoz");
+        let session = mcp_fixture::initialize(&http, &url, "native-signon-contract").await;
         Self {
             http,
             url,
@@ -394,17 +388,11 @@ impl McpClient {
         }
     }
     async fn request(&mut self, method: &str, params: Value) -> Value {
-        let mut req = self
-            .http
-            .post(&self.url)
-            .header("Accept", "application/json, text/event-stream");
-        if let Some(session) = self.session.as_deref() {
-            req = req.header("Mcp-Session-Id", session);
-        }
         let id = self.next_id;
         self.next_id += 1;
-        let response = req
-            .json(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
+        let payload = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        let response = mcp_fixture::post(&self.http, &self.url, self.session.as_deref())
+            .json(&payload)
             .send()
             .await
             .unwrap();
@@ -413,7 +401,7 @@ impl McpClient {
             "{method} HTTP {}",
             response.status()
         );
-        let parsed = mcp_json(&response.text().await.unwrap());
+        let parsed = mcp_fixture::parse(&response.text().await.unwrap());
         assert_eq!(parsed["id"], id, "{method}: {parsed}");
         parsed
     }
@@ -473,101 +461,128 @@ async fn tool(client: &mut McpClient, name: &str, args: Value, expect_ok: bool) 
     assert_private(&result);
     result
 }
-async fn check_catalog_and_wire(client: &mut McpClient) {
-    let tools = client.request("tools/list", json!({})).await;
-    let tools = tools["result"]["tools"].as_array().expect("19 MCP tools");
-    let expected = [
-        "signoz_sources",
-        "signoz_connection",
-        "signoz_search_logs",
-        "signoz_search_traces",
-        "signoz_query_telemetry",
-        "signoz_list_services",
-        "signoz_field_keys",
-        "signoz_field_values",
-        "signoz_list_alert_rules",
-        "signoz_get_alert_rule",
-        "signoz_list_triggered_alerts",
-        "signoz_get_alert_history",
-        "signoz_list_notification_channels",
-        "signoz_preview_alert",
-        "signoz_create_alert",
-        "signoz_update_alert",
-        "signoz_set_alert_enabled",
-        "signoz_delete_alert",
-        "signoz_test_alert_notification",
-    ];
-    let writes = [
-        "signoz_create_alert",
-        "signoz_update_alert",
-        "signoz_set_alert_enabled",
-        "signoz_delete_alert",
-        "signoz_test_alert_notification",
-    ];
+const EXPECTED_TOOLS: &[&str] = &[
+    "signoz_sources",
+    "signoz_connection",
+    "signoz_search_logs",
+    "signoz_search_traces",
+    "signoz_query_telemetry",
+    "signoz_list_services",
+    "signoz_field_keys",
+    "signoz_field_values",
+    "signoz_list_alert_rules",
+    "signoz_get_alert_rule",
+    "signoz_list_triggered_alerts",
+    "signoz_get_alert_history",
+    "signoz_list_notification_channels",
+    "signoz_preview_alert",
+    "signoz_create_alert",
+    "signoz_update_alert",
+    "signoz_set_alert_enabled",
+    "signoz_delete_alert",
+    "signoz_test_alert_notification",
+];
+const WRITE_TOOLS: &[&str] = &[
+    "signoz_create_alert",
+    "signoz_update_alert",
+    "signoz_set_alert_enabled",
+    "signoz_delete_alert",
+    "signoz_test_alert_notification",
+];
+
+fn tool_output_schema(name: &str) -> Value {
+    if ["signoz_sources", "signoz_connection"].contains(&name) {
+        json!({"type":"object","additionalProperties":{}})
+    } else {
+        json!({"type":"object","properties":{"result":{}},
+            "required":["result"],"x-fastmcp-wrap-result":true})
+    }
+}
+
+fn assert_account_id_required(tool: &Value, name: &str) {
+    if name == "signoz_sources" {
+        return;
+    }
+    assert!(
+        tool["inputSchema"]["required"]
+            .as_array()
+            .is_some_and(|required| required.iter().any(|key| key == "account_id")),
+        "account_id must be mandatory for {name}: {tool}"
+    );
+}
+
+fn assert_tool_metadata(tool: &Value) {
+    let name = tool["name"].as_str().expect("named MCP tool");
+    assert_account_id_required(tool, name);
+    assert_eq!(
+        tool["outputSchema"],
+        tool_output_schema(name),
+        "output schema {name}"
+    );
+    assert_eq!(
+        tool["annotations"]["readOnlyHint"],
+        !WRITE_TOOLS.contains(&name),
+        "readOnlyHint {name}"
+    );
+}
+
+async fn check_tool_catalog(client: &mut McpClient) {
+    let result = client.request("tools/list", json!({})).await;
+    let tools = result["result"]["tools"].as_array().expect("19 MCP tools");
     let names: BTreeSet<&str> = tools
         .iter()
-        .map(|t| t["name"].as_str().expect("named MCP tool"))
+        .map(|tool| tool["name"].as_str().expect("named MCP tool"))
         .collect();
-    assert_eq!(names, expected.into_iter().collect());
-    for t in tools {
-        let name = t["name"].as_str().unwrap();
-        if name != "signoz_sources" {
-            assert!(
-                t["inputSchema"]["required"]
-                    .as_array()
-                    .is_some_and(|required| required.iter().any(|key| key == "account_id")),
-                "account_id must be mandatory for {name}: {t}"
-            );
-        }
-        let object_schema = json!({"type":"object","additionalProperties":{}});
-        let wrapped_schema = json!({"type":"object","properties":{"result":{}},
-            "required":["result"],"x-fastmcp-wrap-result":true});
-        let expected_schema = if ["signoz_sources", "signoz_connection"].contains(&name) {
-            object_schema
-        } else {
-            wrapped_schema
-        };
-        assert_eq!(t["outputSchema"], expected_schema, "output schema {name}");
-        assert_eq!(
-            t["annotations"]["readOnlyHint"],
-            !writes.contains(&name),
-            "readOnlyHint {name}"
-        );
+    assert_eq!(names, EXPECTED_TOOLS.iter().copied().collect());
+    for tool in tools {
+        assert_tool_metadata(tool);
     }
+}
+
+async fn check_account_reads(client: &mut McpClient) {
     let sources = tool(client, "signoz_sources", json!({}), true).await;
     assert_eq!(structured(&sources)["count"], 1);
     let connection = tool(client, "signoz_connection", account_args(json!({})), true).await;
     assert_eq!(structured(&connection)["credential_configured"], true);
+}
 
-    let mut args = account_args(json!({
+async fn check_log_wire(client: &mut McpClient) -> Value {
+    let args = account_args(json!({
         "start_ms":100,"end_ms":200,"limit":17,"offset":2,
         "filter_expression":"severity_text = 'ERROR'"
     }));
-    let logs = tool(client, "signoz_search_logs", args.clone(), true).await;
-    let expected_logs: Value =
-        serde_json::from_str(include_str!("fixtures/logs_query.json")).unwrap();
-    assert_eq!(
-        structured(&logs)["result"]["data"]["request"],
-        expected_logs
-    );
-    args["filter_expression"] = json!("service.name = 'api'");
-    let traces = tool(client, "signoz_search_traces", args, true).await;
-    let expected_traces: Value =
-        serde_json::from_str(include_str!("fixtures/traces_query.json")).unwrap();
-    assert_eq!(
-        structured(&traces)["result"]["data"]["request"],
-        expected_traces
-    );
+    let response = tool(client, "signoz_search_logs", args, true).await;
+    let expected: Value = serde_json::from_str(include_str!("fixtures/logs_query.json")).unwrap();
+    assert_eq!(structured(&response)["result"]["data"]["request"], expected);
+    response
+}
+
+async fn check_trace_wire(client: &mut McpClient) -> Value {
+    let args = account_args(json!({
+        "start_ms":100,"end_ms":200,"limit":17,"offset":2,
+        "filter_expression":"service.name = 'api'"
+    }));
+    let response = tool(client, "signoz_search_traces", args, true).await;
+    let expected: Value = serde_json::from_str(include_str!("fixtures/traces_query.json")).unwrap();
+    assert_eq!(structured(&response)["result"]["data"]["request"], expected);
+    response
+}
+
+async fn check_telemetry_query_wire(client: &mut McpClient) -> Value {
     let raw = json!({"requestType":"raw","variables":{},"compositeQuery":{"queries":[]}});
-    let query = tool(
+    let response = tool(
         client,
         "signoz_query_telemetry",
         account_args(json!({"query":raw})),
         true,
     )
     .await;
-    assert_eq!(structured(&query)["result"]["data"]["request"], raw);
-    let services = tool(
+    assert_eq!(structured(&response)["result"]["data"]["request"], raw);
+    response
+}
+
+async fn check_service_wire(client: &mut McpClient) -> Value {
+    let response = tool(
         client,
         "signoz_list_services",
         account_args(json!({
@@ -577,56 +592,83 @@ async fn check_catalog_and_wire(client: &mut McpClient) {
     )
     .await;
     assert_eq!(
-        structured(&services)["result"]["data"]["request"],
-        json!({
-            "start":"1794355200000000000","end":"1794441600000000000"
-        })
+        structured(&response)["result"]["data"]["request"],
+        json!({"start":"1794355200000000000","end":"1794441600000000000"})
     );
-    let keys = tool(
+    response
+}
+
+async fn check_field_keys_wire(client: &mut McpClient) -> Value {
+    let response = tool(
         client,
         "signoz_field_keys",
         account_args(json!({
-            "signal":"logs", "search_text":"http"
+            "signal":"logs","search_text":"http"
         })),
         true,
     )
     .await;
     assert!(
-        structured(&keys)["result"]["data"]["path"]
+        structured(&response)["result"]["data"]["path"]
             .as_str()
-            .is_some_and(|p| p.contains("searchText=http"))
+            .is_some_and(|path| path.contains("searchText=http"))
     );
-    let values = tool(
+    response
+}
+
+async fn check_field_values_wire(client: &mut McpClient) -> Value {
+    let response = tool(
         client,
         "signoz_field_values",
         account_args(json!({
-            "signal":"logs", "name":"service.name"
+            "signal":"logs","name":"service.name"
         })),
         true,
     )
     .await;
     assert!(
-        structured(&values)["result"]["data"]["path"]
+        structured(&response)["result"]["data"]["path"]
             .as_str()
-            .is_some_and(|p| p.contains("name=service.name"))
+            .is_some_and(|path| path.contains("name=service.name"))
     );
-    for response in [&logs, &traces, &query, &services, &keys, &values] {
-        let text = response["result"]["content"][0]["text"]
-            .as_str()
-            .expect("raw result text");
-        let decoded: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(
-            decoded,
-            structured(response)["result"],
-            "raw and structured results must match"
-        );
-    }
+    response
+}
+
+async fn check_logs_and_traces(client: &mut McpClient) -> (Value, Value) {
+    (check_log_wire(client).await, check_trace_wire(client).await)
+}
+
+async fn check_query_range_and_services(client: &mut McpClient) -> (Value, Value) {
+    (
+        check_telemetry_query_wire(client).await,
+        check_service_wire(client).await,
+    )
+}
+
+async fn check_field_endpoints(client: &mut McpClient) -> (Value, Value) {
+    (
+        check_field_keys_wire(client).await,
+        check_field_values_wire(client).await,
+    )
+}
+
+fn assert_raw_and_structured_match(response: &Value) {
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("raw result text");
+    let decoded: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        decoded,
+        structured(response)["result"],
+        "raw and structured results must match"
+    );
+}
+
+async fn check_invalid_read_requests(client: &mut McpClient) {
     let inverted = tool(
         client,
         "signoz_search_logs",
-        account_args(json!({
-            "start_ms":200,"end_ms":100
-        })),
+        account_args(json!({"start_ms":200,"end_ms":100})),
         false,
     )
     .await;
@@ -640,16 +682,21 @@ async fn check_catalog_and_wire(client: &mut McpClient) {
     .await;
 }
 
-async fn check_audit_and_otel(
-    shared: &Arc<Mutex<FixtureState>>,
-    http: &reqwest::Client,
-    port: u16,
-) {
-    // Public MCP audit is owned by Gateway, not by SigNoz or Control Panel.
-    // Retain a decoy legacy endpoint in the fixture to detect unexpected POSTs.
-    let events: Vec<Value> = shared
-        .lock()
-        .unwrap()
+async fn check_catalog_and_wire(client: &mut McpClient) {
+    check_tool_catalog(client).await;
+    check_account_reads(client).await;
+    let (logs, traces) = check_logs_and_traces(client).await;
+    let (query, services) = check_query_range_and_services(client).await;
+    let (keys, values) = check_field_endpoints(client).await;
+    for response in [&logs, &traces, &query, &services, &keys, &values] {
+        assert_raw_and_structured_match(response);
+    }
+    check_invalid_read_requests(client).await;
+}
+
+fn assert_no_panel_audit(shared: &Arc<Mutex<FixtureState>>) {
+    let calls = shared.lock().unwrap();
+    let events: Vec<_> = calls
         .requests
         .iter()
         .filter(|request| request.method == "POST" && request.path == "/internal/events/batch")
@@ -659,15 +706,9 @@ async fn check_audit_and_otel(
         events.is_empty(),
         "Hand must not publish MCP audit to Control Panel"
     );
+}
 
-    let health: Value = http
-        .get(format!("http://127.0.0.1:{port}/health/observability"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+fn assert_health_contract(health: &Value) {
     assert_eq!(health["audit_owner"], "gateway");
     assert_eq!(health["enabled"], false);
     assert_eq!(health["otel_enabled"], true);
@@ -686,22 +727,39 @@ async fn check_audit_and_otel(
             "health exposes {secret}"
         );
     }
+}
 
-    // Native technical telemetry remains directly exported to OTLP.
+fn available_otel_signals(shared: &Arc<Mutex<FixtureState>>) -> BTreeSet<String> {
+    shared
+        .lock()
+        .unwrap()
+        .otlp
+        .iter()
+        .map(|request| request.path.clone())
+        .collect()
+}
+
+async fn assert_observability_health(http: &reqwest::Client, port: u16) {
+    let health: Value = http
+        .get(format!("http://127.0.0.1:{port}/health/observability"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_health_contract(&health);
+}
+
+async fn await_all_otel_signals(shared: &Arc<Mutex<FixtureState>>) {
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
-        let signals: BTreeSet<String> = shared
-            .lock()
-            .unwrap()
-            .otlp
-            .iter()
-            .map(|request| request.path.clone())
-            .collect();
+        let signals = available_otel_signals(shared);
         if ["/v1/traces", "/v1/logs", "/v1/metrics"]
             .iter()
             .all(|required| signals.contains(*required))
         {
-            break;
+            return;
         }
         assert!(
             Instant::now() < deadline,
@@ -709,8 +767,10 @@ async fn check_audit_and_otel(
         );
         sleep(Duration::from_millis(60)).await;
     }
-    let calls = shared.lock().unwrap().otlp.clone();
-    for record in &calls {
+}
+
+fn assert_otel_transport(shared: &Arc<Mutex<FixtureState>>) {
+    for record in &shared.lock().unwrap().otlp {
         assert!(record.len > 0, "empty OTLP {}", record.path);
         assert!(
             record.authorized,
@@ -725,13 +785,26 @@ async fn check_audit_and_otel(
     }
 }
 
-async fn check_alert_permissions(
-    client: &mut McpClient,
+async fn check_audit_and_otel(
     shared: &Arc<Mutex<FixtureState>>,
-    owner: &owner_pg::PgTestFixture,
+    http: &reqwest::Client,
+    port: u16,
 ) {
-    let a = account_args(json!({}));
-    let rules = tool(client, "signoz_list_alert_rules", a.clone(), true).await;
+    // Gateway, never Panel, owns public MCP audit; Hand exports OTLP directly.
+    assert_no_panel_audit(shared);
+    assert_observability_health(http, port).await;
+    await_all_otel_signals(shared).await;
+    assert_otel_transport(shared);
+}
+
+async fn check_rule_catalog(client: &mut McpClient) {
+    let rules = tool(
+        client,
+        "signoz_list_alert_rules",
+        account_args(json!({})),
+        true,
+    )
+    .await;
     assert_eq!(structured(&rules)["result"]["data"]["total"], 1);
     tool(
         client,
@@ -740,9 +813,27 @@ async fn check_alert_permissions(
         true,
     )
     .await;
-    let channels = tool(client, "signoz_list_notification_channels", a.clone(), true).await;
+}
+
+async fn check_channel_catalog(client: &mut McpClient) {
+    let channels = tool(
+        client,
+        "signoz_list_notification_channels",
+        account_args(json!({})),
+        true,
+    )
+    .await;
     assert!(!channels.to_string().contains("must-not-leak"));
-    tool(client, "signoz_list_triggered_alerts", a.clone(), true).await;
+    tool(
+        client,
+        "signoz_list_triggered_alerts",
+        account_args(json!({})),
+        true,
+    )
+    .await;
+}
+
+async fn check_history_and_preview(client: &mut McpClient) {
     tool(
         client,
         "signoz_get_alert_history",
@@ -756,84 +847,82 @@ async fn check_alert_permissions(
         client,
         "signoz_preview_alert",
         account_args(json!({
-            "rule":rule_payload(), "start_ms":1,"end_ms":2
+            "rule":rule_payload(),"start_ms":1,"end_ms":2
         })),
         true,
     )
     .await;
-    let original_mutations = provider_mutations(&shared.lock().unwrap()).len();
-    tool(
-        client,
-        "signoz_set_alert_enabled",
-        rule_args(json!({"enabled":true})),
-        false,
-    )
-    .await;
-    tool(
-        client,
-        "signoz_create_alert",
-        account_args(json!({
-            "rule":rule_payload(),"confirm":true
-        })),
-        false,
-    )
-    .await;
-    assert_eq!(
-        provider_mutations(&shared.lock().unwrap()).len(),
-        original_mutations
-    );
+}
 
-    owner.set_signoz_grant(true, false).await;
-    tool(
-        client,
-        "signoz_set_alert_enabled",
-        rule_args(json!({
-            "expected_updated_at":"stale","enabled":true
-        })),
-        false,
-    )
-    .await;
-    tool(
-        client,
-        "signoz_set_alert_enabled",
-        rule_args(json!({
-            "confirm":false,"enabled":true
-        })),
-        false,
-    )
-    .await;
-    assert_eq!(
-        provider_mutations(&shared.lock().unwrap()).len(),
-        original_mutations
-    );
-    tool(
-        client,
-        "signoz_create_alert",
-        account_args(json!({
-            "rule":rule_payload(),"confirm":true
-        })),
-        true,
-    )
-    .await;
-    tool(
-        client,
-        "signoz_update_alert",
-        rule_args(json!({
-            "patch":{"description":"fixture update"}
-        })),
-        true,
-    )
-    .await;
+async fn submit_authorized_rules(client: &mut McpClient) {
+    for (name, args) in [
+        (
+            "signoz_create_alert",
+            account_args(json!({"rule":rule_payload(),"confirm":true})),
+        ),
+        (
+            "signoz_update_alert",
+            rule_args(json!({"patch":{"description":"fixture update"}})),
+        ),
+        (
+            "signoz_set_alert_enabled",
+            rule_args(json!({"enabled":true})),
+        ),
+    ] {
+        tool(client, name, args, true).await;
+    }
+}
+
+async fn check_alert_reads(client: &mut McpClient) {
+    check_rule_catalog(client).await;
+    check_channel_catalog(client).await;
+    check_history_and_preview(client).await;
+}
+
+async fn check_pregrant_denials(
+    client: &mut McpClient,
+    shared: &Arc<Mutex<FixtureState>>,
+) -> usize {
+    let before = provider_mutations(&shared.lock().unwrap()).len();
     tool(
         client,
         "signoz_set_alert_enabled",
         rule_args(json!({"enabled":true})),
-        true,
+        false,
     )
     .await;
-    let delivery = rule_args(json!({
-        "channel":"fixture-channel","request_id":TEST_REQUEST_ID
-    }));
+    tool(
+        client,
+        "signoz_create_alert",
+        account_args(json!({"rule":rule_payload(),"confirm":true})),
+        false,
+    )
+    .await;
+    assert_eq!(provider_mutations(&shared.lock().unwrap()).len(), before);
+    before
+}
+
+async fn check_stale_and_unconfirmed(
+    client: &mut McpClient,
+    shared: &Arc<Mutex<FixtureState>>,
+    before: usize,
+) {
+    for args in [
+        rule_args(json!({"expected_updated_at":"stale","enabled":true})),
+        rule_args(json!({"confirm":false,"enabled":true})),
+    ] {
+        tool(client, "signoz_set_alert_enabled", args, false).await;
+    }
+    assert_eq!(provider_mutations(&shared.lock().unwrap()).len(), before);
+}
+
+async fn check_authorized_rule_writes(
+    client: &mut McpClient,
+    shared: &Arc<Mutex<FixtureState>>,
+    before: usize,
+) -> Value {
+    submit_authorized_rules(client).await;
+    let delivery = rule_args(json!({"channel":"fixture-channel","request_id":TEST_REQUEST_ID}));
     tool(
         client,
         "signoz_test_alert_notification",
@@ -843,17 +932,12 @@ async fn check_alert_permissions(
     .await;
     assert_eq!(
         provider_mutations(&shared.lock().unwrap()).len(),
-        original_mutations + 3
+        before + 3
     );
-    owner.set_signoz_grant(true, true).await;
-    tool(
-        client,
-        "signoz_test_alert_notification",
-        delivery.clone(),
-        true,
-    )
-    .await;
-    tool(client, "signoz_test_alert_notification", delivery, false).await;
+    delivery
+}
+
+fn assert_direct_test_delivery(shared: &Arc<Mutex<FixtureState>>) {
     let mutations = provider_mutations(&shared.lock().unwrap());
     let dispatched = mutations.last().expect("notification sent");
     assert_eq!(dispatched.path, "/api/v2/rules/test");
@@ -866,12 +950,43 @@ async fn check_alert_permissions(
         dispatched.payload["condition"]["thresholds"]["spec"][0]["channels"],
         json!(["fixture-channel"])
     );
+}
+
+async fn check_notification_delivery(
+    client: &mut McpClient,
+    shared: &Arc<Mutex<FixtureState>>,
+    owner: &owner_pg::PgTestFixture,
+    delivery: Value,
+    before: usize,
+) {
+    owner
+        .set_signoz_grant(owner_pg::SignozGrantMode::RulesAndNotifications)
+        .await;
+    tool(
+        client,
+        "signoz_test_alert_notification",
+        delivery.clone(),
+        true,
+    )
+    .await;
+    tool(client, "signoz_test_alert_notification", delivery, false).await;
+    assert_direct_test_delivery(shared);
     tool(client, "signoz_delete_alert", rule_args(json!({})), true).await;
     assert_eq!(
         provider_mutations(&shared.lock().unwrap()).len(),
-        original_mutations + 5
+        before + 5
     );
-    owner.set_signoz_grant(false, false).await;
+}
+
+async fn check_revoked_write_denial(
+    client: &mut McpClient,
+    shared: &Arc<Mutex<FixtureState>>,
+    owner: &owner_pg::PgTestFixture,
+    before: usize,
+) {
+    owner
+        .set_signoz_grant(owner_pg::SignozGrantMode::Denied)
+        .await;
     tool(
         client,
         "signoz_set_alert_enabled",
@@ -881,18 +996,28 @@ async fn check_alert_permissions(
     .await;
     assert_eq!(
         provider_mutations(&shared.lock().unwrap()).len(),
-        original_mutations + 5
+        before + 5
     );
 }
 
-async fn check_mutation_failure_classification(
+async fn check_alert_permissions(
     client: &mut McpClient,
     shared: &Arc<Mutex<FixtureState>>,
     owner: &owner_pg::PgTestFixture,
 ) {
-    shared.lock().unwrap().logical_failure = true;
-    owner.set_signoz_grant(true, false).await;
-    for (name, args) in [
+    check_alert_reads(client).await;
+    let before = check_pregrant_denials(client, shared).await;
+    owner
+        .set_signoz_grant(owner_pg::SignozGrantMode::RulesOnly)
+        .await;
+    check_stale_and_unconfirmed(client, shared, before).await;
+    let delivery = check_authorized_rule_writes(client, shared, before).await;
+    check_notification_delivery(client, shared, owner, delivery, before).await;
+    check_revoked_write_denial(client, shared, owner, before).await;
+}
+
+fn rejected_mutations() -> [(&'static str, Value); 4] {
+    [
         (
             "signoz_create_alert",
             account_args(json!({"rule":rule_payload(),"confirm":true})),
@@ -906,32 +1031,59 @@ async fn check_mutation_failure_classification(
             rule_args(json!({"enabled":true})),
         ),
         ("signoz_delete_alert", rule_args(json!({}))),
-    ] {
+    ]
+}
+
+fn assert_provider_status(result: &Value, code: u16) {
+    assert!(
+        result.to_string().contains(&format!("HTTP {code}")),
+        "status {code}: {result}"
+    );
+    assert!(
+        !result
+            .to_string()
+            .contains("synthetic-private-upstream-error")
+    );
+}
+
+async fn check_logical_rejection(
+    client: &mut McpClient,
+    shared: &Arc<Mutex<FixtureState>>,
+    owner: &owner_pg::PgTestFixture,
+) {
+    shared.lock().unwrap().logical_failure = true;
+    owner
+        .set_signoz_grant(owner_pg::SignozGrantMode::RulesOnly)
+        .await;
+    for (name, args) in rejected_mutations() {
         tool(client, name, args, false).await;
     }
     shared.lock().unwrap().logical_failure = false;
+}
+
+async fn check_provider_status_rejections(
+    client: &mut McpClient,
+    shared: &Arc<Mutex<FixtureState>>,
+) {
     for code in [403, 400, 503] {
         shared.lock().unwrap().create_status = code;
         let result = tool(
             client,
             "signoz_create_alert",
-            account_args(json!({
-                "rule":rule_payload(), "confirm":true
-            })),
+            account_args(json!({"rule":rule_payload(),"confirm":true})),
             false,
         )
         .await;
-        assert!(
-            result.to_string().contains(&format!("HTTP {code}")),
-            "status {code}: {result}"
-        );
-        assert!(
-            !result
-                .to_string()
-                .contains("synthetic-private-upstream-error")
-        );
+        assert_provider_status(&result, code);
     }
     shared.lock().unwrap().create_status = 201;
+}
+
+async fn check_invalid_channel_rejection(
+    client: &mut McpClient,
+    shared: &Arc<Mutex<FixtureState>>,
+    owner: &owner_pg::PgTestFixture,
+) {
     let before = provider_mutations(&shared.lock().unwrap()).len();
     let mut invalid_rule = rule_payload();
     invalid_rule["notificationSettings"]["usePolicy"] = json!(false);
@@ -940,47 +1092,62 @@ async fn check_mutation_failure_classification(
         client,
         "signoz_create_alert",
         account_args(json!({
-            "rule":invalid_rule, "confirm":true
+            "rule":invalid_rule,"confirm":true
         })),
         false,
     )
     .await;
     assert!(invalid.to_string().contains("requires a channel"));
     assert_eq!(provider_mutations(&shared.lock().unwrap()).len(), before);
-    owner.set_signoz_grant(false, false).await;
+    owner
+        .set_signoz_grant(owner_pg::SignozGrantMode::Denied)
+        .await;
+}
 
-    // Real OTLP log envelopes must classify caller rejection as WARNING and
-    // provider failures as ERROR, never relabel forbidden as infrastructure.
-    let expected = [
+fn observed_create_outcomes(shared: &Arc<Mutex<FixtureState>>) -> BTreeSet<OtelOutcome> {
+    let state = shared.lock().unwrap();
+    let mut seen = BTreeSet::new();
+    for capture in &state.otlp {
+        for log in &capture.logs {
+            if log.attrs.get("mcp.tool").map(String::as_str) == Some("signoz_create_alert") {
+                seen.insert((
+                    log.severity.clone(),
+                    log.number,
+                    log.attrs.get("error.type").cloned().unwrap_or_default(),
+                    log.attrs.get("mcp.outcome").cloned().unwrap_or_default(),
+                ));
+            }
+        }
+    }
+    seen
+}
+
+type OtelOutcome = (String, i32, String, String);
+
+fn required_otel_outcomes_seen(seen: &BTreeSet<OtelOutcome>) -> bool {
+    [
         ("WARNING", 13, "Forbidden", "caller_rejected"),
         ("ERROR", 17, "400", "error"),
         ("ERROR", 17, "503", "error"),
-    ];
+    ]
+    .iter()
+    .all(|(severity, number, kind, outcome)| {
+        seen.contains(&(
+            severity.to_string(),
+            *number,
+            kind.to_string(),
+            outcome.to_string(),
+        ))
+    })
+}
+
+async fn wait_for_typed_otel_outcomes(shared: &Arc<Mutex<FixtureState>>) {
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
-        let mut seen: BTreeSet<(String, i32, String, String)> = BTreeSet::new();
-        for capture in &shared.lock().unwrap().otlp {
-            for log in &capture.logs {
-                if log.attrs.get("mcp.tool").map(String::as_str) == Some("signoz_create_alert") {
-                    seen.insert((
-                        log.severity.clone(),
-                        log.number,
-                        log.attrs.get("error.type").cloned().unwrap_or_default(),
-                        log.attrs.get("mcp.outcome").cloned().unwrap_or_default(),
-                    ));
-                }
-            }
-        }
-        if expected.iter().all(|(severity, number, kind, outcome)| {
-            seen.contains(&(
-                severity.to_string(),
-                *number,
-                kind.to_string(),
-                outcome.to_string(),
-            ))
-        }) {
+        let seen = observed_create_outcomes(shared);
+        if required_otel_outcomes_seen(&seen) {
             assert!(!seen.contains(&("ERROR".into(), 17, "Forbidden".into(), "error".into())));
-            break;
+            return;
         }
         assert!(
             Instant::now() < deadline,
@@ -990,60 +1157,72 @@ async fn check_mutation_failure_classification(
     }
 }
 
-#[tokio::test]
-async fn real_synthetic_mcp_provider_alert_audit_and_otel_contracts() {
-    let shared = Arc::new(Mutex::new(FixtureState::new()));
-    let provider = FixtureServer::start(Role::Provider, Arc::clone(&shared)).await;
-    shared.lock().unwrap().provider_url = provider.url.clone();
-    let collector = FixtureServer::start(Role::Collector, Arc::clone(&shared)).await;
-    let owner = owner_pg::PgTestFixture::start(
+async fn check_mutation_failure_classification(
+    client: &mut McpClient,
+    shared: &Arc<Mutex<FixtureState>>,
+    owner: &owner_pg::PgTestFixture,
+) {
+    check_logical_rejection(client, shared, owner).await;
+    check_provider_status_rejections(client, shared).await;
+    check_invalid_channel_rejection(client, shared, owner).await;
+    wait_for_typed_otel_outcomes(shared).await;
+}
+
+struct WireHarness {
+    shared: Arc<Mutex<FixtureState>>,
+    owner: owner_pg::PgTestFixture,
+    _provider: FixtureServer,
+    _collector: FixtureServer,
+    _process: Process,
+    http: reqwest::Client,
+    port: u16,
+}
+
+async fn owner_fixture(url: &str) -> owner_pg::PgTestFixture {
+    owner_pg::PgTestFixture::start(
         Owner::Signoz,
         Some(owner_pg::Account {
             id: owner_pg::ACCOUNT_ID,
             alias: "fixture",
-            base_url: &provider.url,
+            base_url: url,
             credential: KEY,
         }),
     )
-    .await;
-    let port = unused_port();
-    let mut process = Process(
-        Command::new(env!("CARGO_BIN_EXE_briareus-signoz"))
-            .env_clear()
-            .envs(owner.envs())
-            .env("BRIAREUS_SERVICE_TOKEN", PANEL_TOKEN)
-            .env("PORT", port.to_string())
-            .env("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*")
-            .env("OTEL_ENDPOINT", &collector.url)
-            .env(
-                "OTEL_BEARER_TOKEN",
-                OTLP_BEARER.strip_prefix("Bearer ").unwrap(),
-            )
-            .env("OTEL_METRIC_EXPORT_INTERVAL_MS", "1000")
-            .env("OTEL_SERVICE_NAME", "briareus-signoz-test")
-            .env("DEPLOYMENT_ENVIRONMENT", "test")
-            .env("RUST_MCP_DISCOVERY_ENABLED", "false")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let http = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(4))
-        .build()
-        .unwrap();
-    let endpoint = format!("http://127.0.0.1:{port}");
+    .await
+}
+
+fn spawn_signoz(owner: &owner_pg::PgTestFixture, collector: &FixtureServer, port: u16) -> Process {
+    let bearer = OTLP_BEARER.strip_prefix("Bearer ").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_briareus-signoz"));
+    command
+        .env_clear()
+        .envs(owner.envs())
+        .env("BRIAREUS_SERVICE_TOKEN", PANEL_TOKEN)
+        .env("PORT", port.to_string())
+        .env("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*")
+        .env("OTEL_ENDPOINT", &collector.url)
+        .env("OTEL_BEARER_TOKEN", bearer)
+        .env("OTEL_METRIC_EXPORT_INTERVAL_MS", "1000")
+        .env("OTEL_SERVICE_NAME", "briareus-signoz-test")
+        .env("DEPLOYMENT_ENVIRONMENT", "test")
+        .env("RUST_MCP_DISCOVERY_ENABLED", "false")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Process(command.spawn().unwrap())
+}
+
+async fn await_wire_health(process: &mut Process, http: &reqwest::Client, port: u16) {
+    let endpoint = format!("http://127.0.0.1:{port}/health");
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         assert!(
             process.0.try_wait().unwrap().is_none(),
             "SigNoz process exited early"
         );
-        if let Ok(response) = http.get(format!("{endpoint}/health")).send().await
+        if let Ok(response) = http.get(&endpoint).send().await
             && response.status().is_success()
         {
-            break;
+            return;
         }
         assert!(
             Instant::now() < deadline,
@@ -1051,18 +1230,70 @@ async fn real_synthetic_mcp_provider_alert_audit_and_otel_contracts() {
         );
         sleep(Duration::from_millis(50)).await;
     }
-    let mut client = McpClient::connect(format!("{endpoint}/mcp")).await;
-    check_catalog_and_wire(&mut client).await;
-    check_audit_and_otel(&shared, &http, port).await;
-    check_alert_permissions(&mut client, &shared, &owner).await;
-    check_mutation_failure_classification(&mut client, &shared, &owner).await;
-    assert!(
-        !shared
-            .lock()
+}
+
+impl WireHarness {
+    async fn fixtures(
+        shared: &Arc<Mutex<FixtureState>>,
+    ) -> (FixtureServer, FixtureServer, owner_pg::PgTestFixture) {
+        let provider = FixtureServer::start(Role::Provider, Arc::clone(shared)).await;
+        shared.lock().unwrap().provider_url = provider.url.clone();
+        let collector = FixtureServer::start(Role::Collector, Arc::clone(shared)).await;
+        let owner = owner_fixture(&provider.url).await;
+        (provider, collector, owner)
+    }
+
+    fn http_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(4))
+            .build()
             .unwrap()
-            .requests
-            .iter()
-            .any(|request| request.path.starts_with("/internal/accounts")),
-        "SigNoz account resolution unexpectedly requested Panel credentials"
-    );
+    }
+
+    async fn start() -> Self {
+        let shared = Arc::new(Mutex::new(FixtureState::new()));
+        let (provider, collector, owner) = Self::fixtures(&shared).await;
+        let port = unused_port();
+        let mut process = spawn_signoz(&owner, &collector, port);
+        let http = Self::http_client();
+        await_wire_health(&mut process, &http, port).await;
+        Self {
+            shared,
+            owner,
+            _provider: provider,
+            _collector: collector,
+            _process: process,
+            http,
+            port,
+        }
+    }
+
+    fn assert_panel_account_independence(&self) {
+        assert!(
+            !self
+                .shared
+                .lock()
+                .unwrap()
+                .requests
+                .iter()
+                .any(|request| request.path.starts_with("/internal/accounts")),
+            "SigNoz account resolution unexpectedly requested Panel credentials"
+        );
+    }
+
+    fn mcp_url(&self) -> String {
+        format!("http://127.0.0.1:{}/mcp", self.port)
+    }
+}
+
+#[tokio::test]
+async fn real_synthetic_mcp_provider_alert_audit_and_otel_contracts() {
+    let harness = WireHarness::start().await;
+    let mut client = McpClient::connect(harness.mcp_url()).await;
+    check_catalog_and_wire(&mut client).await;
+    check_audit_and_otel(&harness.shared, &harness.http, harness.port).await;
+    check_alert_permissions(&mut client, &harness.shared, &harness.owner).await;
+    check_mutation_failure_classification(&mut client, &harness.shared, &harness.owner).await;
+    harness.assert_panel_account_independence();
 }

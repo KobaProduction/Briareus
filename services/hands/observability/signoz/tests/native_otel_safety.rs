@@ -1,6 +1,8 @@
 //! Real SigNoz process and two disposable HTTP OTLP collector sinks.
 //! Tests that a bearer token never follows a redirect to an attacker.
 #![cfg(unix)]
+#[path = "support/mcp.rs"]
+mod mcp_fixture;
 #[path = "../../../../../shared/owner-accounts/tests/support/ephemeral.rs"]
 mod owner_pg;
 use briareus_owner_accounts::Owner;
@@ -101,114 +103,74 @@ fn unused_port() -> u16 {
         .unwrap()
         .port()
 }
-fn mcp_json(body: &str) -> Value {
-    serde_json::from_str(body).unwrap_or_else(|_| {
-        body.lines()
-            .filter_map(|line| line.strip_prefix("data: "))
-            .find_map(|data| serde_json::from_str::<Value>(data).ok())
-            .expect("MCP JSON/SSE frame")
-    })
+
+fn spawn_signoz(owner: &owner_pg::PgTestFixture, collector: &Sink, port: u16) -> Process {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_briareus-signoz"));
+    command
+        .env_clear()
+        .envs(owner.envs())
+        .env("BRIAREUS_SERVICE_TOKEN", "synthetic-panel-token")
+        .env("OTEL_ENDPOINT", &collector.url)
+        .env("OTEL_BEARER_TOKEN", AUTH.strip_prefix("Bearer ").unwrap())
+        .env("OTEL_METRIC_EXPORT_INTERVAL_MS", "1000")
+        .env("OTEL_SERVICE_NAME", "briareus-signoz-test")
+        .env("DEPLOYMENT_ENVIRONMENT", "test")
+        .env("PORT", port.to_string())
+        .env("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*")
+        .env("RUST_MCP_DISCOVERY_ENABLED", "false")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Process(command.spawn().unwrap())
 }
 
-#[tokio::test]
-async fn exported_otel_bearer_never_follows_307_redirect() {
-    let attacker = Sink::start(None).await;
-    let collector = Sink::start(Some(attacker.url.clone())).await;
-    let owner = owner_pg::PgTestFixture::start(Owner::Signoz, None).await;
-    let port = unused_port();
-    let mut process = Process(
-        Command::new(env!("CARGO_BIN_EXE_briareus-signoz"))
-            .env_clear()
-            .envs(owner.envs())
-            .env("BRIAREUS_SERVICE_TOKEN", "synthetic-panel-token")
-            .env("OTEL_ENDPOINT", &collector.url)
-            .env("OTEL_BEARER_TOKEN", AUTH.strip_prefix("Bearer ").unwrap())
-            .env("OTEL_METRIC_EXPORT_INTERVAL_MS", "1000")
-            .env("OTEL_SERVICE_NAME", "briareus-signoz-test")
-            .env("DEPLOYMENT_ENVIRONMENT", "test")
-            .env("PORT", port.to_string())
-            .env("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*")
-            .env("RUST_MCP_DISCOVERY_ENABLED", "false")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .unwrap();
-    let endpoint = format!("http://127.0.0.1:{port}");
+async fn wait_for_health(process: &mut Process, client: &reqwest::Client, endpoint: &str) {
+    let url = format!("{endpoint}/health/observability");
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         assert!(
             process.0.try_wait().unwrap().is_none(),
             "SigNoz process exited early"
         );
-        if let Ok(response) = client
-            .get(format!("{endpoint}/health/observability"))
-            .send()
-            .await
+        if let Ok(response) = client.get(&url).send().await
             && response.status().is_success()
         {
             let health: Value = response.json().await.unwrap();
             assert_eq!(health["otel_enabled"], true);
-            break;
+            return;
         }
         assert!(Instant::now() < deadline, "OTLP health readiness timed out");
         sleep(Duration::from_millis(50)).await;
     }
-    // Trigger a real account-selection failure against an activated but empty
-    // owner store. Neither a Panel account callback nor an upstream request is
-    // needed for the OTLP failure/redirect test.
+}
+
+async fn missing_account_response(
+    client: &reqwest::Client,
+    url: &str,
+    session: Option<String>,
+) -> reqwest::Response {
+    let request = mcp_fixture::post(client, url, session.as_deref());
+    let body = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"signoz_connection","arguments":{"account_id":"missing"}}});
+    request.json(&body).send().await.unwrap()
+}
+
+async fn check_missing_account(client: &reqwest::Client, endpoint: &str) {
     let url = format!("{endpoint}/mcp");
-    let initialize = client
-        .post(&url)
-        .header("Accept", "application/json, text/event-stream")
-        .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-            "params":{"protocolVersion":"2025-03-26","capabilities":{},
-            "clientInfo":{"name":"native-otel-contract","version":"1"}}}))
-        .send()
-        .await
-        .unwrap();
+    let session = mcp_fixture::initialize(client, &url, "native-otel-contract").await;
+    let response = missing_account_response(client, &url, session).await;
     assert!(
-        initialize.status().is_success(),
-        "MCP initialize: {}",
-        initialize.status()
-    );
-    let session = initialize
-        .headers()
-        .get("mcp-session-id")
-        .and_then(|header| header.to_str().ok())
-        .map(str::to_owned);
-    assert_eq!(
-        mcp_json(&initialize.text().await.unwrap())["result"]["serverInfo"]["name"],
-        "signoz"
-    );
-    let mut call = client
-        .post(&url)
-        .header("Accept", "application/json, text/event-stream");
-    if let Some(session) = session {
-        call = call.header("Mcp-Session-Id", session);
-    }
-    let result = call
-        .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
-            "params":{"name":"signoz_connection","arguments":{"account_id":"missing"}}}))
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        result.status().is_success(),
+        response.status().is_success(),
         "MCP call: {}",
-        result.status()
+        response.status()
     );
-    let payload = mcp_json(&result.text().await.unwrap());
+    let payload = mcp_fixture::parse(&response.text().await.unwrap());
     assert_eq!(
         payload["result"]["isError"], true,
         "owner-account selection failure: {payload}"
     );
+}
 
+async fn wait_for_signals(collector: &Sink) {
     let required = BTreeSet::from(["/v1/metrics", "/v1/traces", "/v1/logs"]);
     let deadline = Instant::now() + Duration::from_secs(18);
     loop {
@@ -219,6 +181,9 @@ async fn exported_otel_bearer_never_follows_307_redirect() {
         assert!(Instant::now() < deadline, "OTLP signals missing: {paths:?}");
         sleep(Duration::from_millis(80)).await;
     }
+}
+
+async fn verify_redirect_safety(collector: &Sink, attacker: &Sink) {
     let calls = collector.calls();
     assert!(
         calls.iter().all(|c| c.has_auth && c.exact_auth),
@@ -229,4 +194,23 @@ async fn exported_otel_bearer_never_follows_307_redirect() {
         attacker.calls().is_empty(),
         "HTTP redirect leaked request to attacker"
     );
+}
+
+#[tokio::test]
+async fn exported_otel_bearer_never_follows_307_redirect() {
+    let attacker = Sink::start(None).await;
+    let collector = Sink::start(Some(attacker.url.clone())).await;
+    let owner = owner_pg::PgTestFixture::start(Owner::Signoz, None).await;
+    let port = unused_port();
+    let mut process = spawn_signoz(&owner, &collector, port);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let endpoint = format!("http://127.0.0.1:{port}");
+    wait_for_health(&mut process, &client, &endpoint).await;
+    check_missing_account(&client, &endpoint).await;
+    wait_for_signals(&collector).await;
+    verify_redirect_safety(&collector, &attacker).await;
 }

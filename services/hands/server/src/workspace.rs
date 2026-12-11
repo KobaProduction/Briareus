@@ -38,6 +38,140 @@ fn invalid(message: impl Into<String>) -> FileError {
     FileError::Invalid(message.into())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FileWriteMode {
+    Replace,
+    CreateNew,
+}
+
+#[derive(Clone, Copy)]
+pub struct FileWriteOptions {
+    pub mode: FileWriteMode,
+    pub create_parents: bool,
+}
+
+impl FileWriteOptions {
+    pub const fn replace(create_parents: bool) -> Self {
+        Self {
+            mode: FileWriteMode::Replace,
+            create_parents,
+        }
+    }
+
+    pub const fn create_new(create_parents: bool) -> Self {
+        Self {
+            mode: FileWriteMode::CreateNew,
+            create_parents,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ChunkDisposition {
+    Append,
+    Truncate,
+}
+
+impl From<bool> for ChunkDisposition {
+    fn from(truncate: bool) -> Self {
+        if truncate {
+            Self::Truncate
+        } else {
+            Self::Append
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ChunkWrite<'a> {
+    pub path: &'a str,
+    pub data_base64: &'a str,
+    pub offset: u64,
+    pub disposition: ChunkDisposition,
+    pub create_parents: bool,
+    pub max_bytes: u64,
+}
+
+impl<'a> ChunkWrite<'a> {
+    pub const fn append(
+        path: &'a str,
+        data_base64: &'a str,
+        offset: u64,
+        create_parents: bool,
+        max_bytes: u64,
+    ) -> Self {
+        Self {
+            path,
+            data_base64,
+            offset,
+            disposition: ChunkDisposition::Append,
+            create_parents,
+            max_bytes,
+        }
+    }
+
+    pub const fn truncate(
+        path: &'a str,
+        data_base64: &'a str,
+        offset: u64,
+        create_parents: bool,
+        max_bytes: u64,
+    ) -> Self {
+        Self {
+            path,
+            data_base64,
+            offset,
+            disposition: ChunkDisposition::Truncate,
+            create_parents,
+            max_bytes,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TransferKind {
+    Copy,
+    Move,
+}
+
+#[derive(Clone, Copy)]
+pub struct TransferOptions {
+    pub overwrite: bool,
+    pub kind: TransferKind,
+}
+
+impl TransferOptions {
+    pub const fn copy(overwrite: bool) -> Self {
+        Self {
+            overwrite,
+            kind: TransferKind::Copy,
+        }
+    }
+
+    pub const fn relocate(overwrite: bool) -> Self {
+        Self {
+            overwrite,
+            kind: TransferKind::Move,
+        }
+    }
+}
+
+struct TransferPlan {
+    target: PathBuf,
+    source_parent: Dir,
+    destination_parent: Dir,
+    source_name: PathBuf,
+    destination_name: PathBuf,
+    options: TransferOptions,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct ListedEntry {
+    file_rank: bool,
+    normalized_name: String,
+    path: PathBuf,
+}
+
 #[derive(Clone, Debug)]
 pub struct Workspace {
     root: PathBuf,
@@ -159,6 +293,45 @@ impl Workspace {
             "total_bytes": stat.f_blocks * stat.f_frsize
         }))
     }
+    fn sorted_entries(&self, directory: &Path) -> Result<Vec<ListedEntry>> {
+        let mut entries = Vec::new();
+        for item in self.directory.read_dir(self.relative_path(directory)?)? {
+            let item = item?;
+            let kind = item.file_type()?;
+            let target = directory.join(item.file_name());
+            if !kind.is_symlink() && self.relative_path(&target).is_ok() {
+                entries.push(ListedEntry {
+                    file_rank: !kind.is_dir(),
+                    normalized_name: item.file_name().to_string_lossy().to_lowercase(),
+                    path: target,
+                });
+            }
+        }
+        entries.sort();
+        Ok(entries)
+    }
+
+    fn list_page(
+        &self,
+        directory: &Path,
+        entries: &[ListedEntry],
+        offset: usize,
+        limit: usize,
+    ) -> Result<Value> {
+        let total = entries.len();
+        let selected = entries
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|entry| self.entry(&entry.path))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({
+            "path":self.relative(directory)?,"entries":selected,
+            "count":selected.len(),"total":total,"offset":offset,"limit":limit,
+            "truncated":offset.saturating_add(selected.len()) < total
+        }))
+    }
+
     pub fn list(&self, path: &str, offset: usize, limit: usize) -> Result<Value> {
         if !(1..=1000).contains(&limit) {
             return Err(invalid("limit must be between 1 and 1000"));
@@ -167,32 +340,8 @@ impl Workspace {
         if !self.metadata(&directory)?.is_dir() {
             return Err(invalid("directory not found"));
         }
-        let mut entries = Vec::new();
-        for item in self.directory.read_dir(self.relative_path(&directory)?)? {
-            let item = item?;
-            let kind = item.file_type()?;
-            let target = directory.join(item.file_name());
-            if !kind.is_symlink() && self.relative_path(&target).is_ok() {
-                entries.push((
-                    !kind.is_dir(),
-                    item.file_name().to_string_lossy().to_lowercase(),
-                    target,
-                ));
-            }
-        }
-        entries.sort();
-        let total = entries.len();
-        let selected = entries
-            .iter()
-            .skip(offset)
-            .take(limit)
-            .map(|(_, _, path)| self.entry(path))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(json!({
-            "path": self.relative(&directory)?, "entries": selected,
-            "count": selected.len(), "total": total, "offset": offset, "limit": limit,
-            "truncated": offset.saturating_add(selected.len()) < total
-        }))
+        let entries = self.sorted_entries(&directory)?;
+        self.list_page(&directory, &entries, offset, limit)
     }
     pub fn info(&self, path: &str) -> Result<Value> {
         self.entry(&self.resolve(path, false)?)
@@ -243,12 +392,12 @@ impl Workspace {
         &self,
         path: &str,
         content: &str,
-        overwrite: bool,
-        create_parents: bool,
+        options: FileWriteOptions,
     ) -> Result<Value> {
         let _guard = self.write_guard()?;
         let target = self.resolve(path, false)?;
-        self.prepare_parent(&target, create_parents)?;
+        self.prepare_parent(&target, options.create_parents)?;
+        let overwrite = options.mode == FileWriteMode::Replace;
         let mut file = self.open_regular(
             &target,
             OpenOptions::new()
@@ -260,42 +409,57 @@ impl Workspace {
         file.write_all(content.as_bytes())?;
         self.entry(&target)
     }
-    pub fn write_chunk(
-        &self,
-        path: &str,
-        data_base64: &str,
-        offset: u64,
-        truncate: bool,
-        create_parents: bool,
-        max_bytes: u64,
-    ) -> Result<Value> {
-        let data = STANDARD
-            .decode(data_base64)
-            .map_err(|_| invalid("data_base64 is not valid base64"))?;
-        let _guard = self.write_guard()?;
-        let target = self.resolve(path, false)?;
-        self.prepare_parent(&target, create_parents)?;
-        if truncate && offset != 0 {
-            return Err(invalid("truncate=true requires offset=0"));
+    fn existing_chunk_size(&self, target: &Path) -> Result<u64> {
+        match self.metadata(target) {
+            Ok(meta) if meta.is_file() => Ok(meta.len()),
+            Ok(_) => Err(invalid("destination is not a regular file")),
+            Err(FileError::Io(io::ErrorKind::NotFound)) => Ok(0),
+            Err(error) => Err(error),
         }
-        let current = match self.metadata(&target) {
-            Ok(meta) if meta.is_file() => meta.len(),
-            Ok(_) => return Err(invalid("destination is not a regular file")),
-            Err(FileError::Io(io::ErrorKind::NotFound)) => 0,
-            Err(e) => return Err(e),
+    }
+
+    fn checked_chunk_end(request: &ChunkWrite<'_>, current: u64, length: usize) -> Result<u64> {
+        let expected = if request.disposition == ChunkDisposition::Truncate {
+            0
+        } else {
+            current
         };
-        let expected = if truncate { 0 } else { current };
-        if offset != expected {
+        if request.offset != expected {
             return Err(invalid(format!(
-                "offset mismatch: expected {expected}, received {offset}"
+                "offset mismatch: expected {expected}, received {}",
+                request.offset
             )));
         }
-        let next = expected
-            .checked_add(data.len() as u64)
-            .filter(|n| *n <= max_bytes)
-            .ok_or_else(|| invalid("file exceeds configured size limit"))?;
+        expected
+            .checked_add(length as u64)
+            .filter(|size| *size <= request.max_bytes)
+            .ok_or_else(|| invalid("file exceeds configured size limit"))
+    }
+
+    fn chunk_bounds(
+        &self,
+        target: &Path,
+        request: &ChunkWrite<'_>,
+        data_len: usize,
+    ) -> Result<(u64, u64)> {
+        if request.disposition == ChunkDisposition::Truncate && request.offset != 0 {
+            return Err(invalid("truncate=true requires offset=0"));
+        }
+        let current = self.existing_chunk_size(target)?;
+        let next = Self::checked_chunk_end(request, current, data_len)?;
+        Ok((current, next))
+    }
+
+    fn append_chunk(
+        &self,
+        target: &Path,
+        request: &ChunkWrite<'_>,
+        data: &[u8],
+        current: u64,
+    ) -> Result<()> {
+        let truncate = request.disposition == ChunkDisposition::Truncate;
         let mut file = self.open_regular(
-            &target,
+            target,
             OpenOptions::new()
                 .write(true)
                 .create(true)
@@ -307,11 +471,24 @@ impl Workspace {
         if truncate {
             file.set_len(0)?;
         }
-        file.write_all(&data)?;
+        file.write_all(data)?;
         file.sync_all()?;
-        Ok(
-            json!({"path": self.relative(&target)?, "bytes_written": data.len(), "next_offset": next, "size_bytes": next}),
-        )
+        Ok(())
+    }
+
+    pub fn write_chunk(&self, request: ChunkWrite<'_>) -> Result<Value> {
+        let data = STANDARD
+            .decode(request.data_base64)
+            .map_err(|_| invalid("data_base64 is not valid base64"))?;
+        let _guard = self.write_guard()?;
+        let target = self.resolve(request.path, false)?;
+        self.prepare_parent(&target, request.create_parents)?;
+        let (current, next) = self.chunk_bounds(&target, &request, data.len())?;
+        self.append_chunk(&target, &request, &data, current)?;
+        Ok(json!({
+            "path":self.relative(&target)?,"bytes_written":data.len(),
+            "next_offset":next,"size_bytes":next
+        }))
     }
     pub(crate) fn stage_attachment(
         &self,
@@ -335,6 +512,19 @@ impl Workspace {
         )?;
         Ok((target, StagedFile { parent, name, file }))
     }
+    fn verified_attachment_parent(&self, target: &Path, temporary: &StagedFile) -> Result<Dir> {
+        let parent = self.prepare_parent(target, false)?;
+        let same_parent = same_inode(&parent.dir_metadata()?, &temporary.parent.dir_metadata()?);
+        let same_file = same_inode(
+            &temporary.file.metadata()?,
+            &temporary.parent.symlink_metadata(&temporary.name)?,
+        );
+        if !same_parent || !same_file {
+            return Err(invalid("attachment staging location changed"));
+        }
+        Ok(parent)
+    }
+
     pub(crate) fn publish_attachment(
         &self,
         destination: &str,
@@ -346,25 +536,18 @@ impl Workspace {
         if self.resolve(destination, false)? != target {
             return Err(invalid("attachment destination changed"));
         }
-        let parent = self.prepare_parent(target, false)?;
-        if !same_inode(&parent.dir_metadata()?, &temporary.parent.dir_metadata()?)
-            || !same_inode(
-                &temporary.file.metadata()?,
-                &temporary.parent.symlink_metadata(&temporary.name)?,
-            )
-        {
-            return Err(invalid("attachment staging location changed"));
-        }
+        let parent = self.verified_attachment_parent(target, &temporary)?;
         temporary.file.sync_all()?;
         let name = target
             .file_name()
             .ok_or_else(|| invalid("invalid destination"))?;
+        let flags = if overwrite { 0 } else { libc::RENAME_NOREPLACE };
         rename_entry(
             &temporary.parent,
             Path::new(&temporary.name),
             &parent,
             Path::new(name),
-            if overwrite { 0 } else { libc::RENAME_NOREPLACE },
+            flags,
         )?;
         self.entry(target)
     }
@@ -397,6 +580,65 @@ impl Workspace {
             Ok(json!({"path":relative,"already_absent":true}))
         }
     }
+    fn copy_directory(
+        source_dir: &Dir,
+        source: &Path,
+        destination_dir: &Dir,
+        destination: &Path,
+        meta: &Metadata,
+    ) -> Result<()> {
+        destination_dir.create_dir(destination)?;
+        let source_dir = source_dir.open_dir(source)?;
+        let destination_dir = destination_dir.open_dir(destination)?;
+        for item in source_dir.entries()? {
+            let name = item?.file_name();
+            Self::copy_tree(
+                &source_dir,
+                Path::new(&name),
+                &destination_dir,
+                Path::new(&name),
+            )?;
+        }
+        destination_dir.set_permissions(".", meta.permissions())?;
+        preserve_times(&destination_dir.open(".")?.into_std(), meta)?;
+        Ok(())
+    }
+
+    fn verified_source_file(source_dir: &Dir, source: &Path, meta: &Metadata) -> Result<File> {
+        let input = source_dir.open_with(
+            source,
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK),
+        )?;
+        let actual = input.metadata()?;
+        if !actual.is_file() || !same_inode(meta, &actual) {
+            return Err(invalid("copy source changed"));
+        }
+        Ok(input)
+    }
+
+    fn copy_regular_file(
+        source_dir: &Dir,
+        source: &Path,
+        destination_dir: &Dir,
+        destination: &Path,
+        meta: &Metadata,
+    ) -> Result<()> {
+        let mut input = Self::verified_source_file(source_dir, source, meta)?;
+        let mut output = destination_dir.open_with(
+            destination,
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .custom_flags(libc::O_NOFOLLOW),
+        )?;
+        io::copy(&mut input, &mut output)?;
+        output.set_permissions(meta.permissions())?;
+        preserve_times(&output.into_std(), meta)?;
+        Ok(())
+    }
+
     fn copy_tree(
         source_dir: &Dir,
         source: &Path,
@@ -408,54 +650,19 @@ impl Workspace {
             return Err(invalid("recursive copy does not follow symbolic links"));
         }
         if meta.is_dir() {
-            destination_dir.create_dir(destination)?;
-            let source_dir = source_dir.open_dir(source)?;
-            let destination_dir = destination_dir.open_dir(destination)?;
-            for item in source_dir.entries()? {
-                let name = item?.file_name();
-                Self::copy_tree(
-                    &source_dir,
-                    Path::new(&name),
-                    &destination_dir,
-                    Path::new(&name),
-                )?;
-            }
-            destination_dir.set_permissions(".", meta.permissions())?;
-            preserve_times(&destination_dir.open(".")?.into_std(), &meta)?;
+            Self::copy_directory(source_dir, source, destination_dir, destination, &meta)
         } else if meta.is_file() {
-            let mut input = source_dir.open_with(
-                source,
-                OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK),
-            )?;
-            let actual = input.metadata()?;
-            if !actual.is_file() || !same_inode(&meta, &actual) {
-                return Err(invalid("copy source changed"));
-            }
-            let mut output = destination_dir.open_with(
-                destination,
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .custom_flags(libc::O_NOFOLLOW),
-            )?;
-            io::copy(&mut input, &mut output)?;
-            output.set_permissions(meta.permissions())?;
-            preserve_times(&output.into_std(), &meta)?;
+            Self::copy_regular_file(source_dir, source, destination_dir, destination, &meta)
         } else {
-            return Err(invalid("unsupported file type"));
+            Err(invalid("unsupported file type"))
         }
-        Ok(())
     }
-    pub fn transfer(
+    fn validated_transfer_paths(
         &self,
         source: &str,
         destination: &str,
         overwrite: bool,
-        move_file: bool,
-    ) -> Result<Value> {
-        let _guard = self.write_guard()?;
+    ) -> Result<(PathBuf, PathBuf)> {
         let source = self.resolve(source, false)?;
         let target = self.resolve(destination, false)?;
         reject_protected_ancestor(self.relative_path(&source)?)?;
@@ -469,70 +676,151 @@ impl Workspace {
         if self.exists(&target)? && !overwrite {
             return Err(invalid("destination already exists"));
         }
-        let parent = self.prepare_parent(&target, true)?;
+        Ok((source, target))
+    }
+
+    fn transfer_name(path: &Path, message: &'static str) -> Result<PathBuf> {
+        path.file_name()
+            .map(PathBuf::from)
+            .ok_or_else(|| invalid(message))
+    }
+
+    fn transfer_plan(
+        &self,
+        source: &str,
+        destination: &str,
+        options: TransferOptions,
+    ) -> Result<TransferPlan> {
+        let (source, target) =
+            self.validated_transfer_paths(source, destination, options.overwrite)?;
         let source_parent = self.prepare_parent(&source, false)?;
-        let source_name = Path::new(
-            source
-                .file_name()
-                .ok_or_else(|| invalid("invalid source"))?,
-        );
-        let target_name = Path::new(
-            target
-                .file_name()
-                .ok_or_else(|| invalid("invalid destination"))?,
-        );
-        if move_file && !self.exists(&target)? {
-            match rename_entry(
-                &source_parent,
-                source_name,
-                &parent,
-                target_name,
-                libc::RENAME_NOREPLACE,
-            ) {
-                Ok(()) => return self.entry(&target),
-                Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}
-                Err(e) => return Err(e.into()),
-            }
+        let destination_parent = self.prepare_parent(&target, true)?;
+        let source_name = Self::transfer_name(&source, "invalid source")?;
+        let destination_name = Self::transfer_name(&target, "invalid destination")?;
+        Ok(TransferPlan {
+            target,
+            source_parent,
+            destination_parent,
+            source_name,
+            destination_name,
+            options,
+        })
+    }
+
+    fn try_direct_move(&self, plan: &TransferPlan) -> Result<bool> {
+        if plan.options.kind != TransferKind::Move || self.exists(&plan.target)? {
+            return Ok(false);
         }
-        let staging = StagedDirectory::new(parent.try_clone()?)?;
+        match rename_entry(
+            &plan.source_parent,
+            &plan.source_name,
+            &plan.destination_parent,
+            &plan.destination_name,
+            libc::RENAME_NOREPLACE,
+        ) {
+            Ok(()) => Ok(true),
+            Err(error) if error.raw_os_error() == Some(libc::EXDEV) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn stage_transfer(&self, plan: &TransferPlan) -> Result<StagedDirectory> {
+        let staging = StagedDirectory::new(plan.destination_parent.try_clone()?)?;
         let stage_dir = staging.parent.open_dir(&staging.name)?;
-        Self::copy_tree(&source_parent, source_name, &stage_dir, Path::new("entry"))?;
-        let current_parent = self.prepare_parent(&target, false)?;
-        if self.resolve(&self.relative(&target)?, false)? != target
-            || !same_inode(&current_parent.dir_metadata()?, &parent.dir_metadata()?)
+        Self::copy_tree(
+            &plan.source_parent,
+            &plan.source_name,
+            &stage_dir,
+            Path::new("entry"),
+        )?;
+        Ok(staging)
+    }
+
+    fn validate_transfer_parent(&self, plan: &TransferPlan) -> Result<Dir> {
+        let current_parent = self.prepare_parent(&plan.target, false)?;
+        if self.resolve(&self.relative(&plan.target)?, false)? != plan.target
+            || !same_inode(
+                &current_parent.dir_metadata()?,
+                &plan.destination_parent.dir_metadata()?,
+            )
         {
             return Err(invalid("destination changed"));
         }
-        // No-clobber publication is atomic; on overwrite exchange leaves the
-        // previous destination inside the owned staging directory for cleanup.
-        match rename_entry(
-            &stage_dir,
+        Ok(current_parent)
+    }
+
+    fn exchange_existing(plan: &TransferPlan, stage_dir: &Dir, parent: &Dir) -> Result<()> {
+        rename_entry(
+            stage_dir,
             Path::new("entry"),
-            &parent,
-            target_name,
+            parent,
+            &plan.destination_name,
+            libc::RENAME_EXCHANGE,
+        )
+        .map_err(Into::into)
+    }
+
+    fn atomic_transfer_publish(plan: &TransferPlan, stage_dir: &Dir, parent: &Dir) -> Result<()> {
+        // Atomic no-clobber; existing destination exchanged into private staging.
+        match rename_entry(
+            stage_dir,
+            Path::new("entry"),
+            parent,
+            &plan.destination_name,
             libc::RENAME_NOREPLACE,
         ) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && overwrite => {
-                rename_entry(
-                    &stage_dir,
-                    Path::new("entry"),
-                    &parent,
-                    target_name,
-                    libc::RENAME_EXCHANGE,
-                )?;
+            Ok(()) => Ok(()),
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists && plan.options.overwrite =>
+            {
+                Self::exchange_existing(plan, stage_dir, parent)
             }
-            Err(e) => return Err(e.into()),
+            Err(error) => Err(error.into()),
         }
-        if move_file {
-            remove_entry(&source_parent, source_name, true)?;
+    }
+
+    fn publish_transfer(&self, plan: &TransferPlan, staging: &StagedDirectory) -> Result<()> {
+        let parent = self.validate_transfer_parent(plan)?;
+        let stage_dir = staging.parent.open_dir(&staging.name)?;
+        Self::atomic_transfer_publish(plan, &stage_dir, &parent)
+    }
+
+    fn staged_transfer(&self, plan: &TransferPlan) -> Result<()> {
+        let staging = self.stage_transfer(plan)?;
+        self.publish_transfer(plan, &staging)?;
+        if plan.options.kind == TransferKind::Move {
+            remove_entry(&plan.source_parent, &plan.source_name, true)?;
         }
-        self.entry(&target)
+        Ok(())
+    }
+
+    pub fn transfer(
+        &self,
+        source: &str,
+        destination: &str,
+        options: TransferOptions,
+    ) -> Result<Value> {
+        let _guard = self.write_guard()?;
+        let plan = self.transfer_plan(source, destination, options)?;
+        if self.try_direct_move(&plan)? {
+            return self.entry(&plan.target);
+        }
+        self.staged_transfer(&plan)?;
+        self.entry(&plan.target)
     }
 }
 
-// These operations accept single-component names and pinned parent
-// descriptors; the kernel performs no path traversal outside those handles.
+fn entry_name(path: &Path) -> io::Result<std::ffi::CString> {
+    if path.components().count() != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid rename entry",
+        ));
+    }
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+}
+
 fn rename_entry(
     from: &Dir,
     source: &Path,
@@ -540,16 +828,10 @@ fn rename_entry(
     destination: &Path,
     flags: u32,
 ) -> io::Result<()> {
-    if source.components().count() != 1 || destination.components().count() != 1 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid rename entry",
-        ));
-    }
-    let source = std::ffi::CString::new(source.as_os_str().as_bytes())?;
-    let destination = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
-    // SAFETY: NUL-terminated names and live directory file descriptors.
-    if unsafe {
+    let source = entry_name(source)?;
+    let destination = entry_name(destination)?;
+    // SAFETY: NUL-terminated single-component names and pinned parent descriptors.
+    let result = unsafe {
         libc::renameat2(
             from.as_raw_fd(),
             source.as_ptr(),
@@ -557,8 +839,8 @@ fn rename_entry(
             destination.as_ptr(),
             flags,
         )
-    } != 0
-    {
+    };
+    if result != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
@@ -666,12 +948,8 @@ fn reject_protected_ancestor(relative: &Path) -> Result<()> {
     Ok(())
 }
 
-fn resolve_under(root: &Path, value: &str, allow_root: bool) -> Result<PathBuf> {
-    let raw = value.trim().replace('\\', "/");
-    if (raw.is_empty() && !allow_root) || raw.contains('\0') {
-        return Err(invalid("path is required"));
-    }
-    let path = Path::new(&raw);
+fn mount_relative(root: &Path, raw: &str) -> Result<PathBuf> {
+    let path = Path::new(raw);
     let relative = path
         .strip_prefix(root)
         .unwrap_or_else(|_| Path::new(raw.trim_start_matches('/')));
@@ -683,27 +961,52 @@ fn resolve_under(root: &Path, value: &str, allow_root: bool) -> Result<PathBuf> 
             "repeated server mount prefix; use a mount-relative path",
         ));
     }
+    Ok(relative.to_path_buf())
+}
+
+fn canonicalize_existing_component(current: &mut PathBuf, name: &std::ffi::OsStr) -> Result<()> {
+    current.push(name);
+    match fs::symlink_metadata(&*current) {
+        Ok(_) => *current = current.canonicalize()?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+fn advance_under(root: &Path, current: &mut PathBuf, component: Component<'_>) -> Result<()> {
+    match component {
+        Component::CurDir => {}
+        Component::Normal(name) => canonicalize_existing_component(current, name)?,
+        Component::ParentDir if current.as_path() != root => {
+            current.pop();
+        }
+        _ => return Err(invalid("path escapes server mount")),
+    }
+    if !current.starts_with(root) {
+        return Err(invalid("path escapes server mount"));
+    }
+    Ok(())
+}
+
+fn walk_under(root: &Path, relative: &Path) -> Result<PathBuf> {
     let mut current = root.to_path_buf();
     for component in relative.components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(name) => {
-                current.push(name);
-                match fs::symlink_metadata(&current) {
-                    Ok(_) => current = current.canonicalize()?,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.into()),
-                }
-            }
-            Component::ParentDir if current != root => {
-                current.pop();
-            }
-            _ => return Err(invalid("path escapes server mount")),
-        }
-        if !current.starts_with(root) {
-            return Err(invalid("path escapes server mount"));
-        }
+        advance_under(root, &mut current, component)?;
     }
+    Ok(current)
+}
+
+fn resolve_under(root: &Path, value: &str, allow_root: bool) -> Result<PathBuf> {
+    let raw = value.trim().replace('\\', "/");
+    if (raw.is_empty() && !allow_root) || raw.contains('\0') {
+        return Err(invalid("path is required"));
+    }
+    let relative = mount_relative(root, &raw)?;
+    let current = walk_under(root, &relative)?;
+    let prefix = root
+        .strip_prefix("/")
+        .map_err(|_| invalid("invalid server mount"))?;
     if current.starts_with(root.join(prefix)) {
         return Err(invalid(
             "repeated server mount prefix; use a mount-relative path",
@@ -743,18 +1046,13 @@ mod tests {
         assert_eq!(fs::read(outside.join("file")).unwrap(), b"outside");
         assert_eq!(fs::read_dir(w.root().join("original")).unwrap().count(), 0);
     }
-    #[test]
-    fn concurrent_symlink_swap_never_reads_or_overwrites_outside() {
-        let (temp, w) = fixture();
-        let outside = temp.path().join("outside");
-        fs::create_dir(&outside).unwrap();
-        fs::write(outside.join("data"), b"secret").unwrap();
-        w.write_text("folder/data", "inside", true, true).unwrap();
-        let root = w.root().to_path_buf();
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let running = stop.clone();
-        let worker = std::thread::spawn(move || {
-            while !running.load(std::sync::atomic::Ordering::Relaxed) {
+    fn racing_symlink_swaps(
+        root: PathBuf,
+        outside: PathBuf,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 if fs::rename(root.join("folder"), root.join("parked")).is_ok() {
                     if symlink(&outside, root.join("folder")).is_ok() {
                         std::thread::yield_now();
@@ -763,54 +1061,77 @@ mod tests {
                     let _ = fs::rename(root.join("parked"), root.join("folder"));
                 }
             }
-        });
-        let mut leaked = false;
+        })
+    }
+
+    fn assert_race_private(workspace: &Workspace) {
+        let secret = STANDARD.encode(b"secret");
         for _ in 0..400 {
-            if let Ok(value) = w.read("folder/data", 0, 100)
-                && value["data_base64"] == STANDARD.encode(b"secret")
-            {
-                leaked = true;
-                break;
+            if let Ok(value) = workspace.read("folder/data", 0, 100) {
+                assert_ne!(value["data_base64"], secret, "outside file exposed");
             }
-            let _ = w.write_text("folder/data", "inside", true, false);
+            let _ = workspace.write_text("folder/data", "inside", FileWriteOptions::replace(false));
         }
+    }
+
+    #[test]
+    fn concurrent_symlink_swap_never_reads_or_overwrites_outside() {
+        let (temp, workspace) = fixture();
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("data"), b"secret").unwrap();
+        workspace
+            .write_text("folder/data", "inside", FileWriteOptions::replace(true))
+            .unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker = racing_symlink_swaps(
+            workspace.root().to_path_buf(),
+            outside.clone(),
+            stop.clone(),
+        );
+        assert_race_private(&workspace);
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         worker.join().unwrap();
-        assert!(!leaked);
-        assert_eq!(
-            fs::read(temp.path().join("outside/data")).unwrap(),
-            b"secret"
-        );
+        assert_eq!(fs::read(outside.join("data")).unwrap(), b"secret");
     }
+    fn assert_copied_mode_and_metadata(workspace: &Workspace, before: &Value, after: &Value) {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(after["modified_at_ns"], before["modified_at_ns"]);
+        let mode = fs::metadata(workspace.root().join("destination"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o751);
+        assert_eq!(
+            fs::read(workspace.root().join("destination")).unwrap(),
+            b"new"
+        );
+        assert_eq!(fs::read_dir(workspace.root()).unwrap().count(), 2);
+    }
+
     #[test]
     fn overwrite_copy_preserves_mode_and_mtime() {
         use std::os::unix::fs::PermissionsExt;
-        let (_temp, w) = fixture();
-        w.write_text("source", "new", true, true).unwrap();
-        w.write_text("destination", "old", true, true).unwrap();
-        fs::set_permissions(w.root().join("source"), fs::Permissions::from_mode(0o751)).unwrap();
-        let before = w.info("source").unwrap();
-        let after = w.transfer("source", "destination", true, false).unwrap();
-        assert_eq!(after["modified_at_ns"], before["modified_at_ns"]);
-        assert_eq!(
-            fs::metadata(w.root().join("destination"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o751
-        );
-        assert_eq!(fs::read(w.root().join("destination")).unwrap(), b"new");
-        assert_eq!(fs::read_dir(w.root()).unwrap().count(), 2);
-    }
-    #[test]
-    fn mount_forms_and_paths() {
-        let (temp, workspace) = fixture();
-        let path = "projects/example/file.txt";
-        let absolute = workspace.root().join(path);
+        let (_temp, workspace) = fixture();
         workspace
-            .write_text(absolute.to_str().unwrap(), "abc", false, true)
+            .write_text("source", "new", FileWriteOptions::replace(true))
             .unwrap();
+        workspace
+            .write_text("destination", "old", FileWriteOptions::replace(true))
+            .unwrap();
+        fs::set_permissions(
+            workspace.root().join("source"),
+            fs::Permissions::from_mode(0o751),
+        )
+        .unwrap();
+        let before = workspace.info("source").unwrap();
+        let after = workspace
+            .transfer("source", "destination", TransferOptions::copy(true))
+            .unwrap();
+        assert_copied_mode_and_metadata(&workspace, &before, &after);
+    }
+    fn assert_mount_aliases(workspace: &Workspace, path: &str, absolute: &Path) {
         for value in [
             path.to_string(),
             format!("/{path}"),
@@ -826,24 +1147,30 @@ mod tests {
                 .unwrap()["path"],
             "."
         );
+    }
+
+    fn assert_mount_prefix_rejected(workspace: &Workspace, path: &str) {
         let prefix = workspace.root().strip_prefix("/").unwrap();
         for value in [prefix.join(path), workspace.root().join(prefix).join(path)] {
             assert!(workspace.mkdir(value.to_str().unwrap(), true).is_err());
         }
+    }
+
+    fn assert_mount_escape_rejected(temp: &tempfile::TempDir, workspace: &Workspace) {
         let outside = temp.path().join("outside");
         fs::create_dir(&outside).unwrap();
         symlink(&outside, workspace.root().join("escape")).unwrap();
-        assert!(
-            workspace
-                .write_text("escape/file", "no", true, true)
-                .is_err()
-        );
-        assert!(
-            workspace
-                .write_text("../outside/file", "no", true, true)
-                .is_err()
-        );
+        for path in ["escape/file", "../outside/file"] {
+            assert!(
+                workspace
+                    .write_text(path, "no", FileWriteOptions::replace(true))
+                    .is_err()
+            );
+        }
         assert!(!outside.join("file").exists());
+    }
+
+    fn assert_invalid_workspace_identifiers(workspace: &Workspace) {
         for id in ["../escape", ".", "..", "nested/name", "/absolute"] {
             assert!(workspace.project_path(id).is_err());
         }
@@ -853,74 +1180,149 @@ mod tests {
         );
         assert!(workspace.delete("/", true).is_err());
     }
+
     #[test]
-    fn chunk_boundaries_and_digest() {
-        let (_temp, w) = fixture();
+    fn mount_forms_and_paths() {
+        let (temp, workspace) = fixture();
+        let path = "projects/example/file.txt";
+        let absolute = workspace.root().join(path);
+        workspace
+            .write_text(
+                absolute.to_str().unwrap(),
+                "abc",
+                FileWriteOptions::create_new(true),
+            )
+            .unwrap();
+        assert_mount_aliases(&workspace, path, &absolute);
+        assert_mount_prefix_rejected(&workspace, path);
+        assert_mount_escape_rejected(&temp, &workspace);
+        assert_invalid_workspace_identifiers(&workspace);
+    }
+    fn assert_rejected_appends(workspace: &Workspace) {
+        for (encoded, offset) in [("ZA==", 1), ("ZGVmZw==", 3), ("not base64", 3)] {
+            assert!(
+                workspace
+                    .write_chunk(ChunkWrite::append("data.bin", encoded, offset, true, 6))
+                    .is_err()
+            );
+        }
+    }
+
+    fn assert_chunk_append_bounds(workspace: &Workspace) {
         assert_eq!(
-            w.write_chunk("data.bin", "YWJj", 0, false, true, 6)
+            workspace
+                .write_chunk(ChunkWrite::append("data.bin", "YWJj", 0, true, 6))
                 .unwrap()["next_offset"],
             3
         );
-        assert!(
-            w.write_chunk("data.bin", "ZA==", 1, false, true, 6)
-                .is_err()
-        );
-        assert!(
-            w.write_chunk("data.bin", "ZGVmZw==", 3, false, true, 6)
-                .is_err()
-        );
-        assert!(
-            w.write_chunk("data.bin", "not base64", 3, false, true, 6)
-                .is_err()
-        );
+        assert_rejected_appends(workspace);
         assert_eq!(
-            w.write_chunk("data.bin", "ZGVm", 3, false, true, 6)
+            workspace
+                .write_chunk(ChunkWrite::append("data.bin", "ZGVm", 3, true, 6))
                 .unwrap()["size_bytes"],
             6
         );
+    }
+
+    fn assert_chunk_read_and_hash(workspace: &Workspace) {
         assert_eq!(
-            w.read("data.bin", 2, 3).unwrap(),
+            workspace.read("data.bin", 2, 3).unwrap(),
             json!({
-                "path":"data.bin", "offset":2, "bytes_read":3, "next_offset":5,
-                "size_bytes":6, "eof":false, "data_base64":"Y2Rl"
+                "path":"data.bin","offset":2,"bytes_read":3,"next_offset":5,
+                "size_bytes":6,"eof":false,"data_base64":"Y2Rl"
             })
         );
-        assert!(w.read("data.bin", 7, 1).is_err());
-        assert!(w.read("data.bin", 0, 0).is_err());
+        assert!(workspace.read("data.bin", 7, 1).is_err());
+        assert!(workspace.read("data.bin", 0, 0).is_err());
         assert_eq!(
-            w.hash("data.bin").unwrap()["sha256"],
+            workspace.hash("data.bin").unwrap()["sha256"],
             format!("{:x}", Sha256::digest(b"abcdef"))
         );
-        assert!(w.write_chunk("data.bin", "YQ==", 1, true, true, 6).is_err());
+    }
+
+    fn assert_chunk_truncate(workspace: &Workspace) {
+        assert!(
+            workspace
+                .write_chunk(ChunkWrite::truncate("data.bin", "YQ==", 1, true, 6))
+                .is_err()
+        );
         assert_eq!(
-            w.write_chunk("data.bin", "eA==", 0, true, true, 6).unwrap()["size_bytes"],
+            workspace
+                .write_chunk(ChunkWrite::truncate("data.bin", "eA==", 0, true, 6))
+                .unwrap()["size_bytes"],
             1
         );
-        assert_eq!(fs::read(w.root().join("data.bin")).unwrap(), b"x");
+        assert_eq!(fs::read(workspace.root().join("data.bin")).unwrap(), b"x");
     }
+
     #[test]
-    fn list_copy_move_delete_and_failed_copy() {
-        let (temp, w) = fixture();
-        w.mkdir("folder", true).unwrap();
-        w.write_text("folder/a.txt", "a", false, false).unwrap();
-        w.write_text("b.txt", "b", false, true).unwrap();
-        let list = w.list("", 0, 1).unwrap();
+    fn chunk_boundaries_and_digest() {
+        let (_temp, workspace) = fixture();
+        assert_chunk_append_bounds(&workspace);
+        assert_chunk_read_and_hash(&workspace);
+        assert_chunk_truncate(&workspace);
+    }
+    fn prepare_listing(workspace: &Workspace) {
+        workspace.mkdir("folder", true).unwrap();
+        workspace
+            .write_text("folder/a.txt", "a", FileWriteOptions::create_new(false))
+            .unwrap();
+        workspace
+            .write_text("b.txt", "b", FileWriteOptions::create_new(true))
+            .unwrap();
+        let list = workspace.list("", 0, 1).unwrap();
         assert_eq!(list["entries"][0]["name"], "folder");
         assert_eq!(list["total"], 2);
         assert_eq!(list["truncated"], true);
-        assert!(w.write_text("b.txt", "overwrite", false, true).is_err());
-        w.transfer("folder", "copy", false, false).unwrap();
-        assert_eq!(fs::read(w.root().join("copy/a.txt")).unwrap(), b"a");
-        w.transfer("copy", "moved", false, true).unwrap();
-        assert!(!w.root().join("copy").exists());
-        assert!(w.transfer("folder", "folder/child", true, false).is_err());
-        assert!(w.delete("folder", false).is_err());
-        symlink(temp.path(), w.root().join("folder/escape")).unwrap();
-        assert!(w.transfer("folder", "moved", true, false).is_err());
-        assert_eq!(fs::read(w.root().join("moved/a.txt")).unwrap(), b"a");
-        assert_eq!(w.delete("folder", true).unwrap()["deleted"], true);
-        assert_eq!(w.delete("folder", true).unwrap()["already_absent"], true);
+        assert!(
+            workspace
+                .write_text("b.txt", "overwrite", FileWriteOptions::create_new(true))
+                .is_err()
+        );
+    }
+
+    fn assert_copy_and_move(workspace: &Workspace) {
+        workspace
+            .transfer("folder", "copy", TransferOptions::copy(false))
+            .unwrap();
+        assert_eq!(fs::read(workspace.root().join("copy/a.txt")).unwrap(), b"a");
+        workspace
+            .transfer("copy", "moved", TransferOptions::relocate(false))
+            .unwrap();
+        assert!(!workspace.root().join("copy").exists());
+        assert!(
+            workspace
+                .transfer("folder", "folder/child", TransferOptions::copy(true))
+                .is_err()
+        );
+        assert!(workspace.delete("folder", false).is_err());
+    }
+
+    fn assert_symlink_copy_denied(temp: &tempfile::TempDir, workspace: &Workspace) {
+        symlink(temp.path(), workspace.root().join("folder/escape")).unwrap();
+        assert!(
+            workspace
+                .transfer("folder", "moved", TransferOptions::copy(true))
+                .is_err()
+        );
+        assert_eq!(
+            fs::read(workspace.root().join("moved/a.txt")).unwrap(),
+            b"a"
+        );
+        assert_eq!(workspace.delete("folder", true).unwrap()["deleted"], true);
+        assert_eq!(
+            workspace.delete("folder", true).unwrap()["already_absent"],
+            true
+        );
         assert!(temp.path().exists());
+    }
+
+    #[test]
+    fn list_copy_move_delete_and_failed_copy() {
+        let (temp, workspace) = fixture();
+        prepare_listing(&workspace);
+        assert_copy_and_move(&workspace);
+        assert_symlink_copy_denied(&temp, &workspace);
     }
     #[test]
     fn concurrent_chunk_admission_is_atomic() {
@@ -929,7 +1331,7 @@ mod tests {
             .map(|_| {
                 let w = w.clone();
                 std::thread::spawn(move || {
-                    w.write_chunk("data.bin", "YQ==", 0, false, true, 1024)
+                    w.write_chunk(ChunkWrite::append("data.bin", "YQ==", 0, true, 1024))
                         .is_ok()
                 })
             })

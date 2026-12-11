@@ -1,10 +1,6 @@
 # Native Server owner; no legacy Python service code or dependency environment.
 **
 !shared/
-!shared/cache/
-!shared/cache/Cargo.toml
-!shared/cache/src/
-!shared/cache/src/lib.rs
 !shared/telemetry/
 !shared/telemetry/Cargo.toml
 !shared/telemetry/src/

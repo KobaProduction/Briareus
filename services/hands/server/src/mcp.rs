@@ -5,8 +5,10 @@ use crate::{
     ingress::{self, IngestRequest},
     jobs::{Jobs, StartRequest},
     process::ExecRequest,
-    terminal::{GitGuidance, PolicyClient},
-    workspace::FileError,
+    terminal::{GitGuidance, OwnerPolicyReader},
+    workspace::{
+        ChunkWrite, FileError, FileWriteOptions, TransferKind, TransferOptions, Workspace,
+    },
 };
 use anyhow::Result;
 use briareus_hand_core::{HandError, Telemetry};
@@ -59,6 +61,41 @@ fn classify_error(error: &anyhow::Error) -> HandError {
 
 struct Args(Value);
 impl Args {
+    fn validate_fields(
+        schema: &serde_json::Map<String, Value>,
+        fields: &serde_json::Map<String, Value>,
+    ) -> Result<()> {
+        require_request!(
+            fields.keys().all(|key| schema.contains_key(key)),
+            "unexpected tool argument"
+        );
+        Ok(())
+    }
+
+    fn require_fields(
+        fields: &serde_json::Map<String, Value>,
+        required: Option<&Vec<Value>>,
+    ) -> Result<()> {
+        if let Some(required) = required {
+            for key in required {
+                let key = key.as_str().unwrap_or("");
+                require_request!(fields.contains_key(key), "missing required argument {key}");
+            }
+        }
+        Ok(())
+    }
+
+    fn defaults(
+        schema: &serde_json::Map<String, Value>,
+        fields: &mut serde_json::Map<String, Value>,
+    ) {
+        for (key, property) in schema {
+            if let Some(default) = property.get("default") {
+                fields.entry(key).or_insert_with(|| default.clone());
+            }
+        }
+    }
+
     fn new(name: &str, mut value: Value) -> Result<Self> {
         let tool = schema(name).ok_or_else(|| RequestRejected("unknown Server tool".into()))?;
         let schema = tool.input_schema.as_ref();
@@ -66,24 +103,12 @@ impl Args {
             .get("properties")
             .and_then(Value::as_object)
             .ok_or_else(|| anyhow::anyhow!("invalid tool schema"))?;
-        let args = value
+        let fields = value
             .as_object_mut()
             .ok_or_else(|| RequestRejected("tool arguments must be an object".into()))?;
-        require_request!(
-            args.keys().all(|key| properties.contains_key(key)),
-            "unexpected tool argument"
-        );
-        if let Some(required) = schema.get("required").and_then(Value::as_array) {
-            for key in required {
-                let key = key.as_str().unwrap_or("");
-                require_request!(args.contains_key(key), "missing required argument {key}");
-            }
-        }
-        for (key, property) in properties {
-            if let Some(default) = property.get("default") {
-                args.entry(key).or_insert_with(|| default.clone());
-            }
-        }
+        Self::validate_fields(properties, fields)?;
+        Self::require_fields(fields, schema.get("required").and_then(Value::as_array))?;
+        Self::defaults(properties, fields);
         Ok(Self(value))
     }
     fn get<T: DeserializeOwned>(&self, key: &str) -> Result<T> {
@@ -98,130 +123,188 @@ impl Args {
 #[derive(Clone)]
 pub struct Hand {
     pub jobs: Jobs,
-    pub policy: PolicyClient,
+    pub policy: OwnerPolicyReader,
     pub guidance: GitGuidance,
     pub telemetry: Telemetry,
     pub version: String,
 }
 impl Hand {
-    pub async fn dispatch(&self, name: &str, value: Value) -> Result<Value> {
-        let args = Args::new(name, value)?;
-        let jobs = &self.jobs;
+    async fn terminal_exec(&self, args: Args) -> Result<Value> {
+        let request = args.decode::<ExecRequest>()?;
+        let policy = self.policy.current().await?;
+        let output = self.jobs.runtime().exec(request, policy).await?;
+        Ok(self.guidance.annotate(output).await)
+    }
+
+    async fn start_job(&self, args: Args) -> Result<Value> {
+        let request = args.decode::<StartRequest>()?;
+        self.jobs.start(request, self.policy.current().await?).await
+    }
+
+    async fn read_job(&self, args: Args) -> Result<Value> {
+        let result = self
+            .jobs
+            .read(
+                &args.get::<String>("job_id")?,
+                args.get("cursor")?,
+                args.get("max_bytes")?,
+                args.get("wait_seconds")?,
+            )
+            .await?;
+        Ok(self.guidance.annotate(result).await)
+    }
+
+    async fn ingest_file(&self, args: Args) -> Result<Value> {
+        let runtime = self.jobs.runtime();
+        Ok(ingress::ingest(
+            &runtime.workspace,
+            args.decode::<IngestRequest>()?,
+            runtime.settings.upload_max_bytes,
+        )
+        .await?)
+    }
+
+    async fn background_dispatch(&self, name: &str, args: Args) -> Result<Value> {
+        let operation = name.to_owned();
+        let jobs = self.jobs.clone();
+        tokio::task::spawn_blocking(move || Self::sync_dispatch(&jobs, &operation, args)).await?
+    }
+
+    async fn job_control(&self, name: &str, args: Args) -> Result<Value> {
         match name {
-            "terminal_exec" => Ok(self
-                .guidance
-                .annotate(
-                    jobs.runtime()
-                        .exec(args.decode::<ExecRequest>()?, self.policy.current().await?)
-                        .await?,
-                )
-                .await),
-            "job_start" => {
-                jobs.start(args.decode::<StartRequest>()?, self.policy.current().await?)
-                    .await
-            }
-            "job_read" => Ok(self
-                .guidance
-                .annotate(
-                    jobs.read(
-                        &args.get::<String>("job_id")?,
-                        args.get("cursor")?,
-                        args.get("max_bytes")?,
-                        args.get("wait_seconds")?,
-                    )
-                    .await?,
-                )
-                .await),
             "job_wait" => {
-                jobs.wait(&args.get::<String>("job_id")?, args.get("timeout_seconds")?)
+                self.jobs
+                    .wait(&args.get::<String>("job_id")?, args.get("timeout_seconds")?)
                     .await
             }
             "job_cancel" => {
-                jobs.cancel(&args.get::<String>("job_id")?, args.get("grace_seconds")?)
+                self.jobs
+                    .cancel(&args.get::<String>("job_id")?, args.get("grace_seconds")?)
                     .await
             }
             "workspace_delete" => {
-                jobs.workspace_delete(&args.get::<String>("workspace_id")?, args.get("force")?)
+                self.jobs
+                    .workspace_delete(&args.get::<String>("workspace_id")?, args.get("force")?)
                     .await
             }
-            "file_ingest" => Ok(ingress::ingest(
-                &jobs.runtime().workspace,
-                args.decode::<IngestRequest>()?,
-                jobs.runtime().settings.upload_max_bytes,
-            )
-            .await?),
-            _ => {
-                let name = name.to_owned();
-                let jobs = jobs.clone();
-                tokio::task::spawn_blocking(move || Self::sync_dispatch(&jobs, &name, args)).await?
-            }
+            _ => Err(RequestRejected("unknown Server tool".into()).into()),
         }
     }
-    fn sync_dispatch(jobs: &Jobs, name: &str, args: Args) -> Result<Value> {
-        let w = &jobs.runtime().workspace;
-        Ok(match name {
-            "read_project_workflow" => json!({"result":SKILL}),
-            "build_cache_status" => {
-                let root = jobs
-                    .runtime()
-                    .settings
-                    .cache_root
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("managed Server cache unavailable"))?;
-                cache_ownership::inventory(
-                    root,
-                    &jobs.runtime().settings.workspace_root.join("projects"),
-                )?
-            }
-            "build_cache_prune" => {
-                let root = jobs
-                    .runtime()
-                    .settings
-                    .cache_root
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("managed Server cache unavailable"))?;
-                serde_json::to_value(cache_ownership::prune(
-                    root,
-                    &jobs.runtime().settings.workspace_root.join("projects"),
-                    jobs.runtime().settings.build_cache_retention,
-                    args.get("apply")?,
-                )?)?
-            }
-            "file_status" => w.status()?,
-            "file_list" => w.list(
+
+    pub async fn dispatch(&self, name: &str, value: Value) -> Result<Value> {
+        let args = Args::new(name, value)?;
+        match name {
+            "terminal_exec" => self.terminal_exec(args).await,
+            "job_start" => self.start_job(args).await,
+            "job_read" => self.read_job(args).await,
+            "job_wait" | "job_cancel" | "workspace_delete" => self.job_control(name, args).await,
+            "file_ingest" => self.ingest_file(args).await,
+            _ => self.background_dispatch(name, args).await,
+        }
+    }
+    fn cache_dispatch(jobs: &Jobs, name: &str, args: Args) -> Result<Value> {
+        let settings = &jobs.runtime().settings;
+        let root = settings
+            .cache_root
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("managed Server cache unavailable"))?;
+        let projects = settings.workspace_root.join("projects");
+        match name {
+            "build_cache_status" => cache_ownership::inventory(root, &projects),
+            "build_cache_prune" => Ok(serde_json::to_value(cache_ownership::prune(
+                root,
+                &projects,
+                settings.build_cache_retention,
+                args.get("apply")?,
+            )?)?),
+            _ => Err(RequestRejected("unknown Server tool".into()).into()),
+        }
+    }
+
+    fn file_reads(jobs: &Jobs, name: &str, args: Args) -> Result<Value> {
+        let workspace = &jobs.runtime().workspace;
+        match name {
+            "file_status" => workspace.status(),
+            "file_list" => workspace.list(
                 &args.get::<String>("path")?,
                 args.get("offset")?,
                 args.get("limit")?,
-            )?,
-            "file_info" => w.info(&args.get::<String>("path")?)?,
-            "file_read" => w.read(
+            ),
+            "file_info" => workspace.info(&args.get::<String>("path")?),
+            "file_read" => workspace.read(
                 &args.get::<String>("path")?,
                 args.get("offset")?,
                 args.get("length")?,
-            )?,
-            "file_hash" => w.hash(&args.get::<String>("path")?)?,
-            "file_write_text" => w.write_text(
-                &args.get::<String>("path")?,
-                &args.get::<String>("content")?,
-                args.get("overwrite")?,
-                args.get("create_parents")?,
-            )?,
-            "file_write" => w.write_chunk(
-                &args.get::<String>("path")?,
-                &args.get::<String>("data_base64")?,
-                args.get("offset")?,
-                args.get("truncate")?,
-                args.get("create_parents")?,
-                jobs.runtime().settings.upload_max_bytes,
-            )?,
-            "file_mkdir" => w.mkdir(&args.get::<String>("path")?, args.get("parents")?)?,
-            "file_copy" | "file_move" => w.transfer(
-                &args.get::<String>("source")?,
-                &args.get::<String>("destination")?,
-                args.get("overwrite")?,
-                name == "file_move",
-            )?,
-            "file_delete" => w.delete(&args.get::<String>("path")?, args.get("recursive")?)?,
+            ),
+            "file_hash" => workspace.hash(&args.get::<String>("path")?),
+            _ => return Err(RequestRejected("unknown Server tool".into()).into()),
+        }
+        .map_err(Into::into)
+    }
+
+    fn write_text_file(workspace: &Workspace, args: Args) -> Result<Value> {
+        let create_parents = args.get("create_parents")?;
+        let options = if args.get("overwrite")? {
+            FileWriteOptions::replace(create_parents)
+        } else {
+            FileWriteOptions::create_new(create_parents)
+        };
+        Ok(workspace.write_text(
+            &args.get::<String>("path")?,
+            &args.get::<String>("content")?,
+            options,
+        )?)
+    }
+
+    fn write_chunk_file(jobs: &Jobs, args: Args) -> Result<Value> {
+        let path: String = args.get("path")?;
+        let data: String = args.get("data_base64")?;
+        let request = ChunkWrite {
+            path: &path,
+            data_base64: &data,
+            offset: args.get("offset")?,
+            disposition: args.get::<bool>("truncate")?.into(),
+            create_parents: args.get("create_parents")?,
+            max_bytes: jobs.runtime().settings.upload_max_bytes,
+        };
+        Ok(jobs.runtime().workspace.write_chunk(request)?)
+    }
+
+    fn file_writes(jobs: &Jobs, name: &str, args: Args) -> Result<Value> {
+        match name {
+            "file_write_text" => Self::write_text_file(&jobs.runtime().workspace, args),
+            "file_write" => Self::write_chunk_file(jobs, args),
+            _ => Self::file_mutations(jobs, name, args),
+        }
+    }
+
+    fn transfer_file(workspace: &Workspace, args: Args, kind: TransferKind) -> Result<Value> {
+        let options = TransferOptions {
+            kind,
+            overwrite: args.get("overwrite")?,
+        };
+        Ok(workspace.transfer(
+            &args.get::<String>("source")?,
+            &args.get::<String>("destination")?,
+            options,
+        )?)
+    }
+
+    fn file_mutations(jobs: &Jobs, name: &str, args: Args) -> Result<Value> {
+        let workspace = &jobs.runtime().workspace;
+        Ok(match name {
+            "file_mkdir" => workspace.mkdir(&args.get::<String>("path")?, args.get("parents")?)?,
+            "file_copy" => return Self::transfer_file(workspace, args, TransferKind::Copy),
+            "file_move" => return Self::transfer_file(workspace, args, TransferKind::Move),
+            "file_delete" => {
+                workspace.delete(&args.get::<String>("path")?, args.get("recursive")?)?
+            }
+            _ => return Err(RequestRejected("unknown Server tool".into()).into()),
+        })
+    }
+
+    fn workspace_dispatch(jobs: &Jobs, name: &str, args: Args) -> Result<Value> {
+        Ok(match name {
             "terminal_status" => jobs.terminal_status()?,
             "workspace_list" => jobs.workspace_list()?,
             "workspace_create" => jobs.workspace_create(&args.get::<String>("workspace_id")?)?,
@@ -233,6 +316,12 @@ impl Hand {
                 args.get("offset")?,
                 args.get("limit")?,
             )?,
+            _ => return Self::job_mutations(jobs, name, args),
+        })
+    }
+
+    fn job_mutations(jobs: &Jobs, name: &str, args: Args) -> Result<Value> {
+        Ok(match name {
             "job_delete" => jobs.delete(&args.get::<String>("job_id")?, "explicit_job_delete")?,
             "job_cleanup" => jobs.cleanup(
                 args.get("older_than_hours")?,
@@ -250,6 +339,21 @@ impl Hand {
             _ => return Err(RequestRejected("unknown Server tool".into()).into()),
         })
     }
+
+    fn sync_dispatch(jobs: &Jobs, name: &str, args: Args) -> Result<Value> {
+        match name {
+            "read_project_workflow" => Ok(json!({"result":SKILL})),
+            "build_cache_status" | "build_cache_prune" => Self::cache_dispatch(jobs, name, args),
+            "file_status" | "file_list" | "file_info" | "file_read" | "file_hash" => {
+                Self::file_reads(jobs, name, args)
+            }
+            "file_write_text" | "file_write" => Self::file_writes(jobs, name, args),
+            "file_mkdir" | "file_copy" | "file_move" | "file_delete" => {
+                Self::file_mutations(jobs, name, args)
+            }
+            _ => Self::workspace_dispatch(jobs, name, args),
+        }
+    }
 }
 fn resource(name: &str, uri: &str, description: &str, mime: &str, manifest: bool) -> Resource {
     typed(
@@ -266,6 +370,42 @@ fn skill() -> Skill {
         SkillResources::Files(vec![SkillResource::from_bytes(SKILL_URI, SKILL.as_bytes())]),
     )
 }
+impl Hand {
+    fn record_tool_result(&self, name: &str, started: Instant, result: &Result<Value>) {
+        let safe_name = schema(name).map_or("unknown_tool", |_| name);
+        let outcome = result.as_ref().map(|_| ()).map_err(classify_error);
+        self.telemetry.record_outcome_with_rejection_warning(
+            "server",
+            safe_name,
+            started,
+            outcome.as_ref().map(|_| ()),
+            true,
+        );
+    }
+
+    fn result_content(name: &str, value: &Value) -> String {
+        if name == "read_project_workflow" {
+            SKILL.to_owned()
+        } else {
+            value.to_string()
+        }
+    }
+
+    fn tool_reply(name: &str, result: Result<Value>) -> CallToolResponse {
+        let mut reply = match result {
+            Ok(value) => {
+                let content = Self::result_content(name, &value);
+                let mut reply = CallToolResult::success(vec![ContentBlock::text(content)]);
+                reply.structured_content = Some(value);
+                reply
+            }
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
+        };
+        reply.result_type = Some(ResultType::COMPLETE);
+        CallToolResponse::Complete(reply)
+    }
+}
+
 impl ServerHandler for Hand {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -384,40 +524,15 @@ impl ServerHandler for Hand {
     ) -> std::result::Result<CallToolResponse, ErrorData> {
         let started = Instant::now();
         let name = request.name.to_string();
-        let safe = if schema(&name).is_some() {
-            name.as_str()
-        } else {
-            "unknown_tool"
-        };
+        let invalid = request.input_responses.is_some() || request.request_state.is_some();
         let arguments = Value::Object(request.arguments.unwrap_or_default());
-        let result = if request.input_responses.is_some() || request.request_state.is_some() {
+        let result = if invalid {
             Err(RequestRejected("invalid tool request".into()).into())
         } else {
             self.dispatch(&name, arguments).await
         };
-        let outcome = result.as_ref().map(|_| ()).map_err(classify_error);
-        self.telemetry.record_outcome_with_rejection_warning(
-            "server",
-            safe,
-            started,
-            outcome.as_ref().map(|_| ()),
-            true,
-        );
-        let mut reply = match result {
-            Ok(value) => {
-                let content = if name == "read_project_workflow" {
-                    SKILL.to_owned()
-                } else {
-                    value.to_string()
-                };
-                let mut reply = CallToolResult::success(vec![ContentBlock::text(content)]);
-                reply.structured_content = Some(value);
-                reply
-            }
-            Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
-        };
-        reply.result_type = Some(ResultType::COMPLETE);
-        Ok(CallToolResponse::Complete(reply))
+        self.record_tool_result(&name, started, &result);
+        Ok(Self::tool_reply(&name, result))
     }
 }
 

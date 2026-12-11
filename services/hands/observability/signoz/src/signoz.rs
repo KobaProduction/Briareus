@@ -8,13 +8,71 @@ use serde_json::{Value, json};
 
 #[path = "alerts.rs"]
 mod alerts;
+pub(crate) use alerts::{HistoryWindow, NotificationRequest, RuleSelection};
+
+#[derive(Clone, Copy)]
+pub struct TelemetrySearch<'a> {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub filter: &'a str,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+impl<'a> TelemetrySearch<'a> {
+    pub fn new(start_ms: i64, end_ms: i64, filter: &'a str, limit: i64, offset: i64) -> Self {
+        Self {
+            start_ms,
+            end_ms,
+            filter,
+            limit,
+            offset,
+        }
+    }
+
+    fn validate(self) -> Result<(), HandError> {
+        validate_range(self.start_ms, self.end_ms, self.limit, self.offset)
+    }
+}
+
+pub struct FieldLookup<'a> {
+    pub signal: &'a str,
+    pub name: Option<&'a str>,
+    pub search_text: &'a str,
+    pub metric_name: &'a str,
+}
+
+impl FieldLookup<'_> {
+    fn query(&self) -> Vec<(&str, &str)> {
+        let mut query = vec![("signal", self.signal)];
+        if let Some(name) = self.name {
+            query.push(("name", name));
+        }
+        if !self.search_text.is_empty() {
+            query.push(("searchText", self.search_text));
+        }
+        if !self.metric_name.is_empty() {
+            query.push(("metricName", self.metric_name));
+        }
+        query
+    }
+}
+
+struct ProviderRequest<'a> {
+    method: Method,
+    path: &'a [&'a str],
+    query: &'a [(&'a str, &'a str)],
+    payload: Option<&'a Value>,
+}
+
+type DeliveryAttemptRegistry =
+    std::sync::Mutex<std::collections::BTreeMap<(String, String), std::time::Instant>>;
 
 pub struct SigNozApi<D> {
     directory: D,
     http_clients: ProviderHttpCache,
     owner_policy: Option<OwnerStore>,
-    test_attempts:
-        std::sync::Mutex<std::collections::BTreeMap<(String, String), std::time::Instant>>,
+    test_attempts: DeliveryAttemptRegistry,
 }
 
 impl<D: AccountDirectory> SigNozApi<D> {
@@ -50,16 +108,15 @@ impl<D: AccountDirectory> SigNozApi<D> {
     async fn provider_request(
         &self,
         account_id: &str,
-        method: Method,
-        path: &[&str],
-        query: &[(&str, &str)],
-        payload: Option<&Value>,
+        request: ProviderRequest<'_>,
     ) -> Result<Value, HandError> {
         let account = self.directory.resolve(account_id).await?;
         let client = self
             .http_clients
             .get_or_create(&account, "SIGNOZ-API-KEY")?;
-        client.json(method, path, query, payload).await
+        client
+            .json(request.method, request.path, request.query, request.payload)
+            .await
     }
 
     pub async fn query_range(&self, account_id: &str, payload: &Value) -> Result<Value, HandError> {
@@ -68,10 +125,12 @@ impl<D: AccountDirectory> SigNozApi<D> {
         }
         self.provider_request(
             account_id,
-            Method::POST,
-            &["api", "v5", "query_range"],
-            &[],
-            Some(payload),
+            ProviderRequest {
+                method: Method::POST,
+                path: &["api", "v5", "query_range"],
+                query: &[],
+                payload: Some(payload),
+            },
         )
         .await
     }
@@ -79,26 +138,18 @@ impl<D: AccountDirectory> SigNozApi<D> {
     pub async fn search_logs(
         &self,
         account_id: &str,
-        start_ms: i64,
-        end_ms: i64,
-        filter: &str,
-        limit: i64,
-        offset: i64,
+        query: TelemetrySearch<'_>,
     ) -> Result<Value, HandError> {
-        let payload = logs_payload(start_ms, end_ms, filter, limit, offset)?;
+        let payload = logs_payload(query)?;
         self.query_range(account_id, &payload).await
     }
 
     pub async fn search_traces(
         &self,
         account_id: &str,
-        start_ms: i64,
-        end_ms: i64,
-        filter: &str,
-        limit: i64,
-        offset: i64,
+        query: TelemetrySearch<'_>,
     ) -> Result<Value, HandError> {
-        let payload = traces_payload(start_ms, end_ms, filter, limit, offset)?;
+        let payload = traces_payload(query)?;
         self.query_range(account_id, &payload).await
     }
 
@@ -115,12 +166,15 @@ impl<D: AccountDirectory> SigNozApi<D> {
                 "service time range requires end after start".into(),
             ));
         }
+        let payload = json!({"start":start_ns.to_string(), "end":end_ns.to_string()});
         self.provider_request(
             account_id,
-            Method::POST,
-            &["api", "v1", "services"],
-            &[],
-            Some(&json!({"start":start_ns.to_string(), "end":end_ns.to_string()})),
+            ProviderRequest {
+                method: Method::POST,
+                path: &["api", "v1", "services"],
+                query: &[],
+                payload: Some(&payload),
+            },
         )
         .await
     }
@@ -128,23 +182,17 @@ impl<D: AccountDirectory> SigNozApi<D> {
     pub async fn field_keys(
         &self,
         account_id: &str,
-        signal: &str,
-        search_text: &str,
-        metric_name: &str,
+        fields: FieldLookup<'_>,
     ) -> Result<Value, HandError> {
-        let mut query = vec![("signal", signal)];
-        if !search_text.is_empty() {
-            query.push(("searchText", search_text));
-        }
-        if !metric_name.is_empty() {
-            query.push(("metricName", metric_name));
-        }
+        let query = fields.query();
         self.provider_request(
             account_id,
-            Method::GET,
-            &["api", "v1", "fields", "keys"],
-            &query,
-            None,
+            ProviderRequest {
+                method: Method::GET,
+                path: &["api", "v1", "fields", "keys"],
+                query: &query,
+                payload: None,
+            },
         )
         .await
     }
@@ -152,24 +200,17 @@ impl<D: AccountDirectory> SigNozApi<D> {
     pub async fn field_values(
         &self,
         account_id: &str,
-        signal: &str,
-        name: &str,
-        search_text: &str,
-        metric_name: &str,
+        fields: FieldLookup<'_>,
     ) -> Result<Value, HandError> {
-        let mut query = vec![("signal", signal), ("name", name)];
-        if !search_text.is_empty() {
-            query.push(("searchText", search_text));
-        }
-        if !metric_name.is_empty() {
-            query.push(("metricName", metric_name));
-        }
+        let query = fields.query();
         self.provider_request(
             account_id,
-            Method::GET,
-            &["api", "v1", "fields", "values"],
-            &query,
-            None,
+            ProviderRequest {
+                method: Method::GET,
+                path: &["api", "v1", "fields", "values"],
+                query: &query,
+                payload: None,
+            },
         )
         .await
     }
@@ -190,34 +231,42 @@ fn validate_range(start_ms: i64, end_ms: i64, limit: i64, offset: i64) -> Result
     Ok(())
 }
 
-pub fn logs_payload(
-    start_ms: i64,
-    end_ms: i64,
-    filter_expression: &str,
-    limit: i64,
-    offset: i64,
-) -> Result<Value, HandError> {
-    validate_range(start_ms, end_ms, limit, offset)?;
-    Ok(json!({
-        "schemaVersion":"v1",
-        "start":start_ms, "end":end_ms,
+fn query_payload(query: TelemetrySearch<'_>, spec: Value) -> Value {
+    json!({
+        "schemaVersion":"v1", "start":query.start_ms, "end":query.end_ms,
         "requestType":"raw",
-        "compositeQuery":{"queries":[{
-            "type":"builder_query",
-            "spec":{
-                "name":"A", "signal":"logs", "disabled":false,
-                "filter":{"expression":filter_expression},
-                "limit":limit, "offset":offset,
-                "order":[
-                    {"key":{"name":"timestamp"},"direction":"desc"},
-                    {"key":{"name":"id"},"direction":"desc"}
-                ],
-                "having":{"expression":""}
-            }
-        }]},
+        "compositeQuery":{"queries":[{"type":"builder_query","spec":spec}]},
         "formatOptions":{"formatTableResultForUI":false,"fillGaps":false},
         "variables":{}
-    }))
+    })
+}
+
+fn logs_spec(query: TelemetrySearch<'_>) -> Value {
+    json!({
+        "name":"A","signal":"logs","disabled":false,
+        "filter":{"expression":query.filter},
+        "limit":query.limit,"offset":query.offset,
+        "order":[
+            {"key":{"name":"timestamp"},"direction":"desc"},
+            {"key":{"name":"id"},"direction":"desc"}
+        ],
+        "having":{"expression":""}
+    })
+}
+
+fn traces_spec(query: TelemetrySearch<'_>, fields: Vec<Value>) -> Value {
+    json!({
+        "name":"A","signal":"traces","disabled":false,
+        "filter":{"expression":query.filter},
+        "limit":query.limit,"offset":query.offset,
+        "order":[{"key":{"name":"timestamp"},"direction":"desc"}],
+        "having":{"expression":""},"selectFields":fields
+    })
+}
+
+pub fn logs_payload(query: TelemetrySearch<'_>) -> Result<Value, HandError> {
+    query.validate()?;
+    Ok(query_payload(query, logs_spec(query)))
 }
 
 const TRACE_FIELDS: [(&str, &str, &str); 13] = [
@@ -236,62 +285,45 @@ const TRACE_FIELDS: [(&str, &str, &str); 13] = [
     ("http_method", "string", "span"),
 ];
 
-pub fn traces_payload(
-    start_ms: i64,
-    end_ms: i64,
-    filter_expression: &str,
-    limit: i64,
-    offset: i64,
-) -> Result<Value, HandError> {
-    validate_range(start_ms, end_ms, limit, offset)?;
-    let fields: Vec<Value> = TRACE_FIELDS.iter().map(|(name, kind, context)| {
+pub fn traces_payload(query: TelemetrySearch<'_>) -> Result<Value, HandError> {
+    query.validate()?;
+    let fields = TRACE_FIELDS.iter().map(|(name, kind, context)| {
         json!({"name":name,"fieldDataType":kind,"signal":"traces","fieldContext":context})
-    }).collect();
-    Ok(json!({
-        "schemaVersion":"v1",
-        "start":start_ms,"end":end_ms,
-        "requestType":"raw",
-        "compositeQuery":{"queries":[{
-            "type":"builder_query",
-            "spec":{
-                "name":"A","signal":"traces","disabled":false,
-                "filter":{"expression":filter_expression},
-                "limit":limit,"offset":offset,
-                "order":[{"key":{"name":"timestamp"},"direction":"desc"}],
-                "having":{"expression":""},
-                "selectFields":fields
-            }
-        }]},
-        "formatOptions":{"formatTableResultForUI":false,"fillGaps":false},
-        "variables":{}
-    }))
+    }).collect::<Vec<_>>();
+    Ok(query_payload(query, traces_spec(query, fields)))
 }
 
-/// Normalizes SigNoz service windows to signed post-epoch nanoseconds.
-/// Recognizes exactly 10/13/16/19-digit Unix timestamps and RFC3339 offsets.
-/// The wire contract uses microsecond precision.
+fn unix_timestamp_ns(text: &str) -> Result<i128, HandError> {
+    let multiplier: i128 = match text.len() {
+        10 => 1_000_000_000,
+        13 => 1_000_000,
+        16 => 1_000,
+        19 => 1,
+        _ => return Err(HandError::Invalid(
+            "service timestamps must use 10/13/16/19-digit Unix units or timezone-aware ISO 8601"
+                .into(),
+        )),
+    };
+    text.parse::<i128>()
+        .map_err(|_| HandError::Invalid("invalid Unix timestamp".into()))?
+        .checked_mul(multiplier)
+        .ok_or_else(|| HandError::Invalid("service timestamp overflow".into()))
+}
+
+fn iso_timestamp_ns(text: &str) -> Result<i128, HandError> {
+    let parsed = DateTime::parse_from_rfc3339(text).map_err(|_| {
+        HandError::Invalid("service timestamps require timezone-aware ISO 8601".into())
+    })?;
+    Ok(i128::from(parsed.timestamp()) * 1_000_000_000
+        + i128::from(parsed.timestamp_subsec_nanos() / 1_000) * 1_000)
+}
+
 pub fn service_timestamp_ns(value: &str) -> Result<i128, HandError> {
     let text = value.trim();
-    let result = if text.bytes().all(|byte| byte.is_ascii_digit()) && !text.is_empty() {
-        let multiplier: i128 = match text.len() {
-            10 => 1_000_000_000,
-            13 => 1_000_000,
-            16 => 1_000,
-            19 => 1,
-            _ => return Err(HandError::Invalid(
-                "service timestamps must use 10/13/16/19-digit Unix units or timezone-aware ISO 8601".into()
-            )),
-        };
-        text.parse::<i128>()
-            .map_err(|_| HandError::Invalid("invalid Unix timestamp".into()))?
-            .checked_mul(multiplier)
-            .ok_or_else(|| HandError::Invalid("service timestamp overflow".into()))?
+    let result = if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()) {
+        unix_timestamp_ns(text)?
     } else {
-        let parsed = DateTime::parse_from_rfc3339(text).map_err(|_| {
-            HandError::Invalid("service timestamps require timezone-aware ISO 8601".into())
-        })?;
-        i128::from(parsed.timestamp()) * 1_000_000_000
-            + i128::from(parsed.timestamp_subsec_nanos() / 1_000) * 1_000
+        iso_timestamp_ns(text)?
     };
     if result <= 0 {
         return Err(HandError::Invalid(
@@ -328,33 +360,33 @@ mod tests {
     }
 
     #[test]
-    fn query_payloads_keep_python_wire_shapes() {
-        let logs = logs_payload(1, 2, "service.name = 'api'", 42, 3).unwrap();
-        assert_eq!(
-            logs["compositeQuery"]["queries"][0]["spec"]["filter"]["expression"],
-            "service.name = 'api'"
-        );
-        assert_eq!(
-            logs["compositeQuery"]["queries"][0]["spec"]["order"][1]["key"]["name"],
-            "id"
-        );
+    fn logs_payload_preserves_filters_order_and_wire_metadata() {
+        let logs = logs_payload(TelemetrySearch::new(1, 2, "service.name = 'api'", 42, 3)).unwrap();
+        let spec = &logs["compositeQuery"]["queries"][0]["spec"];
+        assert_eq!(spec["filter"]["expression"], "service.name = 'api'");
+        assert_eq!(spec["order"][1]["key"]["name"], "id");
         assert_eq!(logs["requestType"], "raw");
-        let traces = traces_payload(1, 2, "", 100, 0).unwrap();
+    }
+
+    #[test]
+    fn traces_payload_preserves_fields_and_rejects_bad_windows() {
+        let traces = traces_payload(TelemetrySearch::new(1, 2, "", 100, 0)).unwrap();
         let fields = traces["compositeQuery"]["queries"][0]["spec"]["selectFields"]
             .as_array()
             .unwrap();
         assert_eq!(fields.len(), 13);
         assert_eq!(fields[5]["name"], "service.name");
         assert_eq!(fields[5]["fieldContext"], "resource");
-        for invalid in [
+        for (start, end, limit, offset) in [
             (0, 1, 100, 0),
             (2, 1, 100, 0),
             (1, 2, 0, 0),
             (1, 2, 501, 0),
             (1, 2, 100, -1),
         ] {
-            assert!(logs_payload(invalid.0, invalid.1, "", invalid.2, invalid.3).is_err());
-            assert!(traces_payload(invalid.0, invalid.1, "", invalid.2, invalid.3).is_err());
+            let query = TelemetrySearch::new(start, end, "", limit, offset);
+            assert!(logs_payload(query).is_err());
+            assert!(traces_payload(query).is_err());
         }
     }
 }

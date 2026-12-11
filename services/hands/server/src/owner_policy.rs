@@ -48,31 +48,39 @@ impl IntoResponse for Failure {
         (code, Json(serde_json::json!({"message":message}))).into_response()
     }
 }
+fn connection_options() -> Result<PgConnectOptions> {
+    let read = |key: &str, fallback: &str| env::var(key).unwrap_or_else(|_| fallback.into());
+    let password = read("POSTGRES_PASSWORD", "");
+    ensure!(
+        !password.is_empty(),
+        "Server PostgreSQL password is required"
+    );
+    let port: u16 = read("POSTGRES_PORT", "5432").parse()?;
+    Ok(PgConnectOptions::new_without_pgpass()
+        .host(&read("POSTGRES_HOST", "postgres"))
+        .port(port)
+        .username(&read("POSTGRES_USERNAME", "postgres"))
+        .password(&password)
+        .database(&read("POSTGRES_DATABASE", "briareus")))
+}
+
 impl Store {
+    /// Accept an explicitly provisioned owner database pool.
+    /// No default policy or Control Panel fallback is created.
+    pub fn from_pool(pool: PgPool) -> Self {
+        Self(pool)
+    }
+
     pub async fn from_env() -> Result<Self> {
-        let read = |key: &str, default: &str| env::var(key).unwrap_or_else(|_| default.into());
-        let password = read("POSTGRES_PASSWORD", "");
-        ensure!(
-            !password.is_empty(),
-            "Server PostgreSQL password is required"
-        );
-        let port: u16 = read("POSTGRES_PORT", "5432").parse()?;
+        let options = connection_options()?;
         let pool = PgPoolOptions::new()
             .max_connections(3)
             .acquire_timeout(Duration::from_secs(5))
-            .connect_with(
-                PgConnectOptions::new_without_pgpass()
-                    .host(&read("POSTGRES_HOST", "postgres"))
-                    .port(port)
-                    .username(&read("POSTGRES_USERNAME", "postgres"))
-                    .password(&password)
-                    .database(&read("POSTGRES_DATABASE", "briareus")),
-            )
+            .connect_with(options)
             .await
             .context("Server owner PostgreSQL connection unavailable")?;
         let store = Self(pool);
-        // Missing or untransferred state is a startup error, never a permissive
-        // default or a hidden fallback to the Panel's tables.
+        // Missing or untransferred state is a startup error, never a permissive default.
         store
             .read()
             .await
@@ -97,27 +105,30 @@ impl Store {
         Ok(Revisioned { revision, policy })
     }
 
-    async fn replace(&self, next: Revisioned) -> std::result::Result<Revisioned, Failure> {
-        let policy = next.policy.validate().map_err(|_| Failure::Invalid)?;
+    fn validated_columns(next: &Revisioned) -> std::result::Result<(i32, i32, i32), Failure> {
         if next.revision <= 0 || next.revision == i64::MAX {
             return Err(Failure::Invalid);
         }
+        let policy = next.policy.validate().map_err(|_| Failure::Invalid)?;
+        Ok((
+            i32::try_from(policy.max_concurrent_processes).map_err(|_| Failure::Invalid)?,
+            i32::try_from(policy.max_exec_timeout_seconds).map_err(|_| Failure::Invalid)?,
+            i32::try_from(policy.max_job_runtime_seconds).map_err(|_| Failure::Invalid)?,
+        ))
+    }
+
+    async fn replace(&self, next: Revisioned) -> std::result::Result<Revisioned, Failure> {
+        let (concurrent, exec, job) = Self::validated_columns(&next)?;
         let updated = sqlx::query(
             "UPDATE server_hand.terminal_policy SET revision=revision+1,max_concurrent_processes=$1,max_exec_timeout_seconds=$2,max_job_runtime_seconds=$3 WHERE id=1 AND revision=$4",
-        )
-        .bind(i32::try_from(policy.max_concurrent_processes).map_err(|_| Failure::Invalid)?)
-        .bind(i32::try_from(policy.max_exec_timeout_seconds).map_err(|_| Failure::Invalid)?)
-        .bind(i32::try_from(policy.max_job_runtime_seconds).map_err(|_| Failure::Invalid)?)
-        .bind(next.revision)
-        .execute(&self.0)
-        .await
-        .map_err(|_| Failure::Storage)?;
+        ).bind(concurrent).bind(exec).bind(job).bind(next.revision)
+            .execute(&self.0).await.map_err(|_| Failure::Storage)?;
         if updated.rows_affected() != 1 {
             return Err(Failure::Conflict);
         }
         Ok(Revisioned {
             revision: next.revision + 1,
-            policy,
+            policy: next.policy,
         })
     }
 }
@@ -176,10 +187,8 @@ async fn put_policy(
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn private_management_denies_untrusted_token_and_host() {
-        // A lazy pool is enough: the guard rejects both requests before any
-        // database access, even if PostgreSQL is completely unavailable.
+    async fn private_listener() -> (String, tokio::task::JoinHandle<()>) {
+        // Deliberately unreachable: all rejected requests must fail before storage access.
         let pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_millis(100))
             .connect_lazy_with(
@@ -189,41 +198,48 @@ mod tests {
                     .username("postgres")
                     .database("unavailable"),
             );
-        let router = router(Store(pool), "fixture-token").unwrap();
+        let app = router(Store(pool), "fixture-token").unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let url = format!("http://{}{PATH}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, server)
+    }
+
+    async fn assert_wrong_private_token(client: &reqwest::Client, url: &str) {
+        let reply = client
+            .put(url)
+            .bearer_auth("wrong-token")
+            .header(reqwest::header::HOST, "server-mcp-hand:8000")
+            .json(&Revisioned {
+                revision: 1,
+                policy: Policy::default(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), reqwest::StatusCode::UNAUTHORIZED);
+    }
+
+    async fn assert_private_denials(client: &reqwest::Client, url: &str) {
+        assert_eq!(
+            client.get(url).send().await.unwrap().status(),
+            reqwest::StatusCode::UNAUTHORIZED
+        );
+        let wrong_host = client
+            .get(url)
+            .bearer_auth("fixture-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_host.status(), reqwest::StatusCode::FORBIDDEN);
+        assert_wrong_private_token(client, url).await;
+    }
+
+    #[tokio::test]
+    async fn private_management_denies_untrusted_token_and_host() {
+        let (url, server) = private_listener().await;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let url = format!("{origin}{PATH}");
-        assert_eq!(
-            client.get(&url).send().await.unwrap().status(),
-            reqwest::StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            client
-                .get(&url)
-                .bearer_auth("fixture-token")
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            reqwest::StatusCode::FORBIDDEN
-        );
-        assert_eq!(
-            client
-                .put(&url)
-                .bearer_auth("wrong-token")
-                .header(reqwest::header::HOST, "server-mcp-hand:8000")
-                .json(&Revisioned {
-                    revision: 1,
-                    policy: Policy::default(),
-                })
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            reqwest::StatusCode::UNAUTHORIZED
-        );
-        handle.abort();
+        assert_private_denials(&client, &url).await;
+        server.abort();
     }
 }

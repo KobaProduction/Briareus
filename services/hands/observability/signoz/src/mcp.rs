@@ -26,7 +26,9 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::signoz::SigNozApi;
+use crate::signoz::{
+    FieldLookup, HistoryWindow, NotificationRequest, RuleSelection, SigNozApi, TelemetrySearch,
+};
 
 const DEFAULT_PORT: u16 = 18081;
 const DEFAULT_PROVIDER_HTTP_CACHE_ENTRIES: usize = 32;
@@ -195,6 +197,40 @@ fn provider_output(result: Result<Value, HandError>) -> Result<CallToolResult, S
         .map_err(|error| error.to_string())
 }
 
+const WRAPPED_SIGNOZ_TOOLS: &[&str] = &[
+    "signoz_search_logs",
+    "signoz_search_traces",
+    "signoz_query_telemetry",
+    "signoz_list_services",
+    "signoz_field_keys",
+    "signoz_field_values",
+    "signoz_list_alert_rules",
+    "signoz_get_alert_rule",
+    "signoz_list_triggered_alerts",
+    "signoz_get_alert_history",
+    "signoz_list_notification_channels",
+    "signoz_preview_alert",
+    "signoz_create_alert",
+    "signoz_update_alert",
+    "signoz_set_alert_enabled",
+    "signoz_delete_alert",
+    "signoz_test_alert_notification",
+];
+
+impl AlertTest {
+    fn request(&self) -> NotificationRequest<'_> {
+        NotificationRequest {
+            rule: RuleSelection {
+                id: &self.rule_id,
+                revision: &self.expected_updated_at,
+                confirm: self.confirm,
+            },
+            channel: &self.channel,
+            request_id: &self.request_id,
+        }
+    }
+}
+
 pub struct SigNozHand<D: AccountDirectory> {
     api: Arc<SigNozApi<D>>,
     telemetry: Telemetry,
@@ -213,55 +249,40 @@ impl<D: AccountDirectory> Clone for SigNozHand<D> {
 
 #[tool_router(router = tool_router)]
 impl<D: AccountDirectory + 'static> SigNozHand<D> {
-    fn new(api: SigNozApi<D>, telemetry: Telemetry) -> Self {
-        let mut tool_router = Self::tool_router();
-        // The public contract has two object tools and six JsonValue tools.
-        // Match its tools/list output schemas, not only the payload bodies:
-        // consumers use x-fastmcp-wrap-result when decoding structuredContent.
-        let object_schema = Arc::new(serde_json::Map::from_iter([
+    fn assign_output_schema(
+        tools: &mut ToolRouter<Self>,
+        names: &[&str],
+        schema: Arc<serde_json::Map<String, Value>>,
+    ) {
+        for name in names {
+            tools
+                .map
+                .get_mut(*name)
+                .expect("registered SigNoz tool")
+                .attr
+                .output_schema = Some(Arc::clone(&schema));
+        }
+    }
+
+    fn set_output_schemas(tools: &mut ToolRouter<Self>) {
+        let object = Arc::new(serde_json::Map::from_iter([
             ("additionalProperties".into(), json!({})),
             ("type".into(), json!("object")),
         ]));
-        let wrapped_schema = Arc::new(serde_json::Map::from_iter([
+        let wrapped = Arc::new(serde_json::Map::from_iter([
             ("properties".into(), json!({"result": {}})),
             ("required".into(), json!(["result"])),
             ("type".into(), json!("object")),
             ("x-fastmcp-wrap-result".into(), json!(true)),
         ]));
-        for name in ["signoz_sources", "signoz_connection"] {
-            tool_router
-                .map
-                .get_mut(name)
-                .expect("registered SigNoz tool")
-                .attr
-                .output_schema = Some(Arc::clone(&object_schema));
-        }
-        for name in [
-            "signoz_search_logs",
-            "signoz_search_traces",
-            "signoz_query_telemetry",
-            "signoz_list_services",
-            "signoz_field_keys",
-            "signoz_field_values",
-            "signoz_list_alert_rules",
-            "signoz_get_alert_rule",
-            "signoz_list_triggered_alerts",
-            "signoz_get_alert_history",
-            "signoz_list_notification_channels",
-            "signoz_preview_alert",
-            "signoz_create_alert",
-            "signoz_update_alert",
-            "signoz_set_alert_enabled",
-            "signoz_delete_alert",
-            "signoz_test_alert_notification",
-        ] {
-            tool_router
-                .map
-                .get_mut(name)
-                .expect("registered SigNoz tool")
-                .attr
-                .output_schema = Some(Arc::clone(&wrapped_schema));
-        }
+        Self::assign_output_schema(tools, &["signoz_sources", "signoz_connection"], object);
+        Self::assign_output_schema(tools, WRAPPED_SIGNOZ_TOOLS, wrapped);
+    }
+
+    fn new(api: SigNozApi<D>, telemetry: Telemetry) -> Self {
+        let mut tool_router = Self::tool_router();
+        // Preserve the FastMCP result-wrapper distinction for existing clients.
+        Self::set_output_schemas(&mut tool_router);
         Self {
             api: Arc::new(api),
             telemetry,
@@ -321,11 +342,13 @@ impl<D: AccountDirectory + 'static> SigNozHand<D> {
             .api
             .search_logs(
                 &p.account_id,
-                p.start_ms,
-                p.end_ms,
-                &p.filter_expression,
-                p.limit,
-                p.offset,
+                TelemetrySearch::new(
+                    p.start_ms,
+                    p.end_ms,
+                    &p.filter_expression,
+                    p.limit,
+                    p.offset,
+                ),
             )
             .await;
         self.record_outcome("signoz_search_logs", &p.account_id, started, &result);
@@ -346,11 +369,13 @@ impl<D: AccountDirectory + 'static> SigNozHand<D> {
             .api
             .search_traces(
                 &p.account_id,
-                p.start_ms,
-                p.end_ms,
-                &p.filter_expression,
-                p.limit,
-                p.offset,
+                TelemetrySearch::new(
+                    p.start_ms,
+                    p.end_ms,
+                    &p.filter_expression,
+                    p.limit,
+                    p.offset,
+                ),
             )
             .await;
         self.record_outcome("signoz_search_traces", &p.account_id, started, &result);
@@ -402,7 +427,15 @@ impl<D: AccountDirectory + 'static> SigNozHand<D> {
         let started = Instant::now();
         let result = self
             .api
-            .field_keys(&p.account_id, &p.signal, &p.search_text, &p.metric_name)
+            .field_keys(
+                &p.account_id,
+                FieldLookup {
+                    signal: &p.signal,
+                    name: None,
+                    search_text: &p.search_text,
+                    metric_name: &p.metric_name,
+                },
+            )
             .await;
         self.record_outcome("signoz_field_keys", &p.account_id, started, &result);
         provider_output(result)
@@ -422,10 +455,12 @@ impl<D: AccountDirectory + 'static> SigNozHand<D> {
             .api
             .field_values(
                 &p.account_id,
-                &p.signal,
-                &p.name,
-                &p.search_text,
-                &p.metric_name,
+                FieldLookup {
+                    signal: &p.signal,
+                    name: Some(&p.name),
+                    search_text: &p.search_text,
+                    metric_name: &p.metric_name,
+                },
             )
             .await;
         self.record_outcome("signoz_field_values", &p.account_id, started, &result);
@@ -498,11 +533,13 @@ impl<D: AccountDirectory + 'static> SigNozHand<D> {
             .api
             .alert_history(
                 &p.account_id,
-                &p.rule_id,
-                p.start_ms,
-                p.end_ms,
-                p.limit,
-                &p.cursor,
+                HistoryWindow {
+                    id: &p.rule_id,
+                    start: p.start_ms,
+                    end: p.end_ms,
+                    limit: p.limit,
+                    cursor: &p.cursor,
+                },
             )
             .await;
         self.record_outcome("signoz_get_alert_history", &p.account_id, started, &result);
@@ -552,7 +589,7 @@ impl<D: AccountDirectory + 'static> SigNozHand<D> {
 
     #[tool(
         name = "signoz_create_alert",
-        description = "Create a disabled rule only, with explicit confirmation and Control Panel account write permission. Enable separately after preview.",
+        description = "Create a disabled rule only, with explicit confirmation and owner-managed account write permission. Enable separately after preview.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -592,10 +629,12 @@ impl<D: AccountDirectory + 'static> SigNozHand<D> {
             .api
             .patch_alert(
                 &p.account_id,
-                &p.rule_id,
-                &p.expected_updated_at,
+                RuleSelection {
+                    id: &p.rule_id,
+                    revision: &p.expected_updated_at,
+                    confirm: p.confirm,
+                },
                 &p.patch,
-                p.confirm,
             )
             .await;
         self.record_outcome("signoz_update_alert", &p.account_id, started, &result);
@@ -621,10 +660,12 @@ impl<D: AccountDirectory + 'static> SigNozHand<D> {
             .api
             .set_alert_enabled(
                 &p.account_id,
-                &p.rule_id,
-                &p.expected_updated_at,
+                RuleSelection {
+                    id: &p.rule_id,
+                    revision: &p.expected_updated_at,
+                    confirm: p.confirm,
+                },
                 p.enabled,
-                p.confirm,
             )
             .await;
         self.record_outcome("signoz_set_alert_enabled", &p.account_id, started, &result);
@@ -648,7 +689,14 @@ impl<D: AccountDirectory + 'static> SigNozHand<D> {
         let started = Instant::now();
         let result = self
             .api
-            .delete_alert(&p.account_id, &p.rule_id, &p.expected_updated_at, p.confirm)
+            .delete_alert(
+                &p.account_id,
+                RuleSelection {
+                    id: &p.rule_id,
+                    revision: &p.expected_updated_at,
+                    confirm: p.confirm,
+                },
+            )
             .await;
         self.record_outcome("signoz_delete_alert", &p.account_id, started, &result);
         provider_output(result)
@@ -671,14 +719,7 @@ impl<D: AccountDirectory + 'static> SigNozHand<D> {
         let started = Instant::now();
         let result = self
             .api
-            .test_alert_notification(
-                &p.account_id,
-                &p.rule_id,
-                &p.expected_updated_at,
-                &p.channel,
-                &p.request_id,
-                p.confirm,
-            )
+            .test_alert_notification(&p.account_id, p.request())
             .await;
         self.record_outcome(
             "signoz_test_alert_notification",
@@ -695,7 +736,7 @@ impl<D: AccountDirectory + 'static> ServerHandler for SigNozHand<D> {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("signoz", env!("CARGO_PKG_VERSION")))
-            .with_instructions("SigNoz Hand; select an explicit account_id. Alert mutations require Control Panel policy and confirmation; delivery tests send real notifications.")
+            .with_instructions("SigNoz Hand; select an explicit account_id. Alert mutations require owner-managed permission and confirmation; delivery tests send real notifications.")
     }
 }
 
@@ -722,92 +763,111 @@ fn router<D: AccountDirectory + 'static>(
     )
 }
 
-pub async fn run() -> anyhow::Result<()> {
-    // Intentionally no fallback to guest privileges or a baked-in service token.
-    let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
-    let directory = OwnerStore::from_env(Owner::Signoz).await?;
-    let owner_management = owner_accounts_router(directory.clone(), &token)?;
-    // Reuse provider HTTP connection pools only after every account lookup;
-    // zero disables pooling. Bounded to avoid uncontrolled per-account memory.
-    let configured_capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
-    let cache_entries = configured_http_cache_capacity(configured_capacity.as_deref())?;
-    let api = SigNozApi::with_http_cache_capacity(directory.clone(), cache_entries)
-        .with_owner_policy(directory);
-    let telemetry_config = TelemetryConfig {
+fn telemetry_config() -> anyhow::Result<TelemetryConfig> {
+    let metric_interval = env::var("OTEL_METRIC_EXPORT_INTERVAL_MS")
+        .ok()
+        .map(|value| value.parse::<u64>())
+        .transpose()?
+        .unwrap_or(30_000);
+    Ok(TelemetryConfig {
         endpoint: env::var("OTEL_ENDPOINT").unwrap_or_default(),
         bearer_token: env::var("OTEL_BEARER_TOKEN").unwrap_or_default(),
         environment: env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
         service_name: env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "briareus-signoz".into()),
         scope: "signoz".into(),
         namespace: env::var("OTEL_NAMESPACE").unwrap_or_else(|_| "briareus".into()),
-        metric_interval: std::time::Duration::from_millis(
-            env::var("OTEL_METRIC_EXPORT_INTERVAL_MS")
-                .ok()
-                .map(|v| v.parse())
-                .transpose()?
-                .unwrap_or(30_000),
-        ),
-    };
-    // The official OTLP blocking HTTP exporter owns a nested runtime.
-    // Initialize it off Tokio worker threads to avoid a blocking-runtime drop panic.
-    let telemetry =
-        tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??;
-    let server = SigNozHand::new(api, telemetry.clone());
+        metric_interval: std::time::Duration::from_millis(metric_interval),
+    })
+}
 
+async fn owner_api() -> anyhow::Result<(SigNozApi<OwnerStore>, Router)> {
+    let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
+    let directory = OwnerStore::from_env(Owner::Signoz).await?;
+    let management = owner_accounts_router(directory.clone(), &token)?;
+    let capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
+    let entries = configured_http_cache_capacity(capacity.as_deref())?;
+    let api = SigNozApi::with_http_cache_capacity(directory.clone(), entries)
+        .with_owner_policy(directory);
+    Ok((api, management))
+}
+
+async fn owner_router() -> anyhow::Result<(Router, Telemetry)> {
+    let (api, management) = owner_api().await?;
+    // The blocking OTLP exporter owns a nested runtime, not a Tokio worker.
+    let config = telemetry_config()?;
+    let telemetry = tokio::task::spawn_blocking(move || Telemetry::start(config)).await??;
+    let server = SigNozHand::new(api, telemetry.clone());
+    let settings = PrivateMcpSettings::from_csv(
+        env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
+        env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
+    );
+    let environment = env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default();
+    Ok((
+        router(server, settings, environment).merge(management),
+        telemetry,
+    ))
+}
+
+fn listen_address() -> anyhow::Result<SocketAddr> {
     let port = env::var("PORT")
         .ok()
         .map(|value| value.parse::<u16>())
         .transpose()?
         .unwrap_or(DEFAULT_PORT);
-    // A private loopback listener is the safe local default. An isolated
-    // container may opt into its private network interface explicitly.
-    let bind_host = env::var("BIND_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-    let listen = SocketAddr::new(bind_host.parse::<IpAddr>()?, port);
-    let settings = PrivateMcpSettings::from_csv(
-        env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
-        env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
-    );
-    let app = router(
-        server,
-        settings,
-        env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
-    )
-    .merge(owner_management);
-    let discovery_enabled = matches!(
-        env::var("RUST_MCP_DISCOVERY_ENABLED").as_deref(),
-        Ok("true")
-    );
-    let discovery = DiscoveryRegistry::new(
-        DiscoveryConfig {
-            enabled: discovery_enabled,
-            valkey_url: env::var("VALKEY_URL").unwrap_or_else(|_| "redis://valkey:6379/0".into()),
-            username: env::var("VALKEY_USERNAME").unwrap_or_else(|_| "default".into()),
-            password: env::var("VALKEY_PASSWORD").unwrap_or_default(),
-            namespace: env::var("VALKEY_NAMESPACE").unwrap_or_else(|_| "briareus:v1".into()),
-            environment: env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
-        },
-        &ServiceIdentity::new("signoz", "SigNoz", "observability")?,
-        &Uuid::new_v4().simple().to_string(),
-    )?;
-    let (discovery_stop, receiver) = watch::channel(false);
+    // Loopback default; an isolated container may explicitly bind privately.
+    let host = env::var("BIND_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    Ok(SocketAddr::new(host.parse::<IpAddr>()?, port))
+}
+
+fn discovery_config() -> DiscoveryConfig {
+    DiscoveryConfig {
+        enabled: matches!(
+            env::var("RUST_MCP_DISCOVERY_ENABLED").as_deref(),
+            Ok("true")
+        ),
+        valkey_url: env::var("VALKEY_URL").unwrap_or_else(|_| "redis://valkey:6379/0".into()),
+        username: env::var("VALKEY_USERNAME").unwrap_or_else(|_| "default".into()),
+        password: env::var("VALKEY_PASSWORD").unwrap_or_default(),
+        namespace: env::var("VALKEY_NAMESPACE").unwrap_or_else(|_| "briareus:v1".into()),
+        environment: env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
+    }
+}
+
+fn configured_discovery() -> anyhow::Result<Option<DiscoveryRegistry>> {
+    let identity = ServiceIdentity::new("signoz", "SigNoz", "observability")?;
+    let instance = Uuid::new_v4().simple().to_string();
+    Ok(DiscoveryRegistry::new(
+        discovery_config(),
+        &identity,
+        &instance,
+    )?)
+}
+
+async fn serve_app(app: Router, address: SocketAddr, telemetry: Telemetry) -> anyhow::Result<()> {
+    let discovery = configured_discovery()?;
+    let (stop, receiver) = watch::channel(false);
     let registration = if let Some(discovery) = discovery {
-        // Fail closed: never claim Gateway readiness before this actual lease exists.
         discovery.announce().await?;
         Some(Arc::new(discovery).launch(receiver))
     } else {
         None
     };
-    let listener = tokio::net::TcpListener::bind(listen).await?;
+    let listener = tokio::net::TcpListener::bind(address).await?;
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
-    let _ = discovery_stop.send(true);
+    let _ = stop.send(true);
     if let Some(registration) = registration {
         let _ = registration.await;
     }
-    // SDK shutdown contains blocking exporter waits. Do not block Tokio threads.
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
     Ok(())
+}
+
+pub async fn run() -> anyhow::Result<()> {
+    let (app, telemetry) = owner_router().await?;
+    let address = listen_address()?;
+    serve_app(app, address, telemetry).await
 }
 
 async fn shutdown_signal() {
@@ -855,10 +915,30 @@ mod tests {
             .expect("MCP SSE response contains JSON")
     }
 
-    #[tokio::test]
-    async fn streamable_http_preserves_telemetry_and_exposes_alert_tools() {
-        let directory = OfflineDirectory;
-        let telemetry = Telemetry::start(TelemetryConfig {
+    const EXPECTED_TOOLS: &[&str] = &[
+        "signoz_sources",
+        "signoz_connection",
+        "signoz_search_logs",
+        "signoz_search_traces",
+        "signoz_query_telemetry",
+        "signoz_list_services",
+        "signoz_field_keys",
+        "signoz_field_values",
+        "signoz_list_alert_rules",
+        "signoz_get_alert_rule",
+        "signoz_list_triggered_alerts",
+        "signoz_get_alert_history",
+        "signoz_list_notification_channels",
+        "signoz_preview_alert",
+        "signoz_create_alert",
+        "signoz_update_alert",
+        "signoz_set_alert_enabled",
+        "signoz_delete_alert",
+        "signoz_test_alert_notification",
+    ];
+
+    fn fixture_telemetry() -> Telemetry {
+        Telemetry::start(TelemetryConfig {
             endpoint: String::new(),
             bearer_token: String::new(),
             environment: "test".into(),
@@ -867,25 +947,39 @@ mod tests {
             namespace: "briareus".into(),
             metric_interval: std::time::Duration::from_secs(1),
         })
-        .unwrap();
-        let server = SigNozHand::new(
-            SigNozApi::with_http_cache_capacity(directory, 32),
-            telemetry,
-        );
-        let app = router(
-            server,
-            PrivateMcpSettings::from_csv(Some("127.0.0.1:*"), None),
-            "test".into(),
-        );
+        .unwrap()
+    }
+
+    async fn fixture_mcp_server() -> (String, tokio::task::JoinHandle<()>) {
+        let api = SigNozApi::with_http_cache_capacity(OfflineDirectory, 32);
+        let server = SigNozHand::new(api, fixture_telemetry());
+        let settings = PrivateMcpSettings::from_csv(Some("127.0.0.1:*"), None);
+        let app = router(server, settings, "test".into());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
+        (base, task)
+    }
 
-        let client = reqwest::Client::new();
+    fn session_post(
+        client: &reqwest::Client,
+        url: &str,
+        session: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        let request = client
+            .post(url)
+            .header("Accept", "application/json, text/event-stream");
+        match session {
+            Some(session) => request.header("Mcp-Session-Id", session),
+            None => request,
+        }
+    }
+
+    async fn check_monitoring(client: &reqwest::Client, base: &str) {
         let monitoring: Value = client
-            .get(format!("http://{address}/health/observability"))
+            .get(format!("{base}/health/observability"))
             .send()
             .await
             .unwrap()
@@ -896,85 +990,73 @@ mod tests {
         assert_eq!(monitoring["otel_enabled"], false);
         assert_eq!(monitoring["accepted_events"], 0);
         assert_eq!(monitoring["failed_batches"], 0);
-        let url = format!("http://{address}/mcp");
-        let initialize = client
-            .post(&url)
-            .header("Accept", "application/json, text/event-stream")
-            .json(&json!({
-                "jsonrpc":"2.0", "id":1,"method":"initialize",
-                "params":{"protocolVersion":"2025-03-26","capabilities":{},
-                    "clientInfo":{"name":"test","version":"1"}}
-            }))
+    }
+
+    fn initialization_request() -> Value {
+        json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"protocolVersion":"2025-03-26","capabilities":{},
+                "clientInfo":{"name":"test","version":"1"}}
+        })
+    }
+
+    async fn initialize_session(client: &reqwest::Client, url: &str) -> Option<String> {
+        let response = session_post(client, url, None)
+            .json(&initialization_request())
             .send()
             .await
             .unwrap();
-        assert!(initialize.status().is_success());
-        let session = initialize
+        assert!(response.status().is_success());
+        let session = response
             .headers()
             .get("mcp-session-id")
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let info = sse_json(&initialize.text().await.unwrap());
+        let info = sse_json(&response.text().await.unwrap());
         assert_eq!(info["result"]["serverInfo"]["name"], "signoz");
+        session
+    }
 
-        let mut tools_request = client
-            .post(&url)
-            .header("Accept", "application/json, text/event-stream");
-        if let Some(session) = session.as_deref() {
-            tools_request = tools_request.header("Mcp-Session-Id", session);
-        }
-        let tools = tools_request
-            .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}))
+    async fn check_tool_catalog(client: &reqwest::Client, url: &str, session: Option<&str>) {
+        let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}});
+        let response = session_post(client, url, session)
+            .json(&request)
             .send()
             .await
             .unwrap();
-        assert!(tools.status().is_success());
-        let listing = sse_json(&tools.text().await.unwrap());
-        let names = listing["result"]["tools"].as_array().unwrap();
-        assert_eq!(names.len(), 19);
-        for name in [
-            "signoz_sources",
-            "signoz_connection",
-            "signoz_search_logs",
-            "signoz_search_traces",
-            "signoz_query_telemetry",
-            "signoz_list_services",
-            "signoz_field_keys",
-            "signoz_field_values",
-            "signoz_list_alert_rules",
-            "signoz_get_alert_rule",
-            "signoz_list_triggered_alerts",
-            "signoz_get_alert_history",
-            "signoz_list_notification_channels",
-            "signoz_preview_alert",
-            "signoz_create_alert",
-            "signoz_update_alert",
-            "signoz_set_alert_enabled",
-            "signoz_delete_alert",
-            "signoz_test_alert_notification",
-        ] {
-            assert!(names.iter().any(|tool| tool["name"] == name), "{name}");
+        assert!(response.status().is_success());
+        let listing = sse_json(&response.text().await.unwrap());
+        let tools = listing["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), EXPECTED_TOOLS.len());
+        for name in EXPECTED_TOOLS {
+            assert!(tools.iter().any(|tool| tool["name"] == *name), "{name}");
         }
+    }
 
-        // Argument validation must occur before credential resolution and must
-        // surface as an MCP tool error, not as a dropped transport connection.
-        let mut invalid_request = client
-            .post(&url)
-            .header("Accept", "application/json, text/event-stream");
-        if let Some(session) = session.as_deref() {
-            invalid_request = invalid_request.header("Mcp-Session-Id", session);
-        }
-        let invalid = invalid_request
-            .json(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
-            "params":{"name":"signoz_search_logs","arguments":{
-                "account_id":"dev","start_ms":0,"end_ms":1
-            }}}))
+    async fn check_invalid_search(client: &reqwest::Client, url: &str, session: Option<&str>) {
+        let request = json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"signoz_search_logs","arguments":{
+            "account_id":"dev","start_ms":0,"end_ms":1
+        }}});
+        let response = session_post(client, url, session)
+            .json(&request)
             .send()
             .await
             .unwrap();
-        let error = sse_json(&invalid.text().await.unwrap());
+        let error = sse_json(&response.text().await.unwrap());
         assert_eq!(error["result"]["isError"], true);
-        task.abort();
+    }
+
+    #[tokio::test]
+    async fn streamable_http_preserves_telemetry_and_exposes_alert_tools() {
+        let (base, server) = fixture_mcp_server().await;
+        let client = reqwest::Client::new();
+        check_monitoring(&client, &base).await;
+        let url = format!("{base}/mcp");
+        let session = initialize_session(&client, &url).await;
+        check_tool_catalog(&client, &url, session.as_deref()).await;
+        check_invalid_search(&client, &url, session.as_deref()).await;
+        server.abort();
     }
 
     #[test]
