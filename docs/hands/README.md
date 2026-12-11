@@ -28,6 +28,11 @@ category is a navigation and routing family, not a shared privileged engine.
 
 ## Public tool contracts
 
+For tasks requiring operator consent in a ChatGPT conversation, follow the
+[inline chat approval and scoped-work workflow](inline-chat-approvals.md).
+The agent presents an explicit scope and a decision button that submits a new
+user message; it does not treat the button as a direct MCP grant.
+
 Follow the [canonical MCP catalog contract](tool-catalog.md) for semantic deduplication, explicit target selection and managed capability exposure.
 
 ## Knowledge family

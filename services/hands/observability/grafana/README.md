@@ -113,6 +113,15 @@ hide tools in enabled modules. Changes to tool visibility require the MCP
 client's catalog refresh; changes to invocation permission are effective
 immediately. A policy edit never restarts the provider or mutates Grafana data.
 
+**Agent-level ChatGPT inline approvals:** the separate
+[inline chat decision workflow](../../../../docs/hands/inline-chat-approvals.md)
+lets the agent describe a scoped dashboard change, present a compact inline
+confirmation and resume after the operator's new user message (including a
+15-minute **agent work window**). This is not the MCP Apps card described
+below and does not create an owner-authorized session. The Hand still denies
+writes until its own policy and provider checks admit them; never turn global
+writes on for all callers as a workaround.
+
 The in-chat consent card is a client-mediated user interaction, not a
 cryptographically authenticated human-gesture attestation or reusable grant.
 Its unguessable nonce is intentionally delivered in tool-result `_meta` only,
