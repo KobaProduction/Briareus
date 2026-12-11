@@ -25,6 +25,14 @@ Control Panel API. The Hand stores the webhook secret as Fernet ciphertext in
 its own PostgreSQL registry, with a domain-separated key derived from the
 existing node service credential; it never exposes the secret in API responses
 and requires **no new webhook ENV, Compose secret, or Panel runtime dependency**.
+The raw service token is the canonical Fernet key input for both private
+administration and the public webhook listener. Webhook secrets saved before
+the December 2026 fix used the HTTP `Bearer ` prefix as part of the private
+writer's key, while the public listener used the raw token. The Hand can read
+both forms using the same node credential; new writes always use the canonical
+key, and a settings-only save re-seals a legacy ciphertext without exposing
+or rotating the GitHub secret. The legacy fallback is read-only and does not
+accept keys derived from a different service credential.
 When the existing service credential rotates without re-sealing stored secrets,
 automatic delivery fails closed and the UI requires a new webhook secret.
 The GitHub repository comes from the operator-owned source specification, not

@@ -65,12 +65,15 @@ pub fn router(store: SkillStore, token: &str) -> anyhow::Result<Router> {
         !token.is_empty() && token == token.trim(),
         "private registry token required"
     );
-    let token = Zeroizing::new(format!("Bearer {token}"));
-    header::HeaderValue::from_str(&token).map_err(|_| anyhow::anyhow!("invalid registry token"))?;
+    // Webhook encryption uses the raw service token, not its HTTP Bearer header.
+    let webhook_admin = super::webhook_config::admin_routes(store.clone(), token)?;
+    let authorization = Zeroizing::new(format!("Bearer {token}"));
+    header::HeaderValue::from_str(&authorization)
+        .map_err(|_| anyhow::anyhow!("invalid registry token"))?;
     Ok(admin_routes()
         .merge(internal_routes())
-        .merge(super::webhook_config::admin_routes(store.clone(), &token)?)
-        .layer(middleware::from_fn_with_state(token, authorize))
+        .merge(webhook_admin)
+        .layer(middleware::from_fn_with_state(authorization, authorize))
         .with_state(store))
 }
 #[derive(Deserialize)]

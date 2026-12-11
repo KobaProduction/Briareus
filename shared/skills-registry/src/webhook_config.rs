@@ -2,6 +2,8 @@
 //! The existing node service credential wraps secrets at rest; no webhook
 //! credential is ever provisioned through Compose or an environment variable.
 //! Rotating the service credential requires re-sealing webhook secrets first.
+//! A bounded read-only compatibility key handles the former HTTP Bearer-prefixed
+//! writer; new secrets and settings-only re-seals use the raw-token key.
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE};
@@ -14,28 +16,41 @@ use zeroize::Zeroizing;
 use crate::{Result, SkillError, SkillStore, SourceInfo, SourceKind, database::Database, slug};
 
 #[derive(Clone)]
-pub struct WebhookCrypto(Fernet);
+pub struct WebhookCrypto {
+    current: Fernet,
+    // Transitional reader for secrets saved with the HTTP Bearer prefix.
+    legacy_bearer: Fernet,
+}
 
 impl WebhookCrypto {
-    pub fn from_service_token(token: &str) -> Result<Self> {
-        if token.is_empty() {
-            return Err(SkillError::Integrity);
-        }
+    fn derive(token: &str) -> Result<Fernet> {
         let mut mac =
             Hmac::<Sha256>::new_from_slice(token.as_bytes()).map_err(|_| SkillError::Integrity)?;
         mac.update(b"briareus:v1:skills-manager:webhook-secret:v1");
         let key = Zeroizing::new(URL_SAFE.encode(mac.finalize().into_bytes()));
-        Fernet::new(&key).map(Self).ok_or(SkillError::Integrity)
+        Fernet::new(&key).ok_or(SkillError::Integrity)
+    }
+
+    pub fn from_service_token(token: &str) -> Result<Self> {
+        if token.is_empty() {
+            return Err(SkillError::Integrity);
+        }
+        let legacy = Zeroizing::new(format!("Bearer {token}"));
+        Ok(Self {
+            current: Self::derive(token)?,
+            legacy_bearer: Self::derive(&legacy)?,
+        })
     }
 
     fn encrypt(&self, secret: &str) -> String {
-        self.0.encrypt(secret.as_bytes())
+        self.current.encrypt(secret.as_bytes())
     }
 
     fn decrypt(&self, ciphertext: &str) -> Result<Zeroizing<String>> {
         let bytes = Zeroizing::new(
-            self.0
+            self.current
                 .decrypt(ciphertext)
+                .or_else(|_| self.legacy_bearer.decrypt(ciphertext))
                 .map_err(|_| SkillError::Integrity)?,
         );
         let text = std::str::from_utf8(&bytes).map_err(|_| SkillError::Integrity)?;
@@ -225,8 +240,10 @@ impl SkillStore {
         let encrypted = match (old.as_ref(), change.secret) {
             (_, Some(secret)) if valid_secret(&secret) => crypto.encrypt(&secret),
             (Some((_, _, _, _, previous, _)), None) => {
-                crypto.decrypt(previous)?;
-                previous.clone()
+                // A settings-only save also re-seals pre-fix ciphertext under
+                // the canonical raw service-token key without exposing it.
+                let saved = crypto.decrypt(previous)?;
+                crypto.encrypt(&saved)
             }
             _ => return Err(SkillError::InvalidSource),
         };
@@ -347,6 +364,130 @@ mod tests {
         RevisionInfo, SourceSpec,
         database::{Database, DatabaseSettings},
     };
+
+    #[tokio::test]
+    async fn private_api_and_public_reader_use_the_same_raw_token_key() {
+        let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+            .await
+            .unwrap();
+        db.initialize_empty().await.unwrap();
+        db.prepare_webhooks().await.unwrap();
+        let store = SkillStore::new(db.clone());
+        let info = store
+            .create(SourceSpec {
+                id: "fixture".into(),
+                kind: SourceKind::Github,
+                repository: "Example/Skills".into(),
+                marketplace_root: String::new(),
+            })
+            .await
+            .unwrap();
+        let token = "synthetic-node-service-token-for-tests";
+        let router = crate::routes::router(store.clone(), token).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let result = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .put(format!(
+                "http://{address}/private/skills/sources/fixture/webhook"
+            ))
+            .bearer_auth(token)
+            .header(
+                briareus_skills_contracts::SKILLS_OPERATOR_HEADER,
+                "a".repeat(64),
+            )
+            .json(&serde_json::json!({
+                "revision": 0,
+                "source_generation": info.generation,
+                "enabled": false,
+                "branch": "main",
+                "secret": "synthetic-signing-secret-for-routing-test-12345"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status().as_u16(), 200);
+        let crypto = WebhookCrypto::from_service_token(token).unwrap();
+        let row = store.stored_webhook("fixture").await.unwrap().unwrap();
+        assert!(crypto.current.decrypt(&row.4).is_ok());
+        assert!(
+            store
+                .webhook_info("fixture", &crypto)
+                .await
+                .unwrap()
+                .configured
+        );
+        server.abort();
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn legacy_bearer_ciphertext_remains_usable_and_reseals_on_save() {
+        let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+            .await
+            .unwrap();
+        db.initialize_empty().await.unwrap();
+        db.prepare_webhooks().await.unwrap();
+        let store = SkillStore::new(db.clone());
+        let info = store
+            .create(SourceSpec {
+                id: "fixture".into(),
+                kind: SourceKind::Github,
+                repository: "Example/Skills".into(),
+                marketplace_root: String::new(),
+            })
+            .await
+            .unwrap();
+        let token = "synthetic-node-service-token-for-tests";
+        let old_crypto = WebhookCrypto::from_service_token(&format!("Bearer {token}")).unwrap();
+        let new_crypto = WebhookCrypto::from_service_token(token).unwrap();
+        let old = store
+            .set_webhook(
+                "fixture",
+                WebhookUpdate {
+                    revision: 0,
+                    source_generation: info.generation,
+                    enabled: false,
+                    branch: "main".into(),
+                    secret: Some("synthetic-signing-secret-for-migration-12345".into()),
+                },
+                &old_crypto,
+            )
+            .await
+            .unwrap();
+        let before = store.stored_webhook("fixture").await.unwrap().unwrap();
+        assert!(new_crypto.current.decrypt(&before.4).is_err());
+        assert!(new_crypto.legacy_bearer.decrypt(&before.4).is_ok());
+        assert!(
+            store
+                .webhook_info("fixture", &new_crypto)
+                .await
+                .unwrap()
+                .configured
+        );
+        let updated = store
+            .set_webhook(
+                "fixture",
+                WebhookUpdate {
+                    revision: old.revision,
+                    source_generation: info.generation,
+                    enabled: true,
+                    branch: "main".into(),
+                    secret: None,
+                },
+                &new_crypto,
+            )
+            .await
+            .unwrap();
+        assert!(updated.configured);
+        let after = store.stored_webhook("fixture").await.unwrap().unwrap();
+        assert!(new_crypto.current.decrypt(&after.4).is_ok());
+        assert!(old_crypto.current.decrypt(&after.4).is_err());
+        db.close().await;
+    }
 
     #[test]
     fn readiness_requires_enabled_approved_unedited_active_revision() {
