@@ -19,6 +19,115 @@ pub struct Analyzer {
     pub telemetry: Telemetry,
 }
 
+impl Analyzer {
+    async fn forward(
+        &self,
+        request: CallToolRequestParams,
+    ) -> (String, Result<CallToolResult, Failure>) {
+        let name = request.name.to_string();
+        // Keep unknown client names out of telemetry dimensions.
+        let catalog = self.backend.tools().await;
+        let known = catalog
+            .as_ref()
+            .is_ok_and(|tools| tools.iter().any(|tool| tool.name == name));
+        let tool = if known {
+            name
+        } else {
+            "unknown_tool".to_owned()
+        };
+        let result = match catalog {
+            Ok(_) if known => self.backend.call(request).await,
+            Ok(_) => Err(Failure::UnknownTool),
+            Err(error) => Err(error),
+        };
+        (tool, result)
+    }
+
+    fn local_rejection(result: &Result<CallToolResult, Failure>) -> bool {
+        matches!(result, Err(Failure::UnknownTool))
+            || matches!(result, Err(Failure::Protocol(error)) if error.code.0 == -32602)
+    }
+
+    fn outcome_metadata(result: &CallToolResult) -> (Option<&str>, bool) {
+        let kind = result
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.0.get("briareus.outcome"))
+            .and_then(serde_json::Value::as_str);
+        let classified = matches!(kind, Some("caller_rejected" | "runtime_error"));
+        let reported = result.is_error == Some(true)
+            && classified
+            && result
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.0.get("briareus.diagnostic_owner"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+        (kind, reported)
+    }
+
+    fn legacy_open_required(result: &CallToolResult, tool: &str, classified: bool) -> bool {
+        !classified
+            && tool == "list_files"
+            && result.is_error == Some(true)
+            && result.content.iter().any(|block| {
+                block
+                    .as_text()
+                    .is_some_and(|text| text.text == OPEN_FILE_REQUIRED)
+            })
+    }
+
+    fn classify_result(result: &CallToolResult, rejected: bool) -> Result<(), HandError> {
+        if rejected {
+            Err(HandError::Invalid("native caller rejected".into()))
+        } else if result.is_error == Some(true) {
+            Err(HandError::Runtime("radare2 operation failed"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn record_call(
+        &self,
+        tool: &str,
+        started: Instant,
+        outcome: &Result<(), HandError>,
+        backend_reported: bool,
+    ) {
+        self.telemetry.record_outcome_with_diagnostics(
+            "analysis-r",
+            tool,
+            started,
+            outcome.as_ref().map(|_| ()),
+            !backend_reported,
+            !backend_reported,
+        );
+    }
+
+    fn complete_response(
+        &self,
+        tool: &str,
+        started: Instant,
+        mut result: CallToolResult,
+        local_rejected: bool,
+    ) -> CallToolResponse {
+        let (kind, reported) = Self::outcome_metadata(&result);
+        let classified = matches!(kind, Some("caller_rejected" | "runtime_error"));
+        let legacy = Self::legacy_open_required(&result, tool, classified);
+        let rejected = result.is_error == Some(true)
+            && (kind == Some("caller_rejected") || local_rejected || legacy);
+        let outcome = Self::classify_result(&result, rejected);
+        if legacy {
+            result = CallToolResult::error(vec![ContentBlock::text(OPEN_FILE_REQUIRED)]);
+        }
+        // Public payload must never include private diagnostic ownership.
+        result.result_type = Some(ResultType::COMPLETE);
+        result.meta = None;
+        self.record_call(tool, started, &outcome, reported);
+        CallToolResponse::Complete(result)
+    }
+}
+
 impl ServerHandler for Analyzer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -45,71 +154,74 @@ impl ServerHandler for Analyzer {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let started = Instant::now();
-        let name = request.name.to_string();
-        // Do not turn arbitrary client-supplied names into telemetry dimensions.
-        let catalog = self.backend.tools().await;
-        let known = catalog
-            .as_ref()
-            .is_ok_and(|tools| tools.iter().any(|tool| tool.name == name));
-        let tool = if known { name.as_str() } else { "unknown_tool" };
-        let result = match catalog {
-            Ok(_) if known => self.backend.call(request).await,
-            Ok(_) => Err(Failure::UnknownTool),
-            Err(error) => Err(error),
-        };
-        let local_rejected = matches!(&result, Err(Failure::UnknownTool))
-            || matches!(&result, Err(Failure::Protocol(error)) if error.code.0 == -32602);
-        let mut result = match result {
+        let (tool, result) = self.forward(request).await;
+        let local_rejected = Self::local_rejection(&result);
+        let result = match result {
             Ok(result) => result,
             Err(error) => error.into_tool_result(),
         };
-        let kind = result
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.0.get("briareus.outcome"))
-            .and_then(serde_json::Value::as_str);
-        let classified = matches!(kind, Some("caller_rejected" | "runtime_error"));
-        let backend_reported = result.is_error == Some(true)
-            && classified
-            && result
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.0.get("briareus.diagnostic_owner"))
-                .and_then(serde_json::Value::as_bool)
-                == Some(true);
-        // Compatibility with the old native peer: only the exact documented
-        // prerequisite response is recognized, never a substring of an error.
-        let legacy_open_required = !classified
-            && tool == "list_files"
-            && result.is_error == Some(true)
-            && result.content.iter().any(|block| {
-                block
-                    .as_text()
-                    .is_some_and(|text| text.text == OPEN_FILE_REQUIRED)
-            });
-        let rejected = result.is_error == Some(true)
-            && (kind == Some("caller_rejected") || local_rejected || legacy_open_required);
-        let outcome = if rejected {
-            Err(HandError::Invalid("native caller rejected".into()))
-        } else if result.is_error == Some(true) {
-            Err(HandError::Runtime("radare2 operation failed"))
-        } else {
-            Ok(())
-        };
-        if legacy_open_required {
-            result = CallToolResult::error(vec![ContentBlock::text(OPEN_FILE_REQUIRED)]);
-        }
-        // Preserve the public payload and do not relay private diagnostic ownership.
-        result.result_type = Some(ResultType::COMPLETE);
-        result.meta = None;
-        self.telemetry.record_outcome_with_diagnostics(
-            "analysis-r",
-            tool,
-            started,
-            outcome.as_ref().map(|_| ()),
-            !backend_reported,
-            !backend_reported,
+        Ok(self.complete_response(&tool, started, result, local_rejected))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmcp::model::MetaObject;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_open_file_prerequisite_is_exact_and_scoped() {
+        let result = CallToolResult::error(vec![ContentBlock::text(OPEN_FILE_REQUIRED)]);
+        assert!(Analyzer::legacy_open_required(&result, "list_files", false));
+        assert!(!Analyzer::legacy_open_required(&result, "list_files", true));
+        assert!(!Analyzer::legacy_open_required(
+            &result,
+            "list_tools",
+            false
+        ));
+    }
+
+    #[test]
+    fn rejected_calls_remain_distinct_from_runtime_failures() {
+        let result = CallToolResult::error(vec![ContentBlock::text("failure")]);
+        assert!(matches!(
+            Analyzer::classify_result(&result, true),
+            Err(HandError::Invalid(_))
+        ));
+        assert!(matches!(
+            Analyzer::classify_result(&result, false),
+            Err(HandError::Runtime(_))
+        ));
+    }
+
+    fn reported_error() -> CallToolResult {
+        let mut result = CallToolResult::error(vec![ContentBlock::text("failure")]);
+        let mut meta = MetaObject::new();
+        meta.0
+            .insert("briareus.outcome".into(), json!("caller_rejected"));
+        meta.0
+            .insert("briareus.diagnostic_owner".into(), json!(true));
+        result.meta = Some(meta);
+        result
+    }
+
+    #[test]
+    fn backend_diagnostics_are_only_suppressed_for_explicit_ownership() {
+        let mut result = reported_error();
+        assert_eq!(
+            Analyzer::outcome_metadata(&result),
+            (Some("caller_rejected"), true)
         );
-        Ok(CallToolResponse::Complete(result))
+        result
+            .meta
+            .as_mut()
+            .unwrap()
+            .0
+            .remove("briareus.diagnostic_owner");
+        assert_eq!(
+            Analyzer::outcome_metadata(&result),
+            (Some("caller_rejected"), false)
+        );
     }
 }
