@@ -108,7 +108,9 @@ these metadata defaults when both are configured. Empty fields use the
 identity resolved from that account. Authorize before creating commits, and reauthorize existing checkouts
 after a policy change; credentials and provider permissions remain independent. See the
 [common Git authorization contract](https://github.com/KobaProduction/Briareus/blob/v1/shared/git/README.md#local-git-transport)
-for linked-worktree conflict checks and credential scope.
+for linked-worktree credential scope and safe reauthorization after an MCP reconnect.
+Account UUIDs are not pinned to the checkout; every managed push selects and
+reauthorizes the current account before using local Git.
 
 ## Native runtime and tests
 

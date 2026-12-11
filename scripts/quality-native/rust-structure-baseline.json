@@ -505,12 +505,6 @@
       "max_nesting": 2,
       "args": 3
     },
-    "services/hands/svc/github/src/provider/local_git.rs::GitHub::local_repository#0": {
-      "lines": 97,
-      "branch_score": 21,
-      "max_nesting": 3,
-      "args": 4
-    },
     "services/hands/svc/github/src/provider/mutation.rs::GitHub::mutate_repository#0": {
       "lines": 298,
       "branch_score": 63,
@@ -552,12 +546,6 @@
       "branch_score": 12,
       "max_nesting": 2,
       "args": 3
-    },
-    "services/hands/svc/gitlab/src/provider/local_git.rs::GitLab::local_repository#0": {
-      "lines": 92,
-      "branch_score": 17,
-      "max_nesting": 3,
-      "args": 4
     },
     "services/hands/svc/gitlab/src/provider/mutation.rs::GitLab::mutate_repository#0": {
       "lines": 195,
@@ -752,13 +740,13 @@
       "args": 2
     },
     "shared/git/src/local_git.rs::LocalGit::push#0": {
-      "lines": 112,
+      "lines": 111,
       "branch_score": 23,
       "max_nesting": 3,
       "args": 6
     },
     "shared/git/src/local_git.rs::tests::native_git_checkout_authorize_push_lease_and_guards#0": {
-      "lines": 499,
+      "lines": 487,
       "branch_score": 5,
       "max_nesting": 2,
       "args": 0

@@ -288,7 +288,6 @@ impl<'a> Execution<'a> {
         };
         for (name, value) in [
             (key, p.repository.as_str()),
-            ("accountId", &p.account_id),
             ("transportAuthorized", "true"),
         ] {
             let config = format!("koba.{}.{name}", p.provider);

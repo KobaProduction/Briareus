@@ -47,7 +47,8 @@ a missing tool fails the push rather than skipping a check. No Python or uv
 is added to the native provider image. The optional Server uses its existing
 toolchain, process limits and bounded output. Provider credentials remain in
 the authorized common Git directory; no credential value or arbitrary shell
-command is sent to Server. Server rechecks the account binding, both remote
+command is sent to Server. The provider verifies the selected account for each
+managed push. Server independently rechecks the repository binding, both remote
 URLs, HEAD and the effective hook digests before execution and verifies the
 intended remote ref after success.
 
@@ -78,12 +79,15 @@ before reporting `authorized=true`. The result includes `git_identity` with
 name, email, verified author/committer flags, source (`account_settings` or `provider_account`)
 and common-directory scope.
 It does not alter global Git configuration or existing commits. Explicit Git
-command/environment overrides remain the caller's responsibility. Different
-accounts cannot silently replace an existing binding while linked
-worktrees exist; coordinate the switch. Worktree-specific identity/credential
-overrides are rejected rather than overwritten. Concurrent authorizations in
-one Hand are serialized; separate arbitrary Git configuration edits are not
-part of this transaction. The policy is read on each authorization/refresh;
+command/environment overrides remain the caller's responsibility. Selected account UUIDs are **not pinned** in Git configuration. Reauthorization
+replaces an expired credential or a reconnected MCP account even when the
+checkout has linked worktrees; it also removes the old account-ID key if
+present. Each managed push first resolves the selected provider account,
+verifies its current policy and identity, and refreshes its credential. Remote
+repository verification, protected-branch policy and project hooks continue
+to be enforced. Worktree-specific identity/credential overrides are rejected
+rather than overwritten. Concurrent authorizations in one Hand are serialized;
+separate arbitrary Git configuration edits are not part of this transaction. The policy is read on each authorization/refresh;
 no MCP argument can override it. The private policy endpoint supports an
 opt-in account-scoped projection (`include_commit_identity=true&account_id=<selector>`),
 with the immutable account ID checked against credential resolution. A nonempty

@@ -37,7 +37,7 @@
     "docs/hands/troubleshooting/coolify.md": "4be84279d27a15e2b7a7289090351b65ad4c9a7a2bf8c085ff1288f5e7288b36",
     "docs/hands/troubleshooting/runtime.md": "39e8668a7935838951c0d29ac2c8d9100370b549341d4bac1945892bec160738",
     "docs/hands/troubleshooting/server.md": "23c2b0217516977e8e772d02186cc3395e3b0db937fed839044e2495d551498e",
-    "docs/hands/troubleshooting/source-control.md": "20aa0a9f892531c9a435216c0c9e562cb164b58ed79230cac4a28c8f510570da",
+    "docs/hands/troubleshooting/source-control.md": "aaaa90e4c5f4644c1b3309924e0173804f4764f494edddbffc4fa5c92e312732",
     "docs/mcp-connections.md": "e5619844ebcc586f8d6e03caf786ed10cde80e6177432676a1ad5123ba412fe2",
     "docs/oauth-chatgpt.md": "2a597cbdb22853f359c4398249dd0229948dba5c6778457b1baa9038725abc27",
     "docs/oidc.md": "757da2bb7376236f056e0ab20ade52683e330eec06eb5e2e03c05b6267b5bf7b",
@@ -71,7 +71,7 @@
     "services/hands/serena/README.md": "712ace6565805e718160e743898c25ee0be18817d4aca33340e44531f790c954",
     "services/hands/server/README.md": "299c6b0ecf76dfb9fc8aed6ec2bfd5937e10796a8f0ba3e0f3c37d30af60d843",
     "services/hands/skills-manager/README.md": "5a6bac4f56dda7a0a20050149d7ee070b08cadd582d7dcb51560d17470873e19",
-    "services/hands/svc/github/README.md": "417b44c8f6fde38ba2423256a7eea688360e412b08a17a58f17048ad83ccabac",
+    "services/hands/svc/github/README.md": "f9499401c948486f846fefa8c56c675a8384cd85dccdc4419627c36e5c7774e3",
     "services/hands/svc/gitlab/README.md": "25305f6f921234a46e854c6933403543ecb46d9b79795b5d6a332ef7a701533f",
     "services/hands/web/playwright/README.md": "74663d6cd3cc2a7b9f5a06c3dce36a045d4f82aea10657c6d957aa0eaaa7b7fa"
   },
@@ -111,7 +111,7 @@
     "docs/hands/troubleshooting/coolify.md": "4be84279d27a15e2b7a7289090351b65ad4c9a7a2bf8c085ff1288f5e7288b36",
     "docs/hands/troubleshooting/runtime.md": "39e8668a7935838951c0d29ac2c8d9100370b549341d4bac1945892bec160738",
     "docs/hands/troubleshooting/server.md": "23c2b0217516977e8e772d02186cc3395e3b0db937fed839044e2495d551498e",
-    "docs/hands/troubleshooting/source-control.md": "20aa0a9f892531c9a435216c0c9e562cb164b58ed79230cac4a28c8f510570da",
+    "docs/hands/troubleshooting/source-control.md": "aaaa90e4c5f4644c1b3309924e0173804f4764f494edddbffc4fa5c92e312732",
     "docs/mcp-connections.md": "56609233464baea9c8ff0a2e661443eab7da0aa78a46e18558318bc5fa5956f6",
     "docs/oauth-chatgpt.md": "2a597cbdb22853f359c4398249dd0229948dba5c6778457b1baa9038725abc27",
     "docs/oidc.md": "757da2bb7376236f056e0ab20ade52683e330eec06eb5e2e03c05b6267b5bf7b",
@@ -145,7 +145,7 @@
     "services/hands/serena/README.md": "58e78119635a66972360c66691c9ea7571d559f48d90c83648a60c915d5db97f",
     "services/hands/server/README.md": "db91e0a3d5892d7f725e3ad597ee989b1b2db6e736b47fe376f844c3fa795038",
     "services/hands/skills-manager/README.md": "5a6bac4f56dda7a0a20050149d7ee070b08cadd582d7dcb51560d17470873e19",
-    "services/hands/svc/github/README.md": "0636f5ddb4a34d060b7d6ca245f8b5fdbcfef3a0155ed65e1b97d91d0027c2da",
+    "services/hands/svc/github/README.md": "1806dc9852b0a0af0dd2561b5ec6268f1cfa107c7ef7561af39333df97fd9199",
     "services/hands/svc/gitlab/README.md": "35f036b30332838fc6bdad60e1b5bd6b83f461b185324075b44b164e48374029",
     "services/hands/web/playwright/README.md": "d2b00b785e083642b078aba5aaecb7767acb32cf58bdac3c77ca1180a95be12f"
   }

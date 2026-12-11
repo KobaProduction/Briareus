@@ -980,29 +980,10 @@ cat > "$input"
         git(target, &["config", "--local", "--replace-all", key, value]).await?;
         Ok(())
     }
-    // Linked worktrees intentionally share the provider credential binding.
-    // Do not change the selected identity underneath other worktrees, or claim
-    // success when a worktree-specific configuration shadows that binding.
-    async fn identity_preflight(&self, target: &Path, a: &Authority<'_>) -> Result<(), HandError> {
-        let prefix = self.prefix();
-        let prior = optional(
-            target,
-            &["config", "--local", "--get", &format!("{prefix}accountId")],
-        )
-        .await?;
-        if !prior.is_empty() && prior != a.account_id {
-            let trees = git(target, &["worktree", "list", "--porcelain"]).await?;
-            if trees
-                .lines()
-                .filter(|line| line.starts_with("worktree "))
-                .count()
-                > 1
-            {
-                return Err(invalid(
-                    "linked worktrees share Git authorization; coordinate an account switch before changing their credentials",
-                ));
-            }
-        }
+    // Linked worktrees share common Git credentials. Reconnecting a provider or
+    // changing the selected account must not require deleting those worktrees.
+    // Worktree-specific overrides still cannot shadow managed credentials.
+    async fn identity_preflight(&self, target: &Path) -> Result<(), HandError> {
         if optional(
             target,
             &[
@@ -1065,7 +1046,7 @@ cat > "$input"
                 "provider did not return a usable Git commit name and email",
             ));
         }
-        self.identity_preflight(&target, &a).await?;
+        self.identity_preflight(&target).await?;
         let prefix = self.prefix();
         let credential = common.join(self.credential_file());
         fs::create_dir_all(hook.parent().ok_or(HandError::Configuration)?).map_err(io_error)?;
@@ -1090,9 +1071,21 @@ cat > "$input"
             ("credential.helper".into(), helper.as_str()),
             ("credential.useHttpPath".into(), "true"),
             (format!("{prefix}{}", self.resource_key()), a.repository),
-            (format!("{prefix}accountId"), a.account_id),
         ] {
             Self::config(&target, &k, v).await?;
+        }
+        // Retire the obsolete account UUID pin from existing checkouts.
+        // Provider selection is verified afresh by the owning Hand.
+        let old_account_key = format!("{prefix}accountId");
+        if !optional(&target, &["config", "--local", "--get", &old_account_key])
+            .await?
+            .is_empty()
+        {
+            git(
+                &target,
+                &["config", "--local", "--unset-all", &old_account_key],
+            )
+            .await?;
         }
         self.check_remote(&target, remote, &[a.url.to_owned()])
             .await?;
@@ -1117,7 +1110,6 @@ cat > "$input"
         let prefix = self.prefix();
         for (key, value) in [
             (self.resource_key(), repository),
-            ("accountId", account_id),
             ("transportAuthorized", "true"),
         ] {
             if optional(
@@ -1397,6 +1389,56 @@ mod tests {
         task.abort();
     }
 
+    async fn assert_linked_reauthorization(
+        local: &LocalGit<'_>,
+        linked_destination: &str,
+        target: &Path,
+        linked_path: &Path,
+        credential_path: &Path,
+        authority: Authority<'_>,
+    ) -> Vec<u8> {
+        let before = fs::read(credential_path).unwrap();
+        // Simulate a persisted UUID from an older MCP connection.
+        let old_account_key = format!("{}accountId", local.prefix());
+        git(
+            target,
+            &["config", "--local", &old_account_key, "retired-account"],
+        )
+        .await
+        .unwrap();
+        local
+            .authorize(
+                linked_destination,
+                "origin",
+                Authority {
+                    account_id: "another-account",
+                    name: "Other User",
+                    email: "other@example.test",
+                    credential: "https://oauth2:another-fixture-secret@example.test/team/repo.git",
+                    ..authority
+                },
+            )
+            .await
+            .unwrap();
+        assert_ne!(fs::read(credential_path).unwrap(), before);
+        assert_eq!(
+            optional(
+                linked_path,
+                &["config", "--local", "--get", &old_account_key]
+            )
+            .await
+            .unwrap(),
+            ""
+        );
+        LocalGit::verify_identity(target, "Other User", "other@example.test")
+            .await
+            .unwrap();
+        LocalGit::verify_identity(linked_path, "Other User", "other@example.test")
+            .await
+            .unwrap();
+        fs::read(credential_path).unwrap()
+    }
+
     #[tokio::test]
     async fn native_git_checkout_authorize_push_lease_and_guards() {
         let temp = Temp::new();
@@ -1588,7 +1630,7 @@ test ! -f "$common/deny-project"
             };
             assert!(
                 local
-                    .push(&push("main", ""), "wrong-account", "team/repo", &url, false)
+                    .push(&push("main", ""), "fixture", "another/repo", &url, false)
                     .await
                     .is_err()
             );
@@ -1755,27 +1797,15 @@ test ! -f "$common/deny-project"
                 .authorize(&linked_push.destination, "origin", authority())
                 .await
                 .unwrap();
-            let other = Authority {
-                account_id: "another-account",
-                name: "Other User",
-                email: "other@example.test",
-                credential: "https://oauth2:another-fixture-secret@example.test/team/repo.git",
-                ..authority()
-            };
-            let prior_credential = fs::read(&credential_path).unwrap();
-            assert!(
-                unreserved
-                    .authorize(&linked_push.destination, "origin", other)
-                    .await
-                    .is_err()
-            );
-            assert_eq!(fs::read(&credential_path).unwrap(), prior_credential);
-            LocalGit::verify_identity(&target, "Fixture", "fixture@example.test")
-                .await
-                .unwrap();
-            LocalGit::verify_identity(&linked_path, "Fixture", "fixture@example.test")
-                .await
-                .unwrap();
+            let prior_credential = assert_linked_reauthorization(
+                &unreserved,
+                &linked_push.destination,
+                &target,
+                &linked_path,
+                &credential_path,
+                authority(),
+            )
+            .await;
             git(
                 &target,
                 &["config", "--local", "extensions.worktreeConfig", "true"],

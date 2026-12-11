@@ -84,6 +84,46 @@ impl GitLab {
         });
         Ok(result)
     }
+    async fn push_selected(
+        &self,
+        local: &LocalGit<'_>,
+        account: &ResolvedAccount,
+        project: &str,
+        url: &str,
+        v: &briareus_git::local_git::Push,
+        identity: &CommitIdentity,
+    ) -> Result<Value, HandError> {
+        // Selected account resolution and credential refresh happen before
+        // a push; no stale account ID in common Git state can block it.
+        self.authorize_checkout(
+            local,
+            account,
+            project,
+            (&v.destination, &v.remote),
+            url,
+            identity,
+        )
+        .await?;
+        match local.push(v, &account.id, project, url, false).await? {
+            PushResult::Done(result) => Ok(result),
+            PushResult::RefreshRequired => {
+                self.authorize_checkout(
+                    local,
+                    account,
+                    project,
+                    (&v.destination, &v.remote),
+                    url,
+                    identity,
+                )
+                .await?;
+                match local.push(v, &account.id, project, url, true).await? {
+                    PushResult::Done(result) => Ok(result),
+                    PushResult::RefreshRequired => Err(HandError::Forbidden),
+                }
+            }
+        }
+    }
+
     pub(super) async fn local_repository<D: AccountDirectory>(
         &self,
         directory: &D,
@@ -160,24 +200,8 @@ impl GitLab {
             LocalOperation::Push(v) => {
                 let account = account.ok_or(HandError::Forbidden)?;
                 identity.require_account(&account.id)?;
-                match local.push(&v, &account.id, &project, &url, false).await? {
-                    PushResult::Done(r) => Ok(r),
-                    PushResult::RefreshRequired => {
-                        self.authorize_checkout(
-                            &local,
-                            &account,
-                            &project,
-                            (&v.destination, &v.remote),
-                            &url,
-                            identity,
-                        )
-                        .await?;
-                        match local.push(&v, &account.id, &project, &url, true).await? {
-                            PushResult::Done(r) => Ok(r),
-                            PushResult::RefreshRequired => Err(HandError::Forbidden),
-                        }
-                    }
-                }
+                self.push_selected(&local, &account, &project, &url, &v, identity)
+                    .await
             }
         }
     }

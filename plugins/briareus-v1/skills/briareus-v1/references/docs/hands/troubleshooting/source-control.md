@@ -17,8 +17,11 @@ MCP credentials.
 branch, effective provider permissions, and whether the canonical checkout
 already exists. When needed use the corresponding Briareus
 `authorize_local_git` helper for the **existing** checkout. Do not
-paste tokens into commands, remotes, logs or files. An auth/network failure
-is not proof that a PR/MR is required.
+paste tokens into commands, remotes, logs or files. A reconnected MCP account
+can replace stale local authorization even if other linked worktrees exist;
+old account UUIDs are not a publication prerequisite. Worktree-specific
+identity/credential overrides still require explicit reconciliation.
+An auth/network failure is not proof that a PR/MR is required.
 
 ## Branch name is mistaken for a policy
 

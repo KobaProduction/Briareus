@@ -104,6 +104,49 @@ impl GitHub {
         });
         Ok(result)
     }
+    async fn push_selected(
+        &self,
+        local: &LocalGit<'_>,
+        account: &ResolvedAccount,
+        repository: &str,
+        url: &str,
+        v: &briareus_git::local_git::Push,
+        identity: &CommitIdentity,
+    ) -> Result<Value, HandError> {
+        if !v.branch.trim().is_empty() {
+            require_branch(&v.branch, &self.protected_branches)?;
+        }
+        // Each push uses current provider credentials, never the previous
+        // locally authorized account or its potentially expired token.
+        self.authorize_checkout(
+            local,
+            account,
+            repository,
+            (&v.destination, &v.remote),
+            url,
+            identity,
+        )
+        .await?;
+        match local.push(v, &account.id, repository, url, false).await? {
+            PushResult::Done(result) => Ok(result),
+            PushResult::RefreshRequired => {
+                self.authorize_checkout(
+                    local,
+                    account,
+                    repository,
+                    (&v.destination, &v.remote),
+                    url,
+                    identity,
+                )
+                .await?;
+                match local.push(v, &account.id, repository, url, true).await? {
+                    PushResult::Done(result) => Ok(result),
+                    PushResult::RefreshRequired => Err(HandError::Forbidden),
+                }
+            }
+        }
+    }
+
     pub(super) async fn local_repository<D: AccountDirectory>(
         &self,
         directory: &D,
@@ -179,30 +222,8 @@ impl GitHub {
             LocalOperation::Push(v) => {
                 let account = account.ok_or(HandError::Forbidden)?;
                 identity.require_account(&account.id)?;
-                if !v.branch.trim().is_empty() {
-                    require_branch(&v.branch, &self.protected_branches)?;
-                }
-                match local
-                    .push(&v, &account.id, &repository, &url, false)
-                    .await?
-                {
-                    PushResult::Done(r) => Ok(r),
-                    PushResult::RefreshRequired => {
-                        self.authorize_checkout(
-                            &local,
-                            &account,
-                            &repository,
-                            (&v.destination, &v.remote),
-                            &url,
-                            identity,
-                        )
-                        .await?;
-                        match local.push(&v, &account.id, &repository, &url, true).await? {
-                            PushResult::Done(r) => Ok(r),
-                            PushResult::RefreshRequired => Err(HandError::Forbidden),
-                        }
-                    }
-                }
+                self.push_selected(&local, &account, &repository, &url, &v, identity)
+                    .await
             }
         }
     }
