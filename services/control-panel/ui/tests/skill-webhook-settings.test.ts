@@ -6,8 +6,8 @@ const source: SourceInfo = {
   source: { id: "ai-agent-workflow", kind: "github", repository: "KobaProduction/ai-agent-workflow", marketplace_root: "" },
   generation: 4,
   active: "active-import",
-  settings: { enabled: true, disabled_packages: [], disabled_skills: [], public_skills: [], mandatory: [] },
-  revisions: [{ digest: "active-import", commit: "a".repeat(40), parent_revision: null, approved: true, packages: 1, skills: 1 }],
+  settings: { enabled: true, disabled_packages: [], disabled_skills: [] },
+  commit: "a".repeat(40),
 }
 const config: SkillWebhookInfo = {
   source: source.source.id,
@@ -56,10 +56,7 @@ test("webhook secret can be saved before activation without misleadingly enablin
   const disabled = { ...source, settings: { ...source.settings, enabled: false } }
   expect(webhookAutoUpdateEligible(disabled)).toBe(false)
   expect(canSaveWebhookSettings(config, true, false, "main", generatedSecret)).toBe(true)
-  const edited = { ...source, revisions: [{ ...source.revisions[0]!, parent_revision: "previous" }] }
-  expect(webhookAutoUpdateEligible(edited)).toBe(true)
   expect(webhookAutoUpdateEligible({ ...source, active: null })).toBe(false)
-  expect(webhookAutoUpdateEligible({ ...source, revisions: [{ ...source.revisions[0]!, approved: false }] })).toBe(false)
 })
 
 test("webhook branch and secret are validated before submission", () => {

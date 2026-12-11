@@ -59,22 +59,6 @@ async fn main() -> anyhow::Result<()> {
             println!("Initialized empty Skills Manager registry");
             return Ok(());
         }
-        [arg] if arg == "--migrate-legacy" => {
-            let Database::Sqlite(_) = &db else {
-                anyhow::bail!("PostgreSQL transfers during normal owner startup");
-            };
-            let path = std::env::var("SKILLS_LEGACY_SQLITE_PATH")?;
-            anyhow::ensure!(!path.is_empty(), "legacy SQLite path required");
-            let legacy = Database::connect(DatabaseSettings::Sqlite(path.into())).await?;
-            let counts = SkillStore::copy_legacy(&legacy, &db).await?;
-            legacy.close().await;
-            db.close().await;
-            println!(
-                "Transferred {} sources and {} revisions",
-                counts.0, counts.1
-            );
-            return Ok(());
-        }
         [] => {}
         _ => anyhow::bail!("unknown Skills Manager command"),
     }
@@ -83,7 +67,6 @@ async fn main() -> anyhow::Result<()> {
         SkillStore::prepare_postgres(&db).await?;
     }
     db.require_ready().await?;
-    db.prepare_delegation().await?;
     db.prepare_webhooks().await?;
     let store = SkillStore::new(db.clone());
     let telemetry =

@@ -87,7 +87,7 @@ impl SkillsClient {
         let status = response.status();
         let download = archive && status.is_success();
         let max_response = if download {
-            briareus_skills_contracts::MAX_SKILL_EXPORT_BYTES
+            briareus_skills_contracts::MAX_SKILLS_PROXY_BYTES
         } else {
             MAX_RESPONSE
         };

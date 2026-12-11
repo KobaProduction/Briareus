@@ -17,22 +17,18 @@ const { i18n } = await import("@/shared/i18n")
 const { default: SkillsPage } = await import("@/pages/services/knowledge/skills-manager/SkillsManagerPage.vue")
 const { default: ConfirmationHost } = await import("@/shared/ui/ConfirmationHost.vue")
 const revision = "a".repeat(64)
-const activeSettings = { enabled: true, disabled_packages: [] as string[], disabled_skills: [] as string[], mandatory: [], public_skills: [] }
+const activeSettings = { enabled: true, disabled_packages: [] as string[], disabled_skills: [] as string[] }
 let sources: SourceInfo[] = [
   { source: { id: "ai-agent-workflow", kind: "github", repository: "ArthurKoba/ai-agent-workflow", marketplace_root: "" },
-    generation: 10, active: revision, settings: { ...activeSettings },
-    revisions: [{ digest: revision, commit: "3".repeat(40), parent_revision: null, approved: true, packages: 2, skills: 3 }] },
-  { source: { id: "local-library", kind: "local", repository: "", marketplace_root: "" },
-    generation: 2, active: "b".repeat(64), settings: { ...activeSettings },
-    revisions: [{ digest: "b".repeat(64), commit: null, parent_revision: null, approved: true, packages: 1, skills: 1 }] },
+    generation: 10, active: revision, settings: { ...activeSettings }, commit: "3".repeat(40) },
+
 ]
 const skills: Record<string, SkillSummary[]> = {
   "ai-agent-workflow": [
-    { source: "ai-agent-workflow", package: "agent-tools", name: "skill-authoring", description: "Author and validate reusable agent workflows.", package_version: "1", revision, commit: "3".repeat(40), parent_revision: null, public: false },
-    { source: "ai-agent-workflow", package: "agent-tools", name: "interface-review", description: "Review interface design on mobile and desktop.", package_version: "1", revision, commit: "3".repeat(40), parent_revision: null, public: false },
-    { source: "ai-agent-workflow", package: "system-notes", name: "deployment", description: "Deployment safety checks.", package_version: "1", revision, commit: "3".repeat(40), parent_revision: null, public: false },
+    { source: "ai-agent-workflow", package: "agent-tools", name: "skill-authoring", description: "Author and validate reusable agent workflows.", package_version: "1", revision, commit: "3".repeat(40) },
+    { source: "ai-agent-workflow", package: "agent-tools", name: "interface-review", description: "Review interface design on mobile and desktop.", package_version: "1", revision, commit: "3".repeat(40) },
+    { source: "ai-agent-workflow", package: "system-notes", name: "deployment", description: "Deployment safety checks.", package_version: "1", revision, commit: "3".repeat(40) },
   ],
-  "local-library": [{ source: "local-library", package: "local", name: "legacy", description: "Existing local skill is preserved but cannot be edited.", package_version: "1", revision: "b".repeat(64), commit: null, parent_revision: null, public: false }],
 }
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const fixture = { loads: 0, imports: 0, changes: 0, syncs: 0, setLocale: (locale: "ru" | "en") => { i18n.global.locale.value = locale }, snapshot: () => clone(sources) }
@@ -40,13 +36,12 @@ Object.assign(window, { skillsUxFixture: fixture })
 skillsApi.list = async () => { fixture.loads++; return clone(sources) }
 skillsApi.review = async source => clone(skills[source] ?? [])
 skillsApi.create = async (spec: SourceSpec) => {
-  const item: SourceInfo = { source: clone(spec), generation: 0, active: null, settings: { ...activeSettings, enabled: false }, revisions: [] }
+  const item: SourceInfo = { source: clone(spec), generation: 0, active: null, settings: { ...activeSettings, enabled: false }, commit: null }
   sources.push(item); return clone(item)
 }
 skillsApi.importGithub = async source => {
   fixture.imports++
-  const next = { ...source, generation: source.generation + 3, active: revision, settings: { ...source.settings, enabled: true },
-    revisions: [{ digest: revision, commit: "3".repeat(40), parent_revision: null, approved: true, packages: 2, skills: 3 }] }
+  const next = { ...source, generation: source.generation + 3, active: revision, settings: { ...source.settings, enabled: true }, commit: "3".repeat(40) }
   sources = sources.map(item => item.source.id === source.source.id ? next : item)
   skills[source.source.id] = clone(skills["ai-agent-workflow"])
   return clone(next)

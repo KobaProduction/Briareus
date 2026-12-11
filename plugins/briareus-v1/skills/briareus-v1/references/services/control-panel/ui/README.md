@@ -415,35 +415,18 @@ unchanged.
 
 ### Skills Manager administration
 
-The Knowledge / Skills Manager screen is intentionally a **single focused
-catalog**, not an MCP skill authoring environment. The operator connects a
-public GitHub library, sees its packages and skill descriptions, enables or
-disables source/packages/skills, and optionally configures signed webhook
-updates or presses **Update library**. Imported content is authored in GitHub;
-no local editor, approval/revision UI, mandatory policy management,
-per-client permission grants, ZIP exporter, or plugin installation is exposed.
+The Knowledge/Skills Manager screen is one GitHub library catalog. It registers
+repositories, imports or syncs current content and toggles visibility for the
+library, packages and skills. No local skill editor, revisions, policies,
+client permissions, ZIP export or Marketplace installation exists. The
+Reka Select discovers source IDs dynamically; none are hardcoded.
 
-A source can be registered before its import succeeds. The UI offers a retry
-for unimported GitHub sources; a successful import validates one upstream
-snapshot and atomically activates/enables it. Existing local libraries are
-visible read-only and can have their existing availability toggled, but no
-new local libraries or skills can be authored. Revision digests and legacy
-policy state remain in owner storage for integrity and recovery.
-
-Source selection is a dynamic Reka UI Select component, built with the
-existing semantic Tailwind tokens and keyboard-accessible primitives. It
-lists source IDs from the owner response; no source name is hardcoded. The
-Skills Manager MCP itself publishes only five read tools, so removing the UI
-controls does not leave delegated write operations exposed to agents.
-
-The full HTTPS webhook URL uses the authenticated Gateway node origin; the
-signing secret remains write-only and the previously persisted auto-update
-choice is preserved. The independent webhook worker continues without a
-running Control Panel. UI acceptance requires RU/EN and wide/320–390px
-browser states, source search, package/skill toggles, import failure/retry,
-state reconciliation and no viewport-wide overflow. The isolated browser
-fixture is synthetic and never a substitute for connected production login.
-
+The Hand stores only one current active content tree per GitHub source, with
+atomic replacement on validated updates. An optional signed webhook and an
+independent Hand-owned periodic check (default 60 minutes) keep that tree up
+to date. The Control Panel edits only interval, webhook and visibility settings.
+The signing secret remains write-only; the HTTP UI does not poll GitHub.
+Read-only MCP consumers do not require the Control Panel to be running.
 
 ### SigNoz alert permissions
 

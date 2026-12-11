@@ -252,7 +252,6 @@ impl Fixture {
         .await
         .unwrap();
         skills_db.initialize_empty().await.unwrap();
-        skills_db.prepare_delegation().await.unwrap();
         let skills_store = briareus_skills_registry::SkillStore::new(skills_db);
         let (skills_origin, t4) =
             serve(briareus_skills_registry::routes::router(skills_store.clone(), SERVICE).unwrap())
@@ -1384,7 +1383,7 @@ async fn server_panel_wire() {
 mod fanout;
 
 async fn seed_approved_skills_fixture(f: &Fixture) -> String {
-    use briareus_skills_registry::{Settings, SourceSpec, import_files};
+    use briareus_skills_registry::{SourceSpec, import_files};
     use std::collections::BTreeMap;
     let create = json!({"id":"fixture","kind":"github","repository":"example/workflows","marketplace_root":""});
     let created = f
@@ -1404,25 +1403,12 @@ async fn seed_approved_skills_fixture(f: &Fixture) -> String {
     ].into_iter().map(|(k,v)|(k.to_owned(),v.as_bytes().to_vec())).collect();
     let snapshot = import_files(spec, "b".repeat(40), files).unwrap();
     let digest = snapshot.digest().unwrap();
-    f.skills_store
-        .stage_snapshot("fixture", 0, snapshot)
+    let stored = f
+        .skills_store
+        .replace_content("fixture", 0, snapshot)
         .await
         .unwrap();
-    f.skills_store
-        .activate("fixture", 1, digest.clone())
-        .await
-        .unwrap();
-    f.skills_store
-        .configure(
-            "fixture",
-            2,
-            Settings {
-                enabled: true,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+    assert_eq!(stored.active.as_deref(), Some(digest.as_str()));
     digest
 }
 
@@ -1490,7 +1476,7 @@ async fn check_skills_disable(f: &Fixture, digest: &str) {
         format!("{private}/fixture/read?revision={digest}&package=fixture&name=demo&path=SKILL.md");
     let visibility = "/skills/sources/fixture/visibility";
     let disabled = f.mutate(reqwest::Method::PUT,visibility,
-        json!({"generation":3,"target":{"kind":"skill","package":"fixture","name":"demo"},"enabled":false}),StatusCode::OK).await;
+        json!({"generation":1,"target":{"kind":"skill","package":"fixture","name":"demo"},"enabled":false}),StatusCode::OK).await;
     assert_eq!(
         disabled["settings"]["disabled_skills"],
         json!(["fixture/demo"])
@@ -1508,18 +1494,18 @@ async fn check_skills_disable(f: &Fixture, digest: &str) {
         .unwrap();
     assert_eq!(result["skills"], json!([]));
     f.mutate(reqwest::Method::PUT,visibility,
-        json!({"generation":4,"target":{"kind":"skill","package":"fixture","name":"demo"},"enabled":true}),StatusCode::OK).await;
+        json!({"generation":2,"target":{"kind":"skill","package":"fixture","name":"demo"},"enabled":true}),StatusCode::OK).await;
     f.mutate(
         reqwest::Method::PUT,
         visibility,
-        json!({"generation":5,"target":{"kind":"package","package":"fixture"},"enabled":false}),
+        json!({"generation":3,"target":{"kind":"package","package":"fixture"},"enabled":false}),
         StatusCode::OK,
     )
     .await;
     f.mutate(
         reqwest::Method::PUT,
         visibility,
-        json!({"generation":6,"target":{"kind":"source"},"enabled":false}),
+        json!({"generation":4,"target":{"kind":"source"},"enabled":false}),
         StatusCode::OK,
     )
     .await;
@@ -1542,14 +1528,14 @@ async fn check_skills_reenable(f: &Fixture) {
     f.mutate(
         reqwest::Method::PUT,
         visibility,
-        json!({"generation":7,"target":{"kind":"source"},"enabled":true}),
+        json!({"generation":5,"target":{"kind":"source"},"enabled":true}),
         StatusCode::OK,
     )
     .await;
     f.mutate(
         reqwest::Method::PUT,
         visibility,
-        json!({"generation":8,"target":{"kind":"package","package":"fixture"},"enabled":true}),
+        json!({"generation":6,"target":{"kind":"package","package":"fixture"},"enabled":true}),
         StatusCode::OK,
     )
     .await;
@@ -1565,15 +1551,15 @@ async fn check_skills_reenable(f: &Fixture) {
         .unwrap();
     assert_eq!(visible["skills"].as_array().unwrap().len(), 1);
     f.mutate(reqwest::Method::PUT,visibility,
-        json!({"generation":9,"target":{"kind":"package","package":"not-in-source"},"enabled":true}),StatusCode::NOT_FOUND).await;
+        json!({"generation":7,"target":{"kind":"package","package":"not-in-source"},"enabled":true}),StatusCode::NOT_FOUND).await;
     f.mutate(
         reqwest::Method::PUT,
         visibility,
-        json!({"generation":8,"target":{"kind":"source"},"enabled":true}),
+        json!({"generation":6,"target":{"kind":"source"},"enabled":true}),
         StatusCode::CONFLICT,
     )
     .await;
-    assert_eq!(f.skills_store.info("fixture").await.unwrap().generation, 9);
+    assert_eq!(f.skills_store.info("fixture").await.unwrap().generation, 7);
 }
 
 #[tokio::test]
@@ -1614,7 +1600,6 @@ async fn skills_retired_local_editor_policy_and_export_routes_fail_closed() {
 async fn skills_mutating_routes_reject_external_bearers_and_fake_operator() {
     use briareus_skills_contracts::*;
     let f = Fixture::start().await;
-    let state = f.skills_store.delegation_state().await.unwrap();
     for (method, path) in [
         (reqwest::Method::GET, "/skills/sources"),
         (reqwest::Method::POST, "/skills/sources/fixture/import"),
@@ -1640,7 +1625,6 @@ async fn skills_mutating_routes_reject_external_bearers_and_fake_operator() {
         .await
         .unwrap();
     assert_eq!(bogus.status(), StatusCode::NOT_FOUND);
-    assert_eq!(f.skills_store.delegation_state().await.unwrap(), state);
     assert_eq!(f.get("/skills/sources").await, json!([]));
 }
 

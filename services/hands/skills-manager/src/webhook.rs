@@ -13,7 +13,7 @@ use axum::{
     routing::post,
 };
 use briareus_skills_registry::{
-    SkillError, SkillStore, git_commit, sha256, slug,
+    SkillError, SkillStore, git_commit, slug,
     webhook_config::{WebhookCrypto, WebhookPublic},
 };
 use hmac::{Hmac, Mac};
@@ -304,7 +304,7 @@ fn category(error: SkillError) -> &'static str {
         SkillError::Limit => "revision_limit",
         SkillError::Disabled => "source_disabled",
         SkillError::InvalidSource | SkillError::Manifest | SkillError::Metadata => "invalid_source",
-        SkillError::Conflict | SkillError::Policy => "policy_conflict",
+        SkillError::Conflict => "update_conflict",
         SkillError::Unavailable => "github_unavailable",
         _ => "registry_unavailable",
     }
@@ -327,9 +327,8 @@ async fn execute_job(
                 && info.settings.enabled =>
         {
             // Fixed, auditable non-human actor label, never an identity grant.
-            let origin = sha256(b"briareus:skills-manager:verified-github-webhook");
             store
-                .sync_github_branch(&job.source_id, info.generation, &config.branch, origin)
+                .sync_github_branch(&job.source_id, info.generation, &config.branch)
                 .await
                 .err()
                 .map(category)

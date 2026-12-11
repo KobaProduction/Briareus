@@ -296,7 +296,6 @@ pub fn import_files(
     Ok(Snapshot {
         source,
         commit: Some(commit),
-        parent_revision: None,
         packages,
     })
 }

@@ -88,6 +88,7 @@ impl Postgres {
             "briareus_native_test_fresh" => "CREATE DATABASE briareus_native_test_fresh",
             "briareus_native_test_adopt" => "CREATE DATABASE briareus_native_test_adopt",
             "briareus_native_test_upgrade" => "CREATE DATABASE briareus_native_test_upgrade",
+            "briareus_native_test_skills" => "CREATE DATABASE briareus_native_test_skills",
             _ => panic!("unexpected fixture database"),
         };
         sqlx::query(create).execute(&admin).await.unwrap();
@@ -226,8 +227,6 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
     policy_contract::exercise(db.clone()).await;
     internal_contract::exercise(db.clone()).await;
     snapshot_contract::exercise(db.clone()).await;
-    let legacy = briareus_skills_registry::database::Database::Postgres(pool.clone());
-    skills_contract::exercise(legacy.clone()).await;
     let target = briareus_skills_registry::database::Database::Postgres(
         PgPoolOptions::new()
             .max_connections(4)
@@ -239,20 +238,11 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
             .await
             .unwrap(),
     );
-    skills_contract::migration(legacy, target.clone()).await;
-    skills_contract::delegated(target.clone()).await;
-    assert!(
-        sqlx::query("UPDATE public.skill_sources SET generation=generation")
-            .execute(&pool)
-            .await
-            .is_err()
-    );
-    assert!(
-        sqlx::query("TRUNCATE public.skill_revisions")
-            .execute(&pool)
-            .await
-            .is_err()
-    );
+    briareus_skills_registry::SkillStore::prepare_postgres(&target)
+        .await
+        .unwrap();
+    target.prepare_webhooks().await.unwrap();
+    skills_contract::exercise(target.clone()).await;
     // Temporary legacy test tables intentionally make the 0009 final shape
     // invalid until reconstructed as an exact older revision for upgrade.
     assert_retired_tables_dropped_transactionally(&db, &pool).await;
@@ -382,4 +372,110 @@ async fn postgres_baseline_fresh_adoption_and_fail_closed() {
             .unwrap();
     assert!(retired_policy);
     db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit disposable local PostgreSQL toolchain"]
+async fn postgres_skills_drops_history_and_preserves_only_current_github() {
+    use briareus_skills_registry::{
+        SkillKey, SkillStore, SourceKind, SourceSpec, database::Database as SkillsDb, import_files,
+    };
+    use std::collections::BTreeMap;
+    let pg = Postgres::start();
+    let pool = pg.database("briareus_native_test_skills").await;
+    sqlx::raw_sql("CREATE SCHEMA skills_manager;
+        CREATE TABLE skills_manager.skills_manager_schema(version VARCHAR(32) PRIMARY KEY NOT NULL);
+        INSERT INTO skills_manager.skills_manager_schema VALUES ('0001_registry');
+        CREATE TABLE skills_manager.skill_sources(id VARCHAR(64) PRIMARY KEY,generation BIGINT NOT NULL,
+            active_revision VARCHAR(64) NOT NULL,metadata_json TEXT NOT NULL);
+        CREATE TABLE skills_manager.skill_revisions(id VARCHAR(129) PRIMARY KEY,source_id VARCHAR(64) NOT NULL,
+            digest VARCHAR(64) NOT NULL,snapshot_json TEXT NOT NULL);
+        CREATE TABLE skills_manager.skill_delegation(id BIGINT PRIMARY KEY,state_json TEXT NOT NULL,version BIGINT NOT NULL);
+    ").execute(&pool).await.unwrap();
+    let spec = SourceSpec {
+        id: "fixture".into(),
+        kind: SourceKind::Github,
+        repository: "Example/Workflow".into(),
+        marketplace_root: String::new(),
+    };
+    let files:BTreeMap<_,_>=[
+        (".agents/plugins/marketplace.json",r#"{"plugins":[{"name":"example","source":{"source":"local","path":"plugins/example"}}]}"#),
+        ("plugins/example/plugin.json",r#"{"name":"example","version":"1","skills":"skills"}"#),
+        ("plugins/example/skills/demo/SKILL.md","---\nname: demo\ndescription: Valid workflow\n---\nCurrent instructions.\n")
+    ].into_iter().map(|(p,s)|(p.to_owned(),s.as_bytes().to_vec())).collect();
+    let snapshot = import_files(spec.clone(), "a".repeat(40), files).unwrap();
+    let digest = snapshot.digest().unwrap();
+    let mut previous = serde_json::to_value(snapshot).unwrap();
+    previous["parent_revision"] = serde_json::Value::Null;
+    let meta = serde_json::json!({"source":spec,"generation":3,"active":digest,
+        "settings":{"enabled":true,"disabled_packages":[],"disabled_skills":[],"mandatory":[],"public_skills":[]},
+        "revisions":[{"digest":digest,"commit":"a".repeat(40),"approved":true,"parent_revision":null,"packages":1,"skills":1}]});
+    sqlx::query("INSERT INTO skills_manager.skill_sources VALUES($1,$2,$3,$4)")
+        .bind("fixture")
+        .bind(3i64)
+        .bind(&digest)
+        .bind(meta.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO skills_manager.skill_revisions VALUES($1,$2,$3,$4)")
+        .bind(format!("fixture:{digest}"))
+        .bind("fixture")
+        .bind(&digest)
+        .bind(previous.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO skills_manager.skill_revisions VALUES($1,$2,$3,$4)")
+        .bind("fixture:draft-placeholder")
+        .bind("fixture")
+        .bind("draft-placeholder")
+        .bind("{}")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let db = SkillsDb::Postgres(
+        PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(
+                (*pool.connect_options())
+                    .clone()
+                    .options([("search_path", "skills_manager")]),
+            )
+            .await
+            .unwrap(),
+    );
+    SkillStore::prepare_postgres(&db).await.unwrap();
+    SkillStore::prepare_postgres(&db).await.unwrap();
+    let store = SkillStore::new(db.clone());
+    let info = store.info("fixture").await.unwrap();
+    assert_eq!(info.generation, 3);
+    assert_eq!(
+        info.commit.as_deref(),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    let current = info.active.unwrap();
+    let key = SkillKey {
+        package: "example".into(),
+        name: "demo".into(),
+    };
+    assert!(
+        store
+            .read("fixture", &current, &key, "SKILL.md", 0, 200)
+            .await
+            .unwrap()
+            .data
+            .contains("Current instructions.")
+    );
+    let old_tables:(bool,bool)=sqlx::query_as("SELECT to_regclass('skills_manager.skill_revisions') IS NULL, to_regclass('skills_manager.skill_delegation') IS NULL")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(old_tables, (true, true));
+    let version: String =
+        sqlx::query_scalar("SELECT version FROM skills_manager.skills_manager_schema")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(version, "0002_current");
+    db.close().await;
+    pool.close().await;
 }

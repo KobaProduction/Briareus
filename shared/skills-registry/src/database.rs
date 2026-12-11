@@ -161,13 +161,13 @@ impl Database {
         }
         .map_err(|_| anyhow!("Skills Manager database is not initialized"))?;
         ensure!(
-            result.as_slice() == ["0001_registry"],
+            result.as_slice() == ["0002_current"],
             "unsupported Skills Manager schema"
         );
         // Verify both owned tables are accessible; never start on a missing table.
         for query in [
             "SELECT count(*) FROM skill_sources",
-            "SELECT count(*) FROM skill_revisions",
+            "SELECT count(*) FROM skill_sources WHERE snapshot_json IS NOT NULL",
         ] {
             let _: i64 = match self {
                 Self::Postgres(p) => sqlx::query_scalar(query).fetch_one(p).await,
@@ -208,50 +208,6 @@ impl Database {
             Self::Postgres(pool) => sqlx::query_scalar(query).fetch_one(pool).await?,
             Self::Sqlite(pool) => sqlx::query_scalar(query).fetch_one(pool).await?,
         };
-        Ok(())
-    }
-
-    /// Additive extension, atomically initialized once. Existing grants are
-    /// never reset when a table or row is malformed or missing.
-    pub async fn prepare_delegation(&self) -> Result<()> {
-        macro_rules! prepare {
-            ($pool:expr, $exists:expr, $lock:expr) => {{
-                let mut tx = $pool.begin().await?;
-                if let Some(command) = $lock {
-                    sqlx::raw_sql(command).execute(&mut *tx).await?;
-                }
-                let exists: bool = sqlx::query_scalar($exists).fetch_one(&mut *tx).await?;
-                if !exists {
-                    sqlx::raw_sql(include_str!("delegation.sql"))
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                let rows: Vec<(i64, String)> = sqlx::query_as(
-                    "SELECT CAST(version AS BIGINT),state_json FROM skill_delegation WHERE id=1",
-                )
-                .fetch_all(&mut *tx)
-                .await?;
-                ensure!(
-                    rows.len() == 1
-                        && rows[0].0 == 1
-                        && crate::delegation::decode(&rows[0].1).is_ok(),
-                    "invalid Skills Manager delegation storage"
-                );
-                tx.commit().await?;
-            }};
-        }
-        match self {
-            Self::Postgres(pool) => prepare!(
-                pool,
-                "SELECT to_regclass('skill_delegation') IS NOT NULL",
-                Some("SELECT pg_advisory_xact_lock(1831647271, 736002)")
-            ),
-            Self::Sqlite(pool) => prepare!(
-                pool,
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_delegation')",
-                None::<&str>
-            ),
-        }
         Ok(())
     }
 

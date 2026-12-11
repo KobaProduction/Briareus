@@ -114,12 +114,7 @@ fn default_enabled() -> bool {
 }
 
 fn source_ready(info: &SourceInfo) -> bool {
-    info.source.kind == SourceKind::Github
-        && info.settings.enabled
-        && info
-            .revisions
-            .iter()
-            .any(|revision| Some(&revision.digest) == info.active.as_ref() && revision.approved)
+    info.source.kind == SourceKind::Github && info.settings.enabled && info.active.is_some()
 }
 
 fn valid_secret(value: &str) -> bool {
@@ -360,7 +355,7 @@ pub(crate) fn admin_routes(
 mod tests {
     use super::*;
     use crate::{
-        RevisionInfo, SourceSpec,
+        SourceSpec,
         database::{Database, DatabaseSettings},
     };
 
@@ -489,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn readiness_requires_enabled_approved_active_snapshot() {
+    fn source_readiness_requires_enabled_current_content() {
         let mut info = SourceInfo {
             source: SourceSpec {
                 id: "fixture".into(),
@@ -499,29 +494,16 @@ mod tests {
             },
             generation: 1,
             active: None,
+            commit: None,
             settings: crate::Settings::default(),
-            revisions: Vec::new(),
         };
         assert!(!source_ready(&info));
-        info.active = Some("approved".into());
-        info.revisions.push(RevisionInfo {
-            digest: "approved".into(),
-            commit: Some("a".repeat(40)),
-            parent_revision: None,
-            approved: true,
-            packages: 1,
-            skills: 1,
-        });
+        info.active = Some("a".repeat(64));
+        info.commit = Some("b".repeat(40));
         info.settings.enabled = true;
         assert!(source_ready(&info));
         info.settings.enabled = false;
         assert!(!source_ready(&info));
-        info.settings.enabled = true;
-        info.revisions[0].approved = false;
-        assert!(!source_ready(&info));
-        info.revisions[0].approved = true;
-        info.revisions[0].parent_revision = Some("original".into());
-        assert!(source_ready(&info));
     }
 
     #[tokio::test]

@@ -2,8 +2,7 @@ import type { SkillWebhookInfo, SourceInfo } from "@/shared/api/skills"
 
 /** Only an enabled and approved GitHub snapshot can auto-sync. Legacy local edits are replaced. */
 export function webhookAutoUpdateEligible(source: SourceInfo): boolean {
-  return source.source.kind === "github" && source.settings.enabled
-    && source.revisions.some(r => r.digest === source.active && r.approved)
+  return source.source.kind === "github" && source.settings.enabled && source.active !== null
 }
 
 /** Keep the saved operator choice; new sources default to automatic updates on. */

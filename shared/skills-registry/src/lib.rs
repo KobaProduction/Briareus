@@ -1,9 +1,6 @@
-//! Skills Manager domain. Skills Manager owns approval and persistence.
+//! Hand-owned current GitHub skills catalog. No drafts or revision history.
 //! Imported files are data, never executed or treated as server instructions.
 pub mod database;
-mod delegation;
-mod editor;
-mod export;
 mod import;
 pub mod polling;
 mod registry;
@@ -13,8 +10,6 @@ pub mod webhook_config;
 pub mod webhook_queue;
 
 pub use briareus_skills_contracts::*;
-pub use delegation::{DelegatedAction, DelegatedMutation};
-pub use editor::DraftEdit;
 pub use import::{fetch_github_archive, import_archive, import_files};
 pub use registry::*;
 pub use store::SkillStore;
@@ -33,7 +28,7 @@ pub const MAX_CHUNK_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SkillError {
-    #[error("delegated skill permission denied")]
+    #[error("skills management access denied")]
     Denied,
     #[error("invalid skill source or path")]
     InvalidSource,
@@ -57,12 +52,6 @@ pub enum SkillError {
     Disabled,
     #[error("invalid read offset or chunk size")]
     Range,
-    #[error("private skill export requires explicit consent")]
-    PrivateExport,
-    #[error("skill paths cannot be represented safely in a portable archive")]
-    ExportPath,
-    #[error("mandatory policy references an unavailable skill")]
-    Policy,
 }
 
 pub type Result<T> = std::result::Result<T, SkillError>;
@@ -118,7 +107,6 @@ pub fn sha256(bytes: &[u8]) -> String {
 pub enum SourceKind {
     #[default]
     Github,
-    Local,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -128,7 +116,7 @@ pub struct SourceSpec {
     pub id: String,
     #[serde(default)]
     pub kind: SourceKind,
-    /// Explicit GitHub owner/repository. Empty for a local library.
+    /// Explicit public GitHub owner/repository.
     #[serde(default)]
     pub repository: String,
     /// Empty for a repository-root marketplace.
@@ -140,23 +128,14 @@ impl SourceSpec {
         if !slug(&self.id) {
             return Err(SkillError::InvalidSource);
         }
-        match self.kind {
-            SourceKind::Github => {
-                let Some((owner, repo)) = self.repository.split_once('/') else {
-                    return Err(SkillError::InvalidSource);
-                };
-                if !repository_part(owner) || !repository_part(repo) {
-                    return Err(SkillError::InvalidSource);
-                }
-                if !self.marketplace_root.is_empty() {
-                    relative_path(&self.marketplace_root)?;
-                }
-            }
-            SourceKind::Local => {
-                if !self.repository.is_empty() || !self.marketplace_root.is_empty() {
-                    return Err(SkillError::InvalidSource);
-                }
-            }
+        let Some((owner, repo)) = self.repository.split_once('/') else {
+            return Err(SkillError::InvalidSource);
+        };
+        if !repository_part(owner) || !repository_part(repo) {
+            return Err(SkillError::InvalidSource);
+        }
+        if !self.marketplace_root.is_empty() {
+            relative_path(&self.marketplace_root)?;
         }
         Ok(())
     }
@@ -219,11 +198,62 @@ pub struct Snapshot {
     pub source: SourceSpec,
     /// Original upstream commit, not a claim that edited bytes exist in Git.
     pub commit: Option<String>,
-    /// Parent immutable snapshot for locally edited content.
-    pub parent_revision: Option<String>,
     pub packages: BTreeMap<String, Package>,
 }
+fn validate_package(name: &str, p: &Package) -> Result<()> {
+    if !slug(name) || p.name != name || p.version.len() > 128 || p.description.len() > 4096 {
+        return Err(SkillError::Metadata);
+    }
+    Ok(())
+}
+fn validate_skill(name: &str, skill: &Skill, files: &mut usize, total: &mut usize) -> Result<()> {
+    if !slug(name) || skill.name != name {
+        return Err(SkillError::Metadata);
+    }
+    let head = skill
+        .files
+        .get("SKILL.md")
+        .ok_or(SkillError::Metadata)?
+        .verified_bytes()?;
+    if import::parse_skill(&head, name)? != skill.description {
+        return Err(SkillError::Metadata);
+    }
+    for (path, blob) in &skill.files {
+        relative_path(path)?;
+        let bytes = blob.verified_bytes()?;
+        *files += 1;
+        *total = total.checked_add(bytes.len()).ok_or(SkillError::Limit)?;
+        if *files > MAX_FILES || *total > MAX_CONTENT_BYTES {
+            return Err(SkillError::Limit);
+        }
+    }
+    Ok(())
+}
 impl Snapshot {
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.source.validate()?;
+        if !self.commit.as_deref().is_some_and(git_commit) {
+            return Err(SkillError::InvalidSource);
+        }
+        if self.packages.is_empty() || self.packages.len() > 128 {
+            return Err(SkillError::Metadata);
+        }
+        let (mut skills, mut files, mut total) = (0usize, 0usize, 0usize);
+        for (package, p) in &self.packages {
+            validate_package(package, p)?;
+            for (name, skill) in &p.skills {
+                skills += 1;
+                if skills > 512 {
+                    return Err(SkillError::Metadata);
+                }
+                validate_skill(name, skill, &mut files, &mut total)?;
+            }
+        }
+        if skills == 0 {
+            return Err(SkillError::Metadata);
+        }
+        Ok(())
+    }
     pub fn digest(&self) -> Result<String> {
         Ok(sha256(
             &serde_json::to_vec(self).map_err(|_| SkillError::Integrity)?,
@@ -290,6 +320,3 @@ impl Skill {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

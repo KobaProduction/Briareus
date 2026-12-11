@@ -1,6 +1,6 @@
 import { jsonBody, request } from "./transport"
 
-export type SourceKind = "github" | "local"
+export type SourceKind = "github"
 export interface SourceSpec {
   id: string
   kind: SourceKind
@@ -8,29 +8,17 @@ export interface SourceSpec {
   marketplace_root: string
 }
 export interface SkillKey { package: string; name: string }
-export type Applicability = { kind: "all" } | { kind: "service"; id: string }
-export interface MandatoryRule { skill: SkillKey; scope: Applicability; priority: number }
 export interface SkillSettings {
   enabled: boolean
   disabled_packages: string[]
   disabled_skills: string[]
-  public_skills: string[]
-  mandatory: MandatoryRule[]
-}
-export interface RevisionInfo {
-  digest: string
-  commit: string | null
-  parent_revision: string | null
-  approved: boolean
-  packages: number
-  skills: number
 }
 export interface SourceInfo {
   source: SourceSpec
   generation: number
   active: string | null
   settings: SkillSettings
-  revisions: RevisionInfo[]
+  commit: string | null
 }
 export interface SkillSummary extends SkillKey {
   source: string
@@ -38,8 +26,6 @@ export interface SkillSummary extends SkillKey {
   description: string
   revision: string
   commit: string | null
-  parent_revision: string | null
-  public: boolean
 }
 export interface SkillFileInfo { path: string; size: number; sha256: string }
 export interface SkillReadChunk {

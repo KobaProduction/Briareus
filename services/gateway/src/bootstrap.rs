@@ -32,7 +32,6 @@ pub async fn run() -> anyhow::Result<()> {
         );
     }
     let catalog = briareus_service_catalog::builtin_services()?;
-    let skills_environment = config.directory.environment.clone();
     let directory = GatewayDirectory::new(catalog, config.directory)?;
     let (identity, sessions) = if let Some(private) = config.private_identity.as_ref() {
         let issuer = auth
@@ -108,16 +107,6 @@ pub async fn run() -> anyhow::Result<()> {
         &config.audit_root,
         crate::presentation::mcp::AUDIT_MAX_BYTES,
     )?;
-    if let Some(private) = config.private_identity.as_ref()
-        && !skills_environment.is_empty()
-    {
-        let key = briareus_skills_contracts::SkillsIdentityKey::new(
-            &private.service_token,
-            &skills_environment,
-        )
-        .ok_or_else(|| anyhow::anyhow!("invalid Skills Manager identity context configuration"))?;
-        mcp = mcp.with_skills_identity(key);
-    }
     let telemetry = tokio::task::spawn_blocking(move || {
         crate::infrastructure::telemetry::GatewayTelemetry::start(config.telemetry)
     })

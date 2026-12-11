@@ -25,7 +25,7 @@ const marketplaceRoot = ref("")
 const inputClass = "w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
 const sourceOptions = computed(() => m.sources.map(item => ({
   value: item.source.id,
-  label: skillLabel(item.source.id) + " · " + t(item.source.kind === "github" ? "skills.githubSource" : "skills.localLibrary"),
+  label: skillLabel(item.source.id) + " · " + t("skills.githubSource"),
 })))
 const suggestedId = computed(() => (repository.value.split("/")[1] || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""))
 const candidateId = computed(() => sourceId.value.trim() || suggestedId.value)
@@ -137,7 +137,6 @@ async function submitSource(): Promise<void> {
           </div>
         </section>
       </div>
-      <div v-else-if="m.source.source.kind === 'local'" class="rounded-lg border border-dashed border-border p-5 text-sm text-muted-foreground">{{ t('skills.retiredLocalSource') }}</div>
     </template>
   </div>
 </template>

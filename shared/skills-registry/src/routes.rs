@@ -27,11 +27,10 @@ impl IntoResponse for ApiError {
             | SkillError::Manifest
             | SkillError::Metadata
             | SkillError::Range
-            | SkillError::Limit
-            | SkillError::ExportPath => StatusCode::UNPROCESSABLE_ENTITY,
-            SkillError::PrivateExport | SkillError::Denied => StatusCode::FORBIDDEN,
+            | SkillError::Limit => StatusCode::UNPROCESSABLE_ENTITY,
+            SkillError::Denied => StatusCode::FORBIDDEN,
             SkillError::NotFound | SkillError::Disabled => StatusCode::NOT_FOUND,
-            SkillError::Conflict | SkillError::Policy => StatusCode::CONFLICT,
+            SkillError::Conflict => StatusCode::CONFLICT,
             SkillError::Unavailable | SkillError::Storage | SkillError::Integrity => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -258,7 +257,7 @@ async fn sync(
     // The operator principal comes only from the verified Gateway browser
     // session through the Control Panel API and trusted service-token proxy.
     let mut values = headers.get_all(SKILLS_OPERATOR_HEADER).iter();
-    let operator = values
+    let _operator = values
         .next()
         .and_then(|v| v.to_str().ok())
         .filter(|v| valid_principal_key(v))
@@ -266,10 +265,7 @@ async fn sync(
     if values.next().is_some() {
         return Err(SkillError::Denied.into());
     }
-    Ok(Json(
-        s.sync_github(&source, q.generation, None, Some(operator.to_owned()))
-            .await?,
-    ))
+    Ok(Json(s.sync_github(&source, q.generation).await?))
 }
 async fn review(
     State(s): State<SkillStore>,

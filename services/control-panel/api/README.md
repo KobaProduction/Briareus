@@ -9,16 +9,13 @@ delegated to the five owner Hands through fixed private typed clients.
 SQLite local fixtures and active administration tables are Panel-owned through SQLx and the versioned
 [native schema](migrations/README.md); revisions 0008–0009 retire Panel audit and historical owner-compatibility tables. No Python runtime is needed.
 
-The [Skills Manager Hand](../../hands/skills-manager/README.md) is the
-independent owner of GitHub library imports, approved snapshots, source and
-skill availability, and signed webhook synchronization. The authenticated
-Panel API is only a typed proxy: source list/create, one-step import,
-operator sync, source/package/skill visibility, active content reads and
-write-only webhook settings. Retired Skills Manager draft, manual approval,
-policy, ZIP export, and per-client delegation routes are no longer exposed.
-The previous registry rows and metadata remain for recovery; no migration
-resets the owner schema. Verified Gateway browser sessions and node roles
-continue to protect every administration request.
+The [Skills Manager Hand](../../hands/skills-manager/README.md) stores only
+current validated GitHub library contents in its own PostgreSQL schema. The
+Panel API is a typed proxy for source registration/import, current-content
+sync, source/package/skill enablement, read-only views, signed webhook settings
+and an independent per-source polling interval. The Panel owns no Skills
+registry, editor, revision, policy or delegated-grant state. Verified Gateway
+browser sessions and node roles protect all administration requests.
 
 Gateway is the sole OIDC authority. API has no OIDC configuration, verifier,
 provider token exchange or provisioning credential. It uses the authenticated
