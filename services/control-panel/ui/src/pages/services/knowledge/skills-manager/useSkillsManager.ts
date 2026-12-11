@@ -167,6 +167,12 @@ export function useSkillsManager() {
   function selectFile(path: string): Promise<void> {
     return run(async () => { if ((path !== filePath.value || addingFile.value) && await discardDirty()) await loadFile(path) })
   }
+  async function discardFileDraft(): Promise<boolean> {
+    if (!alive || busy.value || !await discardDirty()) return false
+    if (addingFile.value) clearFile()
+    else fileText.value = original.value
+    return true
+  }
   function updateSource(next: SourceInfo): void {
     sources.value = [...sources.value.filter(s => s.source.id !== next.source.id), next].sort((a, b) => a.source.id.localeCompare(b.source.id))
   }
@@ -368,7 +374,7 @@ export function useSkillsManager() {
     t, sources, sourceId, source, revisionId, revision, skills, skillId, skill, packages, files, filePath, selectedFile, fileText,
     binaryFile, addingFile, newPath, filter, visibleSkills, dirty, busy, error, notice, refreshRequired,
     writable, canDraft, canSave, selectedIsActive, preview: runtimeConfig.preview,
-    refresh, selectSource, selectRevision, selectSkill, selectFile, createSource, stage, syncSource, checkUpstream, canExport, exportArchive, createSkill, startFile, saveFile,
+    refresh, selectSource, selectRevision, selectSkill, selectFile, discardFileDraft, createSource, stage, syncSource, checkUpstream, canExport, exportArchive, createSkill, startFile, saveFile,
     activate, removeRevision, removeSource, removeSkill, removeFile, configure, packageEnabled, skillEnabled, effective, setPackage,
     setSkill, setPublic, addPolicy, keyOf, validSkillSlug,
   }

@@ -389,7 +389,7 @@ impl SkillsManager {
     }
     #[tool(
         name = "get_skill_permissions",
-        description = "Register this verified OAuth client and return its grants and built-in GitHub source update setting (enabled by default, operator can disable). Other administrative changes require explicit grants.",
+        description = "Register this verified OAuth client and return its grants. All mutations, including source updates, require explicit operator permission; registrations start read-only.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -596,9 +596,9 @@ impl SkillsManager {
                 return Err(invalid());
             }
             let actor = self.actor(&context)?;
-            // Authentication is enough to register for the default-on update
-            // switch; prior explicit registration is not required. Existing
-            // opt-outs survive re-registration and are checked at commit.
+            // Verified authentication registers the client, not permission.
+            // Source updates remain denied until the operator explicitly enables
+            // them; existing saved preferences are checked at commit.
             self.store
                 .observe_client(&actor)
                 .await
@@ -990,11 +990,11 @@ mod tests {
         let state = store.delegation_state().await.unwrap();
         assert_eq!(state.clients.len(), 1);
         assert!(state.clients[0].grants.is_empty());
-        assert!(state.clients[0].updates_enabled);
-        assert_eq!(v["result"]["structuredContent"]["updates_enabled"], true);
-        assert_eq!(v["result"]["structuredContent"]["default_read_only"], false);
+        assert!(!state.clients[0].updates_enabled);
+        assert_eq!(v["result"]["structuredContent"]["updates_enabled"], false);
+        assert_eq!(v["result"]["structuredContent"]["default_read_only"], true);
         // Missing/forged assertions, unregistered identities and local
-        // libraries can never use the default source-update capability.
+        // libraries cannot invoke unapproved source updates.
         let refresh = json!({"source":"fixture","generation":3,"confirm":true});
         for req in [
             call("update_skill_source", refresh.clone()),
@@ -1014,7 +1014,7 @@ mod tests {
         assert_eq!(store.info("fixture").await.unwrap().generation, 3);
         let state = store.delegation_state().await.unwrap();
         assert_eq!(state.clients.len(), 2);
-        assert!(state.clients.iter().all(|client| client.updates_enabled));
+        assert!(state.clients.iter().all(|client| !client.updates_enabled));
         let change = json!({"source":"fixture","generation":3,"confirm":true,"action":{"operation":"draft","parent":revision,
             "edits":[{"operation":"put_text","skill":{"package":"local","name":"demo"},"path":"references/one.md","text":"One."},
             {"operation":"put_text","skill":{"package":"local","name":"demo"},"path":"references/two.md","text":"Two."}]}});

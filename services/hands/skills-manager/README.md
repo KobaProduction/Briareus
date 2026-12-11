@@ -259,7 +259,7 @@ The existing six active-revision reading tools are unchanged. Each verified
 OAuth subject and client pair may register with `get_skill_permissions` to
 view its own grants. The Permissions view in Control Panel lists registered
 clients, allows explicit scoped grants, revocation and forgetting a client.
-Registration never grants administrative authority other than a narrowly bounded GitHub source update, which is on by default and can be disabled per verified client by the operator. Different chats with the
+Registration grants no administrative authority, including GitHub source updates. An operator must explicitly enable the client-specific update permission; verified clients remain able to read approved skills. Different chats with the
 same verified subject/client share permissions; use distinct OAuth clients
 or users for isolation. Display names do not establish identity.
 
@@ -274,7 +274,7 @@ tools or an operator browser session.
 
 | Permission | MCP operations |
 | --- | --- |
-| Built-in update (on by default) | `update_skill_source`: refresh the already-approved GitHub source HEAD; no selectable repository/SHA, no arbitrary import/edit/delete or other grant |
+| Client-approved update (off by default) | `update_skill_source`: refresh the already-approved GitHub source HEAD; no selectable repository/SHA, no arbitrary import/edit/delete or other grant |
 | Review | `inspect_skill_source`, `review_skill_revision`, `review_skill_files`, `review_skill_file` |
 | Edit | `mutate_skills`: draft (create skill, add or edit text files) |
 | Import | `check_skill_upstream`, `mutate_skills`: create source, import pinned commit |
@@ -284,7 +284,7 @@ tools or an operator browser session.
 | Delete | `mutate_skills`: draft removal of files/skills, delete inactive revision or disabled source |
 | Export | `export_skill_archive`: bounded base64 ZIP chunks with exact generation/revision/hash |
 
-The on/off update switch is distinct from grants. It is persisted with the verified client (old client rows decode with the enabled default), updated with the same operator generation CAS, and rechecked under the same PostgreSQL/SQLite row lock at commit as grant revocation. Clients may register with `get_skill_permissions` to view their state; the first verified `update_skill_source` call also registers the client automatically without a separate registration step. Only enabled GitHub sources that already have a clean, approved active revision are eligible; changing the contents of agent instructions from an operator-approved upstream is an explicit product-level trust choice. Removing a registered client does not grant durable denial: re-registration restores default-on, so use the switch to revoke updates. A client cannot supply an arbitrary repository, ref or code payload. Verified agent updates and operator-triggered updates are recorded in the Hand-owned delegation audit atomically with the source change; the operator identity is forwarded only from a verified browser session through the service-token boundary. No background polling.
+The on/off client-update switch is distinct from advanced grants and the independent source webhook preference. New clients and older client records lacking an explicit update flag default to **disabled**; records explicitly saved as enabled or disabled retain their choice. The switch is persisted per verified OAuth client, saved with the operator generation CAS, and rechecked under the same PostgreSQL/SQLite row lock at commit as grant revocation. Clients may register with `get_skill_permissions` to view their state, but calling `update_skill_source` without operator approval remains denied. Only enabled GitHub sources with a clean, approved active revision are eligible. Removing a client revokes its grants; re-registration starts read-only, not with update permission. A client cannot supply an arbitrary repository, ref or code payload. Verified agent updates and operator-triggered updates are recorded in the Hand-owned delegation audit atomically with the source change; the operator identity is forwarded only from a verified browser session through the service-token boundary. No background polling.
 
 Grant scopes are global, source, package or skill (stable identifiers;
 recreated identifiers retain their grants until revoked). Source-wide actions
@@ -298,10 +298,7 @@ four-revision limit. Pending manual drafts remain intact; a failed update does
 not change the active library or source settings.
 
 Local editing and explicit draft staging still use the four-revision limit.
-Neither local drafts nor the existing Skills Manager editor publish to GitHub.
-For GitHub libraries the Control Panel editor is read-only: agents must write
-to the source repository with their authorized GitHub tools, then refresh it
-through a push webhook or the Update library action. All mutations require the exact observed generation
+Neither local drafts nor the Skills Manager interface publish to GitHub. For GitHub libraries the Control Panel shows a read-only file preview and a link to the source repository, not a local editor. Agents must write to the source repository with authorized GitHub tools, then synchronize through the push webhook or Update library action. Local-library editing remains available through an explicit Edit action; saving still creates a draft that requires approval. All mutations require the exact observed generation
 and an explicit confirmation parameter; this parameter is not proof of
 independent human review. Review and activation are independently granted.
 Agent mutations cannot change their own grants.
@@ -349,7 +346,7 @@ generation, original package versions, and file hashes. Manifests are
 generated for the exported skills; upstream hooks, MCP configuration, apps
 and package resources outside the recorded skill directories are not copied.
 
-Native installation remains a separate user action. In a ChatGPT client with
+Native installation remains a separate user action. The standard ChatGPT GitHub Marketplace import is a separate catalog distribution path with client-managed sync; the MCP registry is not a native ChatGPT plugin installation or a second authoring location. In a ChatGPT client with
 the Skills upload feature, upload the individual skill ZIP and complete its
 review. Eligible workspace administrators can separately upload a package
 ZIP through plugin administration. For Codex, extract the marketplace ZIP

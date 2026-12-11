@@ -438,8 +438,7 @@ Versions view for review; it never activates it. If that pinned upstream commit
 is already retained as an imported candidate, **Review update** selects the
 existing revision without re-import. When it matches the active revision,
 there is no new update. History limits and conflict failures remain explicit;
-manual pinned-commit import is still under Versions / Source settings. Native
-installation guidance is behind its own dialog rather than occupying card space.
+manual pinned-commit import is still under Versions / Source settings. The Packages view distinguishes the MCP registry from standard ChatGPT Marketplace installation, with guidance for importing the GitHub marketplace and its separately managed client sync. Local-skill ZIP export remains optional.
 
 Library settings for GitHub sources has an explicit, default-on
 **Automatically update library** switch, separate from the write-only
@@ -449,21 +448,16 @@ the switch. The complete copyable HTTPS Payload URL comes from the
 Gateway-authenticated node origin, not Coolify or the browser origin.
 Once a secret has been saved it is never returned to the UI.
 
-Library has a direct **Update library** action for enabled, already-approved GitHub sources. It calls the Hand owner-scoped `/sync` endpoint once, which checks upstream and atomically switches the active revision; no operator-supplied commit and no automatic polling. A current source is a no-op; modified active snapshots, full revision history or incompatible rules require review. The editor protects unsaved work before starting an update.
+Library has a direct **Update library** action for enabled, already-approved GitHub sources. It calls the Hand owner-scoped `/sync` endpoint once, which checks upstream and atomically switches the active revision; no operator-supplied commit and no automatic polling. A current source is a no-op; modified active snapshots, full revision history or incompatible rules require review. Only the local editor protects unsaved work before starting an update; GitHub content is displayed read-only.
 
 Library starts with compact, collapsible package groups. Filtering, package
 navigation and the selected editor keep their prior guards. A source/package
 can suspend a skill without resetting its own switch; a focusable pause hint
 explains the effective state. A file's exact SHA-256 and infrequent destructive
-operations live behind Details and actions. Saving text creates a candidate;
-activation, source/version deletion and export still use the existing
-confirmation/consent flows. Policies have their own task view and keep exact
+operations live behind Details and actions. Local editing is opened explicitly, not displayed by default; saving text creates a candidate. GitHub files appear as read-only previews with a source-repository link, never an editable-looking field. Activation, source/version deletion and export still use the existing confirmation/consent flows. Policies have their own task view and keep exact
 service IDs internally.
 
-Permissions shows a separate default-on agent update switch, saved with the current client grants and revision check; disabling it revokes only the built-in source-update tool, not existing advanced import/activate grants. Permissions otherwise shows human-readable agents and grouped actions, not OAuth hashes
-or transport labels. An explicit Connection details disclosure retains the
-verified OAuth identity for disambiguation (and a collision-safe confirmation
-uses the exact identity). The same owner-backed grants, scope hierarchy,
+Permissions shows a **default-off for new clients** GitHub update switch, saved with the current client grants and revision check; existing explicitly saved choices are preserved. It governs the limited source-update tool, not advanced import/activate grants. This page presents **verified MCP client connections**, not individual agents: the OAuth user display name is labelled as the account, and the exact client identity is behind Connection details (with an exact identity in confirmations). The same owner-backed grants, scope hierarchy,
 revision check, revocation and invocation audit are preserved; the audit and
 removal of a registered client are secondary disclosures. The user can grant
 access at whole library, source, package or skill scope, with source-wide

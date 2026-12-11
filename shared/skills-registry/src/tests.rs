@@ -629,8 +629,31 @@ fn export_rejects_drafts_stale_generations_disabled_and_private_skills() {
     assert_eq!(state.export_archive(&request), Err(SkillError::Disabled));
 }
 
+async fn grant_fixture_source_update(store: &SkillStore, actor: &VerifiedSkillClient) {
+    assert_eq!(
+        store
+            .sync_fixture("workflow", 3, snapshot('b', "Denied"), actor.clone())
+            .await,
+        Err(SkillError::Denied)
+    );
+    let policy = store.delegation_state().await.unwrap();
+    store
+        .update_grants(
+            &principal_key("operator", "browser"),
+            &actor.client().id,
+            GrantUpdate {
+                generation: policy.generation,
+                grants: vec![],
+                updates_enabled: Some(true),
+                forget: false,
+            },
+        )
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
-async fn github_updates_are_atomic_default_enabled_and_revocable() {
+async fn github_updates_require_explicit_client_consent_and_are_revocable() {
     use crate::database::{Database, DatabaseSettings};
     let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
         .await
@@ -665,8 +688,9 @@ async fn github_updates_are_atomic_default_enabled_and_revocable() {
         .unwrap();
     let actor = identity.verify(&proof).unwrap();
     let registered = store.observe_client(&actor).await.unwrap();
-    assert!(registered.updates_enabled);
+    assert!(!registered.updates_enabled);
     assert!(registered.grants.is_empty());
+    grant_fixture_source_update(&store, &actor).await;
     let no_change = store
         .sync_fixture("workflow", 3, snapshot('a', "First"), actor.clone())
         .await
@@ -771,8 +795,8 @@ async fn github_updates_are_atomic_default_enabled_and_revocable() {
     let encoded = serde_json::json!({"client":registered.client,"grants":[]});
     let decoded: ClientAccess = serde_json::from_value(encoded).unwrap();
     assert!(
-        decoded.updates_enabled,
-        "v1 registered clients remain update-enabled after migration"
+        !decoded.updates_enabled,
+        "older client entries without explicit update permission must start read-only"
     );
     // GitHub updates are not blocked by the old four-revision cap.
     let mut expected = operator_update.generation;

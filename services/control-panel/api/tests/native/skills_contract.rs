@@ -419,11 +419,11 @@ pub async fn delegated(db: Database) {
     // Exercise the same owner-local persisted update switch on SQLite and
     // PostgreSQL (this fixture is invoked by both native suites).
     let source_scope = GrantScope::source(source);
-    assert!(
+    assert_eq!(
         store
             .require_grant(&a, SkillPermission::Update, source_scope.clone())
-            .await
-            .is_ok()
+            .await,
+        Err(SkillError::Denied)
     );
     let before_toggle = store.delegation_state().await.unwrap();
     let off = store
@@ -445,11 +445,11 @@ pub async fn delegated(db: Database) {
             .await,
         Err(SkillError::Denied)
     );
-    assert!(
+    assert_eq!(
         store
             .require_grant(&b, SkillPermission::Update, source_scope.clone())
-            .await
-            .is_ok()
+            .await,
+        Err(SkillError::Denied)
     );
     let on = store
         .update_grants(

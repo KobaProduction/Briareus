@@ -224,7 +224,7 @@ pub(super) fn observe(
     let row = ClientAccess {
         client: client.clone(),
         grants: vec![],
-        updates_enabled: true,
+        updates_enabled: false,
     };
     state.clients.push(row.clone());
     bump(state)?;

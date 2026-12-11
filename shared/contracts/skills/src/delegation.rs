@@ -231,7 +231,7 @@ pub struct ClientAccess {
     #[serde(default = "updates_enabled_default")]
     pub updates_enabled: bool,
 }
-fn updates_enabled_default() -> bool { true }
+fn updates_enabled_default() -> bool { false }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DelegationEvent {
@@ -285,6 +285,25 @@ mod tests {
         assert!(key.verify(&format!("{signed}x")).is_none());
         assert!(key.issue("user", "client", "Example", now).is_none());
     }
+    #[test]
+    fn client_update_permission_is_opt_in_and_explicit_choices_persist() {
+        let identity = serde_json::json!({
+            "id": principal_key("fixture-subject", "fixture-client"),
+            "client_id": "fixture-client",
+            "display_name": "Fixture User"
+        });
+        let legacy = serde_json::json!({"client": identity, "grants": []});
+        let read_only: ClientAccess = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(!read_only.updates_enabled);
+
+        let mut allowed = legacy;
+        allowed["updates_enabled"] = serde_json::json!(true);
+        let explicitly_enabled: ClientAccess = serde_json::from_value(allowed).unwrap();
+        assert!(explicitly_enabled.updates_enabled);
+        let serialized = serde_json::to_value(explicitly_enabled).unwrap();
+        assert_eq!(serialized["updates_enabled"], true);
+    }
+
     #[test]
     fn scopes_do_not_grant_parent_or_sibling_authority() {
         let skill = GrantScope::skill("source", "package", "skill");
