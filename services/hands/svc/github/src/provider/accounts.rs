@@ -1,4 +1,5 @@
 use super::{GitHub, app_jwt};
+mod operations;
 use briareus_git::{
     accounts::{self, AccountOperation},
     domain::Provider,
@@ -23,27 +24,80 @@ fn timestamp(t: OffsetDateTime) -> String {
         .unwrap_or_default()
         .replace('Z', "+00:00")
 }
+
+struct RateScope {
+    id: String,
+    revision: String,
+    mode: String,
+}
+
+struct RateObserver {
+    state: RateState,
+    scope: RateScope,
+}
+
+fn observed_rate(meta: &HttpObservation, mode: &str, now: OffsetDateTime) -> Value {
+    let reset = meta
+        .reset_epoch
+        .and_then(|epoch| OffsetDateTime::from_unix_timestamp(epoch).ok());
+    json!({"resource":meta.resource,"auth_mode":mode,"http_status":meta.status,
+        "limit":meta.limit,"remaining":meta.remaining,"used":meta.used,
+        "reset_epoch":meta.reset_epoch,"reset_at":reset.map(timestamp).unwrap_or_default(),
+        "reset_in_seconds":meta.reset_epoch
+            .map(|epoch|epoch.saturating_sub(now.unix_timestamp()).max(0)),
+        "retry_after_seconds":meta.retry_after,"request_id":meta.request_id,
+        "observed_at":timestamp(now)})
+}
+
+impl RateObserver {
+    fn record_rate(&self, resource: String, record: Value) {
+        if let Ok(mut entries) = self.state.0.lock() {
+            entries.retain(|(account, revision, _, _), _| {
+                account != &self.scope.id || revision == &self.scope.revision
+            });
+            if entries.len() >= 1024 {
+                entries.pop_first();
+            }
+            entries.insert(
+                (
+                    self.scope.id.clone(),
+                    self.scope.revision.clone(),
+                    self.scope.mode.clone(),
+                    resource,
+                ),
+                record,
+            );
+        }
+    }
+
+    fn record(&self, meta: HttpObservation) {
+        let any_rate_data = [
+            meta.limit,
+            meta.remaining,
+            meta.used,
+            meta.reset_epoch,
+            meta.retry_after,
+        ]
+        .into_iter()
+        .any(|value| value.is_some());
+        if !any_rate_data {
+            return;
+        }
+        let record = observed_rate(&meta, &self.scope.mode, OffsetDateTime::now_utc());
+        self.record_rate(meta.resource, record);
+    }
+}
 impl RateState {
     fn observe(&self, http: JsonHttp, id: &str, revision: &str, mode: &str) -> JsonHttp {
-        let state = self.clone();
-        let id = id.to_owned();
-        let revision = revision.to_owned();
-        let mode = mode.to_owned();
-        http.with_observer(Arc::new(move|meta:HttpObservation|{
-            if [meta.limit,meta.remaining,meta.used,meta.reset_epoch,meta.retry_after].into_iter().all(|x|x.is_none()){return;}
-            let now=OffsetDateTime::now_utc();
-            let reset=meta.reset_epoch.and_then(|n|OffsetDateTime::from_unix_timestamp(n).ok());
-            let record=json!({"resource":meta.resource,"auth_mode":mode,"http_status":meta.status,
-                "limit":meta.limit,"remaining":meta.remaining,"used":meta.used,"reset_epoch":meta.reset_epoch,
-                "reset_at":reset.map(timestamp).unwrap_or_default(),
-                "reset_in_seconds":meta.reset_epoch.map(|n|n.saturating_sub(now.unix_timestamp()).max(0)),
-                 "retry_after_seconds":meta.retry_after,"request_id":meta.request_id,"observed_at":timestamp(now)});
-            if let Ok(mut entries)=state.0.lock(){
-                entries.retain(|(account,rev,_,_),_|account!=&id||rev==&revision);
-                if entries.len()>=1024{entries.pop_first();}
-                entries.insert((id.clone(),revision.clone(),mode.clone(),meta.resource),record);
-            }
-        }))
+        let observer = RateObserver {
+            state: self.clone(),
+            scope: RateScope {
+                id: id.into(),
+                revision: revision.into(),
+                mode: mode.into(),
+            },
+        };
+        http.with_observer(Arc::new(move |meta| observer.record(meta)))
     }
     fn entries(&self, id: &str, revision: &str) -> Vec<Value> {
         self.0
@@ -107,7 +161,7 @@ fn provisioning_permission(
         _ => "unknown",
     }
 }
-fn required_repo(repository: &str) -> Result<(&str, &str), HandError> {
+pub(super) fn required_repo(repository: &str) -> Result<(&str, &str), HandError> {
     repository
         .split_once('/')
         .filter(|(o, r)| !o.is_empty() && !r.is_empty() && !r.contains('/'))
@@ -121,6 +175,290 @@ fn project_repo(item: &Value, install: Option<u64>, public: bool) -> Value {
         r["installation_id"] = json!(id);
     }
     r
+}
+
+struct CapabilityDetails {
+    auth: String,
+    app_id: Option<String>,
+    identity: Value,
+    permissions: Value,
+}
+
+fn user_repo_permissions(repo: &Value) -> Value {
+    let rights = &repo["permissions"];
+    let push = rights["push"] == true || rights["admin"] == true;
+    json!({"repository_push":push,"repository_admin":rights["admin"]==true,
+        "repository_maintain":rights["maintain"]==true,
+        "contents":if push{"write"}else{"read"},
+        "workflows":"unknown","pull_requests":"unknown","issues":"unknown",
+        "actions":"unknown","checks":"unknown"})
+}
+
+const STANDARD_GITHUB_PERMISSIONS: &[&str] = &[
+    "contents",
+    "workflows",
+    "pull_requests",
+    "issues",
+    "actions",
+    "checks",
+];
+
+fn app_repo_permissions(access: &RepoAccess) -> Value {
+    let mut permissions = json!({});
+    for name in STANDARD_GITHUB_PERMISSIONS {
+        permissions[*name] = json!(
+            access
+                .permissions
+                .get(*name)
+                .and_then(Value::as_str)
+                .unwrap_or("none")
+        );
+    }
+    for name in ["repository_creation", "administration"] {
+        permissions[name] = json!(provisioning_permission(&access.permissions, name));
+    }
+    permissions
+}
+
+async fn fetch_repo_page(
+    http: &JsonHttp,
+    install: Option<u64>,
+    page: usize,
+) -> Result<Vec<Value>, HandError> {
+    let number = page.to_string();
+    let mut query = vec![("per_page", "100"), ("page", number.as_str())];
+    let path = if install.is_some() {
+        ["installation", "repositories"]
+    } else {
+        query.push(("affiliation", "owner,collaborator,organization_member"));
+        ["user", "repos"]
+    };
+    let data = http.json(Method::GET, &path, &query, None).await?;
+    let rows = if install.is_some() {
+        &data["repositories"]
+    } else {
+        &data
+    };
+    Ok(rows.as_array().ok_or(HandError::InvalidResponse)?.clone())
+}
+
+fn append_repositories(
+    repos: &mut Vec<Value>,
+    rows: &[Value],
+    install: Option<u64>,
+    public: bool,
+) -> Result<(), HandError> {
+    for item in rows {
+        if !item.is_object() {
+            return Err(HandError::InvalidResponse);
+        }
+        if string(&item["full_name"]).is_empty()
+            || (public && item["private"].as_bool() != Some(false))
+        {
+            continue;
+        }
+        repos.push(project_repo(item, install, public));
+    }
+    Ok(())
+}
+
+impl GitHub {
+    fn selected_public_access(&self, account: &ResolvedAccount) -> Result<PublicAccess, HandError> {
+        let revision = format!("{}:{}", account.id, account.updated_at);
+        let reader = if account.alias.is_empty() {
+            account.id.clone()
+        } else {
+            account.alias.clone()
+        };
+        let http = self.cached_client(account, account.credential.trim())?;
+        Ok(PublicAccess {
+            http: self
+                .rates
+                .observe(http, "public", &revision, "public_reader"),
+            token: account.credential.trim().to_owned(),
+            reader,
+            revision,
+        })
+    }
+
+    fn installation_access(
+        &self,
+        account: &ResolvedAccount,
+        id: u64,
+        token: super::AccessToken,
+    ) -> Result<RepoAccess, HandError> {
+        Ok(RepoAccess {
+            http: self.scoped_client(account, "installation", &token.token)?,
+            account: Some(account.clone()),
+            public: None,
+            installation_id: Some(id),
+            permissions: token.permissions,
+            fallback: false,
+        })
+    }
+
+    async fn account_list<D: AccountDirectory>(&self, directory: &D) -> Result<Value, HandError> {
+        accounts::list(
+            directory,
+            Provider::GitHub,
+            &self.public_reader_account,
+            self.public_allow_anonymous_fallback,
+        )
+        .await
+    }
+}
+impl GitHub {
+    fn anonymous_transport(&self) -> Result<PublicAccess, HandError> {
+        if !self.public_allow_anonymous_fallback {
+            return Err(HandError::Invalid(
+                "GitHub public read-only access is disabled".into(),
+            ));
+        }
+        let http = JsonHttp::anonymous(&self.origin, true, None, Self::headers())?
+            .with_provider_scope("github");
+        Ok(PublicAccess {
+            http: self
+                .rates
+                .observe(http, "public", "anonymous", "public_anonymous"),
+            token: String::new(),
+            reader: String::new(),
+            revision: "anonymous".into(),
+        })
+    }
+
+    async fn reader_transport<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        selector: &str,
+    ) -> Result<PublicAccess, HandError> {
+        let account = selected_account(directory, selector)
+            .await?
+            .ok_or(HandError::AccountUnavailable)?;
+        if account.auth_type != "github_token" {
+            return Err(HandError::Invalid(
+                "GITHUB_PUBLIC_READER_ACCOUNT must reference a github_token account".into(),
+            ));
+        }
+        self.selected_public_access(&account)
+    }
+}
+impl GitHub {
+    fn token_repository_access(&self, account: ResolvedAccount) -> Result<RepoAccess, HandError> {
+        let http = self.scoped_client(&account, "user_token", account.credential.trim())?;
+        Ok(RepoAccess {
+            http,
+            account: Some(account),
+            public: None,
+            installation_id: None,
+            permissions: Default::default(),
+            fallback: false,
+        })
+    }
+
+    async fn app_repository_access(
+        &self,
+        account: &ResolvedAccount,
+        owner: &str,
+        repo: &str,
+    ) -> Result<Option<RepoAccess>, HandError> {
+        let jwt = self.jwt_client(account)?;
+        let id = match super::repository_installation(&jwt, owner, repo).await {
+            Ok(id) => id,
+            Err(HandError::UpstreamStatus(404)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let token = self.installation_token(account, &jwt, id, false).await?;
+        Ok(Some(self.installation_access(account, id, token)?))
+    }
+
+    async fn public_repository_access<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        account: Option<ResolvedAccount>,
+    ) -> Result<RepoAccess, HandError> {
+        let access = self.public_transport(directory).await?;
+        let fallback = account.is_some();
+        Ok(RepoAccess {
+            http: access.http.clone(),
+            account,
+            public: Some(access),
+            installation_id: None,
+            permissions: Default::default(),
+            fallback,
+        })
+    }
+}
+fn public_capability_details(public: &PublicAccess) -> CapabilityDetails {
+    CapabilityDetails {
+        auth: "public".into(),
+        app_id: None,
+        identity: public.identity(),
+        permissions: json!({"contents":"read","workflows":"none",
+            "pull_requests":"read","issues":"read",
+            "actions":"read","checks":"read"}),
+    }
+}
+
+impl GitHub {
+    async fn account_capability_details(
+        &self,
+        access: &RepoAccess,
+        repo: &Value,
+    ) -> Result<CapabilityDetails, HandError> {
+        let account = access
+            .account
+            .as_ref()
+            .ok_or(HandError::AccountUnavailable)?;
+        Ok(CapabilityDetails {
+            auth: account.auth_type.clone(),
+            app_id: account
+                .external_id
+                .clone()
+                .filter(|_| account.auth_type == "github_app"),
+            identity: self.identity(account, &access.http).await?,
+            permissions: if account.auth_type == "github_token" {
+                user_repo_permissions(repo)
+            } else {
+                app_repo_permissions(access)
+            },
+        })
+    }
+
+    async fn capability_details(
+        &self,
+        access: &RepoAccess,
+        repo: &Value,
+    ) -> Result<CapabilityDetails, HandError> {
+        if let Some(public) = &access.public {
+            Ok(public_capability_details(public))
+        } else {
+            self.account_capability_details(access, repo).await
+        }
+    }
+
+    fn capability_report(
+        &self,
+        access: &RepoAccess,
+        repo: &Value,
+        repository: &str,
+        details: CapabilityDetails,
+    ) -> Value {
+        let write = details.permissions["contents"] == "write";
+        let mut result = json!({"repository":repository,"allowed_repository":true,
+            "auth_type":details.auth,"app_id":details.app_id,
+            "installation_id":access.installation_id,
+            "agent_identity":details.identity,
+            "repository_metadata":{"default_branch":string(&repo["default_branch"]),
+                "fork":repo["fork"]==true,"archived":repo["archived"]==true},
+            "permissions":details.permissions,"capabilities":{"branch_delete":write,
+                "force_ref_update":write,"history_identity_rewrite":write},
+            "bridge_policy":{"reserved_branches":self.protected_branches,
+                "reserved_branch_mutation_allowed":false}});
+        if access.fallback {
+            result["access_mode"] = json!("public_read_fallback");
+        }
+        result
+    }
 }
 impl GitHub {
     fn cached_client(&self, a: &ResolvedAccount, token: &str) -> Result<JsonHttp, HandError> {
@@ -151,47 +489,10 @@ impl GitHub {
     ) -> Result<PublicAccess, HandError> {
         let selector = self.public_reader_account.trim();
         if selector.is_empty() {
-            if !self.public_allow_anonymous_fallback {
-                return Err(HandError::Invalid(
-                    "GitHub public read-only access is disabled".into(),
-                ));
-            }
-            let http = JsonHttp::anonymous(&self.origin, true, None, Self::headers())?
-                .with_provider_scope("github");
-            return Ok(PublicAccess {
-                http: self
-                    .rates
-                    .observe(http, "public", "anonymous", "public_anonymous"),
-                token: String::new(),
-                reader: String::new(),
-                revision: "anonymous".into(),
-            });
-        }
-        let a = selected_account(directory, selector)
-            .await?
-            .ok_or(HandError::AccountUnavailable)?;
-        if a.auth_type != "github_token" {
-            return Err(HandError::Invalid(
-                "GITHUB_PUBLIC_READER_ACCOUNT must reference a github_token account".into(),
-            ));
-        }
-        let revision = format!("{}:{}", a.id, a.updated_at);
-        let reader = if a.alias.is_empty() {
-            a.id.clone()
+            self.anonymous_transport()
         } else {
-            a.alias.clone()
-        };
-        Ok(PublicAccess {
-            http: self.rates.observe(
-                self.cached_client(&a, a.credential.trim())?,
-                "public",
-                &revision,
-                "public_reader",
-            ),
-            token: a.credential.trim().to_owned(),
-            reader,
-            revision,
-        })
+            self.reader_transport(directory, selector).await
+        }
     }
     async fn repository_access<D: AccountDirectory>(
         &self,
@@ -200,59 +501,20 @@ impl GitHub {
         repository: &str,
     ) -> Result<RepoAccess, HandError> {
         let (owner, repo) = required_repo(repository)?;
-        if let Some(a) = &account {
-            match a.auth_type.as_str() {
-                "github_token" => {
-                    return Ok(RepoAccess {
-                        http: self.scoped_client(a, "user_token", a.credential.trim())?,
-                        account,
-                        public: None,
-                        installation_id: None,
-                        permissions: Default::default(),
-                        fallback: false,
-                    });
+        let Some(account) = account else {
+            return self.public_repository_access(directory, None).await;
+        };
+        match account.auth_type.clone().as_str() {
+            "github_token" => self.token_repository_access(account),
+            "github_app" => {
+                if let Some(access) = self.app_repository_access(&account, owner, repo).await? {
+                    return Ok(access);
                 }
-                "github_app" => {
-                    let jwt = self.jwt_client(a)?;
-                    match jwt
-                        .json(
-                            Method::GET,
-                            &["repos", owner, repo, "installation"],
-                            &[],
-                            None,
-                        )
-                        .await
-                    {
-                        Ok(v) => {
-                            let id = v["id"].as_u64().ok_or(HandError::InvalidResponse)?;
-                            let token = self.installation_token(a, &jwt, id, false).await?;
-                            let http = self.scoped_client(a, "installation", &token.token)?;
-                            return Ok(RepoAccess {
-                                http,
-                                account,
-                                public: None,
-                                installation_id: Some(id),
-                                permissions: token.permissions,
-                                fallback: false,
-                            });
-                        }
-                        Err(HandError::UpstreamStatus(404)) => {}
-                        Err(e) => return Err(e),
-                    }
-                }
-                _ => return Err(HandError::Forbidden),
+                self.public_repository_access(directory, Some(account))
+                    .await
             }
+            _ => Err(HandError::Forbidden),
         }
-        let access = self.public_transport(directory).await?;
-        let fallback = account.is_some();
-        Ok(RepoAccess {
-            http: access.http.clone(),
-            account,
-            public: Some(access),
-            installation_id: None,
-            permissions: Default::default(),
-            fallback,
-        })
     }
     async fn repository_metadata(
         access: &RepoAccess,
@@ -281,67 +543,8 @@ impl GitHub {
         repository: &str,
     ) -> Result<Value, HandError> {
         let repo = Self::repository_metadata(access, repository).await?;
-        let (auth, app_id, identity, permissions) = if let Some(public) = &access.public {
-            (
-                "public",
-                None,
-                public.identity(),
-                json!({"contents":"read","workflows":"none","pull_requests":"read","issues":"read","actions":"read","checks":"read"}),
-            )
-        } else {
-            let a = access
-                .account
-                .as_ref()
-                .ok_or(HandError::AccountUnavailable)?;
-            let identity = self.identity(a, &access.http).await?;
-            let permissions = if a.auth_type == "github_token" {
-                let p = &repo["permissions"];
-                let push = p["push"] == true || p["admin"] == true;
-                json!({"repository_push":push,"repository_admin":p["admin"]==true,"repository_maintain":p["maintain"]==true,"contents":if push{"write"}else{"read"},
-                    "workflows":"unknown","pull_requests":"unknown","issues":"unknown","actions":"unknown","checks":"unknown"})
-            } else {
-                let mut p = json!({});
-                for name in [
-                    "contents",
-                    "workflows",
-                    "pull_requests",
-                    "issues",
-                    "actions",
-                    "checks",
-                ] {
-                    p[name] = json!(
-                        access
-                            .permissions
-                            .get(name)
-                            .and_then(Value::as_str)
-                            .unwrap_or("none")
-                    );
-                }
-                // These are installation-token observations, not the App's
-                // configured ceiling. Missing or unexpected values are unknown.
-                for name in ["repository_creation", "administration"] {
-                    p[name] = json!(provisioning_permission(&access.permissions, name));
-                }
-                p
-            };
-            (
-                a.auth_type.as_str(),
-                a.external_id
-                    .as_deref()
-                    .filter(|_| a.auth_type == "github_app"),
-                identity,
-                permissions,
-            )
-        };
-        let write = permissions["contents"] == "write";
-        let mut r = json!({"repository":repository,"allowed_repository":true,"auth_type":auth,"app_id":app_id,"installation_id":access.installation_id,
-            "agent_identity":identity,"repository_metadata":{"default_branch":string(&repo["default_branch"]),"fork":repo["fork"]==true,"archived":repo["archived"]==true},
-            "permissions":permissions,"capabilities":{"branch_delete":write,"force_ref_update":write,"history_identity_rewrite":write},
-            "bridge_policy":{"reserved_branches":self.protected_branches,"reserved_branch_mutation_allowed":false}});
-        if access.fallback {
-            r["access_mode"] = json!("public_read_fallback");
-        }
-        Ok(r)
+        let details = self.capability_details(access, &repo).await?;
+        Ok(self.capability_report(access, &repo, repository, details))
     }
     async fn list_repos(
         &self,
@@ -351,32 +554,8 @@ impl GitHub {
     ) -> Result<Vec<Value>, HandError> {
         let mut repos = Vec::new();
         for page in 1..=1000 {
-            let number = page.to_string();
-            let mut query = vec![("per_page", "100"), ("page", number.as_str())];
-            let path = if install.is_some() {
-                ["installation", "repositories"]
-            } else {
-                query.push(("affiliation", "owner,collaborator,organization_member"));
-                ["user", "repos"]
-            };
-            let data = http.json(Method::GET, &path, &query, None).await?;
-            let rows = if install.is_some() {
-                &data["repositories"]
-            } else {
-                &data
-            };
-            let rows = rows.as_array().ok_or(HandError::InvalidResponse)?;
-            for item in rows {
-                if !item.is_object() {
-                    return Err(HandError::InvalidResponse);
-                }
-                if string(&item["full_name"]).is_empty()
-                    || (public && item["private"].as_bool() != Some(false))
-                {
-                    continue;
-                }
-                repos.push(project_repo(item, install, public));
-            }
+            let rows = fetch_repo_page(http, install, page).await?;
+            append_repositories(&mut repos, &rows, install, public)?;
             if rows.len() < 100 {
                 return Ok(repos);
             }
@@ -391,225 +570,46 @@ impl GitHub {
         operation: AccountOperation,
     ) -> Result<Value, HandError> {
         match operation {
-            AccountOperation::List => {
-                accounts::list(
-                    directory,
-                    Provider::GitHub,
-                    &self.public_reader_account,
-                    self.public_allow_anonymous_fallback,
-                )
-                .await
-            }
-            AccountOperation::GitHubStatus(v) => {
-                let repository = v.repository.trim();
-                let account = selected_account(directory, &v.account_id).await?;
-                let access = self
-                    .repository_access(directory, account, repository)
-                    .await?;
-                let data = Self::repository_metadata(&access, repository).await?;
-                let mut r = json!({"repository":data["full_name"].as_str().unwrap_or(repository),"default_branch":string(&data["default_branch"]),"private":data["private"]==true,"status":"ok"});
-                if let Some(public) = &access.public {
-                    r["auth_type"] = json!("public");
-                    r["access_mode"] = json!(public.mode());
-                    r["public_reader_account"] = json!(public.reader);
-                    r["rate_limits"] = public.rate_status(&self.rates);
-                    if access.fallback {
-                        let a = access
-                            .account
-                            .as_ref()
-                            .ok_or(HandError::AccountUnavailable)?;
-                        r["auth_type"] = json!(a.auth_type);
-                        r["selected_account_id"] = json!(a.id);
-                        r["access_mode"] = json!("public_read_fallback");
-                    }
-                } else {
-                    let a = access
-                        .account
-                        .as_ref()
-                        .ok_or(HandError::AccountUnavailable)?;
-                    r["auth_type"] = json!(a.auth_type);
-                    r["access_mode"] = json!(if access.installation_id.is_some() {
-                        "installation"
-                    } else {
-                        "user_token"
-                    });
-                    r["rate_limits"] = self.rate_status(a);
-                    if let Some(id) = access.installation_id {
-                        r["installation_id"] = json!(id);
-                        r["app_id"] = json!(a.external_id);
-                    }
-                }
-                let identity = if let Some(a) = &access.account {
-                    if access.fallback {
-                        let jwt = self.jwt_client(a)?;
-                        let id = *self
-                            .installations(&jwt)
-                            .await?
-                            .first()
-                            .ok_or(HandError::AccountUnavailable)?;
-                        let http = self.installation_client(a, &jwt, id).await?;
-                        self.identity(a, &http).await?
-                    } else {
-                        self.identity(a, &access.http).await?
-                    }
-                } else {
-                    access
-                        .public
-                        .as_ref()
-                        .ok_or(HandError::AccountUnavailable)?
-                        .identity()
-                };
-                r["app_identity"] = identity;
-                Ok(r)
-            }
+            AccountOperation::List => self.account_list(directory).await,
+            AccountOperation::GitHubStatus(v) => self.account_status(directory, v).await,
             AccountOperation::GitHubCapabilities(v) => {
-                let account = selected_account(directory, &v.account_id).await?;
-                let mut r = match &account {
-                    None => {
-                        let public = self.public_transport(directory).await?;
-                        json!({"account_id":"public","auth_type":"public","identity":{"login":"public","type":"Public"},"provider_permissions":{"contents":"read"},"provider_permissions_known":true,
-                        "transport_auth":public.transport(),"reader_account":public.reader,"note":if public.reader.is_empty(){"Anonymous public GitHub access; read-only."}else{"Authenticated public GitHub access; read-only."}})
-                    }
-                    Some(a) if a.auth_type == "github_token" => {
-                        let http = self.scoped_client(a, "user_token", a.credential.trim())?;
-                        let data = http.json(Method::GET, &["user"], &[], None).await?;
-                        if !data.is_object() {
-                            return Err(HandError::InvalidResponse);
-                        }
-                        json!({"account_id":a.id,"auth_type":a.auth_type,"identity":{"login":string(&data["login"]),"name":string(&data["name"]),"type":string(&data["type"])},"provider_permissions":{},"provider_permissions_known":false,
-                        "note":"GitHub user tokens do not expose one reliable account-global permission map; effective rights are repository/resource dependent."})
-                    }
-                    Some(a) if a.auth_type == "github_app" => {
-                        let http = self.jwt_client(a)?;
-                        let data = http.json(Method::GET, &["app"], &[], None).await?;
-                        let permissions = data["permissions"]
-                            .as_object()
-                            .cloned()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|(k, v)| (k, json!(string(&v))))
-                            .collect::<serde_json::Map<_, _>>();
-                        json!({"account_id":a.id,"auth_type":a.auth_type,"identity":{"app_id":a.external_id,"slug":string(&data["slug"]),"name":string(&data["name"])},"provider_permissions":permissions,"provider_permissions_known":true,
-                        "note":"GitHub App permissions are the application ceiling; installation/repository selection can further reduce effective rights."})
-                    }
-                    _ => return Err(HandError::Forbidden),
-                };
-                let auth = account
-                    .as_ref()
-                    .map(|a| a.auth_type.as_str())
-                    .unwrap_or("public");
-                r["potential_capabilities"] = json!(accounts::potential(Provider::GitHub, auth));
-                r["permission_scope"] = json!(accounts::scope(Provider::GitHub, account.is_none()));
-                if !v.repository.trim().is_empty() {
-                    let access = self
-                        .repository_access(directory, account, v.repository.trim())
-                        .await?;
-                    r["repository"] = self.repo_capabilities(&access, v.repository.trim()).await?;
-                }
-                Ok(r)
+                self.account_capabilities(directory, v).await
             }
             AccountOperation::GitHubRepositories(v) => {
-                let account = selected_account(directory, &v.account_id).await?;
-                let mut repos = Vec::new();
-                let mut app_id = None;
-                let (auth, identity) = match &account {
-                    None => {
-                        let public = self.public_transport(directory).await?;
-                        return Ok(json!({"auth_type":"public","count":0,"repositories":[],
-                            "note":"Public selector addresses repositories explicitly by owner/name.",
-                            "app_identity":public.identity()}));
-                    }
-                    Some(a) if a.auth_type == "github_token" => {
-                        let http = self.scoped_client(a, "user_token", a.credential.trim())?;
-                        repos = self.list_repos(&http, None, false).await?;
-                        ("github_token", self.identity(a, &http).await?)
-                    }
-                    Some(a) if a.auth_type == "github_app" => {
-                        let jwt = self.jwt_client(a)?;
-                        let mut seen = BTreeSet::new();
-                        let mut identity_http = None;
-                        for id in self.installations(&jwt).await? {
-                            let http = self.installation_client(a, &jwt, id).await?;
-                            if identity_http.is_none() {
-                                identity_http = Some(http.clone());
-                            }
-                            for item in self.list_repos(&http, Some(id), false).await? {
-                                if seen.insert(string(&item["full_name"]).to_lowercase()) {
-                                    repos.push(item);
-                                }
-                            }
-                        }
-                        app_id = a.external_id.clone();
-                        (
-                            "github_app",
-                            self.identity(a, &identity_http.ok_or(HandError::AccountUnavailable)?)
-                                .await?,
-                        )
-                    }
-                    _ => return Err(HandError::Forbidden),
-                };
-                repos.sort_by_key(|r| string(&r["full_name"]).to_lowercase());
-                let mut r = json!({"auth_type":auth,"count":repos.len(),"repositories":repos,"app_identity":identity});
-                if let Some(id) = app_id {
-                    r["app_id"] = json!(id);
-                }
-                Ok(r)
+                self.account_repositories(directory, v).await
             }
-            AccountOperation::GitHubRateLimits(v) => {
-                let repository = v.repository.trim();
-                let account = selected_account(directory, &v.account_id).await?;
-                let (http, access_mode, reader, revision) = match &account {
-                    None => {
-                        let public = self.public_transport(directory).await?;
-                        let mode = public.mode();
-                        (public.http, mode, public.reader, public.revision)
-                    }
-                    Some(a) if a.auth_type == "github_token" => (
-                        self.scoped_client(a, "user_token", a.credential.trim())?,
-                        "user_token",
-                        String::new(),
-                        a.updated_at.clone(),
-                    ),
-                    Some(a) if a.auth_type == "github_app" => {
-                        let jwt = self.jwt_client(a)?;
-                        let id = if repository.is_empty() {
-                            *self
-                                .installations(&jwt)
-                                .await?
-                                .first()
-                                .ok_or(HandError::AccountUnavailable)?
-                        } else {
-                            let (owner, repo) = required_repo(repository)?;
-                            let data = jwt
-                                .json(
-                                    Method::GET,
-                                    &["repos", owner, repo, "installation"],
-                                    &[],
-                                    None,
-                                )
-                                .await?;
-                            data["id"].as_u64().ok_or(HandError::InvalidResponse)?
-                        };
-                        (
-                            self.installation_client(a, &jwt, id).await?,
-                            "installation",
-                            String::new(),
-                            a.updated_at.clone(),
-                        )
-                    }
-                    _ => return Err(HandError::Forbidden),
-                };
-                let provider = http.json(Method::GET, &["rate_limit"], &[], None).await?;
-                let id = account.as_ref().map(|a| a.id.as_str()).unwrap_or("public");
-                let auth = account
-                    .as_ref()
-                    .map(|a| a.auth_type.as_str())
-                    .unwrap_or("public");
-                Ok(
-                    json!({"account_id":id,"auth_type":auth,"access_mode":access_mode,"repository":repository,"public_reader_account":reader,"provider":provider,"observed":self.rates.entries(id,&revision)}),
-                )
-            }
+            AccountOperation::GitHubRateLimits(v) => self.account_rate_limits(directory, v).await,
             _ => Err(HandError::Configuration),
         }
+    }
+}
+
+#[cfg(test)]
+mod account_contracts {
+    use super::*;
+
+    #[test]
+    fn app_permissions_keep_unknown_grants_unknown() {
+        let access = RepoAccess {
+            http: JsonHttp::anonymous("https://api.github.com", true, None, GitHub::headers())
+                .unwrap(),
+            account: None,
+            public: None,
+            installation_id: None,
+            permissions: Default::default(),
+            fallback: false,
+        };
+        let perms = app_repo_permissions(&access);
+        assert_eq!(perms["contents"], "none");
+        assert_eq!(perms["repository_creation"], "unknown");
+    }
+
+    #[test]
+    fn token_permission_projection_tracks_actual_push_rights() {
+        let perms = user_repo_permissions(&json!({"permissions":{"pull":true}}));
+        assert_eq!(perms["contents"], "read");
+        assert_eq!(perms["repository_push"], false);
+        let perms = user_repo_permissions(&json!({"permissions":{"push":true}}));
+        assert_eq!(perms["contents"], "write");
     }
 }

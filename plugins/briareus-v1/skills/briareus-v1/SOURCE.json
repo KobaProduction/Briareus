@@ -72,7 +72,7 @@
     "services/hands/serena/README.md": "712ace6565805e718160e743898c25ee0be18817d4aca33340e44531f790c954",
     "services/hands/server/README.md": "299c6b0ecf76dfb9fc8aed6ec2bfd5937e10796a8f0ba3e0f3c37d30af60d843",
     "services/hands/skills-manager/README.md": "365497efe99806b18f3bcfb771b7ea5245fa48dfe3752b72f4a2bd0d61be2dfc",
-    "services/hands/svc/github/README.md": "f9499401c948486f846fefa8c56c675a8384cd85dccdc4419627c36e5c7774e3",
+    "services/hands/svc/github/README.md": "e8c09321fe5fb107217113bd4335590964af273a7b8d5807aa322f9e6df572df",
     "services/hands/svc/gitlab/README.md": "25305f6f921234a46e854c6933403543ecb46d9b79795b5d6a332ef7a701533f",
     "services/hands/web/playwright/README.md": "74663d6cd3cc2a7b9f5a06c3dce36a045d4f82aea10657c6d957aa0eaaa7b7fa"
   },
@@ -147,7 +147,7 @@
     "services/hands/serena/README.md": "58e78119635a66972360c66691c9ea7571d559f48d90c83648a60c915d5db97f",
     "services/hands/server/README.md": "db91e0a3d5892d7f725e3ad597ee989b1b2db6e736b47fe376f844c3fa795038",
     "services/hands/skills-manager/README.md": "365497efe99806b18f3bcfb771b7ea5245fa48dfe3752b72f4a2bd0d61be2dfc",
-    "services/hands/svc/github/README.md": "1806dc9852b0a0af0dd2561b5ec6268f1cfa107c7ef7561af39333df97fd9199",
+    "services/hands/svc/github/README.md": "4bb26b111d3ccbec10665f4e5114ab874ae5199683f8b7cfa4d5f51b98b334fe",
     "services/hands/svc/gitlab/README.md": "35f036b30332838fc6bdad60e1b5bd6b83f461b185324075b44b164e48374029",
     "services/hands/web/playwright/README.md": "d2b00b785e083642b078aba5aaecb7767acb32cf58bdac3c77ca1180a95be12f"
   }

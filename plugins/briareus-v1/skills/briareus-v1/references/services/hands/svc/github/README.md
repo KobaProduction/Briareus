@@ -112,6 +112,27 @@ for linked-worktree credential scope and safe reauthorization after an MCP recon
 Account UUIDs are not pinned to the checkout; every managed push selects and
 reauthorizes the current account before using local Git.
 
+## Rust module boundaries
+
+`src/provider.rs` owns GitHub account authority, installation-token lifetime and
+selection of read versus write transport. The owner-local `accounts`, `identity`,
+`provision` and `local_git` modules handle capabilities, Git identities,
+repository creation and authorized checkout/push respectively. Read-only
+repository operations, CI, issues and reviews stay in their `read`, `ci`,
+`collaboration` and `review` modules; each routes to operation-specific handlers
+without creating another MCP tool surface. `mutation` owns branch, tag, file,
+atomic-commit and PR-branch changes, while `history` owns verified Git DAG
+rewrites and ref publication. The provider reuses one repository-installation
+lookup across read, account, identity and local Git paths; only a verified
+404 on the explicitly public-readable paths permits anonymous/read-only
+fallback. Provider-independent DTOs, publishing and transport contracts remain
+in `shared/git`, not in another copy inside this Hand.
+
+The native regression fixtures remain in `src/provider/tests.rs`,
+`src/provider/read/tests.rs`, the operation-local unit-test modules and the
+shared Git HTTP replay suite. Each module split must preserve the public
+MCP catalog, selected account, response shape and no-automatic-replay semantics.
+
 ## Native runtime and tests
 
 The owner Dockerfile builds the Rust executable from the frozen `Cargo.lock`

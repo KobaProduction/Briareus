@@ -403,48 +403,6 @@
       "max_nesting": 2,
       "args": 0
     },
-    "services/hands/svc/github/src/provider.rs::create_rejection_matrix_preserves_phase_and_rate_evidence_without_replay#0": {
-      "lines": 103,
-      "branch_score": 4,
-      "max_nesting": 2,
-      "args": 0
-    },
-    "services/hands/svc/github/src/provider/accounts.rs::GitHub::account_operation#0": {
-      "lines": 223,
-      "branch_score": 52,
-      "max_nesting": 5,
-      "args": 3
-    },
-    "services/hands/svc/github/src/provider/ci.rs::GitHub::ci_repository#0": {
-      "lines": 217,
-      "branch_score": 17,
-      "max_nesting": 2,
-      "args": 3
-    },
-    "services/hands/svc/github/src/provider/collaboration.rs::GitHub::collaborate_repository#0": {
-      "lines": 183,
-      "branch_score": 18,
-      "max_nesting": 2,
-      "args": 3
-    },
-    "services/hands/svc/github/src/provider/mutation.rs::GitHub::mutate_repository#0": {
-      "lines": 298,
-      "branch_score": 63,
-      "max_nesting": 3,
-      "args": 3
-    },
-    "services/hands/svc/github/src/provider/read.rs::GitHub::read_repository#0": {
-      "lines": 192,
-      "branch_score": 24,
-      "max_nesting": 2,
-      "args": 3
-    },
-    "services/hands/svc/github/src/provider/review.rs::GitHub::review_repository#0": {
-      "lines": 423,
-      "branch_score": 76,
-      "max_nesting": 3,
-      "args": 3
-    },
     "services/hands/svc/gitlab/src/provider.rs::provisioning_denials_and_failed_import_are_distinct_and_not_replayed#0": {
       "lines": 113,
       "branch_score": 2,

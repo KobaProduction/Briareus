@@ -140,21 +140,153 @@ fn decode<T: DeserializeOwned>(value: Value) -> Result<T, HandError> {
     serde_json::from_value(value).map_err(|_| HandError::InvalidResponse)
 }
 
-fn app_jwt(account: &ResolvedAccount) -> Result<String, HandError> {
-    let app_id = account
+fn installation_id(response: &Value) -> Result<u64, HandError> {
+    response["id"].as_u64().ok_or(HandError::InvalidResponse)
+}
+
+fn app_id(account: &ResolvedAccount) -> Result<&str, HandError> {
+    account
         .external_id
         .as_deref()
         .filter(|id| {
-            id.bytes().all(|c| c.is_ascii_digit()) && id.parse::<u64>().is_ok_and(|n| n > 0)
+            id.bytes().all(|byte| byte.is_ascii_digit())
+                && id.parse::<u64>().is_ok_and(|value| value > 0)
         })
-        .ok_or(HandError::Configuration)?;
+        .ok_or(HandError::Configuration)
+}
+
+#[cfg(test)]
+mod authority_contracts {
+    use super::*;
+
+    #[test]
+    fn app_id_requires_provider_assigned_positive_number() {
+        let account: ResolvedAccount = serde_json::from_value(json!({
+            "id":"a","alias":"a","provider":"github","auth_type":"github_app",
+            "base_url":"https://api.github.com","credential":"local",
+            "ca_cert_pem":null,"external_id":"123"
+        }))
+        .unwrap();
+        assert_eq!(app_id(&account).unwrap(), "123");
+        let account = ResolvedAccount {
+            external_id: Some("0".into()),
+            ..account
+        };
+        assert!(app_id(&account).is_err());
+    }
+}
+
+fn app_signing_key(account: &ResolvedAccount) -> Result<EncodingKey, HandError> {
+    let pem = account.credential.replace("\\n", "\n");
+    EncodingKey::from_rsa_pem(pem.trim().as_bytes()).map_err(|_| HandError::Configuration)
+}
+
+fn retain_active_tokens(
+    cache: &mut std::collections::VecDeque<CachedInstallation>,
+    account: &ResolvedAccount,
+    now: time::OffsetDateTime,
+) {
+    cache.retain(|entry| {
+        entry.expires_at > now && (entry.account.id != account.id || entry.account_matches(account))
+    });
+}
+
+fn take_cached_token(
+    cache: &mut std::collections::VecDeque<CachedInstallation>,
+    account: &ResolvedAccount,
+    id: u64,
+    force_refresh: bool,
+) -> Result<Option<AccessToken>, HandError> {
+    let index = cache
+        .iter()
+        .position(|entry| entry.account_matches(account) && entry.installation_id == id);
+    let Some(index) = index else {
+        return Ok(None);
+    };
+    let entry = cache.remove(index).ok_or(HandError::Configuration)?;
+    if force_refresh {
+        return Ok(None);
+    }
+    let token = entry.token.clone();
+    cache.push_back(entry);
+    Ok(Some(token))
+}
+
+fn confirmed_token_expiration(token: &AccessToken) -> Result<time::OffsetDateTime, HandError> {
+    let expires_at = time::OffsetDateTime::parse(
+        &token.expires_at,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .map_err(|_| HandError::InvalidResponse)?;
+    if token.token.is_empty() || expires_at <= time::OffsetDateTime::now_utc() {
+        return Err(HandError::InvalidResponse);
+    }
+    Ok(expires_at)
+}
+
+fn admit_installation_token(account: &ResolvedAccount, id: u64) -> Result<(), HandError> {
+    if id == 0 {
+        return Err(HandError::InvalidResponse);
+    }
+    if !account.enabled || account.credential.trim().is_empty() {
+        return Err(HandError::AccountUnavailable);
+    }
+    Ok(())
+}
+
+fn cached_token(
+    account: &ResolvedAccount,
+    installation_id: u64,
+    token: AccessToken,
+    expires_at: time::OffsetDateTime,
+) -> CachedInstallation {
+    CachedInstallation {
+        account: account.clone(),
+        installation_id,
+        token,
+        expires_at,
+    }
+}
+
+async fn issue_installation_token(
+    jwt: &JsonHttp,
+    id: u64,
+) -> Result<(AccessToken, time::OffsetDateTime), HandError> {
+    let id = id.to_string();
+    let token: AccessToken = decode(
+        jwt.json(
+            Method::POST,
+            &["app", "installations", &id, "access_tokens"],
+            &[],
+            None,
+        )
+        .await?,
+    )?;
+    let expires_at = confirmed_token_expiration(&token)?;
+    Ok((token, expires_at))
+}
+
+fn remember_token(
+    cache: &mut std::collections::VecDeque<CachedInstallation>,
+    entry: CachedInstallation,
+    now: time::OffsetDateTime,
+) {
+    if entry.expires_at <= now {
+        return;
+    }
+    if cache.len() >= 64 {
+        cache.pop_front();
+    }
+    cache.push_back(entry);
+}
+
+fn app_jwt(account: &ResolvedAccount) -> Result<String, HandError> {
+    let app_id = app_id(account)?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| HandError::Configuration)?
         .as_secs();
-    let pem = account.credential.replace("\\n", "\n");
-    let key =
-        EncodingKey::from_rsa_pem(pem.trim().as_bytes()).map_err(|_| HandError::Configuration)?;
+    let key = app_signing_key(account)?;
     encode(
         &Header::new(Algorithm::RS256),
         &Claims {
@@ -181,6 +313,155 @@ impl Installation {
     }
 }
 
+const FORK_SOURCE_HINT: &str = "verify the selected App installation covers the source; public read access does not authorize a fork; use an explicitly authorized user token or a manual fork if unavailable";
+const FORK_DESTINATION_HINT: &str = "verify the destination App installation covers all repositories; use an explicitly authorized user credential or manual fork otherwise";
+
+fn validate_fork_installations(
+    source: &Installation,
+    destination: &Installation,
+) -> Result<(), HandError> {
+    if destination.account.kind == OwnerKind::User && source.id != destination.id {
+        return Err(HandError::Invalid(
+            "fork into a different personal installation requires a user token for that destination"
+                .into(),
+        ).at_provisioning_phase("github.fork.destination_installation", FORK_DESTINATION_HINT));
+    }
+    Ok(())
+}
+
+impl GitHub {
+    async fn fork_source_installation(
+        &self,
+        jwt: &JsonHttp,
+        owner: &str,
+        repo: &str,
+    ) -> Result<Installation, HandError> {
+        decode::<Installation>(
+            jwt.with_provisioning_context("github.fork.source_installation", FORK_SOURCE_HINT)
+                .json(
+                    Method::GET,
+                    &["repos", owner, repo, "installation"],
+                    &[],
+                    None,
+                )
+                .await?,
+        )
+        .and_then(|install| install.validate(owner, false))
+        .map_err(|error| {
+            error.at_provisioning_phase("github.fork.source_installation", FORK_SOURCE_HINT)
+        })
+    }
+
+    async fn fork_destination_installation(
+        &self,
+        jwt: &JsonHttp,
+        target: &ForkTarget,
+    ) -> Result<Installation, HandError> {
+        Self::owner_installation(
+            &jwt.with_provisioning_context(
+                "github.fork.destination_installation",
+                FORK_DESTINATION_HINT,
+            ),
+            target.namespace(),
+            true,
+        )
+        .await
+        .map_err(|error| {
+            error.at_provisioning_phase(
+                "github.fork.destination_installation",
+                FORK_DESTINATION_HINT,
+            )
+        })
+    }
+
+    async fn source_fork_client(
+        &self,
+        account: &ResolvedAccount,
+        jwt: &JsonHttp,
+        installation_id: u64,
+    ) -> Result<JsonHttp, HandError> {
+        const PHASE: &str = "github.fork.installation_token";
+        const HINT: &str = "verify selected App source installation token authority";
+        self.installation_client(
+            account,
+            &jwt.with_provisioning_context(PHASE, HINT),
+            installation_id,
+        )
+        .await
+        .map_err(|error| error.at_provisioning_phase(PHASE, HINT))
+    }
+
+    async fn app_fork_authority(
+        &self,
+        account: &ResolvedAccount,
+        target: &ForkTarget,
+        owner: &str,
+        repository: &str,
+    ) -> Result<(JsonHttp, OwnerKind), HandError> {
+        let jwt = self.jwt_client(account)?;
+        let source = self
+            .fork_source_installation(&jwt, owner, repository)
+            .await?;
+        let destination = self.fork_destination_installation(&jwt, target).await?;
+        validate_fork_installations(&source, &destination)?;
+        let http = self.source_fork_client(account, &jwt, source.id).await?;
+        Ok((http, destination.account.kind))
+    }
+
+    async fn destination_identity(
+        &self,
+        http: &JsonHttp,
+        owner: &str,
+    ) -> Result<Identity, HandError> {
+        decode(
+            http.with_provisioning_context(
+                "github.provision.destination_owner",
+                "verify the exact destination and its owner type",
+            )
+            .json(Method::GET, &["users", owner], &[], None)
+            .await?,
+        )
+    }
+
+    async fn selected_user_identity(&self, http: &JsonHttp) -> Result<Identity, HandError> {
+        let identity: Identity = decode(
+            http.with_provisioning_context(
+                "github.provision.user_identity",
+                "verify the explicitly selected user credential",
+            )
+            .json(Method::GET, &["user"], &[], None)
+            .await?,
+        )?;
+        if identity.login.is_empty() || identity.kind != OwnerKind::User {
+            return Err(HandError::InvalidResponse.at_provisioning_phase(
+                "github.provision.user_identity",
+                "verify the explicitly selected user credential",
+            ));
+        }
+        Ok(identity)
+    }
+
+    async fn user_destination_kind(
+        &self,
+        http: &JsonHttp,
+        owner: &str,
+    ) -> Result<OwnerKind, HandError> {
+        let destination = self.destination_identity(http, owner).await?;
+        if !destination.login.eq_ignore_ascii_case(owner) {
+            return Err(HandError::InvalidResponse);
+        }
+        if destination.kind != OwnerKind::Organization {
+            return Err(HandError::Invalid(
+                "another personal destination requires that user's authorized credential".into(),
+            )
+            .at_provisioning_phase(
+                "github.provision.destination_owner",
+                "do not switch accounts automatically",
+            ));
+        }
+        Ok(OwnerKind::Organization)
+    }
+}
 impl GitHub {
     /// Local provider fixture only; the production GitHub origin remains fixed.
     pub fn with_fixture_origin(mut self, origin: &str) -> Result<Self, HandError> {
@@ -256,59 +537,20 @@ impl GitHub {
         installation_id: u64,
         force_refresh: bool,
     ) -> Result<AccessToken, HandError> {
-        if installation_id == 0 {
-            return Err(HandError::InvalidResponse);
-        }
-        if !account.enabled || account.credential.trim().is_empty() {
-            return Err(HandError::AccountUnavailable);
-        }
-        // Serialize bounded token issuance, not repository/API requests. Every
-        // caller resolves current account authority before this method.
+        admit_installation_token(account, installation_id)?;
         let mut cache = self.installation_tokens.lock().await;
         let now = time::OffsetDateTime::now_utc() + time::Duration::seconds(60);
-        cache.retain(|entry| {
-            entry.expires_at > now
-                && (entry.account.id != account.id || entry.account_matches(account))
-        });
-        if let Some(index) = cache.iter().position(|entry| {
-            entry.account_matches(account) && entry.installation_id == installation_id
-        }) {
-            let entry = cache.remove(index).ok_or(HandError::Configuration)?;
-            if !force_refresh {
-                let token = entry.token.clone();
-                cache.push_back(entry);
-                return Ok(token);
-            }
+        retain_active_tokens(&mut cache, account, now);
+        if let Some(token) = take_cached_token(&mut cache, account, installation_id, force_refresh)?
+        {
+            return Ok(token);
         }
-        let id = installation_id.to_string();
-        let token: AccessToken = decode(
-            jwt.json(
-                Method::POST,
-                &["app", "installations", &id, "access_tokens"],
-                &[],
-                None,
-            )
-            .await?,
-        )?;
-        let expires_at = time::OffsetDateTime::parse(
-            &token.expires_at,
-            &time::format_description::well_known::Rfc3339,
-        )
-        .map_err(|_| HandError::InvalidResponse)?;
-        if token.token.is_empty() || expires_at <= time::OffsetDateTime::now_utc() {
-            return Err(HandError::InvalidResponse);
-        }
-        if expires_at > now {
-            if cache.len() >= 64 {
-                cache.pop_front();
-            }
-            cache.push_back(CachedInstallation {
-                account: account.clone(),
-                installation_id,
-                token: token.clone(),
-                expires_at,
-            });
-        }
+        let (token, expires_at) = issue_installation_token(jwt, installation_id).await?;
+        remember_token(
+            &mut cache,
+            cached_token(account, installation_id, token.clone(), expires_at),
+            now,
+        );
         Ok(token)
     }
 
@@ -348,47 +590,11 @@ impl GitHub {
         owner: &str,
     ) -> Result<(JsonHttp, OwnerKind), HandError> {
         let http = self.scoped_client(account, "user_token", account.credential.trim())?;
-        let user: Identity = decode(
-            http.with_provisioning_context(
-                "github.provision.user_identity",
-                "verify the explicitly selected user credential",
-            )
-            .json(Method::GET, &["user"], &[], None)
-            .await?,
-        )?;
-        if user.login.is_empty() || user.kind != OwnerKind::User {
-            return Err(HandError::InvalidResponse.at_provisioning_phase(
-                "github.provision.user_identity",
-                "verify the explicitly selected user credential",
-            ));
-        }
+        let user = self.selected_user_identity(&http).await?;
         let kind = if user.login.eq_ignore_ascii_case(owner) {
             OwnerKind::User
         } else {
-            // A different account is not necessarily an organization.
-            // Never route another personal owner to the authenticated user's namespace.
-            let destination: Identity = decode(
-                http.with_provisioning_context(
-                    "github.provision.destination_owner",
-                    "verify the exact destination and its owner type",
-                )
-                .json(Method::GET, &["users", owner], &[], None)
-                .await?,
-            )?;
-            if !destination.login.eq_ignore_ascii_case(owner) {
-                return Err(HandError::InvalidResponse);
-            }
-            if destination.kind != OwnerKind::Organization {
-                return Err(HandError::Invalid(
-                    "another personal destination requires that user's authorized credential"
-                        .into(),
-                )
-                .at_provisioning_phase(
-                    "github.provision.destination_owner",
-                    "do not switch accounts automatically",
-                ));
-            }
-            OwnerKind::Organization
+            self.user_destination_kind(&http, owner).await?
         };
         Ok((http, kind))
     }
@@ -403,61 +609,8 @@ impl GitHub {
         match account.auth_type.as_str() {
             "github_token" => self.user_authority(account, target.namespace()).await,
             "github_app" => {
-                let jwt = self.jwt_client(account)?;
-                const SOURCE_HINT: &str = "verify the selected App installation covers the source; public read access does not authorize a fork; use an explicitly authorized user token or a manual fork if unavailable";
-                const DESTINATION_HINT: &str = "verify the destination App installation covers all repositories; use an explicitly authorized user credential or manual fork otherwise";
-                let source = decode::<Installation>(
-                    jwt.with_provisioning_context("github.fork.source_installation", SOURCE_HINT)
-                        .json(
-                            Method::GET,
-                            &["repos", owner, repository, "installation"],
-                            &[],
-                            None,
-                        )
-                        .await?,
-                )
-                .and_then(|v| v.validate(owner, false))
-                .map_err(|e| {
-                    e.at_provisioning_phase("github.fork.source_installation", SOURCE_HINT)
-                })?;
-                let destination = Self::owner_installation(
-                    &jwt.with_provisioning_context(
-                        "github.fork.destination_installation",
-                        DESTINATION_HINT,
-                    ),
-                    target.namespace(),
-                    true,
-                )
-                .await
-                .map_err(|e| {
-                    e.at_provisioning_phase(
-                        "github.fork.destination_installation",
-                        DESTINATION_HINT,
-                    )
-                })?;
-                if destination.account.kind == OwnerKind::User && source.id != destination.id {
-                    return Err(HandError::Invalid(
-                        "fork into a different personal installation requires a user token for that destination".into(),
-                    ).at_provisioning_phase("github.fork.destination_installation", DESTINATION_HINT));
-                }
-                Ok((
-                    self.installation_client(
-                        account,
-                        &jwt.with_provisioning_context(
-                            "github.fork.installation_token",
-                            "verify selected App source installation token authority",
-                        ),
-                        source.id,
-                    )
+                self.app_fork_authority(account, target, owner, repository)
                     .await
-                    .map_err(|e| {
-                        e.at_provisioning_phase(
-                            "github.fork.installation_token",
-                            "verify selected App source installation token authority",
-                        )
-                    })?,
-                    destination.account.kind,
-                ))
             }
             _ => Err(HandError::Invalid(
                 "unsupported GitHub authentication for fork".into(),
@@ -466,6 +619,92 @@ impl GitHub {
     }
 }
 
+fn fork_payload(target: &ForkTarget, kind: OwnerKind) -> Value {
+    let mut payload = json!({"name":target.name(),"default_branch_only":false});
+    if kind == OwnerKind::Organization {
+        payload["organization"] = json!(target.namespace());
+    }
+    payload
+}
+
+impl GitHub {
+    async fn send_fork(
+        http: &JsonHttp,
+        target: &ForkTarget,
+        owner: &str,
+        repo: &str,
+        kind: OwnerKind,
+    ) -> Result<briareus_hand_core::http::JsonResponse, HandError> {
+        let payload = fork_payload(target, kind);
+        http.with_provisioning_context(
+        "github.fork.submit",
+        "verify source Contents read and Repository creation or Administration write, destination policy and rate-limit evidence; inspect the exact destination before retrying",
+    ).json_response(
+        Method::POST,&[Literal("repos"),Literal(owner),Literal(repo),Literal("forks")],
+        &[],Some(&payload),
+    ).await
+    }
+
+    async fn submit_fork(
+        &self,
+        account: &ResolvedAccount,
+        target: &ForkTarget,
+    ) -> Result<ForkReply, HandError> {
+        let (owner, repo) = target
+            .source()
+            .split_once('/')
+            .ok_or(HandError::Configuration)?;
+        let (http, kind) = self.fork_authority(account, target, owner, repo).await?;
+        let response = Self::send_fork(&http, target, owner, repo, kind).await?;
+        let result: ForkReply = decode(response.body)?;
+        if response.status != 202 || !result.fork {
+            return Err(HandError::InvalidResponse);
+        }
+        Ok(result)
+    }
+}
+
+async fn repository_installation(
+    jwt: &JsonHttp,
+    owner: &str,
+    repo: &str,
+) -> Result<u64, HandError> {
+    let response = jwt
+        .json(
+            Method::GET,
+            &["repos", owner, repo, "installation"],
+            &[],
+            None,
+        )
+        .await?;
+    installation_id(&response)
+}
+#[derive(Clone, Copy)]
+enum OperationMode {
+    Read,
+    Write,
+}
+
+impl GitHub {
+    async fn operation_client<D: AccountDirectory>(
+        &self,
+        directory: &D,
+        selector: &str,
+        repository: (&str, &str),
+        mode: OperationMode,
+    ) -> Result<(JsonHttp, bool), HandError> {
+        let (owner, repo) = repository;
+        let public_selector = briareus_git::read::public_selector(selector);
+        let (http, public) = match mode {
+            OperationMode::Read => self.read_client(directory, selector, owner, repo).await?,
+            OperationMode::Write => (
+                self.write_client(directory, selector, owner, repo).await?,
+                false,
+            ),
+        };
+        Ok((http, public && !public_selector))
+    }
+}
 impl SourceControlProvider for GitHub {
     fn workflow_skill(&self) -> &'static str {
         include_str!("skills/github-repository-workflow/SKILL.md")
@@ -559,36 +798,7 @@ impl SourceControlProvider for GitHub {
         {
             return Err(HandError::AccountUnavailable);
         }
-        let (owner, repository) = target
-            .source()
-            .split_once('/')
-            .ok_or(HandError::Configuration)?;
-        let (http, kind) = self
-            .fork_authority(&account, &target, owner, repository)
-            .await?;
-        let mut payload = json!({"name":target.name(), "default_branch_only":false});
-        if kind == OwnerKind::Organization {
-            payload["organization"] = json!(target.namespace());
-        }
-        let response = http
-            .with_provisioning_context("github.fork.submit",
-                "verify source Contents read and Repository creation or Administration write, destination policy and rate-limit evidence; inspect the exact destination before retrying")
-            .json_response(
-                Method::POST,
-                &[
-                    Literal("repos"),
-                    Literal(owner),
-                    Literal(repository),
-                    Literal("forks"),
-                ],
-                &[],
-                Some(&payload),
-            )
-            .await?;
-        let result: ForkReply = decode(response.body)?;
-        if response.status != 202 || !result.fork {
-            return Err(HandError::InvalidResponse);
-        }
+        let result = self.submit_fork(&account, &target).await?;
         let fork = AcceptedFork::new(
             &target,
             &account.id,
@@ -606,474 +816,7 @@ impl SourceControlProvider for GitHub {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{
-        Json, Router,
-        http::StatusCode,
-        routing::{get, post},
-    };
-    use briareus_git::domain::ForkInput;
-    use std::sync::{Arc, Mutex};
-
-    #[test]
-    fn actual_installation_type_is_authoritative_and_owner_is_exact() {
-        let fixture = json!({"id":99,"repository_selection":"all",
-            "account":{"login":"team","type":"Organization"}});
-        let installation = decode::<Installation>(fixture.clone())
-            .unwrap()
-            .validate("TEAM", true)
-            .unwrap();
-        assert!(installation.account.kind == OwnerKind::Organization);
-        assert!(
-            decode::<Installation>(fixture.clone())
-                .unwrap()
-                .validate("another", true)
-                .is_err()
-        );
-        let mut selected = fixture;
-        selected["repository_selection"] = json!("selected");
-        assert!(
-            decode::<Installation>(selected)
-                .unwrap()
-                .validate("team", true)
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn capabilities_distinguish_app_ceiling_from_installation_permissions() {
-        use rsa::{
-            RsaPrivateKey,
-            pkcs8::{EncodePrivateKey, LineEnding},
-        };
-        struct Directory(ResolvedAccount);
-        impl AccountDirectory for Directory {
-            fn provider(&self) -> &str {
-                "github"
-            }
-            async fn sources(&self) -> Result<Value, HandError> {
-                Ok(json!({"sources":[]}))
-            }
-            async fn resolve(&self, selector: &str) -> Result<ResolvedAccount, HandError> {
-                assert_eq!(selector, "fixture");
-                Ok(self.0.clone())
-            }
-        }
-        let pem = RsaPrivateKey::new(&mut rand::thread_rng(), 2048)
-            .unwrap()
-            .to_pkcs8_pem(LineEnding::LF)
-            .unwrap();
-        let directory = Directory(
-            serde_json::from_value(json!({
-                "id":"fixture", "alias":"fixture", "provider":"github", "auth_type":"github_app",
-                "external_id":"123", "base_url":"https://api.github.com", "credential":pem.as_str()
-            }))
-            .unwrap(),
-        );
-        let router = Router::new()
-            .route("/app", get(|| async { Json(json!({"slug":"fixture","permissions":{"repository_creation":"write","administration":"write"}})) }))
-            .route("/repos/team/one/installation", get(|| async { Json(json!({"id":42})) }))
-            .route("/repos/team/two/installation", get(|| async { Json(json!({"id":43})) }))
-            .route("/repos/team/three/installation", get(|| async { Json(json!({"id":44})) }))
-            .route("/app/installations/42/access_tokens", post(|| async { Json(json!({"token":"fixture-install-token-one","expires_at":"2030-01-01T00:00:00Z","permissions":{"contents":"write","repository_creation":"read","unrelated":"secret-marker"}})) }))
-            .route("/app/installations/43/access_tokens", post(|| async { Json(json!({"token":"fixture-install-token-two","expires_at":"2030-01-01T00:00:00Z","permissions":{"contents":"read","repository_creation":"write","administration":"unexpected-sensitive-value"}})) }))
-            .route("/app/installations/44/access_tokens", post(|| async { Json(json!({"token":"fixture-install-token-three","expires_at":"2030-01-01T00:00:00Z","permissions":{"contents":"write","administration":"write"}})) }))
-            .route("/repos/team/{name}", get(|headers: HeaderMap| async move {
-                assert!(headers["authorization"].to_str().unwrap().starts_with("Bearer fixture-install-token-"));
-                Json(json!({"private":true,"default_branch":"main"}))
-            }))
-            .route("/repos/public/repo", get(|headers: HeaderMap| async move {
-                assert!(!headers.contains_key("authorization"));
-                Json(json!({"private":false,"default_branch":"main"}))
-            }))
-            .route("/repos/public/repo/branches", get(|headers: HeaderMap| async move {
-                assert!(!headers.contains_key("authorization"));
-                Json(json!([{"name":"main","protected":false,"commit":{"sha":"abc"}}]))
-            }))
-            .route("/repos/public/repo/issues", get(|| async { Json(json!([])) }))
-            .route("/repos/public/repo/pulls", get(|| async { Json(json!([])) }))
-            .route("/repos/public/repo/actions/runs", get(|| async { Json(json!({"workflow_runs":[]})) }))
-            .route("/users/{login}", get(|axum::extract::Path(login): axum::extract::Path<String>| async move {
-                assert_eq!(login, "fixture[bot]");
-                Json(json!({"id":123,"type":"Bot"}))
-            }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let provider = GitHub {
-            origin,
-            ..GitHub::default()
-        };
-        for (repo, creation, administration, contents) in [
-            ("team/one", "read", "unknown", "write"),
-            ("team/two", "write", "unknown", "read"),
-            ("team/three", "unknown", "write", "write"),
-        ] {
-            let operation = AccountOperation::parse(
-                Provider::GitHub,
-                "account_capabilities",
-                json!({"account_id":"fixture","repository":repo}),
-            )
-            .unwrap();
-            let result = provider.account(&directory, operation).await.unwrap();
-            assert_eq!(
-                result["provider_permissions"]["repository_creation"],
-                "write"
-            );
-            assert_eq!(result["provider_permissions"]["administration"], "write");
-            let permissions = &result["repository"]["permissions"];
-            assert_eq!(permissions["repository_creation"], creation);
-            assert_eq!(permissions["administration"], administration);
-            assert_eq!(permissions["contents"], contents);
-            let encoded = result.to_string();
-            assert!(!encoded.contains("fixture-install-token"));
-            assert!(!encoded.contains("secret-marker"));
-            assert!(!encoded.contains("unexpected-sensitive-value"));
-        }
-        let fallback = AccountOperation::parse(
-            Provider::GitHub,
-            "account_capabilities",
-            json!({"account_id":"fixture","repository":"public/repo"}),
-        )
-        .unwrap();
-        let result = provider.account(&directory, fallback).await.unwrap();
-        assert_eq!(
-            result["provider_permissions"]["repository_creation"],
-            "write"
-        );
-        assert_eq!(result["repository"]["access_mode"], "public_read_fallback");
-        assert!(
-            result["repository"]["permissions"]
-                .get("repository_creation")
-                .is_none()
-        );
-        assert!(
-            result["repository"]["permissions"]
-                .get("administration")
-                .is_none()
-        );
-        let args = json!({"account_id":"fixture","repository":"public/repo"});
-        let read = provider
-            .read(
-                &directory,
-                ReadOperation::parse(Provider::GitHub, "list_branches", args.clone()).unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(read["access_mode"], "public_read_fallback");
-        assert_eq!(read["branches"][0]["mutation_allowed"], false);
-        let collaboration = provider
-            .collaborate(
-                &directory,
-                Collaboration::parse(Provider::GitHub, "list_issues", args.clone()).unwrap(),
-            )
-            .await
-            .unwrap();
-        let review = provider
-            .review(
-                &directory,
-                ReviewOperation::parse(Provider::GitHub, "list_pull_requests", args.clone())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let ci = provider
-            .ci(
-                &directory,
-                CiOperation::parse(Provider::GitHub, "workflow_runs", args).unwrap(),
-            )
-            .await
-            .unwrap();
-        for result in [collaboration, review, ci] {
-            assert_eq!(result["access_mode"], "public_read_fallback");
-        }
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn user_token_fork_uses_real_bounded_http_and_exact_destination() {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let requests = seen.clone();
-        let creates = Arc::new(Mutex::new(Vec::new()));
-        let personal = creates.clone();
-        let organization = creates.clone();
-        let router = Router::new()
-            .route(
-                "/user",
-                get(|| async { Json(json!({"login":"me","type":"User"})) }),
-            )
-            .route("/users/team", get(|| async { Json(json!({"login":"team","type":"Organization"})) }))
-            .route("/users/other-person", get(|| async { Json(json!({"login":"other-person","type":"User"})) }))
-            .route("/user/repos",post(move|headers:HeaderMap,Json(body):Json<Value>|{
-                let personal=personal.clone();
-                async move {
-                    assert_eq!(headers["authorization"],"Bearer synthetic-token");
-                    personal.lock().unwrap().push(body);
-                    (StatusCode::CREATED,Json(json!({"id":8,"name":"repo","full_name":"me/repo",
-                        "owner":{"login":"me"},"private":true,"default_branch":"main"})))
-                }
-            }))
-            .route("/orgs/team/repos",post(move|headers:HeaderMap,Json(body):Json<Value>|{
-                let organization=organization.clone();
-                async move {
-                    assert_eq!(headers["authorization"],"Bearer synthetic-token");
-                    let name=body["name"].as_str().unwrap().to_owned();
-                    let private=body["private"].as_bool().unwrap();
-                    organization.lock().unwrap().push(body);
-                    (StatusCode::CREATED,Json(json!({"id":9,"name":name,"full_name":format!("team/{name}"),
-                        "owner":{"login":if name=="wrong-owner"{"other"}else{"team"}},"private":private,"default_branch":"main"})))
-                }
-            }))
-            .route(
-                "/repos/upstream/repo/forks",
-                post(move |Json(body): Json<Value>| {
-                    let requests = requests.clone();
-                    async move {
-                        requests.lock().unwrap().push(body);
-                        (
-                            StatusCode::ACCEPTED,
-                            Json(json!({"id":7,"full_name":"team/copy",
-                        "html_url":"https://github.com/team/copy","private":false,"fork":true})),
-                        )
-                    }
-                }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let account: ResolvedAccount =
-            serde_json::from_value(json!({"id":"fixture","alias":"fixture",
-            "provider":"github","auth_type":"github_token","base_url":"https://api.github.com",
-            "credential":"synthetic-token","enabled":true,"verify_tls":true}))
-            .unwrap();
-        let target = ForkTarget::parse(
-            Provider::GitHub,
-            &ForkInput {
-                account_id: "fixture".into(),
-                repository: "upstream/repo".into(),
-                namespace: "team".into(),
-                name: "copy".into(),
-            },
-        )
-        .unwrap();
-        let provider = GitHub {
-            origin,
-            ..GitHub::default()
-        };
-        let result = provider.fork(account.clone(), target).await.unwrap();
-        let value = serde_json::to_value(result).unwrap();
-        assert_eq!(value["repository"], "team/copy");
-        assert_eq!(value["accepted"], true);
-        assert_eq!(value["ready"], false);
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec![json!({"name":"copy","default_branch_only":false,"organization":"team"})]
-        );
-        let personal = CreateOperation::parse(
-            Provider::GitHub,
-            json!({"account_id":"fixture","owner":"me","name":"repo"}),
-        )
-        .unwrap();
-        let data = provider.create(account.clone(), personal).await.unwrap();
-        assert_eq!(
-            data,
-            json!({"created":true,"account_id":"fixture","full_name":"me/repo","url":null,"private":true,"default_branch":"main","id":8})
-        );
-        let org=CreateOperation::parse(Provider::GitHub,json!({"account_id":"fixture","owner":"team","name":"copy","private":false,"auto_init":true,"description":"fixture"})).unwrap();
-        let data = provider.create(account.clone(), org).await.unwrap();
-        assert_eq!(data["full_name"], "team/copy");
-        assert_eq!(data["private"], false);
-        let other = CreateOperation::parse(
-            Provider::GitHub,
-            json!({"account_id":"fixture","owner":"other-person","name":"repo"}),
-        )
-        .unwrap();
-        let error = provider
-            .create(account.clone(), other)
-            .await
-            .expect_err("different personal owner must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("github.provision.destination_owner")
-        );
-        let wrong = CreateOperation::parse(
-            Provider::GitHub,
-            json!({"account_id":"fixture","owner":"team","name":"wrong-owner"}),
-        )
-        .unwrap();
-        assert!(matches!(
-            provider.create(account, wrong).await,
-            Err(HandError::InvalidResponse)
-        ));
-        assert_eq!(
-            *creates.lock().unwrap(),
-            vec![
-                json!({"name":"repo","private":true,"description":"","auto_init":false}),
-                json!({"name":"copy","private":false,"description":"fixture","auto_init":true}),
-                json!({"name":"wrong-owner","private":true,"description":"","auto_init":false})
-            ]
-        );
-        server.abort();
-    }
-    #[tokio::test]
-    async fn app_fork_signs_jwt_and_does_not_replay_provider_denial() {
-        use jsonwebtoken::{DecodingKey, Validation, decode};
-        use rsa::{
-            RsaPrivateKey, RsaPublicKey,
-            pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding},
-        };
-        let key = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
-        let private_pem = key.to_pkcs8_pem(LineEnding::LF).unwrap();
-        let public_pem = RsaPublicKey::from(&key)
-            .to_public_key_pem(LineEnding::LF)
-            .unwrap();
-        let verification_key = Arc::new(DecodingKey::from_rsa_pem(public_pem.as_bytes()).unwrap());
-        let check_jwt = move |headers: &HeaderMap| {
-            let bearer = headers["authorization"]
-                .to_str()
-                .unwrap()
-                .strip_prefix("Bearer ")
-                .unwrap();
-            let mut validation = Validation::new(Algorithm::RS256);
-            validation.set_issuer(&["123"]);
-            let claims = decode::<Value>(bearer, &verification_key, &validation)
-                .unwrap()
-                .claims;
-            assert_eq!(claims["iss"], "123");
-            assert!(claims["exp"].as_u64().unwrap() > claims["iat"].as_u64().unwrap());
-        };
-        let source_jwt = check_jwt.clone();
-        let create_jwt = check_jwt.clone();
-        let create_token_jwt = check_jwt.clone();
-        let dest_jwt = check_jwt.clone();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let requests = seen.clone();
-        let router=Router::new()
-            .route("/repos/upstream/repo/installation",get(move|headers:HeaderMap|{
-                source_jwt(&headers);
-                async { Json(json!({"id":42,"repository_selection":"selected","account":{"login":"upstream","type":"User"}})) }
-            }))
-            .route("/users/team/installation",get(move|headers:HeaderMap|{
-                dest_jwt(&headers);
-                async { Json(json!({"id":99,"repository_selection":"all","account":{"login":"team","type":"Organization"}})) }
-            }))
-            .route("/app/installations/42/access_tokens",post(move|headers:HeaderMap|{
-                check_jwt(&headers);
-                async { (StatusCode::CREATED,Json(json!({"token":"synthetic-installation","expires_at":"2030-01-01T00:00:00Z"}))) }
-            }))
-            .route("/users/other-team/installation",get(move|headers:HeaderMap|{
-                create_jwt(&headers);
-                async { Json(json!({"id":100,"repository_selection":"selected","account":{"login":"other-team","type":"Organization"}})) }
-            }))
-            .route("/app/installations/100/access_tokens",post(move|headers:HeaderMap|{
-                create_token_jwt(&headers);
-                async { (StatusCode::CREATED,Json(json!({"token":"destination-token","expires_at":"2030-01-01T00:00:00Z"}))) }
-            }))
-            .route("/orgs/other-team/repos",post(|headers:HeaderMap,Json(body):Json<Value>|async move{
-                assert_eq!(headers["authorization"],"Bearer destination-token");
-                assert_eq!(body,json!({"name":"new","private":true,"description":"","auto_init":false}));
-                (StatusCode::CREATED,Json(json!({"id":12,"name":"new","full_name":"other-team/new","owner":{"login":"other-team"},"private":true,"default_branch":"main"})))
-            }))
-            .route("/repos/upstream/repo/forks",post(move|headers:HeaderMap,Json(body):Json<Value>|{
-                let requests=requests.clone();
-                async move{
-                    assert_eq!(headers["authorization"],"Bearer synthetic-installation");
-                    assert_eq!(headers["x-github-api-version"],API_VERSION);
-                    requests.lock().unwrap().push(body);
-                    (StatusCode::FORBIDDEN,
-                    [("x-github-request-id","TEST:123"),("x-ratelimit-remaining","6947"),
-                     ("x-ratelimit-resource","core"),("x-ratelimit-reset","1796500000")],
-                    Json(json!({"message":"Resource not accessible by integration","details":"DO-NOT-EXPOSE"})))
-                }
-            }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let account:ResolvedAccount=serde_json::from_value(json!({"id":"fixture","alias":"fixture",
-            "provider":"github","auth_type":"github_app","base_url":"https://api.github.com",
-            "external_id":"123","credential":private_pem.as_str(),"enabled":true,"verify_tls":true})).unwrap();
-        let target = ForkTarget::parse(
-            Provider::GitHub,
-            &ForkInput {
-                account_id: "fixture".into(),
-                repository: "upstream/repo".into(),
-                namespace: "team".into(),
-                name: "copy".into(),
-            },
-        )
-        .unwrap();
-        let provider = GitHub {
-            origin,
-            ..GitHub::default()
-        };
-        let error = provider
-            .fork(account.clone(), target)
-            .await
-            .map(|_| ())
-            .expect_err("expected provider rejection")
-            .to_string();
-        assert!(error.contains("github.fork.submit"), "{error}");
-        assert!(error.contains("HTTP 403"), "{error}");
-        assert!(error.contains("TEST:123"), "{error}");
-        assert!(error.contains("remaining=6947"), "{error}");
-        assert!(error.contains("integration_access_denied"), "{error}");
-        assert!(!error.contains("DO-NOT-EXPOSE"), "{error}");
-        let missing = ForkTarget::parse(
-            Provider::GitHub,
-            &ForkInput {
-                account_id: "fixture".into(),
-                repository: "upstream/not-installed".into(),
-                namespace: "team".into(),
-                name: "copy".into(),
-            },
-        )
-        .unwrap();
-        let error = provider
-            .fork(account.clone(), missing)
-            .await
-            .map(|_| ())
-            .expect_err("expected provider rejection")
-            .to_string();
-        assert!(error.contains("github.fork.source_installation"), "{error}");
-        assert!(error.contains("HTTP 404"), "{error}");
-        assert!(error.contains("public read"), "{error}");
-        let selected = ForkTarget::parse(
-            Provider::GitHub,
-            &ForkInput {
-                account_id: "fixture".into(),
-                repository: "upstream/repo".into(),
-                namespace: "other-team".into(),
-                name: "copy".into(),
-            },
-        )
-        .unwrap();
-        let error = provider
-            .fork(account.clone(), selected)
-            .await
-            .map(|_| ())
-            .expect_err("expected provider rejection")
-            .to_string();
-        assert!(
-            error.contains("github.fork.destination_installation"),
-            "{error}"
-        );
-        assert!(error.contains("all repositories"), "{error}");
-        let operation = CreateOperation::parse(
-            Provider::GitHub,
-            json!({"account_id":"fixture","owner":"other-team","name":"new"}),
-        )
-        .unwrap();
-        let result = provider.create(account, operation).await.unwrap();
-        assert_eq!(result["full_name"], "other-team/new");
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec![json!({"name":"copy","default_branch_only":false,"organization":"team"})]
-        );
-        server.abort();
-    }
-}
+mod tests;
 
 #[cfg(test)]
 #[path = "../../../../../shared/git/tests/support/replay.rs"]
@@ -1096,89 +839,6 @@ async fn provider_wire_contracts() {
 
 #[cfg(test)]
 #[tokio::test]
-async fn installation_token_cache_reuses_only_current_unexpired_authority() {
-    use axum::{Json, Router, routing::post};
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-    let count = Arc::new(AtomicUsize::new(0));
-    let calls = count.clone();
-    let router=Router::new().route("/app/installations/42/access_tokens",post(move||{
-        let calls=calls.clone();
-        async move {
-            let n=calls.fetch_add(1,Ordering::SeqCst)+1;
-            Json(json!({"token":format!("synthetic-installation-{n}"),"expires_at":"2030-01-01T00:00:00Z","permissions":{"contents":"write"}}))
-        }
-    }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let provider = GitHub {
-        origin,
-        ..GitHub::default()
-    };
-    let jwt = provider.client("synthetic-jwt").unwrap();
-    let mut account:ResolvedAccount=serde_json::from_value(json!({"id":"fixture","alias":"fixture","provider":"github",
-        "auth_type":"github_app","base_url":"https://api.github.com","external_id":"123","credential":"synthetic-key",
-        "enabled":true,"updated_at":"revision-1","verify_tls":true})).unwrap();
-    let first = provider
-        .installation_token(&account, &jwt, 42, false)
-        .await
-        .unwrap();
-    let (a, b) = tokio::join!(
-        provider.installation_token(&account, &jwt, 42, false),
-        provider.installation_token(&account, &jwt, 42, false)
-    );
-    assert_eq!(a.unwrap().token, first.token);
-    assert_eq!(b.unwrap().token, first.token);
-    assert_eq!(count.load(Ordering::SeqCst), 1);
-    let refreshed = provider
-        .installation_token(&account, &jwt, 42, true)
-        .await
-        .unwrap();
-    assert_ne!(refreshed.token, first.token);
-    assert_eq!(count.load(Ordering::SeqCst), 2);
-    account.updated_at = "revision-2".into();
-    let changed = provider
-        .installation_token(&account, &jwt, 42, false)
-        .await
-        .unwrap();
-    assert_ne!(changed.token, refreshed.token);
-    assert_eq!(count.load(Ordering::SeqCst), 3);
-    account.external_id = Some("124".into());
-    provider
-        .installation_token(&account, &jwt, 42, false)
-        .await
-        .unwrap();
-    assert_eq!(count.load(Ordering::SeqCst), 4);
-    account.credential = "rotated-synthetic-key".into();
-    provider
-        .installation_token(&account, &jwt, 42, false)
-        .await
-        .unwrap();
-    assert_eq!(count.load(Ordering::SeqCst), 5);
-    {
-        let mut cache = provider.installation_tokens.lock().await;
-        assert_eq!(cache.len(), 1);
-        cache[0].expires_at = time::OffsetDateTime::now_utc() + time::Duration::seconds(15);
-    }
-    provider
-        .installation_token(&account, &jwt, 42, false)
-        .await
-        .unwrap();
-    assert_eq!(count.load(Ordering::SeqCst), 6);
-    account.enabled = false;
-    assert!(matches!(
-        provider.installation_token(&account, &jwt, 42, false).await,
-        Err(HandError::AccountUnavailable)
-    ));
-    assert_eq!(count.load(Ordering::SeqCst), 6);
-    server.abort();
-}
-
-#[cfg(test)]
-#[tokio::test]
 async fn native_mcp_workflow_policy_and_audit_contract() {
     parity_support::surface(
         Provider::GitHub,
@@ -1190,110 +850,4 @@ async fn native_mcp_workflow_policy_and_audit_contract() {
         include_str!("../tests/workflow_contract.json"),
     )
     .await;
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn create_rejection_matrix_preserves_phase_and_rate_evidence_without_replay() {
-    use axum::{
-        Json, Router,
-        http::StatusCode,
-        routing::{get, post},
-    };
-    use std::sync::{Arc, Mutex};
-    let submissions = Arc::new(Mutex::new(Vec::new()));
-    let recorded = submissions.clone();
-    let router = Router::new()
-        .route(
-            "/user",
-            get(|| async { Json(json!({"login":"me","type":"User"})) }),
-        )
-        .route(
-            "/user/repos",
-            post(move |Json(body): Json<Value>| {
-                let recorded = recorded.clone();
-                async move {
-                    let name = body["name"].as_str().unwrap().to_owned();
-                    recorded.lock().unwrap().push(name.clone());
-                    let (status, remaining, message) = match name.as_str() {
-                        "denied" => (
-                            StatusCode::FORBIDDEN,
-                            "6947",
-                            "Resource not accessible by integration",
-                        ),
-                        "primary" => (StatusCode::FORBIDDEN, "0", "Rate limit exceeded"),
-                        "secondary" => (
-                            StatusCode::FORBIDDEN,
-                            "6947",
-                            "You have exceeded a secondary rate limit",
-                        ),
-                        "missing" => (StatusCode::NOT_FOUND, "6947", "Not Found"),
-                        "conflict" => (
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "6947",
-                            "Validation Failed",
-                        ),
-                        _ => (StatusCode::BAD_GATEWAY, "6947", "Uncertain outcome"),
-                    };
-                    (
-                        status,
-                        [
-                            ("x-github-request-id", "FIXTURE:CREATE"),
-                            ("x-ratelimit-remaining", remaining),
-                            ("x-ratelimit-reset", "1796500000"),
-                            ("retry-after", "15"),
-                        ],
-                        Json(json!({"message":message,"details":"fixture-sensitive-body"})),
-                    )
-                }
-            }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let account: ResolvedAccount = serde_json::from_value(json!({"id":"fixture","alias":"fixture",
-        "provider":"github","auth_type":"github_token","base_url":"https://api.github.com",
-        "credential":"fixture-secret-token","enabled":true,"verify_tls":true}))
-    .unwrap();
-    let provider = GitHub {
-        origin,
-        ..GitHub::default()
-    };
-    let cases = [
-        ("denied", 403, "integration_access_denied"),
-        ("primary", 403, "reported quota exhausted"),
-        ("secondary", 403, "reported_secondary_rate_limit"),
-        ("missing", 404, "HTTP 404"),
-        ("conflict", 422, "HTTP 422"),
-        ("uncertain", 502, "HTTP 502"),
-    ];
-    for (name, status, category) in cases {
-        let input = CreateOperation::parse(
-            Provider::GitHub,
-            json!({"account_id":"fixture","owner":"me","name":name}),
-        )
-        .unwrap();
-        let error = provider
-            .create(account.clone(), input)
-            .await
-            .expect_err("fixture denial");
-        assert!(
-            matches!(error.root_cause(), HandError::Forbidden) && status == 403
-                || matches!(error.root_cause(), HandError::UpstreamStatus(code) if *code==status)
-        );
-        let message = error.to_string();
-        for expected in [
-            "github.create.submit",
-            "FIXTURE:CREATE",
-            "retry_after_seconds=15",
-            category,
-            "inspect the exact destination",
-        ] {
-            assert!(message.contains(expected), "{message}");
-        }
-        assert!(!message.contains("fixture-sensitive-body"));
-        assert!(!message.contains("fixture-secret-token"));
-    }
-    assert_eq!(submissions.lock().unwrap().len(), cases.len());
-    server.abort();
 }

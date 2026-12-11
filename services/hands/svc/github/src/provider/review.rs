@@ -1,15 +1,23 @@
 use super::{GitHub, ci::Api};
 use briareus_git::{
     collaboration::{comment_payload, require_page},
-    review::{ReviewOperation, branch_cleanup_reminder, optional_fields, validate_thread},
+    review::{self, ReviewOperation, branch_cleanup_reminder, optional_fields, validate_thread},
 };
 use briareus_hand_core::{
-    AccountDirectory, HandError,
-    http::ApiSegment::{Literal, Opaque},
+    AccountDirectory, HandError, JsonHttp,
+    http::{
+        ApiSegment,
+        ApiSegment::{Literal, Opaque},
+        JsonResponse,
+    },
 };
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+mod comments;
+mod gates;
+mod pulls;
+mod threads;
 
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
@@ -111,6 +119,250 @@ impl Api<'_> {
             .collect())
     }
 }
+
+fn object(body: Value) -> Result<Value, HandError> {
+    if !body.is_object() {
+        return Err(HandError::InvalidResponse);
+    }
+    Ok(body)
+}
+
+fn merge_method(name: &str) -> Result<(), HandError> {
+    if !matches!(name, "merge" | "squash" | "rebase") {
+        return Err(invalid("merge_method must be merge, squash, or rebase"));
+    }
+    Ok(())
+}
+
+impl Api<'_> {
+    fn repository(&self) -> String {
+        format!("{}/{}", self.owner, self.repo)
+    }
+
+    async fn pull_get(
+        &self,
+        number: i64,
+        suffix: &[ApiSegment<'_>],
+        query: &[(&str, &str)],
+    ) -> Result<JsonResponse, HandError> {
+        let id = number.to_string();
+        let mut path = vec![Literal("pulls"), Literal(&id)];
+        path.extend_from_slice(suffix);
+        self.call(Method::GET, &path, query, None).await
+    }
+
+    async fn pull_write(
+        &self,
+        method: Method,
+        number: i64,
+        suffix: &[ApiSegment<'_>],
+        payload: &Value,
+    ) -> Result<JsonResponse, HandError> {
+        let id = number.to_string();
+        let mut path = vec![Literal("pulls"), Literal(&id)];
+        path.extend_from_slice(suffix);
+        self.call(method, &path, &[], Some(payload)).await
+    }
+
+    async fn pull_object(
+        &self,
+        method: Method,
+        number: i64,
+        suffix: &[ApiSegment<'_>],
+        payload: &Value,
+    ) -> Result<Value, HandError> {
+        object(self.pull_write(method, number, suffix, payload).await?.body)
+    }
+}
+
+fn reviewed_head<'a>(reviewed: &'a Value, expected: Option<&str>) -> Result<&'a str, HandError> {
+    let sha = text(&reviewed["head_sha"]);
+    if !sha.is_empty() && expected.filter(|s| !s.is_empty()).is_some_and(|s| s != sha) {
+        return Err(invalid(
+            "expected pull request head differs from reviewed head",
+        ));
+    }
+    Ok(sha)
+}
+
+fn confirmed_head<'a>(
+    pull: &'a Value,
+    repository: &str,
+    reviewed: &str,
+    expected: Option<&str>,
+) -> Result<&'a str, HandError> {
+    if !text(&pull["head"]["repo"]["full_name"]).eq_ignore_ascii_case(repository)
+        || !text(&pull["base"]["repo"]["full_name"]).eq_ignore_ascii_case(repository)
+    {
+        return Err(invalid("cross-repository pull request merge is disabled"));
+    }
+    let sha = text(&pull["head"]["sha"]);
+    if sha.is_empty()
+        || (!reviewed.is_empty() && sha != reviewed)
+        || expected.filter(|s| !s.is_empty()).is_some_and(|s| s != sha)
+    {
+        return Err(invalid("pull request head changed or missing"));
+    }
+    Ok(sha)
+}
+
+fn merge_payload(v: &review::GitHubMergePullRequest, sha: &str) -> Value {
+    let mut payload = json!({"merge_method":v.merge_method,"sha":sha});
+    if let Some(title) = v.commit_title.as_deref().filter(|value| !value.is_empty()) {
+        payload["commit_title"] = json!(title);
+    }
+    if let Some(message) = v
+        .commit_message
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
+        payload["commit_message"] = json!(message);
+    }
+    payload
+}
+
+fn merge_result(
+    repository: &str,
+    v: &review::GitHubMergePullRequest,
+    pull: &Value,
+    response: &Value,
+    sha: &str,
+) -> Value {
+    let merged = flag(&response["merged"]);
+    let source = text(&pull["head"]["ref"]);
+    let target = text(&pull["base"]["ref"]);
+    json!({"repository":repository,"number":v.number,"merged":merged,
+        "sha":text(&response["sha"]),"message":text(&response["message"]),
+        "merge_method":v.merge_method,"source_branch":source,"source_head_sha":sha,
+        "target_branch":target,
+        "branch_cleanup_reminder":branch_cleanup_reminder(source,target,merged)})
+}
+
+impl GitHub {
+    async fn execute_review(
+        &self,
+        api: &Api<'_>,
+        operation: ReviewOperation,
+    ) -> Result<Value, HandError> {
+        match operation {
+            ReviewOperation::GitHubRequiredChecks(v) => {
+                self.required_checks_for(api, &api.repository(), &v.ref_name)
+                    .await
+            }
+            ReviewOperation::GitHubRequiredReviews(v) => {
+                self.required_reviews_for(api, &api.repository(), v.number)
+                    .await
+            }
+            ReviewOperation::GitHubMergePullRequest(v) => self.merge_pull(api, v).await,
+            operation => api.execute_pull(operation).await,
+        }
+    }
+}
+impl Api<'_> {
+    async fn execute_pull(&self, operation: ReviewOperation) -> Result<Value, HandError> {
+        match operation {
+            ReviewOperation::GitHubListPullRequests(v) => self.list_pulls(v).await,
+            ReviewOperation::GitHubGetPullRequest(v) => self.get_pull(v).await,
+            ReviewOperation::GitHubCreatePullRequest(v) => self.create_pull(v).await,
+            ReviewOperation::GitHubUpdatePullRequest(v) => self.update_pull(v).await,
+            ReviewOperation::GitHubPullFiles(v) => self.pull_files(v).await,
+            operation => self.execute_comments(operation).await,
+        }
+    }
+
+    async fn execute_comments(&self, operation: ReviewOperation) -> Result<Value, HandError> {
+        match operation {
+            ReviewOperation::GitHubListReviews(v) => self.list_reviews(v).await,
+            ReviewOperation::GitHubCreateReview(v) => self.create_review(v).await,
+            ReviewOperation::GitHubListReviewComments(v) => self.list_review_comments(v).await,
+            ReviewOperation::GitHubUpdateReviewComment(v) => self.update_review_comment(v).await,
+            ReviewOperation::GitHubReplyToReviewComment(v) => self.reply_to_review_comment(v).await,
+            ReviewOperation::GitHubRequestReviewers(v) => self.request_reviewers(v).await,
+            ReviewOperation::GitHubRemoveRequestedReviewers(v) => {
+                self.remove_requested_reviewers(v).await
+            }
+            ReviewOperation::GitHubMarkPullReadyForReview(v) => self.mark_ready(v).await,
+            ReviewOperation::ListReviewThreads(v) => self.review_threads(v).await,
+            ReviewOperation::SetReviewThreadResolved(v) => self.set_thread_resolved(v).await,
+            _ => Err(invalid("unknown GitHub review operation")),
+        }
+    }
+}
+
+fn review_states(reviews: &Value) -> Result<BTreeMap<String, (String, String)>, HandError> {
+    let mut states = BTreeMap::new();
+    for item in arr(reviews)? {
+        let login = text(&item["user"]["login"]).to_lowercase();
+        let state = text(&item["state"]).to_uppercase();
+        if !login.is_empty()
+            && matches!(
+                state.as_str(),
+                "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED"
+            )
+        {
+            states.insert(login, (state, text(&item["commit_id"]).to_owned()));
+        }
+    }
+    Ok(states)
+}
+
+fn require_current_approvals(
+    required: &[String],
+    reviews: &Value,
+    sha: &str,
+) -> Result<(), HandError> {
+    let states = review_states(reviews)?;
+    if required.iter().any(|name| {
+        !states
+            .get(name)
+            .is_some_and(|(state, commit)| state == "APPROVED" && commit.as_str() == sha)
+    }) {
+        return Err(invalid(
+            "required independent reviews not satisfied for current PR head",
+        ));
+    }
+    Ok(())
+}
+
+fn require_successful_checks(
+    required: &[String],
+    checks: &BTreeMap<String, Value>,
+) -> Result<(), HandError> {
+    for name in required {
+        let matches = matching(name, checks);
+        if matches.is_empty()
+            || matches
+                .iter()
+                .any(|check| check["status"] != "completed" || check["conclusion"] != "success")
+        {
+            return Err(invalid("required checks not satisfied"));
+        }
+    }
+    Ok(())
+}
+
+fn named_check_exists(required: &[String], checks: &BTreeMap<String, Value>) -> bool {
+    required
+        .iter()
+        .any(|name| !matching(name, checks).is_empty())
+}
+
+fn graphql_review_required(operation: &ReviewOperation) -> bool {
+    matches!(
+        operation,
+        ReviewOperation::ListReviewThreads(_)
+            | ReviewOperation::SetReviewThreadResolved(_)
+            | ReviewOperation::GitHubMarkPullReadyForReview(_)
+    )
+}
+
+fn repository_parts(repository: &str) -> Result<(&str, &str), HandError> {
+    repository
+        .split_once('/')
+        .filter(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'))
+        .ok_or_else(|| invalid("repository must be owner/name"))
+}
+
 fn matching<'a>(name: &str, checks: &'a BTreeMap<String, Value>) -> Vec<&'a Value> {
     if let Some(v) = checks.get(name) {
         return vec![v];
@@ -123,509 +375,129 @@ fn matching<'a>(name: &str, checks: &'a BTreeMap<String, Value>) -> Vec<&'a Valu
         .collect()
 }
 impl GitHub {
-    async fn required_checks_for(
+    async fn review_http<D: AccountDirectory>(
         &self,
-        api: &Api<'_>,
-        repository: &str,
-        reference: &str,
-    ) -> Result<Value, HandError> {
-        let checks = api.checks(reference).await?;
-        let required = &self.required_checks;
-        if !required.is_empty() && !required.iter().any(|n| !matching(n, &checks).is_empty()) {
-            let metadata = api.call(Method::GET, &[], &[], None).await?.body;
-            let default = text(&metadata["default_branch"]);
-            let baseline = if default.is_empty() {
-                BTreeMap::new()
-            } else {
-                api.checks(default).await?
-            };
-            if !required.iter().any(|n| !matching(n, &baseline).is_empty()) {
-                return Ok(
-                    json!({"repository":repository,"ref":reference,"required":required,"status":"delegated_to_github"}),
-                );
-            }
-        }
-        for name in required {
-            let matches = matching(name, &checks);
-            if matches.is_empty()
-                || matches
-                    .iter()
-                    .any(|v| v["status"] != "completed" || v["conclusion"] != "success")
-            {
-                return Err(invalid("required checks not satisfied"));
-            }
-        }
-        Ok(json!({"repository":repository,"ref":reference,"required":required,"status":"ok"}))
+        directory: &D,
+        operation: &ReviewOperation,
+        owner: &str,
+        repo: &str,
+    ) -> Result<(JsonHttp, bool), HandError> {
+        let account = operation.account_id();
+        let selected_public = briareus_git::read::public_selector(account);
+        let (http, public) = if operation.is_read() && !graphql_review_required(operation) {
+            self.read_client(directory, account, owner, repo).await?
+        } else {
+            (
+                self.write_client(directory, account, owner, repo).await?,
+                false,
+            )
+        };
+        Ok((http, public && !selected_public))
     }
-    async fn required_reviews_for(
-        &self,
-        api: &Api<'_>,
-        repository: &str,
-        id: i64,
-    ) -> Result<Value, HandError> {
-        let required = &self.required_reviewers;
-        if required.is_empty() {
-            return Ok(
-                json!({"repository":repository,"number":id,"required_reviewers":[],"status":"not_configured"}),
-            );
-        }
-        let pull = api.pull(id).await?;
-        let sha = text(&pull["head"]["sha"]);
-        if sha.is_empty() {
-            return Err(HandError::InvalidResponse);
-        }
-        let reviews = api.reviews(id).await?;
-        let mut states = BTreeMap::new();
-        for v in arr(&reviews)? {
-            let login = text(&v["user"]["login"]).to_lowercase();
-            let state = text(&v["state"]).to_uppercase();
-            if !login.is_empty()
-                && matches!(
-                    state.as_str(),
-                    "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED"
-                )
-            {
-                states.insert(login, (state, text(&v["commit_id"])));
-            }
-        }
-        if required.iter().any(|n| {
-            !states
-                .get(n)
-                .is_some_and(|(state, commit)| state == "APPROVED" && *commit == sha)
-        }) {
-            return Err(invalid(
-                "required independent reviews not satisfied for current PR head",
-            ));
-        }
-        Ok(
-            json!({"repository":repository,"number":id,"head_sha":sha,"required_reviewers":required,"status":"ok"}),
-        )
-    }
+
     pub(super) async fn review_repository<D: AccountDirectory>(
         &self,
         directory: &D,
         operation: ReviewOperation,
     ) -> Result<Value, HandError> {
         let repository = operation.repository().trim().to_owned();
-        let (owner, repo) = repository
-            .split_once('/')
-            .filter(|(o, r)| !o.is_empty() && !r.is_empty() && !r.contains('/'))
-            .ok_or_else(|| invalid("repository must be owner/name"))?;
-        // GraphQL discussion access requires the selected installed/user account, as in Python.
-        let graph = matches!(
-            operation,
-            ReviewOperation::ListReviewThreads(_)
-                | ReviewOperation::SetReviewThreadResolved(_)
-                | ReviewOperation::GitHubMarkPullReadyForReview(_)
-        );
-        let selected_public = briareus_git::read::public_selector(operation.account_id());
-        let (http, public) = if operation.is_read() && !graph {
-            self.read_client(directory, operation.account_id(), owner, repo)
-                .await?
-        } else {
-            (
-                self.write_client(directory, operation.account_id(), owner, repo)
-                    .await?,
-                false,
-            )
-        };
+        let (owner, repo) = repository_parts(&repository)?;
+        let (http, fallback) = self.review_http(directory, &operation, owner, repo).await?;
         let api = Api { http, owner, repo };
-        let fallback = public && !selected_public;
-        let result = match operation {
-            ReviewOperation::GitHubListPullRequests(v) => {
-                if !matches!(v.state.as_str(), "open" | "closed" | "all") {
-                    return Err(invalid("state must be open, closed, or all"));
-                }
-                let r = api
-                    .call(
-                        Method::GET,
-                        &[Literal("pulls")],
-                        &[
-                            ("state", &v.state),
-                            ("per_page", &v.per_page.clamp(1, 100).to_string()),
-                            ("page", &v.page.max(1).to_string()),
-                        ],
-                        None,
-                    )
-                    .await?;
-                Ok(
-                    json!({"repository":repository,"pull_requests":arr(&r.body)?.iter().filter(|v|v.is_object()).map(compact).collect::<Vec<_>>(),"page":v.page}),
-                )
-            }
-            ReviewOperation::GitHubGetPullRequest(v) => {
-                let data = api.pull(v.number).await?;
-                let mut p = compact(&data);
-                p["body"] = json!(text(&data["body"]));
-                p["mergeable"] = data["mergeable"].clone();
-                p["mergeable_state"] = json!(text(&data["mergeable_state"]));
-                let mut result = json!({"repository":repository,"pull_request":p});
-                if flag(&data["merged"]) {
-                    result["branch_cleanup_reminder"] = json!(branch_cleanup_reminder(
-                        text(&data["head"]["ref"]),
-                        text(&data["base"]["ref"]),
-                        true
-                    ));
-                }
-                Ok(result)
-            }
-            ReviewOperation::GitHubCreatePullRequest(v) => {
-                if v.head.contains(':') || v.base.contains(':') || v.head == v.base {
-                    return Err(invalid(
-                        "cross-repository or identical pull request branches are not allowed",
-                    ));
-                }
-                let r=api.call(Method::POST,&[Literal("pulls")],&[],Some(&json!({"title":v.title,"head":v.head,"base":v.base,"body":v.body,"draft":v.draft}))).await?;
-                if !r.body.is_object() {
-                    return Err(HandError::InvalidResponse);
-                }
-                Ok(
-                    json!({"repository":repository,"pull_request":compact(&r.body),"branch_cleanup_reminder":branch_cleanup_reminder(&v.head,&v.base,false)}),
-                )
-            }
-            ReviewOperation::GitHubUpdatePullRequest(v) => {
-                if v.base.as_deref().is_some_and(|b| b.contains(':'))
-                    || v.state
-                        .as_deref()
-                        .is_some_and(|s| !matches!(s, "open" | "closed"))
-                {
-                    return Err(invalid(
-                        "invalid pull request state or cross-repository base",
-                    ));
-                }
-                let p = optional_fields(
-                    json!({"title":v.title,"body":v.body,"state":v.state,"base":v.base}),
-                )?;
-                let r = api
-                    .call(
-                        Method::PATCH,
-                        &[Literal("pulls"), Literal(&v.number.to_string())],
-                        &[],
-                        Some(&p),
-                    )
-                    .await?;
-                if !r.body.is_object() {
-                    return Err(HandError::InvalidResponse);
-                }
-                Ok(json!({"repository":repository,"pull_request":compact(&r.body)}))
-            }
-            ReviewOperation::GitHubPullFiles(v) => {
-                let r = api
-                    .call(
-                        Method::GET,
-                        &[
-                            Literal("pulls"),
-                            Literal(&v.number.to_string()),
-                            Literal("files"),
-                        ],
-                        &[("per_page", "100")],
-                        None,
-                    )
-                    .await?;
-                let files=arr(&r.body)?.iter().filter(|x|x.is_object()).map(|x|json!({"filename":text(&x["filename"]),"status":text(&x["status"]),"additions":num(&x["additions"]),"deletions":num(&x["deletions"]),"patch":x["patch"]})).collect::<Vec<_>>();
-                Ok(json!({"repository":repository,"number":v.number,"files":files}))
-            }
-            ReviewOperation::GitHubListReviews(v) => {
-                let r = api.reviews(v.number).await?;
-                let reviews=arr(&r)?.iter().filter(|x|x.is_object()).map(|x|json!({"id":num(&x["id"]),"user":text(&x["user"]["login"]),"state":text(&x["state"]),"body":text(&x["body"]),"submitted_at":text(&x["submitted_at"])})).collect::<Vec<_>>();
-                Ok(json!({"repository":repository,"number":v.number,"reviews":reviews}))
-            }
-            ReviewOperation::GitHubCreateReview(v) => {
-                let event = v.event.to_uppercase();
-                if !matches!(event.as_str(), "APPROVE" | "REQUEST_CHANGES" | "COMMENT") {
-                    return Err(invalid(
-                        "event must be APPROVE, REQUEST_CHANGES, or COMMENT",
-                    ));
-                }
-                let mut p = json!({"event":event,"body":v.body});
-                if let Some(commit) = v.commit_id.filter(|s| !s.is_empty()) {
-                    p["commit_id"] = json!(commit);
-                }
-                if let Some(comments) = v.comments.filter(|c| !c.is_empty()) {
-                    for c in &comments {
-                        c.validate()?;
-                    }
-                    p["comments"] =
-                        serde_json::to_value(comments).map_err(|_| HandError::InvalidResponse)?;
-                }
-                let r = api
-                    .call(
-                        Method::POST,
-                        &[
-                            Literal("pulls"),
-                            Literal(&v.number.to_string()),
-                            Literal("reviews"),
-                        ],
-                        &[],
-                        Some(&p),
-                    )
-                    .await?;
-                if !r.body.is_object() {
-                    return Err(HandError::InvalidResponse);
-                }
-                Ok(
-                    json!({"repository":repository,"number":v.number,"review_id":num(&r.body["id"]),"state":text(&r.body["state"]),"commit_id":text(&r.body["commit_id"])}),
-                )
-            }
-            ReviewOperation::GitHubListReviewComments(v) => {
-                let r = api
-                    .call(
-                        Method::GET,
-                        &[
-                            Literal("pulls"),
-                            Literal(&v.number.to_string()),
-                            Literal("comments"),
-                        ],
-                        &[("per_page", "100")],
-                        None,
-                    )
-                    .await?;
-                let comments=arr(&r.body)?.iter().filter(|x|x.is_object()).map(|x|json!({"id":num(&x["id"]),"user":text(&x["user"]["login"]),"path":text(&x["path"]),"line":x["line"],"side":x["side"],"body":text(&x["body"]),"commit_id":text(&x["commit_id"]),"html_url":text(&x["html_url"])})).collect::<Vec<_>>();
-                Ok(json!({"repository":repository,"number":v.number,"comments":comments}))
-            }
-            ReviewOperation::GitHubUpdateReviewComment(v) => {
-                let r = api
-                    .call(
-                        Method::PATCH,
-                        &[
-                            Literal("pulls"),
-                            Literal("comments"),
-                            Literal(&v.comment_id.to_string()),
-                        ],
-                        &[],
-                        Some(&comment_payload(v.body)?),
-                    )
-                    .await?;
-                if !r.body.is_object() {
-                    return Err(HandError::InvalidResponse);
-                }
-                Ok(
-                    json!({"repository":repository,"comment_id":r.body["id"].as_i64().unwrap_or(v.comment_id),"body":text(&r.body["body"]),"html_url":text(&r.body["html_url"])}),
-                )
-            }
-            ReviewOperation::GitHubReplyToReviewComment(v) => {
-                let r = api
-                    .call(
-                        Method::POST,
-                        &[
-                            Literal("pulls"),
-                            Literal(&v.number.to_string()),
-                            Literal("comments"),
-                            Literal(&v.comment_id.to_string()),
-                            Literal("replies"),
-                        ],
-                        &[],
-                        Some(&comment_payload(v.body)?),
-                    )
-                    .await?;
-                if !r.body.is_object() {
-                    return Err(HandError::InvalidResponse);
-                }
-                Ok(
-                    json!({"repository":repository,"number":v.number,"comment_id":num(&r.body["id"]),"in_reply_to_id":r.body["in_reply_to_id"].as_i64().unwrap_or(v.comment_id),"html_url":text(&r.body["html_url"])}),
-                )
-            }
-            ReviewOperation::GitHubRequestReviewers(v) => {
-                let p = reviewers(v.reviewers, v.team_reviewers)?;
-                let r = api
-                    .call(
-                        Method::POST,
-                        &[
-                            Literal("pulls"),
-                            Literal(&v.number.to_string()),
-                            Literal("requested_reviewers"),
-                        ],
-                        &[],
-                        Some(&p),
-                    )
-                    .await?;
-                if !r.body.is_object() {
-                    return Err(HandError::InvalidResponse);
-                }
-                let users = r.body["requested_reviewers"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|v| v.is_object())
-                    .map(|v| text(&v["login"]))
-                    .collect::<Vec<_>>();
-                let teams = r.body["requested_teams"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|v| v.is_object())
-                    .map(|v| text(&v["slug"]))
-                    .collect::<Vec<_>>();
-                Ok(
-                    json!({"repository":repository,"number":v.number,"reviewers":users,"teams":teams}),
-                )
-            }
-            ReviewOperation::GitHubRemoveRequestedReviewers(v) => {
-                api.call(
-                    Method::DELETE,
-                    &[
-                        Literal("pulls"),
-                        Literal(&v.number.to_string()),
-                        Literal("requested_reviewers"),
-                    ],
-                    &[],
-                    Some(&reviewers(v.reviewers, v.team_reviewers)?),
-                )
-                .await?;
-                Ok(json!({"repository":repository,"number":v.number,"removed":true}))
-            }
-            ReviewOperation::GitHubRequiredChecks(v) => {
-                self.required_checks_for(&api, &repository, &v.ref_name)
-                    .await
-            }
-            ReviewOperation::GitHubRequiredReviews(v) => {
-                self.required_reviews_for(&api, &repository, v.number).await
-            }
-            ReviewOperation::GitHubMergePullRequest(v) => {
-                if !matches!(v.merge_method.as_str(), "merge" | "squash" | "rebase") {
-                    return Err(invalid("merge_method must be merge, squash, or rebase"));
-                }
-                let reviewed = self
-                    .required_reviews_for(&api, &repository, v.number)
-                    .await?;
-                let reviewed_sha = text(&reviewed["head_sha"]);
-                if !reviewed_sha.is_empty()
-                    && v.expected_head_sha
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .is_some_and(|s| s != reviewed_sha)
-                {
-                    return Err(invalid(
-                        "expected pull request head differs from reviewed head",
-                    ));
-                }
-                let pull = api.pull(v.number).await?;
-                if !text(&pull["head"]["repo"]["full_name"]).eq_ignore_ascii_case(&repository)
-                    || !text(&pull["base"]["repo"]["full_name"]).eq_ignore_ascii_case(&repository)
-                {
-                    return Err(invalid("cross-repository pull request merge is disabled"));
-                }
-                let sha = text(&pull["head"]["sha"]);
-                if sha.is_empty()
-                    || (!reviewed_sha.is_empty() && sha != reviewed_sha)
-                    || v.expected_head_sha
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .is_some_and(|s| s != sha)
-                {
-                    return Err(invalid("pull request head changed or missing"));
-                }
-                self.required_checks_for(&api, &repository, sha).await?;
-                let mut p = json!({"merge_method":v.merge_method,"sha":sha});
-                if let Some(s) = v.commit_title.filter(|s| !s.is_empty()) {
-                    p["commit_title"] = json!(s);
-                }
-                if let Some(s) = v.commit_message.filter(|s| !s.is_empty()) {
-                    p["commit_message"] = json!(s);
-                }
-                let r = api
-                    .call(
-                        Method::PUT,
-                        &[
-                            Literal("pulls"),
-                            Literal(&v.number.to_string()),
-                            Literal("merge"),
-                        ],
-                        &[],
-                        Some(&p),
-                    )
-                    .await?;
-                if !r.body.is_object() {
-                    return Err(HandError::InvalidResponse);
-                }
-                let merged = flag(&r.body["merged"]);
-                let source = text(&pull["head"]["ref"]);
-                let target = text(&pull["base"]["ref"]);
-                Ok(
-                    json!({"repository":repository,"number":v.number,"merged":merged,"sha":text(&r.body["sha"]),"message":text(&r.body["message"]),"merge_method":v.merge_method,"source_branch":source,"source_head_sha":sha,"target_branch":target,"branch_cleanup_reminder":branch_cleanup_reminder(source,target,merged)}),
-                )
-            }
-            ReviewOperation::GitHubMarkPullReadyForReview(v) => {
-                let pull = api.pull(v.number).await?;
-                let id = text(&pull["node_id"]);
-                if id.is_empty() {
-                    return Err(HandError::InvalidResponse);
-                }
-                let r=api.graph("mutation MarkReady($input: MarkPullRequestReadyForReviewInput!) { markPullRequestReadyForReview(input: $input) { pullRequest { number isDraft } } }",json!({"input":{"pullRequestId":id}})).await?;
-                let result = &r["markPullRequestReadyForReview"]["pullRequest"];
-                if !result.is_object() {
-                    return Err(HandError::InvalidResponse);
-                }
-                Ok(
-                    json!({"repository":repository,"number":result["number"].as_i64().unwrap_or(v.number),"draft":flag(&result["isDraft"])}),
-                )
-            }
-            ReviewOperation::ListReviewThreads(v) => {
-                if v.number < 1 {
-                    return Err(invalid("review request number must be positive"));
-                }
-                require_page(1, v.per_page)?;
-                let q = "query PullReviewThreads($owner: String!, $name: String!, $number: Int!, $first: Int!, $after: String) { repository(owner:$owner,name:$name) { pullRequest(number:$number) { reviewThreads(first:$first,after:$after) { pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated path line startLine comments(first:100) { pageInfo { hasNextPage } nodes { id databaseId body author { login } createdAt url } } } } } } }";
-                let r=api.graph(q,json!({"owner":owner,"name":repo,"number":v.number,"first":v.per_page,"after":v.cursor})).await?;
-                let threads = &r["repository"]["pullRequest"]["reviewThreads"];
-                let items = arr(&threads["nodes"])?;
-                if !threads["pageInfo"].is_object() {
-                    return Err(HandError::InvalidResponse);
-                }
-                let nodes=items.iter().filter(|x|x.is_object()).map(|x|{
-                    let comments=x["comments"]["nodes"].as_array().into_iter().flatten().filter(|c|c.is_object()).map(|c|json!({"id":text(&c["id"]),"database_id":c["databaseId"],"author":text(&c["author"]["login"]),"body":text(&c["body"]),"created_at":text(&c["createdAt"]),"url":text(&c["url"])})).collect::<Vec<_>>();
-                    json!({"id":text(&x["id"]),"resolved":flag(&x["isResolved"]),"outdated":flag(&x["isOutdated"]),"path":text(&x["path"]),"line":x["line"],"start_line":x["startLine"],"comments":comments,"comments_truncated":flag(&x["comments"]["pageInfo"]["hasNextPage"])})
-                }).collect::<Vec<_>>();
-                let cursor = if flag(&threads["pageInfo"]["hasNextPage"]) {
-                    Some(
-                        threads["pageInfo"]["endCursor"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .ok_or(HandError::InvalidResponse)?,
-                    )
-                } else {
-                    None
-                };
-                Ok(
-                    json!({"repository":repository,"number":v.number,"threads":nodes,"next_cursor":cursor}),
-                )
-            }
-            ReviewOperation::SetReviewThreadResolved(v) => {
-                validate_thread(v.number, &v.thread_id)?;
-                let r=api.graph("query ReviewThreadOwner($id: ID!) { node(id:$id) { ... on PullRequestReviewThread { id repository { nameWithOwner } pullRequest { number } } } }",json!({"id":v.thread_id})).await?;
-                let node = &r["node"];
-                if node["id"] != v.thread_id
-                    || !text(&node["repository"]["nameWithOwner"]).eq_ignore_ascii_case(&repository)
-                    || num(&node["pullRequest"]["number"]) != v.number
-                {
-                    return Err(invalid(
-                        "review thread does not belong to selected repository/PR",
-                    ));
-                }
-                let (field, input) = if v.resolved {
-                    ("resolveReviewThread", "ResolveReviewThreadInput")
-                } else {
-                    ("unresolveReviewThread", "UnresolveReviewThreadInput")
-                };
-                let q = format!(
-                    "mutation ReviewThreadState($input: {input}!) {{ {field}(input:$input) {{ thread {{ id isResolved }} }} }}"
-                );
-                let r = api
-                    .graph(&q, json!({"input":{"threadId":v.thread_id}}))
-                    .await?;
-                let thread = &r[field]["thread"];
-                if !thread.is_object() {
-                    return Err(HandError::InvalidResponse);
-                }
-                Ok(
-                    json!({"repository":repository,"thread_id":thread["id"].as_str().unwrap_or(&v.thread_id),"resolved":flag(&thread["isResolved"])}),
-                )
-            }
-            _ => Err(invalid("unknown GitHub review operation")),
-        }?;
-        let mut result = result;
+        let mut result = self.execute_review(&api, operation).await?;
         if fallback {
             result["access_mode"] = json!("public_read_fallback");
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::comments::{review_event, review_payload};
+    use super::threads::thread_cursor;
+    use super::*;
+
+    #[test]
+    fn merge_inputs_preserve_sha_and_optional_commit_fields() {
+        let v: review::GitHubMergePullRequest = serde_json::from_value(json!({
+            "account_id":"fixture","repository":"o/r","number":3,"merge_method":"rebase",
+            "expected_head_sha":"abc","commit_title":"title","commit_message":"body"
+        }))
+        .unwrap();
+        assert_eq!(
+            merge_payload(&v, "abc"),
+            json!({"merge_method":"rebase","sha":"abc",
+                "commit_title":"title","commit_message":"body"})
+        );
+        assert!(merge_method("invalid").is_err());
+    }
+
+    #[test]
+    fn merge_requires_current_in_repository_head() {
+        let pull = json!({"head":{"sha":"abc","repo":{"full_name":"O/R"}},
+            "base":{"repo":{"full_name":"o/r"}}});
+        assert_eq!(
+            confirmed_head(&pull, "o/r", "abc", Some("abc")).unwrap(),
+            "abc"
+        );
+        assert!(confirmed_head(&pull, "o/r", "old", None).is_err());
+        assert!(confirmed_head(&pull, "o/r", "", Some("old")).is_err());
+        assert!(confirmed_head(&pull, "other/r", "", None).is_err());
+    }
+
+    #[test]
+    fn reviews_require_latest_approval_for_current_head() {
+        let required = vec!["alice".to_string()];
+        let review = json!({"user":{"login":"Alice"},"state":"approved","commit_id":"abc"});
+        let rejected = json!({"user":{"login":"Alice"},"state":"changes_requested"});
+        assert!(require_current_approvals(&required, &json!([review.clone()]), "abc").is_ok());
+        assert!(require_current_approvals(&required, &json!([review.clone()]), "old").is_err());
+        assert!(require_current_approvals(&required, &json!([review, rejected]), "abc").is_err());
+    }
+
+    #[test]
+    fn required_checks_must_exist_and_complete_successfully() {
+        let required = vec!["build".to_string()];
+        let success = json!({"status":"completed","conclusion":"success"});
+        let bad = json!({"status":"completed","conclusion":"failure"});
+        let checks = BTreeMap::from([("build".to_string(), success)]);
+        assert!(require_successful_checks(&required, &checks).is_ok());
+        assert!(require_successful_checks(&required, &BTreeMap::new()).is_err());
+        assert!(
+            require_successful_checks(&required, &BTreeMap::from([("build".to_string(), bad)]))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn graphql_review_cursor_requires_verified_page_info() {
+        assert!(
+            thread_cursor(&json!({"pageInfo":{"hasNextPage":false}}))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            thread_cursor(&json!({"pageInfo":{"hasNextPage":true,
+            "endCursor":"cursor"}}))
+            .unwrap(),
+            Some("cursor")
+        );
+        assert!(thread_cursor(&json!({"pageInfo":{"hasNextPage":true}})).is_err());
+        assert!(thread_cursor(&json!({})).is_err());
+    }
+
+    #[test]
+    fn create_review_validates_event_and_preserves_commit() {
+        let v: review::GitHubCreateReview = serde_json::from_value(json!({
+            "account_id":"fixture","repository":"o/r","number":3,
+            "event":"approve","body":"ok","commit_id":"abc"
+        }))
+        .unwrap();
+        assert_eq!(
+            review_payload(&v).unwrap(),
+            json!({"event":"APPROVE","body":"ok","commit_id":"abc"})
+        );
+        assert!(review_event("BAD").is_err());
     }
 }
