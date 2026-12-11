@@ -90,3 +90,53 @@ also requires a running PostgreSQL schema upgrade, saved webhook/polling
 settings, signed push processing, interval reconciliation and authenticated
 MCP reads on the deployed node. Source tests and container health alone do
 not establish that production acceptance.
+
+## GitHub synchronization telemetry (OTLP)
+
+The Skills Manager Hand uses the **same bounded OTLP exporters** as its public
+MCP read tools (`OTEL_ENDPOINT`, `OTEL_BEARER_TOKEN`,
+`OTEL_METRIC_EXPORT_INTERVAL_MS`). No second collector, database-backed action
+history or Panel runtime is involved. If OTLP is disabled, background failures
+are still written to container stderr with fixed, nonsensitive categories.
+
+Every actual GitHub attempt (first import, manual sync, signed webhook worker,
+periodic reconciliation) emits a `skills.sync` trace, `skills.sync.attempts`
+counter and `skills.sync.duration` histogram (seconds). Labels are bounded:
+`skills.source` (a validated source slug, at most 32 registered libraries),
+`skills.trigger` (`import`, `manual`, `webhook`, `poll`),
+`skills.result` (`updated`, `unchanged`, `failed`), `skills.phase`
+(`admission`, `configuration`, `fetch_head`, `fetch_archive`, `persist`) and
+`skills.error.category` (fixed enum, `none` on success). No GitHub URLs, commit
+IDs, webhook bodies, user identities, secrets or skill content are exported.
+Updated and failed attempts emit correlated INFO/ERROR OTLP diagnostics;
+unchanged HEADs produce metric and trace only, without routine logs.
+
+Additional instruments:
+
+| Metric | Meaning |
+| --- | --- |
+| `skills.sync.last_attempt_unix` | Time of last completed update attempt per source. |
+| `skills.sync.last_verified_unix` | Most recent successful GitHub HEAD check in this process, independent of whether bytes changed. |
+| `skills.sync.last_applied_unix` | Most recent replacement of local content in this process. |
+| `skills.webhook.admissions` | Signed webhook ingress outcomes, including ping/queued/ignored/rejected; accepted `202` **does not mean synchronized**. |
+| `skills.webhook.queue_pending` | Current durable pending/processing delivery backlog. |
+| `skills.sync.worker_heartbeat_unix` | Last poll/webhook worker cycle, regardless of traffic. |
+| `skills.sync.worker_errors` | Claim, queue, finalization and inventory failures by fixed stage. |
+| `skills.poll.last_checked_unix` | Last finalized periodic attempt from PostgreSQL. |
+| `skills.poll.last_success_unix` | Last successful periodic GitHub check, persisted across restarts. |
+| `skills.poll.success_age` | Elapsed seconds since last successful periodic check; zero means no known success, use `stale` as the alert signal. |
+| `skills.poll.interval` | Effective configured interval in seconds (`0` means polling disabled). |
+| `skills.poll.stale` | `1` when an enabled, scheduled source has no successful check or exceeds two intervals plus five minutes. |
+
+Alert on `skills.poll.stale == 1` for any scheduled source, **or** a missing
+`skills.sync.worker_heartbeat_unix` update for more than two minutes. Track
+sustained `skills.sync.attempts{skills.result="failed"}` and a growing webhook
+queue. A background failure in the source inventory or poll lease claim also
+produces a worker error; the worker does not silently disappear. The first
+stale/recovered transition produces a bounded WARN/INFO diagnostic, rather
+than an event every 30 seconds. Distinguish stale from `OTLP_ENDPOINT` being
+disabled, collector outage, or a deliberately disabled polling interval.
+
+A live integration must confirm metrics, traces and diagnostic delivery at
+the configured collector. The native test uses a disposable loopback OTLP
+HTTP receiver and verifies all three protocols without a production account.

@@ -2,7 +2,11 @@
 //! The operator configures only the source branch and signing secret through the
 //! authenticated Panel proxy. All state, verification and execution belong to
 //! the Hand; no Control Panel is consulted at runtime.
-use std::{sync::Arc, time::Duration};
+use crate::sync_telemetry::SyncTelemetry;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Json, Router,
@@ -28,6 +32,7 @@ struct WebhookState {
     store: SkillStore,
     crypto: WebhookCrypto,
     notify: Arc<Notify>,
+    telemetry: SyncTelemetry,
 }
 
 #[derive(Deserialize)]
@@ -249,7 +254,16 @@ async fn receive(
     Path(source): Path<String>,
     request: Request<Body>,
 ) -> Response {
-    if !slug(&source) || request.uri().query().is_some() {
+    let started = Instant::now();
+    let response = receive_verified(&state, &source, request).await;
+    state
+        .telemetry
+        .webhook_admission(response.status().as_u16(), started.elapsed());
+    response
+}
+
+async fn receive_verified(state: &WebhookState, source: &str, request: Request<Body>) -> Response {
+    if !slug(source) || request.uri().query().is_some() {
         return rejected(
             StatusCode::BAD_REQUEST,
             "webhook_path_invalid",
@@ -288,13 +302,13 @@ async fn receive(
             "Webhook payload exceeds the configured size limit.",
         );
     };
-    let config = match verified_source(&state, &source, &body, &signature).await {
+    let config = match verified_source(state, source, &body, &signature).await {
         Ok(config) => config,
         Err(response) => return response,
     };
     match event_name.as_str() {
         "ping" => respond_ping(&body, &config),
-        "push" => respond_push(&state, &delivery, &body, &config).await,
+        "push" => respond_push(state, &delivery, &body, &config).await,
         _ => StatusCode::NO_CONTENT.into_response(),
     }
 }
@@ -314,7 +328,9 @@ async fn execute_job(
     store: &SkillStore,
     crypto: &WebhookCrypto,
     job: &briareus_skills_registry::webhook_queue::WebhookJob,
+    telemetry: &SyncTelemetry,
 ) {
+    let mut attempted_sync = false;
     let info = store.info(&job.source_id).await;
     let config = store.webhook_info(&job.source_id, crypto).await;
     let error = match (info, config) {
@@ -326,6 +342,7 @@ async fn execute_job(
                 && info.source.repository == config.repository
                 && info.settings.enabled =>
         {
+            attempted_sync = true;
             // Fixed, auditable non-human actor label, never an identity grant.
             store
                 .sync_github_branch(&job.source_id, info.generation, &config.branch)
@@ -336,15 +353,28 @@ async fn execute_job(
         (Ok(_), Ok(_)) => Some("source_disabled"),
         _ => Some("registry_unavailable"),
     };
+    if error.is_some() && !attempted_sync {
+        telemetry.worker_error("webhook", "delivery_processing");
+    }
     if store.finish_webhook(job, error).await.is_err() {
-        eprintln!("Skills Manager webhook: unable to finalize durable delivery");
+        telemetry.worker_error("webhook", "delivery_finalize");
     }
 }
 
-async fn worker(store: SkillStore, crypto: WebhookCrypto, notify: Arc<Notify>) {
+async fn worker(
+    store: SkillStore,
+    crypto: WebhookCrypto,
+    notify: Arc<Notify>,
+    telemetry: SyncTelemetry,
+) {
     loop {
+        telemetry.worker_tick("webhook");
+        match store.webhook_pending_count().await {
+            Ok(count) => telemetry.webhook_queue(count),
+            Err(_) => telemetry.worker_error("webhook", "queue_depth"),
+        }
         match store.claim_webhook().await {
-            Ok(Some(job)) => execute_job(&store, &crypto, &job).await,
+            Ok(Some(job)) => execute_job(&store, &crypto, &job, &telemetry).await,
             Ok(None) => {
                 tokio::select! {
                     _ = notify.notified() => {},
@@ -352,7 +382,7 @@ async fn worker(store: SkillStore, crypto: WebhookCrypto, notify: Arc<Notify>) {
                 }
             }
             Err(_) => {
-                eprintln!("Skills Manager webhook: inbox temporarily unavailable");
+                telemetry.worker_error("webhook", "delivery_claim");
                 tokio::time::sleep(Duration::from_secs(15)).await;
             }
         }
@@ -362,15 +392,20 @@ async fn worker(store: SkillStore, crypto: WebhookCrypto, notify: Arc<Notify>) {
 /// The owner database must be initialized before exposing the route.
 /// A missing per-source configuration rejects the public call without a
 /// fallback webhook secret or any Control Panel dependency.
-pub fn router(store: SkillStore, service_token: &str) -> anyhow::Result<Router> {
+pub fn router(
+    store: SkillStore,
+    service_token: &str,
+    telemetry: SyncTelemetry,
+) -> anyhow::Result<Router> {
     let crypto = WebhookCrypto::from_service_token(service_token)?;
     let notify = Arc::new(Notify::new());
     let state = WebhookState {
         store: store.clone(),
         crypto: crypto.clone(),
         notify: notify.clone(),
+        telemetry: telemetry.clone(),
     };
-    tokio::spawn(worker(store, crypto, notify));
+    tokio::spawn(worker(store, crypto, notify, telemetry));
     Ok(Router::new()
         // The canonical public route shares the origin already shown for MCP
         // connections; a higher-priority edge path router targets this Hand.
@@ -404,7 +439,8 @@ mod tests {
         db.initialize_empty().await.unwrap();
         db.prepare_webhooks().await.unwrap();
         let store = SkillStore::new(db.clone());
-        let router = super::router(store, "fixture-service-token").unwrap();
+        let router =
+            super::router(store, "fixture-service-token", SyncTelemetry::default()).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -492,6 +528,7 @@ mod tests {
             store: store.clone(),
             crypto,
             notify: Arc::new(Notify::new()),
+            telemetry: SyncTelemetry::default(),
         };
         let request = Request::builder()
             .method("POST")
@@ -533,6 +570,7 @@ mod tests {
             store: store.clone(),
             crypto: crypto.clone(),
             notify: Arc::new(Notify::new()),
+            telemetry: SyncTelemetry::default(),
         };
         let secret = "example-synthetic-webhook-secret-123456789";
         let signed = |event: &str, body: &str| {
@@ -631,6 +669,7 @@ mod tests {
                 store: store.clone(),
                 crypto: crypto.clone(),
                 notify: Arc::new(Notify::new()),
+                telemetry: SyncTelemetry::default(),
             }),
             Path("fixture".into()),
             signed("push", push),

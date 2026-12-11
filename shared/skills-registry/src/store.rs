@@ -2,7 +2,8 @@
 //! No revision history, drafts, editor, publication or delegated mutation state.
 use super::*;
 use crate::database::Database;
-use std::sync::Arc;
+use crate::sync_observer::{SyncObservation, SyncObserver, SyncPhase, SyncResult, SyncTrigger};
+use std::{sync::Arc, time::Instant};
 use tokio::sync::{Mutex, Semaphore};
 
 const MAX_SOURCES: i64 = 32;
@@ -15,6 +16,20 @@ const UPDATE: &str = "UPDATE skill_sources SET generation=$1,active_revision=$2,
 
 fn storage(_: sqlx::Error) -> SkillError {
     SkillError::Storage
+}
+fn sync_error_category(error: &SkillError) -> &'static str {
+    match error {
+        SkillError::Unavailable => "unavailable",
+        SkillError::Storage => "storage",
+        SkillError::Conflict => "conflict",
+        SkillError::Disabled => "disabled",
+        SkillError::InvalidSource => "invalid_source",
+        SkillError::Manifest | SkillError::Metadata => "invalid_content",
+        SkillError::Integrity => "integrity",
+        SkillError::Limit | SkillError::Range => "limit",
+        SkillError::NotFound => "not_found",
+        SkillError::Denied => "denied",
+    }
 }
 fn check_id(value: &str) -> Result<()> {
     if slug(value) {
@@ -70,6 +85,7 @@ pub struct SkillStore {
     pub(crate) writes: Arc<Mutex<()>>,
     imports: Arc<Semaphore>,
     reads: Arc<Semaphore>,
+    observer: Option<Arc<dyn SyncObserver>>,
 }
 
 type OldSourceRow = (String, i64, String, String);
@@ -198,6 +214,7 @@ impl SkillStore {
             writes: Arc::new(Mutex::new(())),
             imports: Arc::new(Semaphore::new(1)),
             reads: Arc::new(Semaphore::new(4)),
+            observer: None,
         }
     }
 
@@ -380,25 +397,18 @@ impl SkillStore {
         self.save(id, expected, &state).await?;
         Ok(state.info())
     }
+    /// Install an owner-local observer without altering registry semantics.
+    pub fn with_sync_observer(mut self, observer: Arc<dyn SyncObserver>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
     pub async fn import_github(&self, id: &str, expected: u64) -> Result<SourceInfo> {
-        let _slot = self
-            .imports
-            .try_acquire()
-            .map_err(|_| SkillError::Unavailable)?;
-        let info = self.info(id).await?;
-        if info.generation != expected {
-            return Err(SkillError::Conflict);
-        }
-        if info.active.is_some() {
-            return Err(SkillError::InvalidSource);
-        }
-        let branch = self.configured_branch(id).await?;
-        self.download_and_replace(id, expected, &info, branch.as_deref())
+        self.observed_sync(id, expected, SyncTrigger::Import, None)
             .await
     }
     pub async fn sync_github(&self, id: &str, expected: u64) -> Result<SourceInfo> {
-        let branch = self.configured_branch(id).await?;
-        self.sync_branch(id, expected, branch.as_deref()).await
+        self.observed_sync(id, expected, SyncTrigger::Manual, None)
+            .await
     }
     pub async fn sync_github_branch(
         &self,
@@ -406,19 +416,51 @@ impl SkillStore {
         expected: u64,
         branch: &str,
     ) -> Result<SourceInfo> {
-        if !super::webhook_config::valid_branch(branch) {
-            return Err(SkillError::InvalidSource);
-        }
-        self.sync_branch(id, expected, Some(branch)).await
+        self.observed_sync(id, expected, SyncTrigger::Webhook, Some(branch))
+            .await
     }
     pub async fn sync_github_polling(&self, id: &str, expected: u64) -> Result<SourceInfo> {
-        self.sync_github(id, expected).await
+        self.observed_sync(id, expected, SyncTrigger::Poll, None)
+            .await
     }
-    async fn sync_branch(
+    async fn observed_sync(
         &self,
         id: &str,
         expected: u64,
+        trigger: SyncTrigger,
         branch: Option<&str>,
+    ) -> Result<SourceInfo> {
+        let started = Instant::now();
+        let mut phase = SyncPhase::Admission;
+        let mut previous = None;
+        let result = self
+            .perform_sync(id, expected, trigger, branch, &mut phase, &mut previous)
+            .await;
+        if let Some(observer) = &self.observer {
+            let (outcome, error_category) = match &result {
+                Ok(info) if info.active != previous => (SyncResult::Updated, "none"),
+                Ok(_) => (SyncResult::Unchanged, "none"),
+                Err(error) => (SyncResult::Failed, sync_error_category(error)),
+            };
+            observer.observe(SyncObservation {
+                source: if slug(id) { id } else { "invalid" },
+                trigger,
+                result: outcome,
+                phase,
+                error_category,
+                elapsed: started.elapsed(),
+            });
+        }
+        result
+    }
+    async fn perform_sync(
+        &self,
+        id: &str,
+        expected: u64,
+        trigger: SyncTrigger,
+        branch: Option<&str>,
+        phase: &mut SyncPhase,
+        previous: &mut Option<String>,
     ) -> Result<SourceInfo> {
         let _slot = self
             .imports
@@ -428,18 +470,32 @@ impl SkillStore {
         if info.generation != expected {
             return Err(SkillError::Conflict);
         }
-        if !info.settings.enabled || info.active.is_none() {
+        let importing = trigger == SyncTrigger::Import;
+        if importing && info.active.is_some() {
+            return Err(SkillError::InvalidSource);
+        }
+        if !importing && (!info.settings.enabled || info.active.is_none()) {
             return Err(SkillError::Disabled);
         }
-        self.download_and_replace(id, expected, &info, branch).await
+        *previous = info.active.clone();
+        *phase = SyncPhase::Configuration;
+        let branch = match branch {
+            Some(branch) if super::webhook_config::valid_branch(branch) => Some(branch.to_owned()),
+            Some(_) => return Err(SkillError::InvalidSource),
+            None => self.configured_branch(id).await?,
+        };
+        self.fetch_and_replace(id, expected, &info, branch.as_deref(), phase)
+            .await
     }
-    async fn download_and_replace(
+    async fn fetch_and_replace(
         &self,
         id: &str,
         expected: u64,
         info: &SourceInfo,
         branch: Option<&str>,
+        phase: &mut SyncPhase,
     ) -> Result<SourceInfo> {
+        *phase = SyncPhase::FetchHead;
         let commit = match branch {
             Some(branch) => super::import::fetch_github_head_ref(&info.source, branch).await?,
             None => super::import::fetch_github_head(&info.source).await?,
@@ -450,7 +506,9 @@ impl SkillStore {
             }
             return Ok(info.clone());
         }
+        *phase = SyncPhase::FetchArchive;
         let snapshot = fetch_github_archive(info.source.clone(), commit).await?;
+        *phase = SyncPhase::Persist;
         self.replace_content(id, expected, snapshot).await
     }
 

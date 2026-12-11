@@ -192,6 +192,10 @@ impl Database {
                 sqlx::raw_sql(include_str!("polling.sql"))
                     .execute(&mut *tx)
                     .await?;
+                sqlx::query("ALTER TABLE skill_poll_configs ADD COLUMN IF NOT EXISTS last_success_at BIGINT NOT NULL DEFAULT 0")
+                    .execute(&mut *tx).await?;
+                sqlx::query("UPDATE skill_poll_configs SET last_success_at=last_checked_at WHERE last_success_at=0 AND last_status IN ('updated','unchanged')")
+                    .execute(&mut *tx).await?;
                 tx.commit().await?;
             }
             Self::Sqlite(pool) => {
@@ -201,6 +205,20 @@ impl Database {
                 sqlx::raw_sql(include_str!("polling.sql"))
                     .execute(pool)
                     .await?;
+                // SQLite has no ADD COLUMN IF NOT EXISTS. Reconcile one owner schema at startup.
+                let columns: Vec<(i64, String, String, i64, Option<String>, i64)> =
+                    sqlx::query_as("PRAGMA table_info(skill_poll_configs)")
+                        .fetch_all(pool)
+                        .await?;
+                if !columns
+                    .iter()
+                    .any(|(_, name, _, _, _, _)| name == "last_success_at")
+                {
+                    sqlx::query("ALTER TABLE skill_poll_configs ADD COLUMN last_success_at BIGINT NOT NULL DEFAULT 0")
+                        .execute(pool).await?;
+                    sqlx::query("UPDATE skill_poll_configs SET last_success_at=last_checked_at WHERE last_status IN ('updated','unchanged')")
+                        .execute(pool).await?;
+                }
             }
         }
         let query = "SELECT count(*) FROM skill_webhook_deliveries";

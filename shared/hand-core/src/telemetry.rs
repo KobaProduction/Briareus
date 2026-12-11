@@ -154,6 +154,21 @@ impl Telemetry {
         self.inner.is_some()
     }
 
+    /// Owner-specific instruments share the same bounded OTLP providers and
+    /// shutdown lifecycle as MCP tool telemetry. No second exporter is created.
+    pub fn owner_instruments(
+        &self,
+        name: &'static str,
+    ) -> Option<(opentelemetry::metrics::Meter, SdkTracer, SdkLogger)> {
+        self.inner.as_ref().map(|inner| {
+            (
+                inner.providers.meter(name),
+                inner.providers.tracer(name),
+                inner.providers.logger(name),
+            )
+        })
+    }
+
     /// Start the tool span before dispatch so provider HTTP exchanges become
     /// children of the actual invocation. Existing callers of record_outcome
     /// can retain their independent timing-only span.

@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS skill_poll_configs (
     next_check_at BIGINT NOT NULL DEFAULT 0,
     lease_until BIGINT NOT NULL DEFAULT 0,
     last_checked_at BIGINT NOT NULL DEFAULT 0,
+    last_success_at BIGINT NOT NULL DEFAULT 0,
     last_status VARCHAR(24) NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ix_skill_poll_configs_due ON skill_poll_configs (next_check_at);

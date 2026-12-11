@@ -89,6 +89,17 @@ impl SkillStore {
         })
     }
 
+    /// Current retry backlog, not historical audit data. Bounded by MAX_PENDING.
+    pub async fn webhook_pending_count(&self) -> Result<u64> {
+        let sql = "SELECT count(*) FROM skill_webhook_deliveries WHERE status IN ('pending','processing')";
+        let count: i64 = match &self.db {
+            Database::Postgres(pool) => sqlx::query_scalar(sql).fetch_one(pool).await,
+            Database::Sqlite(pool) => sqlx::query_scalar(sql).fetch_one(pool).await,
+        }
+        .map_err(storage)?;
+        u64::try_from(count).map_err(|_| SkillError::Integrity)
+    }
+
     /// Claim one due delivery using an atomic compare-and-swap. Expired leases recover crashes.
     pub async fn claim_webhook(&self) -> Result<Option<WebhookJob>> {
         let current = now();
@@ -212,11 +223,13 @@ mod tests {
                 .await
                 .unwrap()
         );
+        assert_eq!(store.webhook_pending_count().await.unwrap(), 1);
         let job = store.claim_webhook().await.unwrap().unwrap();
         assert_eq!(job.source_id, "ai-agent-workflow");
         assert_eq!(job.attempts, 1);
         assert!(store.claim_webhook().await.unwrap().is_none());
         store.finish_webhook(&job, None).await.unwrap();
+        assert_eq!(store.webhook_pending_count().await.unwrap(), 0);
         assert!(
             !store
                 .enqueue_webhook(id, "ai-agent-workflow", 101, sha, 1)

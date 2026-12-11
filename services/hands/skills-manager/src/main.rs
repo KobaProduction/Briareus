@@ -2,6 +2,7 @@
 mod config;
 mod mcp;
 mod polling;
+mod sync_telemetry;
 mod webhook;
 
 use std::{net::SocketAddr, sync::Arc};
@@ -12,7 +13,7 @@ use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::{config::Config, mcp::SkillsManager};
+use crate::{config::Config, mcp::SkillsManager, sync_telemetry::SyncTelemetry};
 use briareus_skills_registry::{
     SkillStore,
     database::{Database, DatabaseSettings},
@@ -68,12 +69,14 @@ async fn main() -> anyhow::Result<()> {
     }
     db.require_ready().await?;
     db.prepare_webhooks().await?;
-    let store = SkillStore::new(db.clone());
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(config.telemetry)).await??;
+    let sync_telemetry = SyncTelemetry::new(&telemetry);
+    let store = SkillStore::new(db.clone()).with_sync_observer(Arc::new(sync_telemetry.clone()));
     let handler = SkillsManager::new(store.clone(), telemetry.clone());
-    let webhook_app = webhook::router(store.clone(), &config.service_token)?;
-    let polling_task = tokio::spawn(polling::worker(store.clone()));
+    let webhook_app =
+        webhook::router(store.clone(), &config.service_token, sync_telemetry.clone())?;
+    let polling_task = tokio::spawn(polling::worker(store.clone(), sync_telemetry));
     let app = hand_router(
         handler,
         store,

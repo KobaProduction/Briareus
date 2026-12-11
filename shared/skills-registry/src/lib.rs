@@ -6,6 +6,7 @@ pub mod polling;
 mod registry;
 pub mod routes;
 mod store;
+pub mod sync_observer;
 pub mod webhook_config;
 pub mod webhook_queue;
 

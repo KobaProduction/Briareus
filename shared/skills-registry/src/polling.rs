@@ -17,7 +17,7 @@ const MAX_INTERVAL_MINUTES: i64 = 7 * 24 * 60;
 const LEASE_SECONDS: i64 = 5 * 60;
 const ERROR_RETRY_SECONDS: i64 = 5 * 60;
 
-type PollRow = (i64, i64, i64, i64, i64, String);
+type PollRow = (i64, i64, i64, i64, i64, i64, String);
 
 fn now() -> i64 {
     SystemTime::now()
@@ -38,6 +38,7 @@ pub struct PollingInfo {
     pub interval_minutes: i64,
     pub next_check_at: i64,
     pub last_checked_at: i64,
+    pub last_success_at: i64,
     pub last_status: String,
 }
 
@@ -55,14 +56,21 @@ impl SkillStore {
         if info.source.kind != SourceKind::Github {
             return Err(SkillError::InvalidSource);
         }
-        let sql = "SELECT revision,interval_minutes,next_check_at,lease_until,last_checked_at,last_status FROM skill_poll_configs WHERE source_id=$1";
+        let sql = "SELECT revision,interval_minutes,next_check_at,lease_until,last_checked_at,last_success_at,last_status FROM skill_poll_configs WHERE source_id=$1";
         let row: Option<PollRow> = match &self.db {
             Database::Postgres(pool) => sqlx::query_as(sql).bind(source).fetch_optional(pool).await,
             Database::Sqlite(pool) => sqlx::query_as(sql).bind(source).fetch_optional(pool).await,
         }
         .map_err(storage)?;
-        let (revision, interval_minutes, next_check_at, _lease_until, last_checked_at, last_status) =
-            row.unwrap_or((0, DEFAULT_INTERVAL_MINUTES, 0, 0, 0, String::new()));
+        let (
+            revision,
+            interval_minutes,
+            next_check_at,
+            _lease_until,
+            last_checked_at,
+            last_success_at,
+            last_status,
+        ) = row.unwrap_or((0, DEFAULT_INTERVAL_MINUTES, 0, 0, 0, 0, String::new()));
         if revision < 0 || !valid_interval(interval_minutes) {
             return Err(SkillError::Integrity);
         }
@@ -72,6 +80,7 @@ impl SkillStore {
             interval_minutes,
             next_check_at,
             last_checked_at,
+            last_success_at,
             last_status,
         })
     }
@@ -174,7 +183,7 @@ impl SkillStore {
             return Err(SkillError::InvalidSource);
         }
         let retry = checked_at.saturating_add(ERROR_RETRY_SECONDS);
-        let sql = "UPDATE skill_poll_configs SET lease_until=0,last_checked_at=$1,last_status=$2,next_check_at=CASE WHEN $2='failed' AND next_check_at>$3 THEN $3 ELSE next_check_at END WHERE source_id=$4 AND lease_until=$5";
+        let sql = "UPDATE skill_poll_configs SET lease_until=0,last_checked_at=$1,last_status=$2,last_success_at=CASE WHEN $2 IN ('updated','unchanged') THEN $1 ELSE last_success_at END,next_check_at=CASE WHEN $2='failed' AND next_check_at>$3 THEN $3 ELSE next_check_at END WHERE source_id=$4 AND lease_until=$5";
         macro_rules! finish {
             ($pool:expr) => {
                 sqlx::query(sql)
@@ -275,6 +284,8 @@ mod tests {
             .finish_poll("catalog", 1_000, "unchanged")
             .await
             .unwrap();
+        let successful = store.polling_info("catalog").await.unwrap();
+        assert!(successful.last_success_at > 0);
         assert!(!store.claim_poll("catalog", 1_001).await.unwrap());
         let saved = store
             .set_polling("catalog", 0, source.generation, 15)
@@ -284,6 +295,8 @@ mod tests {
         assert_eq!(saved.revision, 1);
         assert!(store.claim_poll("catalog", 1_001).await.unwrap());
         store.finish_poll("catalog", 1_001, "failed").await.unwrap();
+        let failed_state = store.polling_info("catalog").await.unwrap();
+        assert_eq!(failed_state.last_success_at, successful.last_success_at);
         assert_eq!(
             store.polling_info("catalog").await.unwrap().next_check_at,
             1_301
@@ -372,6 +385,50 @@ mod tests {
             .unwrap();
         assert_eq!(stale.status().as_u16(), 409);
         server.abort();
+        db.close().await;
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    use crate::{
+        SourceSpec,
+        database::{Database, DatabaseSettings},
+    };
+    #[tokio::test]
+    async fn existing_polling_configuration_is_upgraded_idempotently() {
+        let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
+            .await
+            .unwrap();
+        db.initialize_empty().await.unwrap();
+        let store = SkillStore::new(db.clone());
+        store
+            .create(SourceSpec {
+                id: "fixture".into(),
+                kind: SourceKind::Github,
+                repository: "Example/Workflow".into(),
+                marketplace_root: String::new(),
+            })
+            .await
+            .unwrap();
+        let Database::Sqlite(pool) = &db else {
+            unreachable!()
+        };
+        sqlx::query("DROP TABLE skill_poll_configs")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE skill_poll_configs(source_id VARCHAR(64) PRIMARY KEY NOT NULL,revision BIGINT NOT NULL DEFAULT 0,interval_minutes BIGINT NOT NULL DEFAULT 60,next_check_at BIGINT NOT NULL DEFAULT 0,lease_until BIGINT NOT NULL DEFAULT 0,last_checked_at BIGINT NOT NULL DEFAULT 0,last_status VARCHAR(24) NOT NULL DEFAULT '')")
+            .execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO skill_poll_configs(source_id,interval_minutes,last_checked_at,last_status) VALUES('fixture',30,1234,'updated')")
+            .execute(pool).await.unwrap();
+        db.prepare_webhooks().await.unwrap();
+        db.prepare_webhooks().await.unwrap();
+        let info = store.polling_info("fixture").await.unwrap();
+        assert_eq!(info.interval_minutes, 30);
+        assert_eq!(info.last_checked_at, 1234);
+        assert_eq!(info.last_success_at, 1234);
         db.close().await;
     }
 }
