@@ -31,8 +31,7 @@ impl EngineConfig {
             std::env::var("RADARE2_ENGINE_TOKEN").context("RADARE2_ENGINE_TOKEN is required")?;
         Self::new(&origin, &token)
     }
-    pub fn new(origin: &str, token: &str) -> anyhow::Result<Self> {
-        let origin = Url::parse(origin).context("Invalid RADARE2_ENGINE_URL")?;
+    fn validate_origin(origin: &Url) -> anyhow::Result<()> {
         ensure!(
             matches!(origin.scheme(), "http" | "https")
                 && matches!(
@@ -46,22 +45,39 @@ impl EngineConfig {
                 && origin.fragment().is_none(),
             "Invalid private radare2 engine origin"
         );
+        Ok(())
+    }
+
+    fn validate_token(token: &str) -> anyhow::Result<()> {
         ensure!(
-            token.len() >= 32 && token.len() <= 512 && token.bytes().all(|c| c.is_ascii_graphic()),
+            (32..=512).contains(&token.len()) && token.bytes().all(|c| c.is_ascii_graphic()),
             "Invalid protected radare2 engine token"
         );
+        Ok(())
+    }
+
+    fn authenticated_http(token: &str) -> anyhow::Result<Client> {
         let mut headers = header::HeaderMap::new();
         let mut auth = header::HeaderValue::from_str(&format!("Bearer {token}"))?;
         auth.set_sensitive(true);
         headers.insert(header::AUTHORIZATION, auth);
-        let http = Client::builder()
+        Ok(Client::builder()
             .default_headers(headers)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(5))
-            .build()?;
-        Ok(Self { origin, http })
+            .build()?)
+    }
+
+    pub fn new(origin: &str, token: &str) -> anyhow::Result<Self> {
+        let origin = Url::parse(origin).context("Invalid RADARE2_ENGINE_URL")?;
+        Self::validate_origin(&origin)?;
+        Self::validate_token(token)?;
+        Ok(Self {
+            origin,
+            http: Self::authenticated_http(token)?,
+        })
     }
 }
 
@@ -79,6 +95,14 @@ impl Failure {
     pub fn caller_rejected(&self, tool: &str) -> bool {
         tool == "list_files" && matches!(self, Self::Protocol { code: -32611, .. })
     }
+    fn protocol_error(code: i64, message: String) -> ErrorData {
+        if let Ok(code) = i32::try_from(code) {
+            ErrorData::new(rmcp::model::ErrorCode(code), message, None)
+        } else {
+            ErrorData::internal_error("Native radare2 protocol error", None)
+        }
+    }
+
     pub fn into_mcp(self) -> ErrorData {
         match self {
             Self::UnknownTool => ErrorData::invalid_params("Unknown tool", None),
@@ -92,13 +116,7 @@ impl Failure {
             Self::Selection => {
                 ErrorData::internal_error("Program opened, but decompiler selection failed", None)
             }
-            Self::Protocol { code, message } => {
-                if let Ok(code) = i32::try_from(code) {
-                    ErrorData::new(rmcp::model::ErrorCode(code), message, None)
-                } else {
-                    ErrorData::internal_error("Native radare2 protocol error", None)
-                }
-            }
+            Self::Protocol { code, message } => Self::protocol_error(code, message),
         }
     }
     pub fn into_result(self, tool: &str) -> CallToolResult {
@@ -125,43 +143,27 @@ impl Backend {
         }
     }
 
-    async fn request<T: DeserializeOwned>(
+    fn transport_failure(method: &Method) -> Failure {
+        if *method == Method::POST {
+            Failure::OutcomeUnknown
+        } else {
+            Failure::Unavailable
+        }
+    }
+
+    fn prepare_request(
         &self,
         method: Method,
         path: &str,
         body: Option<Vec<u8>>,
-        deadline: Duration,
-    ) -> Result<T, Failure> {
-        let started = tokio::time::Instant::now();
-        let _guard = if method == Method::POST {
-            Some(
-                tokio::time::timeout(deadline, self.calls.lock())
-                    .await
-                    .map_err(|_| Failure::Unavailable)?,
-            )
-        } else {
-            None
-        };
-        let remaining = deadline
-            .checked_sub(started.elapsed())
-            .ok_or(Failure::Unavailable)?;
-        let failed_response = || {
-            if method == Method::POST {
-                Failure::OutcomeUnknown
-            } else {
-                Failure::Unavailable
-            }
-        };
+        remaining: Duration,
+    ) -> Result<reqwest::RequestBuilder, Failure> {
         let url = self
             .config
             .origin
             .join(path)
             .map_err(|_| Failure::Unavailable)?;
-        let mut request = self
-            .config
-            .http
-            .request(method.clone(), url)
-            .timeout(remaining);
+        let mut request = self.config.http.request(method, url).timeout(remaining);
         if let Some(body) = body {
             if body.len() > MAX_REQUEST {
                 return Err(Failure::Unavailable);
@@ -170,8 +172,10 @@ impl Backend {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(body);
         }
-        let mut response = request.send().await.map_err(|_| failed_response())?;
-        // The engine explicitly rejects competing operations before dispatch.
+        Ok(request)
+    }
+
+    fn validate_response(method: &Method, response: &reqwest::Response) -> Result<(), Failure> {
         if matches!(response.status().as_u16(), 401 | 503) {
             return Err(Failure::Unavailable);
         }
@@ -180,16 +184,65 @@ impl Backend {
                 .content_length()
                 .is_some_and(|size| size > MAX_RESPONSE as u64)
         {
-            return Err(failed_response());
+            return Err(Self::transport_failure(method));
         }
+        Ok(())
+    }
+
+    async fn decode_response<T: DeserializeOwned>(
+        method: &Method,
+        mut response: reqwest::Response,
+    ) -> Result<T, Failure> {
+        Self::validate_response(method, &response)?;
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| failed_response())? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| Self::transport_failure(method))?
+        {
             if chunk.len() > MAX_RESPONSE.saturating_sub(bytes.len()) {
-                return Err(failed_response());
+                return Err(Self::transport_failure(method));
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice::<Result<T, Failure>>(&bytes).map_err(|_| failed_response())?
+        serde_json::from_slice::<Result<T, Failure>>(&bytes)
+            .map_err(|_| Self::transport_failure(method))?
+    }
+
+    async fn lock_for(
+        &self,
+        method: &Method,
+        deadline: Duration,
+    ) -> Result<Option<tokio::sync::MutexGuard<'_, ()>>, Failure> {
+        if *method != Method::POST {
+            return Ok(None);
+        }
+        Ok(Some(
+            tokio::time::timeout(deadline, self.calls.lock())
+                .await
+                .map_err(|_| Failure::Unavailable)?,
+        ))
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        deadline: Duration,
+    ) -> Result<T, Failure> {
+        let started = tokio::time::Instant::now();
+        // Keep the exclusive POST lock through the complete response, never replay.
+        let _guard = self.lock_for(&method, deadline).await?;
+        let remaining = deadline
+            .checked_sub(started.elapsed())
+            .ok_or(Failure::Unavailable)?;
+        let request = self.prepare_request(method.clone(), path, body, remaining)?;
+        let response = request
+            .send()
+            .await
+            .map_err(|_| Self::transport_failure(&method))?;
+        Self::decode_response(&method, response).await
     }
 
     pub async fn tools(&self) -> Result<Vec<Tool>, Failure> {
