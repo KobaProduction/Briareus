@@ -40,10 +40,16 @@ execution denials also do not alter visibility. No hardcoded list of
 "core tools" is used to filter discovery: module membership comes from
 the owner catalog. The current default set of modules publishes 31 tools
 (24 permitted reads plus seven visible but denied writes), instead of the
-full 145-tool inventory. The administrator chooses denied, per-call MCP
-user approval, or automatic write admission independently. A client without
-elicitation support fails closed; neither a denied write nor an excluded tool
-may reach Grafana. One-call consent is not persistent access.
+full 145-tool inventory. The administrator chooses denied, per-call interactive MCP
+user approval, or automatic write admission independently. Clients with
+MCP form Elicitation receive the native form. Clients without form support
+but with MCP Apps may use a bounded, single-action in-chat confirmation card:
+the short-lived nonce is widget-only result metadata and the separate
+app-only completion tool must never be treated as an independent write grant.
+Clients without either capability fail closed with an actionable tool-level
+denial. Host-native ChatGPT tool approval is a separate client permission,
+not a verifiable server-side consent decision. Neither a denied write nor an
+excluded tool may reach Grafana. One-call consent is not persistent access.
 Chat-wide or time-limited reusable grants require an independently verified
 caller/session identity and revocation boundary; see [#610](https://github.com/KobaProduction/Briareus/issues/610).
 Independently validate every `tools/call`, including stale cached names and

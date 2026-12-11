@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grafana — подтверждение операции</title>
+<style>
+:root{color-scheme:light dark;font:14px/1.5 system-ui,sans-serif}
+body{margin:0;padding:16px;max-width:620px}
+h2{font-size:16px;margin:0 0 8px}p{margin:7px 0;color:GrayText}
+.summary{padding:10px 12px;border:1px solid GrayText;border-radius:8px;overflow-wrap:anywhere}
+.summary strong{display:block;color:CanvasText}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.details{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:10px 0 0;font-size:12px}
+.details dt{color:GrayText}.details dd{margin:0;overflow-wrap:anywhere}
+button{border:1px solid GrayText;border-radius:8px;padding:9px 16px;font:inherit;cursor:pointer;background:Canvas;color:CanvasText}
+button.approve{background:#176534;border-color:#176534;color:white}
+button:focus-visible{outline:2px solid Highlight;outline-offset:3px}
+button:disabled{opacity:.5;cursor:default}
+.small{font-size:12px}
+</style></head><body>
+<h2>Подтверждение Grafana</h2>
+<p id="status" role="status" aria-live="polite">Ожидание данных операции…</p>
+<div class="summary"><strong id="operation">Операция загружается</strong><span id="account"></span><dl class="details" id="details" aria-label="Основные параметры операции"></dl></div>
+<p class="small">Разрешение действует один раз в течение пяти минут и только для этой операции. Показаны основные параметры; полные данные проверьте в вызове ChatGPT. Без вашего нажатия ничего не изменится.</p>
+<div class="actions">
+<button type="button" class="approve" id="allow" disabled>Разрешить один раз</button>
+<button type="button" id="deny" disabled>Отмена</button>
+</div>
+<script>
+"use strict";
+const parentHost=window.parent;
+const status=document.getElementById("status");
+const operation=document.getElementById("operation");
+const account=document.getElementById("account");
+const details=document.getElementById("details");
+const allow=document.getElementById("allow");
+const deny=document.getElementById("deny");
+let nonce="",finished=false,initialized=false,requestId=40,waiting=false,activeDecision="";
+const send=msg=>parentHost.postMessage({jsonrpc:"2.0",...msg},"*");
+function approvalMetadata(result){
+  const candidates=[
+    result?._meta,
+    result?.result?._meta,
+    result?.mcp_tool_result?._meta,
+    result?.call_tool_result?._meta,
+    result?.mcp_tool_result?.result?._meta,
+    result?.call_tool_result?.result?._meta,
+    result?.toolResponseMetadata?._meta,
+    result?.toolResponseMetadata,
+    result
+  ];
+  return candidates.find(v=>typeof v?.grafanaApproval?.nonce==="string")||null;
+}
+function render(result){
+  if(finished||nonce)return;
+  const meta=approvalMetadata(result);
+  const payload=result?.structuredContent||result?.result?.structuredContent
+    ||result?.mcp_tool_result?.structuredContent||result?.call_tool_result?.structuredContent
+    ||result?.toolOutput;
+  const data=payload?.result?.status==="approval_required"?payload.result:payload;
+  if(!meta?.grafanaApproval?.nonce || data?.status!=="approval_required")return;
+  nonce=meta.grafanaApproval.nonce;
+  operation.textContent=String(data.tool||"Grafana").slice(0,120).replace(/^grafana_/,"").replaceAll("_"," ");
+  account.textContent="Аккаунт: "+String(data.account_id||"не указан").slice(0,64);
+  details.replaceChildren();
+  const preview=Array.isArray(meta.grafanaApproval.preview)?meta.grafanaApproval.preview:[];
+  for(const field of preview.slice(0,8)){
+    const label=document.createElement("dt"),value=document.createElement("dd");
+    label.textContent=String(field?.label||"Параметр").slice(0,40);
+    value.textContent=String(field?.value||"").slice(0,96);
+    details.append(label,value);
+  }
+  status.textContent="Ожидается ваше решение. Запись ещё не выполнялась.";
+  allow.disabled=false;deny.disabled=false;
+  send({method:"ui/notifications/size-changed",params:{height:document.documentElement.scrollHeight}});
+}
+function feedHost(globals){
+  // ChatGPT Apps SDK exposes output and hidden metadata separately.
+  // They may arrive after iframe initialization via openai:set_globals.
+  const source=globals||window.openai;
+  render({
+    _meta:source?.toolResponseMetadata||window.openai?.toolResponseMetadata,
+    structuredContent:source?.toolOutput||window.openai?.toolOutput
+  });
+}
+window.addEventListener("openai:set_globals",event=>{
+  feedHost(event.detail?.globals);
+});
+function disable(){
+  waiting=true; allow.disabled=true;deny.disabled=true;
+}
+function finish(result,approved){
+  finished=true;waiting=false;nonce="";
+  const resultIsError=result?.isError===true||result?.result?.isError===true
+    ||result?.mcp_tool_result?.isError===true||result?.call_tool_result?.isError===true;
+  if(resultIsError){
+    status.textContent="Запись не выполнена: подтверждение отклонено, устарело или операция завершилась ошибкой.";
+  }else if(!approved){
+    status.textContent="Отменено. Никаких изменений не выполнено.";
+  }else{
+    status.textContent="Подтверждённая операция отправлена. Проверьте её результат в чате.";
+    // The host may defer or reject a user-role follow-up. It cannot grant
+    // any further write permission through this message.
+    send({id:requestId++,method:"ui/message",params:{role:"user",content:[{type:"text",
+      text:"Я разрешил только одну операцию Grafana: "+operation.textContent+". Проверь её результат и продолжай ранее запрошенную работу; следующие изменения согласовывай отдельно."
+    }]}});
+  }
+}
+async function act(decision){
+  if(!nonce||finished||waiting)return;
+  const oneUse=nonce;
+  activeDecision=decision;
+  disable();
+  status.textContent=decision==="approve"?"Выполняется подтверждённая операция…":"Отменяется…";
+  const args={nonce:oneUse,decision};
+  if(typeof window.openai?.callTool==="function"){
+    try{finish(await window.openai.callTool("grafana_finish_approval",args),decision==="approve")}
+    catch(_){status.textContent="Не удалось передать решение. Операция не подтверждена.";finished=true;}
+    return;
+  }
+  send({id:requestId++,method:"tools/call",params:{name:"grafana_finish_approval",arguments:args}});
+}
+allow.addEventListener("click",()=>act("approve"));
+deny.addEventListener("click",()=>act("decline"));
+window.addEventListener("message",event=>{
+  if(event.source!==parentHost||event.data?.jsonrpc!=="2.0"||finished)return;
+  const msg=event.data;
+  if(msg.id===1&&msg.result?.protocolVersion){
+    initialized=true;send({method:"ui/notifications/initialized"});feedHost();return;
+  }
+  if(msg.method==="ui/notifications/tool-result")render(msg.params);
+  if(msg.method==="ui/resource-teardown"){finished=true;send({id:msg.id,result:{}});return}
+  if(msg.id>=40&&waiting){
+    if(msg.error){status.textContent="Клиент отклонил запрос. Операция не подтверждена.";finished=true;}
+    else finish(msg.result,activeDecision==="approve");
+  }
+});
+send({id:1,method:"ui/initialize",params:{appInfo:{name:"Briareus Grafana approval",version:"0.1.0"},appCapabilities:{},protocolVersion:"2026-01-26"}});
+feedHost();
+</script></body></html>

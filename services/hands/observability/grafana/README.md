@@ -80,8 +80,18 @@ remove every one of their tools from discovery. The current default modules
 publish 31 tools (24 allowed reads and seven denied writes), not the complete
 145-tool inventory. `tools/call` checks current policy and rejects disabled
 modules, forbidden individual tools and unapproved writes before contacting
-Grafana. In Ask mode an eligible write prompts for one-time consent through
-MCP Elicitation, or fails closed on clients that cannot request consent. No provider request is made for denied calls, and an unavailable owner
+Grafana. In Ask mode an eligible write requires an interactive consent response: declared
+MCP form Elicitation is used when supported, otherwise clients advertising
+MCP Apps receive an embedded confirmation card with explicit **Allow once**
+and **Cancel** controls. The card returns a single-use widget-only nonce
+(5-minute expiration) to a UI-only completion tool, which rechecks the exact
+stored request, latest policy revision, module and write permission before
+execution. Cancelling, expiration, changed policy, and replay cannot execute
+the operation. Generic clients without either capability receive a normal
+tool-level denial, not an unsupported `input_required` envelope. ChatGPT's
+native MCP write-tool approval controls are an independent platform-level
+permission, **not** a signed attestation that can replace the Hand's Ask
+policy. No provider request is made for denied calls, and an unavailable owner
 policy still fails closed at discovery and invocation. Administrators can exclude individual tools within an
 enabled category. Group switch, exclusions, writes and dependencies intersect.
 The Hand checks its classified inventory against actual tool metadata at
@@ -91,17 +101,26 @@ of the Control Panel. Owner-local provider credentials and policy remain
 authoritative without the administration UI/API. Public MCP invocation audit has moved
 to Gateway; Grafana continues direct OTLP export and owner-managed policy.
 
-The connection editor groups the full 145-tool inventory by user task, with
-expandable categories, individual exclusions and an effective-admission count.
-The core read-only preset **publishes** 31 tools and **admits** 24 reads;
-all 145 supported tools remain visible in the Control Panel administrator
-view, not in agent context. Individual per-tool denial disables execution
-without hiding the tool as long as its module remains enabled. Actual saved settings may differ. Presets do
-not clear individual exclusions or implicitly grant writes. Revision-checked
-updates preserve exclusions omitted by older UI clients. Saving does not
-restart Grafana or change its datasources. Tool discoverability changes with owner policy; clients may need to refresh
-their MCP tool catalog after policy changes. Invocations always check the latest
-policy, including previously cached tool names. Changes govern new invocations, not already admitted operations.
+The connection editor shows compact rows for enabled modules; disabled modules
+are available only under expandable **Add modules**, and per-tool overrides
+appear within an expanded enabled module. Each edit is revision-checked and
+automatically saved; stale revisions require reload. The owner inventory
+remains 145 tools. The default 8 modules publish 31 tools (24 allowed reads,
+seven visible but denied writes) for ordinary clients. When Ask is active,
+MCP Apps-capable clients additionally receive one **app-only** completion tool
+that must remain hidden from the model. Individual execution denials do not
+hide tools in enabled modules. Changes to tool visibility require the MCP
+client's catalog refresh; changes to invocation permission are effective
+immediately. A policy edit never restarts the provider or mutates Grafana data.
+
+The in-chat consent card is a client-mediated user interaction, not a
+cryptographically authenticated human-gesture attestation or reusable grant.
+Its unguessable nonce is intentionally delivered in tool-result `_meta` only,
+hidden from the model under the MCP Apps contract. The Hand accepts no caller
+arguments to override the stored operation. This flow remains scoped to one
+action with expiry/replay safeguards and does **not** authorize writes across
+the conversation. Actual ChatGPT widget rendering and action delivery must
+be accepted separately from native synthetic MCP tests.
 
 ### Existing policy cutover
 

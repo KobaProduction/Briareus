@@ -63,6 +63,7 @@ mod assistant;
 mod oncall;
 
 mod app;
+mod approval;
 
 mod policy;
 

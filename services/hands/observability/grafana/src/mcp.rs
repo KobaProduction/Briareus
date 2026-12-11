@@ -172,6 +172,58 @@ impl GrafanaHand {
         }
     }
 
+    async fn finish_approval(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        use rmcp::model::{CallToolResult, ContentBlock};
+        let rejected = |message: &'static str| {
+            Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into())
+        };
+        if !crate::consent::ConsentChallenges::supports_apps(&context) {
+            return rejected("Grafana approval card requires MCP Apps support");
+        }
+        let Some(args) = request.arguments.as_ref().filter(|a| a.len() == 2) else {
+            return rejected("Invalid Grafana approval response");
+        };
+        let (Some(nonce), Some(decision)) = (
+            args.get("nonce").and_then(Value::as_str),
+            args.get("decision").and_then(Value::as_str),
+        ) else {
+            return rejected("Invalid Grafana approval response");
+        };
+        if decision != "approve" && decision != "decline" {
+            return rejected("Invalid Grafana approval response");
+        }
+        // Consume *before* checking the decision: cancellation and replay
+        // both revoke the one-use capability without any provider call.
+        let Some((original, revision)) = self.consent.consume_app(nonce).await else {
+            return rejected("Grafana approval expired, changed, or already used");
+        };
+        if decision == "decline" {
+            return Ok(CallToolResult::structured(json!({
+                "status":"cancelled","executed":false
+            }))
+            .into());
+        }
+        let current = match self.policy.read().await {
+            Ok(policy) => policy,
+            Err(_) => return rejected("Grafana owner policy unavailable"),
+        };
+        if current.revision != revision || !current.can_request_approval(original.name.as_ref()) {
+            return rejected("Grafana policy changed during approval; operation denied");
+        }
+        let Some(tool) = self.tool_router.get(&original.name) else {
+            return rejected("Grafana operation no longer available");
+        };
+        // This is the exact stored original request; no additional arguments
+        // from the widget may broaden its target, scope, or provider call.
+        let _ = tool;
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, original, context);
+        self.tool_router.call(call).await
+    }
+
     #[tool(
         name = "grafana_sources",
         description = "List configured Grafana accounts without credentials.",
@@ -3679,6 +3731,9 @@ impl ServerHandler for GrafanaHand {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        if request.name.as_ref() == crate::consent::APPROVAL_TOOL {
+            return self.finish_approval(request, context).await;
+        }
         let tool = self
             .tool_router
             .get(&request.name)
@@ -3730,6 +3785,20 @@ impl ServerHandler for GrafanaHand {
                 .collect(),
             ..Default::default()
         };
+        if crate::consent::ConsentChallenges::supports_apps(&context) {
+            let mut approvable = false;
+            for tool in &mut result.tools {
+                if policy.can_request_approval(tool.name.as_ref()) {
+                    approvable = true;
+                    // Preserve existing tool metadata, if it gains more fields.
+                    let metadata = tool.meta.get_or_insert_with(Default::default);
+                    metadata.0.extend(crate::approval::tool_meta().0);
+                }
+            }
+            if approvable {
+                result.tools.push(crate::approval::finish_tool());
+            }
+        }
         if context
             .protocol_version()
             .is_some_and(|v| v >= rmcp::model::ProtocolVersion::V_2026_07_28)
@@ -3743,7 +3812,7 @@ impl ServerHandler for GrafanaHand {
     async fn list_resources(
         &self,
         _request: Option<rmcp::model::PaginatedRequestParams>,
-        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
         let mut result = rmcp::model::ListResourcesResult::default();
         let policy = self.policy.read().await.map_err(|_| {
@@ -3752,13 +3821,45 @@ impl ServerHandler for GrafanaHand {
         if policy.allows_name("grafana_render_grafana_app") {
             result.resources.push(crate::app::resource());
         }
+        if crate::consent::ConsentChallenges::supports_apps(&context)
+            && policy
+                .published_tools()
+                .iter()
+                .any(|name| policy.can_request_approval(name))
+        {
+            result.resources.push(crate::approval::resource());
+        }
         Ok(result)
     }
     async fn read_resource(
         &self,
         request: rmcp::model::ReadResourceRequestParams,
-        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        if request.uri == crate::approval::URI {
+            if !crate::consent::ConsentChallenges::supports_apps(&context) {
+                return Err(rmcp::ErrorData::resource_not_found(
+                    "Grafana approval card requires MCP Apps support",
+                    None,
+                ));
+            }
+            let policy = self.policy.read().await.map_err(|_| {
+                rmcp::ErrorData::internal_error("Grafana tool policy unavailable", None)
+            })?;
+            if !policy
+                .published_tools()
+                .iter()
+                .any(|name| policy.can_request_approval(name))
+            {
+                return Err(rmcp::ErrorData::resource_not_found(
+                    "Grafana approval is disabled",
+                    None,
+                ));
+            }
+            return Ok(
+                rmcp::model::ReadResourceResult::new(vec![crate::approval::contents()]).into(),
+            );
+        }
         if request.uri != crate::app::URI {
             return Err(rmcp::ErrorData::resource_not_found(
                 "Unknown Grafana App resource",
@@ -3780,7 +3881,7 @@ impl ServerHandler for GrafanaHand {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(Implementation::new("grafana", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Grafana Hand; use an explicit account_id. Mutations require explicit confirmation and provider permissions; Enabled modules expose all their read/write tools in the MCP catalog. Disabled modules are omitted. Write permissions and per-tool execution denies are enforced on calls, not discovery. One-time approvals use MCP Elicitation when supported, otherwise fail closed. Provider permissions and confirmation remain mandatory.")
+            .with_instructions("Grafana Hand; use an explicit account_id. Mutations require explicit confirmation and provider permissions; Enabled modules expose all their read/write tools in the MCP catalog. Disabled modules are omitted. Write permissions and per-tool execution denies are enforced on calls, not discovery. One-time approvals use MCP form Elicitation or an MCP Apps confirmation card when advertised; unsupported clients fail closed with a normal tool denial. A ChatGPT-native tool approval is not a verified Grafana consent. Provider permissions and confirmation remain mandatory.")
     }
 }
 

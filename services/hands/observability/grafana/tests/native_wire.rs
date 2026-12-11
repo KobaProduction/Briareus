@@ -1081,6 +1081,8 @@ impl McpClient {
             request = request.header("Mcp-Method", method);
             if method == "tools/call" {
                 request = request.header("Mcp-Name", params["name"].as_str().unwrap());
+            } else if method == "resources/read" {
+                request = request.header("Mcp-Name", params["uri"].as_str().unwrap());
             }
         }
         if let Some(session) = self.session.as_deref() {
@@ -1324,6 +1326,19 @@ async fn opted_in_approval_only_publishes_selected_dashboard_writes_and_binds_re
             .any(|t| t["name"] == "grafana_create_annotation")
     );
     let args = account(json!({"title":"approved-synthetic", "confirm":true}));
+    // A modern client without form elicitation must receive an actionable
+    // standard tool denial; it must not receive input_required or reach Grafana.
+    let unsupported = mcp
+        .request(
+            "tools/call",
+            json!({"name":"grafana_create_folder","arguments":args}),
+        )
+        .await;
+    assert_eq!(unsupported["result"]["isError"], true, "{unsupported}");
+    assert!(unsupported.to_string().contains("does not advertise"));
+    assert_eq!(non_get_count(&fixture), 0);
+    // Declared MCP forms use the native 2026 input_required / retry path.
+    mcp.capabilities["elicitation"] = json!({"form":{}});
     let pending = mcp
         .request(
             "tools/call",
@@ -1364,6 +1379,157 @@ async fn opted_in_approval_only_publishes_selected_dashboard_writes_and_binds_re
         1,
         "replayed consent reached Grafana provider"
     );
+}
+
+#[tokio::test]
+async fn mcp_app_approval_requires_a_real_one_use_widget_challenge() {
+    use briareus_grafana_policy::Policy;
+    let fixture = TestRuntime::start(false, false, false, false).await;
+    let database = fixture._dir.path().join("grafana-policy.sqlite");
+    let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(database))
+        .await
+        .unwrap();
+    let mut policy = Policy::core_read_only();
+    policy.ask_for_write_permission = true;
+    policy.revision = 2;
+    sqlx::query("UPDATE tool_policy SET policy_json=?1, revision=?2 WHERE id=1")
+        .bind(serde_json::to_string(&policy).unwrap())
+        .bind(policy.revision)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut mcp = McpClient::connect_protocol(fixture.mcp(), false, "2026-07-28").await;
+    mcp.capabilities["extensions"] = json!({"io.modelcontextprotocol/ui":{}});
+    let catalog = mcp.request("tools/list", json!({})).await;
+    let tools = catalog["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 32, "{catalog}");
+    let target = tools
+        .iter()
+        .find(|t| t["name"] == "grafana_create_folder")
+        .unwrap();
+    assert_eq!(
+        target["_meta"]["ui"]["resourceUri"],
+        "ui://grafana/approval.html"
+    );
+    let helper = tools
+        .iter()
+        .find(|t| t["name"] == "grafana_finish_approval")
+        .unwrap();
+    assert_eq!(helper["_meta"]["ui"]["visibility"], json!(["app"]));
+    let resources = mcp.request("resources/list", json!({})).await;
+    assert!(
+        resources["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["uri"] == "ui://grafana/approval.html")
+    );
+    let html = mcp
+        .request(
+            "resources/read",
+            json!({"uri":"ui://grafana/approval.html"}),
+        )
+        .await;
+    assert!(
+        html["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Разрешить один раз")
+    );
+
+    let call = |title| {
+        json!({"name":"grafana_create_folder",
+        "arguments":account(json!({"title":title,"confirm":true}))})
+    };
+    let pending = mcp.request("tools/call", call("approved-synthetic")).await;
+    assert_eq!(
+        pending["result"]["structuredContent"]["result"]["executed"],
+        false
+    );
+    assert_eq!(
+        pending["result"]["structuredContent"]["result"]["status"],
+        "approval_required"
+    );
+    assert_eq!(non_get_count(&fixture), 0);
+    // The nonce and safe target preview are widget-only metadata.
+    let preview = pending["result"]["_meta"]["grafanaApproval"]["preview"]
+        .as_array()
+        .unwrap();
+    assert!(
+        preview
+            .iter()
+            .any(|field| field["label"] == "Название" && field["value"] == "approved-synthetic")
+    );
+    let nonce = pending["result"]["_meta"]["grafanaApproval"]["nonce"]
+        .as_str()
+        .unwrap();
+    assert!(!pending["result"]["content"].to_string().contains(nonce));
+    assert!(
+        !pending["result"]["structuredContent"]
+            .to_string()
+            .contains(nonce)
+    );
+    let helper_call = |nonce: &str, decision: &str| {
+        json!({
+            "name":"grafana_finish_approval",
+            "arguments":{"nonce":nonce,"decision":decision}
+        })
+    };
+    let mut no_app = McpClient::connect_protocol(fixture.mcp(), false, "2026-07-28").await;
+    let no_app_approval = no_app
+        .request("tools/call", helper_call(nonce, "approve"))
+        .await;
+    assert_eq!(no_app_approval["result"]["isError"], true);
+    assert_eq!(non_get_count(&fixture), 0);
+    let bad = mcp
+        .request("tools/call", helper_call("grafana_missing", "approve"))
+        .await;
+    assert_eq!(bad["result"]["isError"], true);
+    let allowed = mcp
+        .request("tools/call", helper_call(nonce, "approve"))
+        .await;
+    assert_ne!(allowed["result"]["isError"], true, "{allowed}");
+    assert_eq!(non_get_count(&fixture), 1);
+    let replay = mcp
+        .request("tools/call", helper_call(nonce, "approve"))
+        .await;
+    assert_eq!(replay["result"]["isError"], true);
+    assert_eq!(non_get_count(&fixture), 1);
+
+    let cancelled = mcp.request("tools/call", call("cancelled-synthetic")).await;
+    let nonce = cancelled["result"]["_meta"]["grafanaApproval"]["nonce"]
+        .as_str()
+        .unwrap();
+    let decline = mcp
+        .request("tools/call", helper_call(nonce, "decline"))
+        .await;
+    assert_eq!(
+        decline["result"]["structuredContent"]["status"],
+        "cancelled"
+    );
+    assert_eq!(non_get_count(&fixture), 1);
+    let no_replay = mcp
+        .request("tools/call", helper_call(nonce, "approve"))
+        .await;
+    assert_eq!(no_replay["result"]["isError"], true);
+
+    let pending = mcp.request("tools/call", call("stale-synthetic")).await;
+    let nonce = pending["result"]["_meta"]["grafanaApproval"]["nonce"]
+        .as_str()
+        .unwrap();
+    policy.revision = 3;
+    sqlx::query("UPDATE tool_policy SET policy_json=?1, revision=?2 WHERE id=1")
+        .bind(serde_json::to_string(&policy).unwrap())
+        .bind(policy.revision)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let stale = mcp
+        .request("tools/call", helper_call(nonce, "approve"))
+        .await;
+    assert_eq!(stale["result"]["isError"], true);
+    assert_eq!(non_get_count(&fixture), 1, "stale approval reached Grafana");
+    pool.close().await;
 }
 
 #[tokio::test]
