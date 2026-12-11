@@ -18,11 +18,14 @@ migration and does not make the Panel a required MCP service.
 
 For Control Panel frontend work, the binding [local UI development workflow](docs/operations/local-ui-development.md) requires a local Vite/browser loop with an isolated real API fixture where possible. Agents must **not repeatedly invoke CI/CD, full aggregate Quality Gates or production deployment just to check UI edits**. Run targeted local tests during iteration; perform the existing mandatory full native Quality Gate at a coherent release boundary. If real external OAuth login is indispensable, request the operator's participation instead of weakening deployed authentication.
 
-For operator approvals in the ChatGPT conversation, follow the binding
-[inline chat decision workflow](docs/hands/inline-chat-approvals.md): describe
-exactly what the agent will change, present an inline action that creates a
-**new user turn**, and resume only after the actual user response. A user
-message expressing a 15-minute work window is an agent instruction, not a
+For operator approvals in ChatGPT, follow the binding
+[inline chat decision workflow](docs/hands/inline-chat-approvals.md):
+**never request approval for reads**. Ask only before edits, deletion or other
+state-changing actions, and only when the owning service's configured
+permission mode requires an inline decision. Keep the request brief and
+send a **new user turn** after clicking; resume only within the approved
+scope and duration. A user
+message expressing a configured write-only work window is an agent instruction, not a
 server-side grant. Never substitute it for MCP authorization, silently change
 node-wide write permissions, or invoke a protected write from the button.
 

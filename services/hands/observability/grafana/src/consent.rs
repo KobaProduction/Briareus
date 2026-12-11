@@ -113,6 +113,41 @@ fn approval_preview(request: &CallToolRequestParams) -> Vec<Value> {
     fields
 }
 
+/// Describes a proposed inline decision, without authorizing or executing it.
+/// A chat user turn has no trusted MCP actor/session attestation; it must
+/// never be exchanged for a server-side write grant.
+pub(crate) fn inline_proposal(
+    request: &CallToolRequestParams,
+    revision: i32,
+    minutes: u16,
+) -> CallToolResponse {
+    let account = request
+        .arguments
+        .as_ref()
+        .and_then(|args| args.get("account_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let safe_account = account
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(64)
+        .collect::<String>();
+    CallToolResponse::Complete(CallToolResult::structured(json!({
+        "result": {
+            "status":"approval_required",
+            "approval_mode":"inline",
+            "executed":false,
+            "server_grant":false,
+            "tool":request.name,
+            "account_id":safe_account,
+            "preview":approval_preview(request),
+            "policy_revision":revision,
+            "approval_minutes":minutes,
+            "message":"Request a short inline user decision only for this write. A chat message does not grant the Hand permission to execute."
+        }
+    })))
+}
+
 fn consent_message(request: &CallToolRequestParams) -> String {
     let account = request
         .arguments

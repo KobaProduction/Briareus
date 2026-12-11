@@ -115,9 +115,14 @@ immediately. A policy edit never restarts the provider or mutates Grafana data.
 
 **Agent-level ChatGPT inline approvals:** the separate
 [inline chat decision workflow](../../../../docs/hands/inline-chat-approvals.md)
-lets the agent describe a scoped dashboard change, present a compact inline
-confirmation and resume after the operator's new user message (including a
-15-minute **agent work window**). This is not the MCP Apps card described
+lets the agent describe a scoped **write** action, present a short inline
+confirmation and resume after a new user message. When explicitly enabled
+in the administrator, eligible Ask-mode writes return a structured
+`approval_required` proposal with a bounded 15/30/60-minute work window
+(default one hour), selected account/tool and current policy revision.
+Reads never require this approval. Admin **Reset requests** increments the
+revision, invalidating outstanding one-use MCP challenges. A chat message
+alone does not issue a trusted server grant. This is not the MCP Apps card described
 below and does not create an owner-authorized session. The Hand still denies
 writes until its own policy and provider checks admit them; never turn global
 writes on for all callers as a workaround.

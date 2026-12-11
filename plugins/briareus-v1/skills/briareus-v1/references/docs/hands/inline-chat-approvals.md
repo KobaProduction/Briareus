@@ -1,8 +1,11 @@
 # Inline chat decisions and scoped work authorization — Briareus V1
 
-**Owner decision (2026-12-11):** Prefer a compact, contextual confirmation
-**inside the assistant's chat message** when the agent needs the operator to
-approve a specific next action or a short, clearly bounded sequence of work.
+**Owner decision (2026-12-11, revised):** **Read operations never require
+inline confirmation.** For edits, deletion and other mutations, show a compact
+confirmation **inside the assistant's chat message** only when the owning
+service's admin configuration selects the inline-request mode. Grafana's
+configurable agent work window defaults to **60 minutes** (15/30/60) and
+pending requests can be reset by the administrator.
 The confirmed client behavior is: clicking the inline control **submits a new
 user-authored turn** to the existing conversation; the agent then resumes the
 task and can call its ordinary connected tools. This is different from an MCP
@@ -27,12 +30,12 @@ large configuration form. Include:
 - **Effect:** what will change and what will not change; relevant limitations
   and reversibility. Never silently include deletion, provider secrets,
   blanket access to all accounts or unrelated service changes.
-- **Duration:** either one operation, or an explicit short work window
-  (for example **15 minutes**) with a precise scope. This is a maximum,
+- **Duration:** one operation or the owner-configured bounded window
+  (Grafana defaults to **60 minutes**). This is a maximum,
   not a requirement to keep working until expiry.
 - **Choice:** one clear **Approve** button and, where useful, a **Decline**
   button. Labels state the scope, such as **Allow dashboard edits for
-  15 minutes**. There is no hidden auto-approval.
+  60 minutes**. There is no hidden auto-approval.
 
 The approval button must create a **new user message** through the chat
 platform's supported user-turn submission flow. It must **not** make an MCP
@@ -41,22 +44,13 @@ The decline button should similarly send a new user turn if the agent must
 observe the refusal and stop the pending action. Keep the original request
 visible in the surrounding message so the operator can review the terms.
 
-### Example, not a live authorization
+### Compact example (not a live authorization)
 
-> **Grafana — approval required**
+> **Grafana · Изменить дашборд `<UID>`** в аккаунте `koba`.
+> Исправить два согласованных запроса панелей. До **1 часа**.
+> Удаление, другие дашборды и настройки доступа не разрешены.
 >
-> **Goal:** change two panel queries on dashboard `<dashboard UID>` in
-> account `koba` to fix the selected metrics.
->
-> **Allowed:** inspect and edit those two panel queries, then read the result.
-> **Not allowed:** delete dashboards, alter datasources, change permissions,
-> edit other accounts or other dashboards.
->
-> **Window:** 15 minutes from approval, or earlier on completion/revocation.
-> Existing Grafana RBAC and owner policies still apply.
->
-> **Approve button:** *Allow these dashboard edits for 15 minutes*.
-> **Decline button:** *Do not change the dashboard*.
+> **Разрешить на час** · **Отклонить**
 
 Only show a concrete example when the account, dashboard and operation are
 really known; do not fabricate a dashboard UID, expected diff or permission.
@@ -67,14 +61,9 @@ An approval click submits a **fresh** operator message, with an unambiguous
 textual record similar to the following (populate actual values and restrict
 the listed operations to the pending task):
 
-> I approve **this agent's work** for **15 minutes starting with this
-> message**, only for Grafana account `koba`, dashboard UID `<uid>`,
-> operations `grafana_update_dashboard` on the two described panels and
-> follow-up reads. No deletion, credential or datasource changes, other
-> dashboards, other accounts, or permission policy changes. Continue the
-> previously described task. This is **not** a server-side policy grant;
-> still obey the active Grafana Hand permissions. Ask again for anything
-> outside this scope.
+> Разрешаю на 60 минут изменить только два согласованных запроса
+> дашборда `<UID>` аккаунта `koba`. Удаление и другие изменения запрещены.
+> Продолжай, если разрешают действующие права Grafana.
 
 A decline sends:
 
@@ -96,7 +85,7 @@ After an actual approving user turn, the agent:
    exclusions to the immediately pending request. If the target, scope or
    original plan changed, request a new decision.
 2. Records the **current** time and the fixed deadline (approval time +
-   15 minutes) in its reply/work context; do not start counting when the
+   configured window, at most 60 minutes) in its reply/work context; do not start counting when the
    first button was displayed. Do not assume a time solely from the wording
    of a quoted message.
 3. Resumes the task **in that new turn**, first rechecking live state,
@@ -109,8 +98,15 @@ After an actual approving user turn, the agent:
    changes separately from the chat authorization and distinguish unknown
    outcomes from failures. Do not replay potentially completed writes.
 
+Before using a previous inline decision, the agent must validate its
+scope and current owner authorization. If a policy revision is available
+through an authorized read, compare it; otherwise let the Hand reject stale
+claims and never guess the revision. An administrator's **Reset requests** control increments
+that revision and invalidates outstanding MCP one-use challenges. It does
+not itself revoke a signed one-hour lease because no such lease exists yet.
+
 There is **no recurring timer, background agent or scheduled automation**
-behind this flow. The 15-minute window is checked on demand as the agent
+behind this flow. The configured write window is checked on demand as the agent
 works. A new conversation does not inherit approval by merely repeating
 the text or copying a previous chat.
 
@@ -123,7 +119,7 @@ attestation, and a model can also invent text and call a tool. Therefore:
 - A chat approval **cannot** switch Grafana's global `Ask` or `Deny`
   policy to `Allow`, fabricate a server-issued challenge, or bypass a
   denied MCP write.
-- It must not be converted into a global 15-minute `writes_enabled`
+- It must not be converted into a global one-hour `writes_enabled`
   change, because that would admit other callers and accounts.
 - The optional MCP Apps/Elicitation per-operation consent remains separate.
   ChatGPT's native tool-use permission dialog is also a separate platform
@@ -132,8 +128,8 @@ attestation, and a model can also invent text and call a tool. Therefore:
   connected app's permissions, not by Briareus chat prose.
 - If the owner Hand returns `approval_required`, `isError` or a refusal
   after the user turn, the agent must report the outstanding **server
-  authorization**, not claim the 15-minute session now enables writes.
-- Actually bypassing repeated per-call `Ask` for 15 minutes requires a
+  authorization**, not claim the one-hour agent window now enables writes.
+- Actually bypassing repeated per-call `Ask` for 60 minutes requires a
   **separately built** server-native grant that can authenticate the
   approving actor, bind the exact MCP principal/session/account/resource
   and allowed methods, enforce a hard deadline and revocation, and audit
@@ -141,8 +137,16 @@ attestation, and a model can also invent text and call a tool. Therefore:
   text alone cannot establish that trust. Do not claim such a grant exists in
   current Briareus V1.
 
+Grafana additionally supports an opt-in **inline write proposal**: for an
+eligible non-read tool in Ask mode it returns an unexecuted structured
+`approval_required` response containing the tool, target, policy revision
+and configured duration. The agent may render a short inline request from
+those fields. **This does not grant server execution**; a trusted grant flow
+must be implemented separately before a chat click can unblock owner-denied
+writes. Reads never enter this path.
+
 The current Grafana Hand implements only **one-operation MCP form or MCP Apps
-consent**. Its per-request challenge is not a conversation-wide or 15-minute
+consent**. Its per-request challenge is not a conversation-wide or one-hour
 server grant. Until a trusted actor-bound grant path exists, inline approval
 can authorize **agent planning and resumption**, but the Hand may still block
 execution. Use a provider-supported consent method or ask the operator for
@@ -173,4 +177,4 @@ Test the chat surface separately from the backend:
 The [MCP Apps/Elicitation research and consent task #610](https://github.com/KobaProduction/Briareus/issues/610)
 tracks platform compatibility and any future authenticated session grants.
 This documented inline workflow is a valid agent interaction today; it does
-not certify a server-side 15-minute grant.
+not certify a server-side one-hour grant.

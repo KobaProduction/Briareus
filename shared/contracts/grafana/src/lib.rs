@@ -8,6 +8,9 @@ use std::{collections::BTreeMap, sync::LazyLock};
 fn is_false(value: &bool) -> bool {
     !*value
 }
+fn default_inline_minutes() -> u16 {
+    60
+}
 
 pub const CORE: &[&str] = &[
     "Alerting",
@@ -63,6 +66,11 @@ pub struct Policy {
     pub writes_enabled: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub ask_for_write_permission: bool,
+    // Optional agent-side chat prompt; never a server-issued write grant.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inline_approval_enabled: bool,
+    #[serde(default = "default_inline_minutes")]
+    pub inline_approval_minutes: u16,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub write_permissions: BTreeMap<String, WritePermission>,
     pub revision: i32,
@@ -75,6 +83,9 @@ impl Policy {
     pub fn normalized(mut self) -> Result<Self, &'static str> {
         if self.writes_enabled && self.ask_for_write_permission {
             return Err("conflicting Grafana write permissions");
+        }
+        if !(5..=60).contains(&self.inline_approval_minutes) {
+            return Err("Grafana inline approval duration must be 5–60 minutes");
         }
         if self.revision < 1 || self.revision == i32::MAX {
             return Err("revision");
@@ -176,6 +187,11 @@ pub struct PolicyUpdate {
     pub writes_enabled: bool,
     #[serde(default)]
     pub ask_for_write_permission: Option<bool>,
+    // Omission preserves settings across rolling UI/API deployments.
+    #[serde(default)]
+    pub inline_approval_enabled: Option<bool>,
+    #[serde(default)]
+    pub inline_approval_minutes: Option<u16>,
     #[serde(default)]
     pub write_permissions: Option<BTreeMap<String, WritePermission>>,
     pub revision: i32,
@@ -206,6 +222,12 @@ impl PolicyUpdate {
                     .unwrap_or(current.ask_for_write_permission)
             },
             revision,
+            inline_approval_enabled: self
+                .inline_approval_enabled
+                .unwrap_or(current.inline_approval_enabled),
+            inline_approval_minutes: self
+                .inline_approval_minutes
+                .unwrap_or(current.inline_approval_minutes),
             write_permissions: self
                 .write_permissions
                 .unwrap_or_else(|| current.write_permissions.clone()),
@@ -223,6 +245,8 @@ impl Policy {
             enabled_categories: CORE.iter().map(|s| s.to_string()).collect(),
             writes_enabled: false,
             ask_for_write_permission: false,
+            inline_approval_enabled: false,
+            inline_approval_minutes: default_inline_minutes(),
             write_permissions: BTreeMap::new(),
             revision: 1,
             disabled_tools: vec![],
@@ -235,6 +259,10 @@ pub struct Snapshot {
     pub enabled_categories: Vec<String>,
     pub writes_enabled: bool,
     pub ask_for_write_permission: bool,
+    #[serde(default)]
+    pub inline_approval_enabled: bool,
+    #[serde(default = "default_inline_minutes")]
+    pub inline_approval_minutes: u16,
     pub published_tools: Vec<String>,
     pub write_permissions: BTreeMap<String, WritePermission>,
     pub revision: i32,
@@ -260,6 +288,8 @@ impl Snapshot {
             enabled_categories: policy.enabled_categories,
             writes_enabled: policy.writes_enabled,
             ask_for_write_permission: policy.ask_for_write_permission,
+            inline_approval_enabled: policy.inline_approval_enabled,
+            inline_approval_minutes: policy.inline_approval_minutes,
             published_tools,
             write_permissions: policy.write_permissions,
             revision: policy.revision,
@@ -305,6 +335,8 @@ impl Snapshot {
             enabled_categories: self.enabled_categories.clone(),
             writes_enabled: self.writes_enabled,
             ask_for_write_permission: self.ask_for_write_permission,
+            inline_approval_enabled: self.inline_approval_enabled,
+            inline_approval_minutes: self.inline_approval_minutes,
             write_permissions: self.write_permissions.clone(),
             revision: self.revision,
             disabled_tools: self.disabled_tools.clone(),
@@ -346,6 +378,8 @@ mod tests {
             enabled_categories: CORE.iter().map(|s| s.to_string()).collect(),
             writes_enabled: false,
             ask_for_write_permission: false,
+            inline_approval_enabled: false,
+            inline_approval_minutes: default_inline_minutes(),
             write_permissions: BTreeMap::new(),
             revision: 1,
             disabled_tools: vec![],
@@ -420,6 +454,42 @@ mod tests {
                 .iter()
                 .all(|n| rule(n).is_some_and(|r| policy.enabled(&r.category)))
         );
+    }
+
+    #[test]
+    fn inline_write_policy_is_opt_in_bounded_and_never_admits_writes() {
+        let p = core();
+        assert!(!p.inline_approval_enabled);
+        assert_eq!(p.inline_approval_minutes, 60);
+        let mut asks = p.clone();
+        asks.ask_for_write_permission = true;
+        asks.inline_approval_enabled = true;
+        asks.inline_approval_minutes = 60;
+        assert!(asks.can_request_approval("grafana_update_dashboard"));
+        assert!(!asks.allows_name("grafana_update_dashboard"));
+        assert!(asks.allows_name("grafana_query_prometheus"));
+        assert!(asks.allows_name("grafana_get_dashboard_by_uid"));
+        let saved = Snapshot::from_policy(asks.clone()).validate().unwrap();
+        assert!(saved.inline_approval_enabled);
+        assert_eq!(saved.inline_approval_minutes, 60);
+        let change = PolicyUpdate {
+            enabled_categories: asks.enabled_categories.clone(),
+            writes_enabled: false,
+            ask_for_write_permission: Some(true),
+            inline_approval_enabled: Some(false),
+            inline_approval_minutes: Some(30),
+            write_permissions: None,
+            revision: asks.revision,
+            disabled_tools: None,
+        };
+        let reverted = change.apply(&asks).unwrap();
+        assert!(!reverted.inline_approval_enabled);
+        assert_eq!(reverted.inline_approval_minutes, 30);
+        assert_eq!(reverted.revision, asks.revision + 1);
+        assert!(!reverted.allows_name("grafana_update_dashboard"));
+        let mut invalid = p.clone();
+        invalid.inline_approval_minutes = 120;
+        assert!(invalid.normalized().is_err());
     }
 
     #[test]

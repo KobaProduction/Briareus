@@ -14,6 +14,8 @@ export interface GrafanaPolicy {
   enabled_categories: string[]
   writes_enabled: boolean
   ask_for_write_permission?: boolean
+  inline_approval_enabled?: boolean
+  inline_approval_minutes?: number
   write_permissions?: Record<string, GrafanaWritePermission>
   revision: number
   disabled_tools?: string[]

@@ -18,6 +18,8 @@ const categories = ref<string[]>([])
 const disabledTools = ref<string[]>([])
 const writePermissions = ref<Record<string, GrafanaWritePermission>>({})
 const writeMode = ref<WriteMode>("disabled")
+const inlineEnabled = ref(false)
+const inlineMinutes = ref(60)
 const loading = ref(false)
 const saving = ref(false)
 const error = ref("")
@@ -31,6 +33,12 @@ const showRefreshHint = ref(false)
 const locked = computed(() => loading.value || Boolean(error.value))
 const writesEnabled = computed(() => writeMode.value === "automatic")
 const askWrites = computed(() => writeMode.value === "ask")
+const anyAskTools = computed(() => (snapshot.value?.available_tools ?? [])
+  .some(tool => !tool.read_only
+    && categories.value.includes(tool.category)
+    && !disabledTools.value.includes(tool.name)
+    && (writePermissions.value[tool.name]
+      ?? (writeMode.value === "ask" ? "ask" : "inherit")) === "ask"))
 const availableTools = computed(() => snapshot.value?.available_tools ?? [])
 const enabledSet = computed(() => new Set(categories.value))
 const published = computed(() => publishedGrafanaTools(availableTools.value, {
@@ -90,6 +98,8 @@ function applySnapshot(value: GrafanaPolicySnapshot): void {
   categories.value = [...value.enabled_categories]
   disabledTools.value = [...(value.disabled_tools ?? [])]
   writePermissions.value = { ...(value.write_permissions ?? {}) }
+  inlineEnabled.value = value.inline_approval_enabled ?? false
+  inlineMinutes.value = value.inline_approval_minutes ?? 60
   writeMode.value = value.writes_enabled ? "automatic" : value.ask_for_write_permission ? "ask" : "disabled"
 }
 function policyPayload(): GrafanaPolicy {
@@ -98,6 +108,8 @@ function policyPayload(): GrafanaPolicy {
     enabled_categories: [...categories.value].sort(),
     writes_enabled: writesEnabled.value,
     ask_for_write_permission: askWrites.value,
+    inline_approval_enabled: inlineEnabled.value,
+    inline_approval_minutes: inlineMinutes.value,
     disabled_tools: [...disabledTools.value].sort(),
     write_permissions: { ...writePermissions.value },
     revision: current.revision,
@@ -178,6 +190,24 @@ function setWriteMode(event: Event): void {
   writeMode.value = value
   changed()
 }
+function setInlineEnabled(value: boolean): void {
+  if (locked.value || inlineEnabled.value === value) return
+  inlineEnabled.value = value
+  changed()
+}
+function setInlineDuration(event: Event): void {
+  if (locked.value) return
+  const minutes = Number((event.target as HTMLSelectElement).value)
+  if (![15, 30, 60].includes(minutes) || minutes === inlineMinutes.value) return
+  inlineMinutes.value = minutes
+  changed()
+}
+function resetPendingApprovals(): void {
+  if (locked.value || saving.value || dirty.value || !snapshot.value) return
+  // Updating the same owner policy increments its revision and rejects
+  // older single-use challenges without changing provider permissions.
+  changed()
+}
 function setToolWriteMode(name: string, event: Event): void {
   if (locked.value) return
   const value = (event.target as HTMLSelectElement).value
@@ -222,6 +252,31 @@ onMounted(() => { void reload() })
           <option value="ask">{{ t("grafanaPolicy.writeAsk") }}</option>
           <option value="automatic">{{ t("grafanaPolicy.writeAutomatic") }}</option>
         </select>
+      </div>
+
+      <div v-if="anyAskTools" class="space-y-2 border-b border-border/70 pb-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0 flex-1">
+            <label class="text-sm font-medium">{{ t("grafanaPolicy.inlineTitle") }}</label>
+            <p class="text-xs text-muted-foreground">{{ t("grafanaPolicy.inlineHint") }}</p>
+          </div>
+          <Switch :model-value="inlineEnabled" :disabled="locked"
+            :aria-label="t('grafanaPolicy.inlineTitle')" @update:model-value="setInlineEnabled($event)" />
+        </div>
+        <div v-if="inlineEnabled" class="flex flex-wrap items-center gap-2">
+          <label for="grafana-inline-duration" class="min-w-0 flex-1 text-xs text-muted-foreground">
+            {{ t("grafanaPolicy.inlineDuration") }}
+          </label>
+          <select id="grafana-inline-duration" class="field w-32 text-xs" :value="inlineMinutes"
+            :disabled="locked" @change="setInlineDuration">
+            <option :value="15">{{ t("grafanaPolicy.inline15") }}</option>
+            <option :value="30">{{ t("grafanaPolicy.inline30") }}</option>
+            <option :value="60">{{ t("grafanaPolicy.inline60") }}</option>
+          </select>
+          <Button size="sm" variant="outline" :disabled="locked || saving || dirty"
+            @click="resetPendingApprovals">{{ t("grafanaPolicy.resetRequests") }}</Button>
+        </div>
+        <p v-if="inlineEnabled" class="text-xs text-muted-foreground">{{ t("grafanaPolicy.inlineSecurity") }}</p>
       </div>
 
       <div class="min-h-4 text-xs text-muted-foreground" role="status" aria-live="polite">

@@ -65,9 +65,12 @@ defines the first managed exposure implementation.
 ## Inline agent approvals versus owner authorization
 
 The operator-approved [inline chat decision workflow](inline-chat-approvals.md)
-uses a compact control **inside the assistant's message**. Its click produces
+is for **non-read operations only**, when the owning admin explicitly selects
+inline requests. Reads proceed without consent prompts (subject to normal
+module, account and policy access). It uses a compact control **inside the
+assistant's message**. Its click produces
 an actual new user-role message, so the agent can resume the pending task
-with a clearly delimited scope, operation and optional 15-minute work window.
+with a clearly delimited scope, operation and optional one-hour work window.
 This interaction belongs to the **chat user-turn** layer; a callback that
 calls an MCP tool directly or only changes the button's label is not equivalent.
 The agent must verify the message and preserve the original target/exclusions.
@@ -77,7 +80,7 @@ server-side capability.
 Crucially, a plain user-role message cannot authenticate a Grafana Hand
 permission grant. The owner continues to enforce its own policy, current
 revision, provider RBAC and explicit per-operation confirmation. A genuinely
-reusable 15-minute server grant needs a separately authenticated actor,
+reusable one-hour server grant needs a separately authenticated actor,
 scoped session principal/resource/tools, expiry, revocation and an auditable
 admission boundary; **none exists yet in V1 Grafana**. Never switch global
 write permissions to Allow to simulate it. Platform-native tool approvals,

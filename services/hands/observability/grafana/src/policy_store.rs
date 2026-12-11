@@ -178,6 +178,8 @@ impl PolicyStore {
                     .map_err(|_| Failure::Storage)?,
                 writes_enabled: *writes,
                 ask_for_write_permission: false,
+                inline_approval_enabled: false,
+                inline_approval_minutes: 60,
                 write_permissions: Default::default(),
                 revision: *rev,
                 disabled_tools: vec![],
@@ -310,6 +312,8 @@ mod tests {
             enabled_categories: p.enabled_categories.clone(),
             writes_enabled: p.writes_enabled,
             ask_for_write_permission: None,
+            inline_approval_enabled: None,
+            inline_approval_minutes: None,
             write_permissions: None,
             revision: p.revision,
             disabled_tools,
@@ -360,6 +364,51 @@ mod tests {
             .unwrap();
         assert!(store.current().await.is_err());
         assert!(PolicyStore::prepare_sqlite(&pool).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn inline_preferences_and_reset_survive_owner_sqlite_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(root.path().join("inline.sqlite"))
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        PolicyStore::prepare_sqlite(&pool).await.unwrap();
+        let store = PolicyStore::Sqlite(pool.clone());
+        let initial = store.current().await.unwrap();
+        assert_eq!(initial.inline_approval_minutes, 60);
+        let mut request = change(&initial, None);
+        request.ask_for_write_permission = Some(true);
+        request.inline_approval_enabled = Some(true);
+        request.inline_approval_minutes = Some(30);
+        let enabled = store.update(request).await.unwrap();
+        assert_eq!(enabled.revision, initial.revision + 1);
+        assert!(enabled.inline_approval_enabled);
+        assert_eq!(enabled.inline_approval_minutes, 30);
+        assert!(enabled.can_request_approval("grafana_create_folder"));
+        assert!(!enabled.allows_name("grafana_create_folder"));
+        // Reset requests is a revision-only change; it revokes outstanding
+        // per-call consent tokens without broadening write permissions.
+        let reset = store.update(change(&enabled, None)).await.unwrap();
+        assert_eq!(reset.revision, enabled.revision + 1);
+        assert_eq!(reset.inline_approval_minutes, 30);
+        assert!(!reset.writes_enabled);
+        pool.close().await;
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        PolicyStore::prepare_sqlite(&pool).await.unwrap();
+        assert_eq!(
+            PolicyStore::Sqlite(pool.clone()).current().await.unwrap(),
+            reset
+        );
+        pool.close().await;
     }
 
     // Only an isolated disposable Unix-socket cluster; never a supplied
@@ -555,6 +604,8 @@ mod http_contract {
             enabled_categories: first.enabled_categories.clone(),
             writes_enabled: false,
             ask_for_write_permission: None,
+            inline_approval_enabled: None,
+            inline_approval_minutes: None,
             write_permissions: None,
             disabled_tools: None,
         };
@@ -572,6 +623,8 @@ mod http_contract {
             enabled_categories: first.enabled_categories.clone(),
             writes_enabled: false,
             ask_for_write_permission: None,
+            inline_approval_enabled: None,
+            inline_approval_minutes: None,
             write_permissions: None,
             disabled_tools: Some(vec!["grafana_query_prometheus".to_owned()]),
         };
@@ -600,6 +653,8 @@ mod http_contract {
             enabled_categories: updated.enabled_categories.clone(),
             writes_enabled: true,
             ask_for_write_permission: None,
+            inline_approval_enabled: None,
+            inline_approval_minutes: None,
             write_permissions: None,
             disabled_tools: None,
         };

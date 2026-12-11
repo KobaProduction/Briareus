@@ -41,7 +41,12 @@ full inventory stays in the administrator editor. Write permissions and
 per-tool execution denials do not change discovery; the Hand independently
 rejects forbidden calls before reaching Grafana. Stale updates return HTTP 409. An older UI
 omitting the exclusions cannot clear them. The owner policy is common to all Grafana connections on the node; no
-per-account grant is fabricated.
+per-account grant is fabricated. Ask-mode writes can optionally return
+an **inline approval proposal** for agents; its duration is configurable
+15/30/60 minutes (one hour by default). Read calls never request inline
+consent. The administrator can reset pending approvals by incrementing
+the owner policy revision. This revokes one-time MCP challenges but does not
+create a trusted user/session-scoped write lease.
 
 Grafana's Hand-owned policy is authoritative; the previous Panel policy
 row is removed by revision 0009. Follow the

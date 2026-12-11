@@ -150,6 +150,16 @@ impl GrafanaHand {
                 "Grafana tool disabled by the administrator. Enable the category or operation in Control Panel → Connections → Grafana.",
             );
         }
+        // Inline decisions authorize only agent intent. No authenticated
+        // human-gesture proof reaches this Hand, so the owner keeps writes
+        // denied until an independently verified grant is available.
+        if policy.inline_approval_enabled {
+            return Ok(Some(crate::consent::inline_proposal(
+                request,
+                policy.revision,
+                policy.inline_approval_minutes,
+            )));
+        }
         match self.consent.check(request, context, policy.revision).await {
             crate::consent::Decision::Pending(response) => Ok(Some(response)),
             crate::consent::Decision::Denied(reason) => Err(reason),
@@ -3785,7 +3795,9 @@ impl ServerHandler for GrafanaHand {
                 .collect(),
             ..Default::default()
         };
-        if crate::consent::ConsentChallenges::supports_apps(&context) {
+        if !policy.inline_approval_enabled
+            && crate::consent::ConsentChallenges::supports_apps(&context)
+        {
             let mut approvable = false;
             for tool in &mut result.tools {
                 if policy.can_request_approval(tool.name.as_ref()) {
@@ -3821,7 +3833,8 @@ impl ServerHandler for GrafanaHand {
         if policy.allows_name("grafana_render_grafana_app") {
             result.resources.push(crate::app::resource());
         }
-        if crate::consent::ConsentChallenges::supports_apps(&context)
+        if !policy.inline_approval_enabled
+            && crate::consent::ConsentChallenges::supports_apps(&context)
             && policy
                 .published_tools()
                 .iter()
@@ -3846,10 +3859,11 @@ impl ServerHandler for GrafanaHand {
             let policy = self.policy.read().await.map_err(|_| {
                 rmcp::ErrorData::internal_error("Grafana tool policy unavailable", None)
             })?;
-            if !policy
-                .published_tools()
-                .iter()
-                .any(|name| policy.can_request_approval(name))
+            if policy.inline_approval_enabled
+                || !policy
+                    .published_tools()
+                    .iter()
+                    .any(|name| policy.can_request_approval(name))
             {
                 return Err(rmcp::ErrorData::resource_not_found(
                     "Grafana approval is disabled",
@@ -4049,6 +4063,8 @@ mod catalog_policy_contracts {
             enabled_categories: policy.enabled_categories.clone(),
             writes_enabled: false,
             ask_for_write_permission: None,
+            inline_approval_enabled: None,
+            inline_approval_minutes: None,
             write_permissions: None,
             disabled_tools: Some(vec!["grafana_query_prometheus".to_owned()]),
         }
@@ -4065,6 +4081,8 @@ mod catalog_policy_contracts {
                 enabled_categories: policy.enabled_categories.clone(),
                 writes_enabled: true,
                 ask_for_write_permission: None,
+                inline_approval_enabled: None,
+                inline_approval_minutes: None,
                 write_permissions: None,
                 disabled_tools: None,
             }
@@ -4076,6 +4094,8 @@ mod catalog_policy_contracts {
             enabled_categories: policy.enabled_categories.clone(),
             writes_enabled: false,
             ask_for_write_permission: None,
+            inline_approval_enabled: None,
+            inline_approval_minutes: None,
             write_permissions: None,
             disabled_tools: Some(vec![]),
         }
