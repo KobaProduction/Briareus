@@ -113,6 +113,21 @@ fn approval_preview(request: &CallToolRequestParams) -> Vec<Value> {
     fields
 }
 
+/// Project a bounded account identifier consistently across the agent
+/// proposal, MCP form and MCP Apps card, without including other arguments.
+fn approval_account_id(request: &CallToolRequestParams, missing: &str) -> String {
+    request
+        .arguments
+        .as_ref()
+        .and_then(|args| args.get("account_id"))
+        .and_then(Value::as_str)
+        .unwrap_or(missing)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(64)
+        .collect()
+}
+
 /// Describes a proposed inline decision, without authorizing or executing it.
 /// A chat user turn has no trusted MCP actor/session attestation; it must
 /// never be exchanged for a server-side write grant.
@@ -121,17 +136,7 @@ pub(crate) fn inline_proposal(
     revision: i32,
     minutes: u16,
 ) -> CallToolResponse {
-    let account = request
-        .arguments
-        .as_ref()
-        .and_then(|args| args.get("account_id"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let safe_account = account
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        .take(64)
-        .collect::<String>();
+    let safe_account = approval_account_id(request, "");
     CallToolResponse::Complete(CallToolResult::structured(json!({
         "result": {
             "status":"approval_required",
@@ -149,17 +154,7 @@ pub(crate) fn inline_proposal(
 }
 
 fn consent_message(request: &CallToolRequestParams) -> String {
-    let account = request
-        .arguments
-        .as_ref()
-        .and_then(|args| args.get("account_id"))
-        .and_then(Value::as_str)
-        .unwrap_or("unresolved");
-    let safe_account = account
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .take(64)
-        .collect::<String>();
+    let safe_account = approval_account_id(request, "unresolved");
     format!(
         "Allow this Grafana operation once? Tool: {}. Account ID: {}. Approval is limited to this exact operation and its arguments, not other modules or future calls.",
         request.name, safe_account
@@ -273,17 +268,7 @@ impl ConsentChallenges {
             .expect("fixed approval metadata")
             .clone(),
         );
-        let account = request
-            .arguments
-            .as_ref()
-            .and_then(|args| args.get("account_id"))
-            .and_then(Value::as_str)
-            .unwrap_or("unresolved");
-        let safe_account = account
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-            .take(64)
-            .collect::<String>();
+        let safe_account = approval_account_id(request, "unresolved");
         let summary = json!({
             "status":"approval_required", "executed":false,
             "tool":request.name, "account_id":safe_account,
@@ -402,6 +387,31 @@ mod tests {
         assert!(!rendered.contains("secret-should-not-show"));
         assert!(!rendered.contains("other-secret"));
         assert!(!rendered.contains("sensitive"));
+    }
+
+    #[test]
+    fn approval_surfaces_share_the_same_bounded_account_identifier() {
+        let request = CallToolRequestParams::new("grafana_update_dashboard").with_arguments(
+            serde_json::from_value(json!({
+                "account_id":"account_name.42!@#$", "credential":"private-token"
+            }))
+            .unwrap(),
+        );
+        assert_eq!(approval_account_id(&request, ""), "account_name.42");
+        assert_eq!(
+            approval_account_id(&request, "unresolved"),
+            "account_name.42"
+        );
+        assert!(consent_message(&request).contains("Account ID: account_name.42."));
+        let CallToolResponse::Complete(result) = inline_proposal(&request, 4, 60) else {
+            panic!("expected a completed inline proposal");
+        };
+        let value = serde_json::to_value(result).unwrap();
+        assert_eq!(
+            value["structuredContent"]["result"]["account_id"],
+            "account_name.42"
+        );
+        assert!(!value.to_string().contains("private-token"));
     }
 
     #[tokio::test]

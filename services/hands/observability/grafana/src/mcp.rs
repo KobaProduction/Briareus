@@ -75,6 +75,14 @@ use crate::upstream::{
     TempoSearch, TempoTrace, TempoValues, Versions,
 };
 
+// The same Ask-mode eligibility drives the Apps resource list and resource
+// reads. Keep it independent of the client's discovery cache.
+fn has_approvable_writes(policy: &crate::policy::Policy) -> bool {
+    briareus_grafana_policy::catalog()
+        .iter()
+        .any(|rule| policy.can_request_approval(&rule.name))
+}
+
 #[derive(serde::Serialize, schemars::JsonSchema)]
 struct OutputEnvelope {
     result: Value,
@@ -235,12 +243,11 @@ impl GrafanaHand {
         if current.revision != revision || !current.can_request_approval(original.name.as_ref()) {
             return rejected("Grafana policy changed during approval; operation denied");
         }
-        let Some(tool) = self.tool_router.get(&original.name) else {
+        if self.tool_router.get(&original.name).is_none() {
             return rejected("Grafana operation no longer available");
-        };
+        }
         // This is the exact stored original request; no additional arguments
         // from the widget may broaden its target, scope, or provider call.
-        let _ = tool;
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, original, context);
         self.tool_router.call(call).await
     }
@@ -3843,10 +3850,7 @@ impl ServerHandler for GrafanaHand {
             result.resources.push(crate::app::resource());
         }
         if crate::consent::ConsentChallenges::supports_apps(&context)
-            && policy
-                .published_tools()
-                .iter()
-                .any(|name| policy.can_request_approval(name))
+            && has_approvable_writes(&policy)
         {
             result.resources.push(crate::approval::resource());
         }
@@ -3867,11 +3871,7 @@ impl ServerHandler for GrafanaHand {
             let policy = self.policy.read().await.map_err(|_| {
                 rmcp::ErrorData::internal_error("Grafana tool policy unavailable", None)
             })?;
-            if !policy
-                .published_tools()
-                .iter()
-                .any(|name| policy.can_request_approval(name))
-            {
+            if !has_approvable_writes(&policy) {
                 return Err(rmcp::ErrorData::resource_not_found(
                     "Grafana approval is disabled",
                     None,
