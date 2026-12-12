@@ -10,16 +10,19 @@ const rules: GrafanaToolRule[] = [
 ]
 const policy: GrafanaPolicy = {
   enabled_categories: ["Prometheus", "Dashboard"],
-  writes_enabled: false,
+  default_write_permission: "deny",
+  inline_approval_enabled: false,
+  inline_approval_minutes: 60,
+  write_permissions: {},
   revision: 1,
   disabled_tools: [],
 }
 
 test("only module switches control discovery, including denied writes", () => {
   expect(publishedGrafanaTools(rules, policy)).toEqual(["query", "panel", "write"])
-  expect(publishedGrafanaTools(rules, { ...policy, ask_for_write_permission: true }))
+  expect(publishedGrafanaTools(rules, { ...policy, default_write_permission: "ask" }))
     .toEqual(["query", "panel", "write"])
-  expect(publishedGrafanaTools(rules, { ...policy, writes_enabled: true }))
+  expect(publishedGrafanaTools(rules, { ...policy, default_write_permission: "allow" }))
     .toEqual(["query", "panel", "write"])
   expect(publishedGrafanaTools(rules, { ...policy, disabled_tools: ["query", "write"] }))
     .toEqual(["query", "panel", "write"])

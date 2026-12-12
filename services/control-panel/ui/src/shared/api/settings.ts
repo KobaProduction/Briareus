@@ -12,20 +12,19 @@ export interface GrafanaToolRule {
 export type GrafanaWritePermission = "deny" | "ask" | "allow"
 export interface GrafanaPolicy {
   enabled_categories: string[]
-  writes_enabled: boolean
-  ask_for_write_permission?: boolean
-  inline_approval_enabled?: boolean
-  inline_approval_minutes?: number
-  write_permissions?: Record<string, GrafanaWritePermission>
+  default_write_permission: GrafanaWritePermission
+  inline_approval_enabled: boolean
+  inline_approval_minutes: number
+  write_permissions: Record<string, GrafanaWritePermission>
   revision: number
-  disabled_tools?: string[]
+  disabled_tools: string[]
 }
 export interface GrafanaPolicySnapshot extends GrafanaPolicy {
   available_categories: string[]
   core_categories: string[]
-  available_tools?: GrafanaToolRule[]
-  effective_tools?: string[]
-  published_tools?: string[]
+  available_tools: GrafanaToolRule[]
+  effective_tools: string[]
+  published_tools: string[]
 }
 
 export interface SignozGrant {

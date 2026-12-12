@@ -13,13 +13,9 @@ async fn assert_default_git_policies(store: &Policies) {
     }
 }
 
-pub async fn exercise(db: Database) {
-    let store = Policies::new(
-        db.clone(),
-        CredentialCipher::new(&fernet::Fernet::generate_key()).unwrap(),
-    );
-    let initial_signoz = store.signoz().await.unwrap();
-    assert!(initial_signoz.grants.is_empty());
+async fn verify_signoz_policy_and_migration(db: &Database, store: &Policies) {
+    let initial = store.signoz().await.unwrap();
+    assert!(initial.grants.is_empty());
     let grant = SignozGrant {
         account_id: "fixture-signoz".into(),
         account_revision: "fixture-revision".into(),
@@ -27,13 +23,13 @@ pub async fn exercise(db: Database) {
     };
     let allowed = store
         .set_signoz(SignozPolicy {
-            grants: vec![grant.clone()],
-            revision: initial_signoz.revision,
+            grants: vec![grant],
+            revision: initial.revision,
         })
         .await
         .unwrap();
     assert_eq!(store.signoz().await.unwrap(), allowed);
-    assert!(store.set_signoz(initial_signoz.clone()).await.is_err());
+    assert!(store.set_signoz(initial.clone()).await.is_err());
     let revoked = store
         .set_signoz(SignozPolicy {
             grants: vec![],
@@ -42,8 +38,9 @@ pub async fn exercise(db: Database) {
         .await
         .unwrap();
     assert!(revoked.grants.is_empty());
-    schema_fixture::restore_retired_tables(&db).await;
-    match &db {
+
+    schema_fixture::restore_retired_tables(db).await;
+    match db {
         Database::Postgres(pool) => {
             sqlx::raw_sql("DROP TABLE signoz_runtime_settings; UPDATE control_panel_schema SET version='0006_skills_registry';").execute(pool).await.unwrap();
         }
@@ -51,71 +48,32 @@ pub async fn exercise(db: Database) {
             sqlx::raw_sql("DROP TABLE signoz_runtime_settings; UPDATE control_panel_schema SET version='0006_skills_registry';").execute(pool).await.unwrap();
         }
     }
-    migrate_and_restore(&db).await;
-    assert_eq!(store.signoz().await.unwrap(), initial_signoz);
+    migrate_and_restore(db).await;
+    assert_eq!(store.signoz().await.unwrap(), initial);
+}
+
+async fn verify_terminal_policy(store: &Policies) {
     assert_eq!(store.terminal().await.unwrap(), TerminalPolicy::default());
-    let custom = TerminalPolicy {
+    let configured = TerminalPolicy {
         max_concurrent_processes: 7,
         max_exec_timeout_seconds: 300,
         max_job_runtime_seconds: 3600,
     };
-    store.set_terminal(custom.clone()).await.unwrap();
+    store.set_terminal(configured.clone()).await.unwrap();
     // A configured pair is data, not a legacy sentinel: no silent overwrite.
-    assert_eq!(store.terminal().await.unwrap(), custom);
+    assert_eq!(store.terminal().await.unwrap(), configured);
     assert!(
         store
             .set_terminal(TerminalPolicy {
                 max_concurrent_processes: 0,
-                ..custom
+                ..configured
             })
             .await
             .is_err()
     );
-    assert_eq!(
-        store.git(GitProvider::Github).await.unwrap(),
-        GitPolicy::default()
-    );
-    let policy = GitPolicy {
-        remote_source_mutations_enabled: true,
-        ..Default::default()
-    };
-    store
-        .set_git(GitProvider::Github, policy.clone())
-        .await
-        .unwrap();
-    assert_eq!(store.git(GitProvider::Github).await.unwrap(), policy);
-    assert_eq!(
-        store.git(GitProvider::Gitlab).await.unwrap(),
-        GitPolicy::default()
-    );
-    schema_fixture::restore_retired_tables(&db).await;
-    macro_rules! previous_head {
-        ($pool:expr) => {{
-            for sql in [
-                "DROP TABLE signoz_runtime_settings",
-                "DROP TABLE skill_revisions",
-                "DROP TABLE skill_sources",
-                "ALTER TABLE github_accounts DROP COLUMN commit_name",
-                "ALTER TABLE github_accounts DROP COLUMN commit_email",
-                "ALTER TABLE gitlab_accounts DROP COLUMN commit_name",
-                "ALTER TABLE gitlab_accounts DROP COLUMN commit_email",
-                "ALTER TABLE github_runtime_settings DROP COLUMN commit_name",
-                "ALTER TABLE github_runtime_settings DROP COLUMN commit_email",
-                "ALTER TABLE gitlab_runtime_settings DROP COLUMN commit_name",
-                "ALTER TABLE gitlab_runtime_settings DROP COLUMN commit_email",
-                "UPDATE control_panel_schema SET version='0003_analyzer_r_identity'",
-            ] {
-                sqlx::query(sql).execute($pool).await.unwrap();
-            }
-        }};
-    }
-    match &db {
-        Database::Postgres(pool) => previous_head!(pool),
-        Database::Sqlite(pool) => previous_head!(pool),
-    }
-    db.migrate().await.unwrap();
-    migrate_and_restore(&db).await;
-    assert_default_git_policies(&store).await;
+}
+
+async fn verify_git_identity(store: &Policies, policy: GitPolicy) {
     let configured = CommitIdentity {
         name: "Fixture Agent".into(),
         email: "agent@example.test".into(),
@@ -168,28 +126,56 @@ pub async fn exercise(db: Database) {
         .await
         .unwrap();
     assert_eq!(store.git(GitProvider::Github).await.unwrap(), policy);
-    let initial = store.grafana().await.unwrap();
-    assert_eq!(initial.revision, 1);
-    assert!(!initial.writes_enabled);
-    let next = GrafanaPolicy {
-        enabled_categories: vec!["Search".into(), "Dashboard".into()],
-        writes_enabled: true,
-        revision: 1,
+}
+
+async fn verify_git_policy_and_migration(db: &Database, store: &Policies) {
+    assert_default_git_policies(store).await;
+    let policy = GitPolicy {
+        remote_source_mutations_enabled: true,
+        ..Default::default()
     };
-    let (a, b) = tokio::join!(store.set_grafana(next.clone()), store.set_grafana(next));
-    assert_ne!(a.is_ok(), b.is_ok());
-    let current = store.grafana().await.unwrap();
-    assert_eq!(current.revision, 2);
-    assert_eq!(current.enabled_categories, vec!["Dashboard", "Search"]);
-    assert!(
-        store
-            .set_grafana(GrafanaPolicy {
-                enabled_categories: vec!["Unknown".into()],
-                ..current
-            })
-            .await
-            .is_err()
+    store
+        .set_git(GitProvider::Github, policy.clone())
+        .await
+        .unwrap();
+    assert_eq!(store.git(GitProvider::Github).await.unwrap(), policy);
+    assert_eq!(
+        store.git(GitProvider::Gitlab).await.unwrap(),
+        GitPolicy::default()
     );
+
+    schema_fixture::restore_retired_tables(db).await;
+    macro_rules! previous_head {
+        ($pool:expr) => {{
+            for sql in [
+                "DROP TABLE signoz_runtime_settings",
+                "DROP TABLE skill_revisions",
+                "DROP TABLE skill_sources",
+                "ALTER TABLE github_accounts DROP COLUMN commit_name",
+                "ALTER TABLE github_accounts DROP COLUMN commit_email",
+                "ALTER TABLE gitlab_accounts DROP COLUMN commit_name",
+                "ALTER TABLE gitlab_accounts DROP COLUMN commit_email",
+                "ALTER TABLE github_runtime_settings DROP COLUMN commit_name",
+                "ALTER TABLE github_runtime_settings DROP COLUMN commit_email",
+                "ALTER TABLE gitlab_runtime_settings DROP COLUMN commit_name",
+                "ALTER TABLE gitlab_runtime_settings DROP COLUMN commit_email",
+                "UPDATE control_panel_schema SET version='0003_analyzer_r_identity'",
+            ] {
+                sqlx::query(sql).execute($pool).await.unwrap();
+            }
+        }};
+    }
+    match db {
+        Database::Postgres(pool) => previous_head!(pool),
+        Database::Sqlite(pool) => previous_head!(pool),
+    }
+    db.migrate().await.unwrap();
+    migrate_and_restore(db).await;
+    assert_default_git_policies(store).await;
+    verify_git_identity(store, policy).await;
+}
+
+async fn verify_browser_policy(store: &Policies) {
     assert_eq!(store.browser().await.unwrap(), BrowserPolicy::default());
     let browser = BrowserPolicy {
         external_enabled: true,
@@ -245,4 +231,16 @@ pub async fn exercise(db: Database) {
             .await
             .is_err()
     );
+}
+
+pub async fn exercise(db: Database) {
+    let store = Policies::new(
+        db.clone(),
+        CredentialCipher::new(&fernet::Fernet::generate_key()).unwrap(),
+    );
+    verify_signoz_policy_and_migration(&db, &store).await;
+    verify_terminal_policy(&store).await;
+    verify_git_policy_and_migration(&db, &store).await;
+    // Grafana policy belongs to its Hand; the Panel no longer reads or writes a local copy.
+    verify_browser_policy(&store).await;
 }

@@ -115,12 +115,6 @@
       "max_nesting": 1,
       "args": 1
     },
-    "services/control-panel/api/tests/native/policy_contract.rs::exercise#0": {
-      "lines": 233,
-      "branch_score": 3,
-      "max_nesting": 1,
-      "args": 1
-    },
     "services/control-panel/api/tests/native_postgres.rs::postgres_baseline_fresh_adoption_and_fail_closed#0": {
       "lines": 198,
       "branch_score": 0,

@@ -137,37 +137,28 @@ separate from the agent's chat window. Cancellation, expiry and replay do not
 execute a provider write; only the original approved operation is executed.
 Real ChatGPT host behavior and native MCP wire tests remain distinct checks.
 
-### Existing policy cutover
+### Current policy schema and migration
 
-Reuse the existing node database and `POSTGRES_DATABASE`,
-`POSTGRES_USERNAME`, `POSTGRES_PASSWORD` (the same protected runtime-only
-environment shared-variable reference used by Skills Manager). Verify the
-saved references, target node, original policy and recoverable PostgreSQL
-backup before publication. No new database service or password is required.
+The current wire contract has **one required default permission**:
+`default_write_permission: deny | ask | allow`. The update must include all
+current fields: `enabled_categories`, `default_write_permission`,
+`write_permissions`, `disabled_tools`, `inline_approval_enabled`,
+`inline_approval_minutes` and `revision`. Old boolean write flags and
+partial request bodies are rejected; there is no second API mode or compatibility
+fallback. The chat window is not a provider grant.
 
-On startup, a transaction-scoped advisory lock serializes initial ownership
-transfer. If the owner schema is absent, a complete existing
-`public.grafana_runtime_settings` row is locked, validated and copied to the
-new schema. The original category serialization, write permission and
-revision are retained in the owner row's immutable recovery snapshot.
-The old row is neutralized to no categories/no writes and guarded against
-legacy writes in the same transaction. The new policy preserves its original
-revision and permissions. This prevents an old Hand from admitting actions
-using stale legacy grants. The old panel's legacy schema remains structurally
-unchanged. No old reader can re-enable the legacy policy. A genuinely fresh
-database initializes the core read-only profile; an incomplete legacy
-schema or invalid existing owner state fails closed.
-
-After this transaction subsequent owner starts read only the owner schema.
-The new panel proxies policy management; it does not open the owner tables.
-An independently deployed older panel/Hand may temporarily report unavailable
-or deny Grafana calls during cutover. Do not fall back to legacy writes.
-An image rollback alone does not reverse the authority transfer. A reviewed
-reverse transfer of the latest owner policy, with both writers quiesced,
-is necessary before reopening the old writer. Preserve the recovery snapshot
-and database backup. Local fixtures explicitly select
-`GRAFANA_DATABASE_BACKEND=sqlite` and `GRAFANA_SQLITE_PATH`; production
-uses PostgreSQL without fallback.
+Grafana Hand alone owns schema `grafana_hand` and its revisioned policy.
+Existing persisted owner schema v1 is converted **once**, transactionally,
+to schema v2 at startup, preserving category selection, exact per-tool
+exceptions, enabled tool exclusions, inline preferences and the policy
+revision. The obsolete backup column is dropped, and the original public
+policy importer and old-writer fence are retired. Current runtime reads and
+writes only the v2 schema and rejects old JSON. A fresh database creates v2
+directly with the read-only default. The Control Panel is a typed client; it
+does not open the owner tables. Older API/Hand versions are not supported
+against v2: use a consistent current release, never downgrade the database
+marker. PostgreSQL is the production backend; a separate SQLite backend
+requires an explicitly configured local/test path.
 
 Stored panel queries and the MCP App require their relevant source categories;
 Prometheus does not require Loki. Both stored-panel and App calls require the corresponding direct-query tool to be enabled as well. API Request is allowlisted and cannot bypass the disabled folder/datasource categories or their relevant tool exclusions. The App resource is exposed only when its rendering tool is admitted. Optional integrations do not require
@@ -197,8 +188,8 @@ cargo build --locked
 
 The native `tests/native_wire.rs` suite launches the real Grafana Rust
 binary with isolated SQLite policy stores, an in-process synthetic provider,
-private account lookup and optional OTLP collector. Its 10 integrated tests
-replace the 18 former Python contract groups: all 145 MCP tools, provider
+private account lookup and optional OTLP collector. Its 17 integrated tests
+replace the retired Python contract groups: all 145 MCP tools, provider
 read/write routes, dashboard v2, revision/preflight checks, safe datasource
 schemas, alerting, OnCall origin restrictions, SQL, notebook/incident writes,
 MCP App, Assistant and correlated telemetry. It exercises both all-enabled

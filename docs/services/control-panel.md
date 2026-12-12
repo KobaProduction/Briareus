@@ -39,8 +39,11 @@ revision. The panel displays the full supported inventory and effective permitte
 count; the Hand lists all read and write tools of enabled modules while the
 full inventory stays in the administrator editor. Write permissions and
 per-tool execution denials do not change discovery; the Hand independently
-rejects forbidden calls before reaching Grafana. Stale updates return HTTP 409. An older UI
-omitting the exclusions cannot clear them. The owner policy is common to all Grafana connections on the node; no
+rejects forbidden calls before reaching Grafana. Stale updates return HTTP 409. The
+current API requires a complete policy payload with `default_write_permission`
+(`deny / ask / allow`), tool overrides, exclusions and inline preferences;
+old boolean write flags and partial requests are rejected. The owner policy is
+common to all Grafana connections on the node; no
 per-account grant is fabricated. Ask-mode writes can optionally return
 an **inline approval proposal** for agents; its duration is configurable
 15/30/60 minutes (one hour by default). Read calls never request inline
@@ -50,7 +53,7 @@ create a trusted user/session-scoped write lease.
 
 Grafana's Hand-owned policy is authoritative; the previous Panel policy
 row is removed by revision 0009. Follow the
-[Grafana owner cutover contract](../../services/hands/observability/grafana/README.md#existing-policy-cutover).
+[Grafana current schema and migration](../../services/hands/observability/grafana/README.md#current-policy-schema-and-migration).
 Provider credential resolution is owner-local; obsolete Panel account and
 audit rows are neither exposed nor retained in the final schema.
 

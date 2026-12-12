@@ -113,72 +113,6 @@ pub enum GitProvider {
     Gitlab,
 }
 
-pub const GRAFANA_CATEGORIES: &[&str] = &[
-    "API",
-    "Admin",
-    "Agent Observability",
-    "Alerting",
-    "Annotations",
-    "Asserts",
-    "Assistant",
-    "Azure Monitor",
-    "Cloud Logging",
-    "CloudWatch",
-    "Config",
-    "Connection",
-    "Dashboard",
-    "Database Observability",
-    "Datasources",
-    "Docs",
-    "Elasticsearch/OpenSearch",
-    "Examples",
-    "Graphite",
-    "Incident",
-    "InfluxDB",
-    "Loki",
-    "Navigation",
-    "Notebook",
-    "OnCall",
-    "Plugins",
-    "Prometheus",
-    "Provisioning",
-    "Pyroscope",
-    "Quickwit",
-    "Rendering",
-    "RunPanelQuery",
-    "SQL",
-    "Search",
-    "Snapshot",
-    "Tempo",
-    "User",
-    "X-Ray",
-];
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct GrafanaPolicy {
-    pub enabled_categories: Vec<String>,
-    pub writes_enabled: bool,
-    pub revision: i32,
-}
-impl GrafanaPolicy {
-    pub(crate) fn normalized(mut self) -> Result<Self, PolicyError> {
-        require(self.revision >= 1 && self.revision < i32::MAX, "revision")?;
-        require(
-            self.enabled_categories
-                .iter()
-                .all(|c| GRAFANA_CATEGORIES.contains(&c.as_str())),
-            "enabled_categories",
-        )?;
-        self.enabled_categories.sort();
-        require(
-            !self.enabled_categories.windows(2).any(|v| v[0] == v[1]),
-            "duplicate Grafana categories",
-        )?;
-        Ok(self)
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SignozGrant {
@@ -403,36 +337,6 @@ impl Policies {
             (!p.commit_identity.name.is_empty()).then_some(p.commit_identity.name.as_str()),
             (!p.commit_identity.email.is_empty()).then_some(p.commit_identity.email.as_str())
         )?;
-        Ok(p)
-    }
-    pub async fn grafana(&self) -> Result<GrafanaPolicy, PolicyError> {
-        // A missing policy is a failure, never an implicit allow.
-        let (json, writes_enabled, revision): (String, bool, i32) = fetch!(
-            &self.db,
-            "SELECT enabled_categories_json,writes_enabled,revision FROM grafana_runtime_settings WHERE id=1"
-        )?;
-        GrafanaPolicy {
-            enabled_categories: serde_json::from_str(&json).map_err(|_| PolicyError::Storage)?,
-            writes_enabled,
-            revision,
-        }
-        .normalized()
-    }
-    pub async fn set_grafana(&self, p: GrafanaPolicy) -> Result<GrafanaPolicy, PolicyError> {
-        let mut p = p.normalized()?;
-        let json =
-            serde_json::to_string(&p.enabled_categories).map_err(|_| PolicyError::Storage)?;
-        let changed = exec!(
-            &self.db,
-            "UPDATE grafana_runtime_settings SET enabled_categories_json=$1,writes_enabled=$2,revision=revision+1 WHERE id=1 AND revision=$3",
-            &json,
-            p.writes_enabled,
-            p.revision
-        )?;
-        if changed != 1 {
-            return Err(PolicyError::Conflict);
-        }
-        p.revision += 1;
         Ok(p)
     }
     pub async fn signoz(&self) -> Result<SignozPolicy, PolicyError> {

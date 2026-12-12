@@ -872,7 +872,7 @@ async fn prepare_policy(path: &std::path::Path, all: bool) {
     )
     .await
     .unwrap();
-    sqlx::raw_sql("CREATE TABLE schema_version(version INTEGER PRIMARY KEY); INSERT INTO schema_version VALUES(1);")
+    sqlx::raw_sql("CREATE TABLE schema_version(version INTEGER PRIMARY KEY); INSERT INTO schema_version VALUES(2);")
         .execute(&db).await.unwrap();
     sqlx::raw_sql(include_str!("../src/policy_schema_sqlite.sql"))
         .execute(&db)
@@ -881,7 +881,7 @@ async fn prepare_policy(path: &std::path::Path, all: bool) {
     let mut policy = Policy::core_read_only();
     if all {
         policy.enabled_categories = categories().iter().map(|cat| cat.to_string()).collect();
-        policy.writes_enabled = true;
+        policy.default_write_permission = briareus_grafana_policy::WritePermission::Allow;
     }
     let policy = policy.normalized().unwrap();
     sqlx::query("INSERT INTO tool_policy(id,revision,policy_json) VALUES(1,?1,?2)")
@@ -1297,7 +1297,7 @@ async fn inline_write_only_requests_never_mutate_and_reads_need_no_approval() {
         .await
         .unwrap();
     let mut policy = Policy::core_read_only();
-    policy.ask_for_write_permission = true;
+    policy.default_write_permission = briareus_grafana_policy::WritePermission::Ask;
     policy.inline_approval_enabled = true;
     policy.inline_approval_minutes = 60;
     policy.revision = 2;
@@ -1399,7 +1399,7 @@ async fn ask_inline_keeps_mcp_apps_one_operation_consent() {
         .await
         .unwrap();
     let mut policy = Policy::core_read_only();
-    policy.ask_for_write_permission = true;
+    policy.default_write_permission = briareus_grafana_policy::WritePermission::Ask;
     policy.inline_approval_enabled = true;
     policy.inline_approval_minutes = 60;
     policy.revision = 2;
@@ -1492,7 +1492,7 @@ async fn opted_in_approval_only_publishes_selected_dashboard_writes_and_binds_re
         .await
         .unwrap();
     let mut policy = Policy::core_read_only();
-    policy.ask_for_write_permission = true;
+    policy.default_write_permission = briareus_grafana_policy::WritePermission::Ask;
     policy.revision = 2;
     sqlx::query("UPDATE tool_policy SET policy_json=?1, revision=?2 WHERE id=1")
         .bind(serde_json::to_string(&policy).unwrap())
@@ -1585,7 +1585,7 @@ async fn mcp_app_approval_requires_a_real_one_use_widget_challenge() {
         .await
         .unwrap();
     let mut policy = Policy::core_read_only();
-    policy.ask_for_write_permission = true;
+    policy.default_write_permission = briareus_grafana_policy::WritePermission::Ask;
     policy.revision = 2;
     sqlx::query("UPDATE tool_policy SET policy_json=?1, revision=?2 WHERE id=1")
         .bind(serde_json::to_string(&policy).unwrap())

@@ -67,7 +67,7 @@ describe("Provider Connections editor and policy scope", () => {
     expect(panel.script).toContain('void persist()')
     expect(panel.script).toContain('inline_approval_enabled: inlineEnabled.value')
     expect(panel.script).toContain('inline_approval_minutes: inlineMinutes.value')
-    expect(panel.script).toContain('writeMode.value === "ask"')
+    expect(panel.script).toContain('default_write_permission: writeMode.value')
     expect(panel.template).toContain('v-if="hasAskWrites"')
     expect(panel.template).toContain('v-if="inlineEnabled"')
     expect(panel.template).toContain('grafanaPolicy.resetMcpApprovals')

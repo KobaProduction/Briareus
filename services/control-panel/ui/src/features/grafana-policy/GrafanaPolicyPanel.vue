@@ -30,8 +30,6 @@ const showAvailable = ref(false)
 const search = ref("")
 const showRefreshHint = ref(false)
 const locked = computed(() => loading.value || Boolean(error.value))
-const writesEnabled = computed(() => writeMode.value === "allow")
-const askWrites = computed(() => writeMode.value === "ask")
 const availableTools = computed(() => snapshot.value?.available_tools ?? [])
 const enabledSet = computed(() => new Set(categories.value))
 const hasAskWrites = computed(() => availableTools.value.some(tool => !tool.read_only
@@ -93,18 +91,17 @@ const disabledCount = computed(() => (snapshot.value?.available_categories.lengt
 function applySnapshot(value: GrafanaPolicySnapshot): void {
   snapshot.value = value
   categories.value = [...value.enabled_categories]
-  disabledTools.value = [...(value.disabled_tools ?? [])]
-  writePermissions.value = { ...(value.write_permissions ?? {}) }
-  inlineEnabled.value = value.inline_approval_enabled ?? false
-  inlineMinutes.value = value.inline_approval_minutes ?? 60
-  writeMode.value = value.writes_enabled ? "allow" : value.ask_for_write_permission ? "ask" : "deny"
+  disabledTools.value = [...value.disabled_tools]
+  writePermissions.value = { ...value.write_permissions }
+  inlineEnabled.value = value.inline_approval_enabled
+  inlineMinutes.value = value.inline_approval_minutes
+  writeMode.value = value.default_write_permission
 }
 function policyPayload(): GrafanaPolicy {
   const current = snapshot.value!
   return {
     enabled_categories: [...categories.value].sort(),
-    writes_enabled: writesEnabled.value,
-    ask_for_write_permission: askWrites.value,
+    default_write_permission: writeMode.value,
     inline_approval_enabled: inlineEnabled.value,
     inline_approval_minutes: inlineMinutes.value,
     disabled_tools: [...disabledTools.value].sort(),

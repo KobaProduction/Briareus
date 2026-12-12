@@ -1,5 +1,5 @@
-//! Grafana owns the authoritative tool policy. Production reads only its
-//! schema; the legacy public row is touched solely in the atomic cutover.
+//! Grafana Hand owns the policy and its versioned owner schema.
+//! Only the current strict API contract is available at runtime.
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Request, State},
@@ -135,105 +135,141 @@ impl PolicyStore {
     }
     async fn prepare_postgres(pool: &PgPool) -> Result<(), Failure> {
         let mut tx = pool.begin().await?;
-        // Coordinate with every instance of this owner; never reimport a
-        // policy after the first committed schema transfer.
+        // Serialize initial creation and the single forward schema upgrade.
         sqlx::query("SELECT pg_advisory_xact_lock(1831647271, 736003)")
             .execute(&mut *tx)
             .await?;
         let exists: bool = sqlx::query_scalar("SELECT to_regnamespace('grafana_hand') IS NOT NULL")
             .fetch_one(&mut *tx)
             .await?;
-        if exists {
-            let version: Vec<i32> =
+        if !exists {
+            sqlx::raw_sql(
+                "CREATE SCHEMA grafana_hand;
+                 SET LOCAL search_path TO grafana_hand;
+                 CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+                 INSERT INTO schema_version VALUES (2);",
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
+            let policy = Policy::core_read_only();
+            sqlx::query(
+                "INSERT INTO grafana_hand.tool_policy(id,revision,policy_json) VALUES (1,$1,$2)",
+            )
+            .bind(policy.revision)
+            .bind(encode(&policy)?)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            let versions: Vec<i32> =
                 sqlx::query_scalar("SELECT version FROM grafana_hand.schema_version")
                     .fetch_all(&mut *tx)
                     .await?;
-            if version.as_slice() != [1] {
-                return Err(Failure::Storage);
+            match versions.as_slice() {
+                [1] => {
+                    let (revision, json): (i32, String) =
+                        sqlx::query_as(PG_READ).fetch_one(&mut *tx).await?;
+                    let converted =
+                        crate::policy_upgrade::convert(revision, &json).ok_or(Failure::Storage)?;
+                    sqlx::query("UPDATE grafana_hand.tool_policy SET policy_json=$1 WHERE id=1")
+                        .bind(encode(&converted)?)
+                        .execute(&mut *tx)
+                        .await?;
+                    // The retired recovery column has no runtime reader.
+                    sqlx::query(
+                        "ALTER TABLE grafana_hand.tool_policy DROP COLUMN legacy_snapshot_json",
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+                    // This orphaned function belongs only to the original
+                    // Panel-to-Hand cutover, never to the current owner schema.
+                    sqlx::query("DROP FUNCTION IF EXISTS grafana_hand.reject_legacy_write()")
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query("UPDATE grafana_hand.schema_version SET version=2 WHERE version=1")
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                [2] => {}
+                _ => return Err(Failure::Storage),
             }
-            let (r, j): (i32, String) = sqlx::query_as(PG_READ).fetch_one(&mut *tx).await?;
-            decode(r, &j)?;
-            tx.commit().await?;
-            return Ok(());
         }
-        let (legacy,panel,alembic):(bool,bool,bool)=sqlx::query_as(
-            "SELECT to_regclass('public.grafana_runtime_settings') IS NOT NULL, to_regclass('public.control_panel_schema') IS NOT NULL, to_regclass('public.alembic_version') IS NOT NULL"
-        ).fetch_one(&mut *tx).await?;
-        if (panel || alembic) && !legacy {
+        let versions: Vec<i32> =
+            sqlx::query_scalar("SELECT version FROM grafana_hand.schema_version")
+                .fetch_all(&mut *tx)
+                .await?;
+        if versions.as_slice() != [2] {
             return Err(Failure::Storage);
         }
-        let mut p = Policy::core_read_only();
-        let mut backup = None;
-        if legacy {
-            // Old policy writes cannot race the copy or resume after it.
-            sqlx::raw_sql("LOCK TABLE public.grafana_runtime_settings IN SHARE ROW EXCLUSIVE MODE")
-                .execute(&mut *tx)
-                .await?;
-            let rows:Vec<(i32,String,bool,i32)>=sqlx::query_as("SELECT id,enabled_categories_json,writes_enabled,revision FROM public.grafana_runtime_settings").fetch_all(&mut *tx).await?;
-            let [(1, categories, writes, rev)] = rows.as_slice() else {
-                return Err(Failure::Storage);
-            };
-            p = Policy {
-                enabled_categories: serde_json::from_str(categories)
-                    .map_err(|_| Failure::Storage)?,
-                writes_enabled: *writes,
-                ask_for_write_permission: false,
-                inline_approval_enabled: false,
-                inline_approval_minutes: 60,
-                write_permissions: Default::default(),
-                revision: *rev,
-                disabled_tools: vec![],
-            }
-            .normalized()
-            .map_err(|_| Failure::Storage)?;
-            // Preserve the exact old categories serialization and revision
-            // as recovery evidence, separate from the current policy.
-            backup=Some(serde_json::json!({"enabled_categories_json":categories,"writes_enabled":writes,"revision":rev}).to_string());
-        }
-        sqlx::raw_sql("CREATE SCHEMA grafana_hand; SET LOCAL search_path TO grafana_hand; CREATE TABLE schema_version(version INTEGER PRIMARY KEY); INSERT INTO schema_version VALUES (1);").execute(&mut *tx).await?;
-        sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO grafana_hand.tool_policy(id,revision,policy_json,legacy_snapshot_json) VALUES (1,$1,$2,$3)")
-            .bind(p.revision).bind(encode(&p)?).bind(backup).execute(&mut *tx).await?;
-        if legacy {
-            // A stale pre-cutover Hand must not execute from frozen grants.
-            // Neutralize the old row and fence all legacy writes atomically.
-            sqlx::query("UPDATE public.grafana_runtime_settings SET enabled_categories_json='[]',writes_enabled=FALSE WHERE id=1").execute(&mut *tx).await?;
-            sqlx::raw_sql(include_str!("policy_legacy_fence.sql"))
-                .execute(&mut *tx)
-                .await?;
-        }
-        let (rev, j): (i32, String) = sqlx::query_as(PG_READ).fetch_one(&mut *tx).await?;
-        if decode(rev, &j)? != p {
-            return Err(Failure::Storage);
-        }
+        let (revision, json): (i32, String) = sqlx::query_as(PG_READ).fetch_one(&mut *tx).await?;
+        decode(revision, &json)?;
         tx.commit().await?;
         Ok(())
     }
+
     async fn prepare_sqlite(pool: &SqlitePool) -> Result<(), Failure> {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version')").fetch_one(&mut *tx).await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
         if !exists {
-            let count:i64=sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetch_one(&mut *tx).await?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .fetch_one(&mut *tx)
+            .await?;
             if count != 0 {
                 return Err(Failure::Storage);
             }
-            sqlx::raw_sql("CREATE TABLE schema_version(version INTEGER PRIMARY KEY); INSERT INTO schema_version VALUES(1);").execute(&mut *tx).await?;
+            sqlx::raw_sql(
+                "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+                 INSERT INTO schema_version VALUES (2);",
+            )
+            .execute(&mut *tx)
+            .await?;
             sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
-            let p = Policy::core_read_only();
+            let policy = Policy::core_read_only();
             sqlx::query("INSERT INTO tool_policy(id,revision,policy_json) VALUES (1,?1,?2)")
-                .bind(p.revision)
-                .bind(encode(&p)?)
+                .bind(policy.revision)
+                .bind(encode(&policy)?)
                 .execute(&mut *tx)
                 .await?;
+        } else {
+            let versions: Vec<i32> = sqlx::query_scalar("SELECT version FROM schema_version")
+                .fetch_all(&mut *tx)
+                .await?;
+            match versions.as_slice() {
+                [1] => {
+                    let (revision, json): (i32, String) =
+                        sqlx::query_as(SQLITE_READ).fetch_one(&mut *tx).await?;
+                    let converted =
+                        crate::policy_upgrade::convert(revision, &json).ok_or(Failure::Storage)?;
+                    sqlx::query("UPDATE tool_policy SET policy_json=?1 WHERE id=1")
+                        .bind(encode(&converted)?)
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query("ALTER TABLE tool_policy DROP COLUMN legacy_snapshot_json")
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query("UPDATE schema_version SET version=2 WHERE version=1")
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                [2] => {}
+                _ => return Err(Failure::Storage),
+            }
         }
-        let version: Vec<i32> = sqlx::query_scalar("SELECT version FROM schema_version")
+        let versions: Vec<i32> = sqlx::query_scalar("SELECT version FROM schema_version")
             .fetch_all(&mut *tx)
             .await?;
-        if version.as_slice() != [1] {
+        if versions.as_slice() != [2] {
             return Err(Failure::Storage);
         }
-        let (r, j): (i32, String) = sqlx::query_as(SQLITE_READ).fetch_one(&mut *tx).await?;
-        decode(r, &j)?;
+        let (revision, json): (i32, String) =
+            sqlx::query_as(SQLITE_READ).fetch_one(&mut *tx).await?;
+        decode(revision, &json)?;
         tx.commit().await?;
         Ok(())
     }
@@ -308,17 +344,13 @@ async fn update(
 mod tests {
     use super::*;
     fn change(p: &Policy, disabled_tools: Option<Vec<String>>) -> PolicyUpdate {
-        PolicyUpdate {
-            enabled_categories: p.enabled_categories.clone(),
-            writes_enabled: p.writes_enabled,
-            ask_for_write_permission: None,
-            inline_approval_enabled: None,
-            inline_approval_minutes: None,
-            write_permissions: None,
-            revision: p.revision,
-            disabled_tools,
+        let mut update = PolicyUpdate::from(p);
+        if let Some(disabled) = disabled_tools {
+            update.disabled_tools = disabled;
         }
+        update
     }
+
     #[tokio::test]
     async fn sqlite_owner_retains_policy_and_rejects_stale_writes() {
         let root = tempfile::tempdir().unwrap();
@@ -382,9 +414,9 @@ mod tests {
         let initial = store.current().await.unwrap();
         assert_eq!(initial.inline_approval_minutes, 60);
         let mut request = change(&initial, None);
-        request.ask_for_write_permission = Some(true);
-        request.inline_approval_enabled = Some(true);
-        request.inline_approval_minutes = Some(30);
+        request.default_write_permission = briareus_grafana_policy::WritePermission::Ask;
+        request.inline_approval_enabled = true;
+        request.inline_approval_minutes = 30;
         let enabled = store.update(request).await.unwrap();
         assert_eq!(enabled.revision, initial.revision + 1);
         assert!(enabled.inline_approval_enabled);
@@ -396,7 +428,10 @@ mod tests {
         let reset = store.update(change(&enabled, None)).await.unwrap();
         assert_eq!(reset.revision, enabled.revision + 1);
         assert_eq!(reset.inline_approval_minutes, 30);
-        assert!(!reset.writes_enabled);
+        assert_eq!(
+            reset.default_write_permission,
+            briareus_grafana_policy::WritePermission::Ask
+        );
         pool.close().await;
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -495,10 +530,28 @@ mod tests {
     }
     #[tokio::test]
     #[ignore = "requires explicit disposable local PostgreSQL toolchain"]
-    async fn postgres_legacy_transfer_and_independent_policy() {
+    async fn postgres_forward_upgrade_preserves_policy_and_removes_retired_column() {
         let fixture = PostgresFixture::start();
         let pool = fixture.pool().await;
-        sqlx::raw_sql("CREATE TABLE public.control_panel_schema(version TEXT PRIMARY KEY); INSERT INTO public.control_panel_schema VALUES ('0007_signoz_alert_policy'); CREATE TABLE public.grafana_runtime_settings(id INTEGER PRIMARY KEY,enabled_categories_json TEXT NOT NULL,writes_enabled BOOLEAN NOT NULL,revision INTEGER NOT NULL); INSERT INTO public.grafana_runtime_settings VALUES(1,'[\"Dashboard\",\"Prometheus\"]',TRUE,17);").execute(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE SCHEMA grafana_hand;
+             CREATE TABLE grafana_hand.schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO grafana_hand.schema_version VALUES(1);
+             CREATE TABLE grafana_hand.tool_policy(
+                id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
+                policy_json TEXT NOT NULL, legacy_snapshot_json TEXT);
+             INSERT INTO grafana_hand.tool_policy VALUES(
+                1,17,
+                '{\"enabled_categories\":[\"Dashboard\",\"Prometheus\"],
+                  \"writes_enabled\":true,\"inline_approval_minutes\":30,
+                  \"write_permissions\":{\"grafana_update_dashboard\":\"deny\"},
+                  \"revision\":17,\"disabled_tools\":[\"grafana_query_prometheus\"]}',
+                'retired evidence'
+             );",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let (a, b) = tokio::join!(
             PolicyStore::prepare_postgres(&pool),
             PolicyStore::prepare_postgres(&pool)
@@ -506,42 +559,116 @@ mod tests {
         a.unwrap();
         b.unwrap();
         let store = PolicyStore::Postgres(pool.clone());
-        let old = store.current().await.unwrap();
-        assert_eq!(old.revision, 17);
-        assert!(old.writes_enabled);
-        assert_eq!(old.enabled_categories, vec!["Dashboard", "Prometheus"]);
-        let legacy:(String,bool,i32)=sqlx::query_as("SELECT enabled_categories_json,writes_enabled,revision FROM public.grafana_runtime_settings").fetch_one(&pool).await.unwrap();
-        assert_eq!(legacy, ("[]".into(), false, 17));
-        assert!(
-            sqlx::query("UPDATE public.grafana_runtime_settings SET writes_enabled=TRUE")
-                .execute(&pool)
-                .await
-                .is_err()
-        );
-        let backup: String =
-            sqlx::query_scalar("SELECT legacy_snapshot_json FROM grafana_hand.tool_policy")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let policy = store.current().await.unwrap();
+        assert_eq!(policy.revision, 17);
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&backup).unwrap()["revision"],
-            17
+            policy.default_write_permission,
+            briareus_grafana_policy::WritePermission::Allow
         );
-        let new = store
-            .update(change(&old, Some(vec!["grafana_query_prometheus".into()])))
+        assert_eq!(policy.inline_approval_minutes, 30);
+        assert_eq!(policy.enabled_categories, vec!["Dashboard", "Prometheus"]);
+        assert_eq!(policy.disabled_tools, ["grafana_query_prometheus"]);
+        assert_eq!(
+            policy.write_permission("grafana_update_dashboard"),
+            briareus_grafana_policy::WritePermission::Deny
+        );
+        let version: i32 = sqlx::query_scalar("SELECT version FROM grafana_hand.schema_version")
+            .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(new.revision, 18);
-        // Prove restart does not read or re-import the legacy policy.
-        // This is a disposable DB, not the production recovery source.
+        assert_eq!(version, 2);
+        let legacy_column: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.columns
+              WHERE table_schema='grafana_hand' AND table_name='tool_policy'
+                AND column_name='legacy_snapshot_json')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!legacy_column);
+        let saved = store.update(change(&policy, Some(vec![]))).await.unwrap();
+        assert_eq!(saved.revision, 18);
+        PolicyStore::prepare_postgres(&pool).await.unwrap();
+        assert_eq!(store.current().await.unwrap(), saved);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires explicit disposable local PostgreSQL toolchain"]
+    async fn postgres_fresh_install_uses_only_current_schema() {
+        let fixture = PostgresFixture::start();
+        let pool = fixture.pool().await;
+        PolicyStore::prepare_postgres(&pool).await.unwrap();
+        let current = PolicyStore::Postgres(pool.clone()).current().await.unwrap();
+        assert_eq!(
+            current.default_write_permission,
+            briareus_grafana_policy::WritePermission::Deny
+        );
+        let version: i32 = sqlx::query_scalar("SELECT version FROM grafana_hand.schema_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 2);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_forward_upgrade_is_atomic_and_strict() {
+        let root = tempfile::tempdir().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(root.path().join("v1.sqlite"))
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
         sqlx::raw_sql(
-            "DROP TABLE public.grafana_runtime_settings; DROP TABLE public.control_panel_schema;",
+            "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES(1);
+             CREATE TABLE tool_policy(
+               id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
+               policy_json TEXT NOT NULL, legacy_snapshot_json TEXT
+             );
+             INSERT INTO tool_policy VALUES(
+               1,12,
+               '{\"enabled_categories\":[\"Dashboard\"],\"writes_enabled\":false,
+                 \"ask_for_write_permission\":true,\"revision\":12}',
+               'obsolete'
+             );",
         )
         .execute(&pool)
         .await
         .unwrap();
-        PolicyStore::prepare_postgres(&pool).await.unwrap();
-        assert_eq!(store.current().await.unwrap(), new);
+        PolicyStore::prepare_sqlite(&pool).await.unwrap();
+        let store = PolicyStore::Sqlite(pool.clone());
+        let current = store.current().await.unwrap();
+        assert_eq!(current.revision, 12);
+        assert_eq!(
+            current.default_write_permission,
+            briareus_grafana_policy::WritePermission::Ask
+        );
+        let version: i32 = sqlx::query_scalar("SELECT version FROM schema_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 2);
+        let columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('tool_policy')")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert!(!columns.contains(&"legacy_snapshot_json".to_owned()));
+        PolicyStore::prepare_sqlite(&pool).await.unwrap();
+
+        sqlx::query("UPDATE tool_policy SET policy_json=?1")
+            .bind(r#"{"enabled_categories":["Dashboard"],"writes_enabled":true,"revision":12}"#)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(store.current().await.is_err());
+        assert!(PolicyStore::prepare_sqlite(&pool).await.is_err());
         pool.close().await;
     }
 }
@@ -602,12 +729,11 @@ mod http_contract {
         let stale = PolicyUpdate {
             revision: first.revision - 1,
             enabled_categories: first.enabled_categories.clone(),
-            writes_enabled: false,
-            ask_for_write_permission: None,
-            inline_approval_enabled: None,
-            inline_approval_minutes: None,
-            write_permissions: None,
-            disabled_tools: None,
+            default_write_permission: first.default_write_permission,
+            inline_approval_enabled: first.inline_approval_enabled,
+            inline_approval_minutes: first.inline_approval_minutes,
+            write_permissions: first.write_permissions.clone(),
+            disabled_tools: first.disabled_tools.clone(),
         };
         assert_eq!(
             owner(reqwest::Method::PUT)
@@ -618,16 +744,9 @@ mod http_contract {
                 .status(),
             StatusCode::CONFLICT
         );
-        let request = PolicyUpdate {
-            revision: first.revision,
-            enabled_categories: first.enabled_categories.clone(),
-            writes_enabled: false,
-            ask_for_write_permission: None,
-            inline_approval_enabled: None,
-            inline_approval_minutes: None,
-            write_permissions: None,
-            disabled_tools: Some(vec!["grafana_query_prometheus".to_owned()]),
-        };
+        let mut request = stale.clone();
+        request.revision = first.revision;
+        request.disabled_tools = vec!["grafana_query_prometheus".to_owned()];
         let updated = owner(reqwest::Method::PUT)
             .json(&request)
             .send()
@@ -647,42 +766,52 @@ mod http_contract {
                 .effective_tools
                 .contains(&"grafana_run_panel_query".to_owned())
         );
-        // An older UI that omits individual overrides never grants access.
-        let legacy = PolicyUpdate {
-            revision: updated.revision,
-            enabled_categories: updated.enabled_categories.clone(),
-            writes_enabled: true,
-            ask_for_write_permission: None,
-            inline_approval_enabled: None,
-            inline_approval_minutes: None,
-            write_permissions: None,
-            disabled_tools: None,
-        };
-        let retained = owner(reqwest::Method::PUT)
-            .json(&legacy)
+        let mut current = request;
+        current.revision = updated.revision;
+        current.default_write_permission = briareus_grafana_policy::WritePermission::Ask;
+        current.write_permissions.insert(
+            "grafana_create_folder".into(),
+            briareus_grafana_policy::WritePermission::Allow,
+        );
+        let accepted = owner(reqwest::Method::PUT)
+            .json(&current)
             .send()
             .await
-            .unwrap()
-            .json::<Snapshot>()
-            .await
             .unwrap();
-        assert_eq!(retained.disabled_tools, updated.disabled_tools);
-        assert!(
-            store
-                .current()
-                .await
-                .unwrap()
-                .disabled_tools
-                .contains(&"grafana_query_prometheus".to_owned())
-        );
-        let invalid = PolicyUpdate {
-            revision: retained.revision,
-            disabled_tools: Some(vec!["unknown".into()]),
-            ..legacy
-        };
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let invalid = serde_json::json!({
+            "enabled_categories": updated.enabled_categories,
+            "writes_enabled": true,
+            "revision": updated.revision + 1
+        });
         assert_eq!(
             owner(reqwest::Method::PUT)
                 .json(&invalid)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let mut missing = serde_json::to_value(&current).unwrap();
+        missing.as_object_mut().unwrap().remove("disabled_tools");
+        assert_eq!(
+            owner(reqwest::Method::PUT)
+                .json(&missing)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let invalid_tool = PolicyUpdate {
+            revision: updated.revision + 1,
+            disabled_tools: vec!["unknown".into()],
+            ..current
+        };
+        assert_eq!(
+            owner(reqwest::Method::PUT)
+                .json(&invalid_tool)
                 .send()
                 .await
                 .unwrap()

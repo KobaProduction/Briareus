@@ -683,26 +683,48 @@ async fn assert_retired_private_routes_absent(f: &Fixture) {
     }
 }
 
-async fn verify_grafana_write_policy(f: &Fixture) {
+fn grafana_update_from(snapshot: &serde_json::Value) -> serde_json::Value {
+    json!({
+        "enabled_categories":snapshot["enabled_categories"],
+        "default_write_permission":snapshot["default_write_permission"],
+        "inline_approval_enabled":snapshot["inline_approval_enabled"],
+        "inline_approval_minutes":snapshot["inline_approval_minutes"],
+        "write_permissions":snapshot["write_permissions"],
+        "disabled_tools":snapshot["disabled_tools"],
+        "revision":snapshot["revision"]
+    })
+}
+
+async fn verify_grafana_write_modes(f: &Fixture) -> serde_json::Value {
     let put = reqwest::Method::PUT;
-    let interactive = f.mutate(put.clone(), "/settings/grafana",
-        json!({"enabled_categories":["Alerting","Connection","Dashboard","Datasources","Navigation","Prometheus","RunPanelQuery","Search"],
-            "writes_enabled":false,"ask_for_write_permission":true,"disabled_tools":[],"revision":3}),
-        StatusCode::OK).await;
-    assert_eq!(interactive["ask_for_write_permission"], true);
+    let initial = f.get("/settings/grafana").await;
+    let mut ask = grafana_update_from(&initial);
+    ask["default_write_permission"] = json!("ask");
+    let interactive = f
+        .mutate(put.clone(), "/settings/grafana", ask, StatusCode::OK)
+        .await;
+    assert_eq!(interactive["default_write_permission"], "ask");
     assert_eq!(interactive["published_tools"].as_array().unwrap().len(), 31);
     assert_eq!(interactive["effective_tools"].as_array().unwrap().len(), 24);
-    let auto = f.mutate(put.clone(), "/settings/grafana",
-        json!({"enabled_categories":["Alerting","Connection","Dashboard","Datasources","Navigation","Prometheus","RunPanelQuery","Search"],
-            "writes_enabled":true,"ask_for_write_permission":false,"revision":4}),
-        StatusCode::OK).await;
-    assert_eq!(auto["ask_for_write_permission"], false);
-    assert_eq!(auto["published_tools"], auto["effective_tools"]);
-    let overrides = f.mutate(put.clone(), "/settings/grafana",
-        json!({"enabled_categories":["Alerting","Connection","Dashboard","Datasources","Navigation","Prometheus","RunPanelQuery","Search"],
-            "writes_enabled":false,"ask_for_write_permission":false,"revision":5,
-            "write_permissions":{"grafana_update_dashboard":"ask","grafana_create_folder":"allow","grafana_alerting_rules_write":"deny"}}),
-        StatusCode::OK).await;
+
+    let mut allow = grafana_update_from(&interactive);
+    allow["default_write_permission"] = json!("allow");
+    let automatic = f
+        .mutate(put.clone(), "/settings/grafana", allow, StatusCode::OK)
+        .await;
+    assert_eq!(automatic["default_write_permission"], "allow");
+    assert_eq!(automatic["published_tools"], automatic["effective_tools"]);
+
+    let mut granular = grafana_update_from(&automatic);
+    granular["default_write_permission"] = json!("deny");
+    granular["write_permissions"] = json!({
+        "grafana_update_dashboard":"ask",
+        "grafana_create_folder":"allow",
+        "grafana_alerting_rules_write":"deny"
+    });
+    let overrides = f
+        .mutate(put, "/settings/grafana", granular, StatusCode::OK)
+        .await;
     assert_eq!(overrides["published_tools"].as_array().unwrap().len(), 31);
     assert!(
         overrides["effective_tools"]
@@ -722,57 +744,116 @@ async fn verify_grafana_write_policy(f: &Fixture) {
         overrides["write_permissions"]["grafana_update_dashboard"],
         "ask"
     );
-    let legacy = f.mutate(put.clone(), "/settings/grafana",
-        json!({"enabled_categories":["Alerting","Connection","Dashboard","Datasources","Navigation","Prometheus","RunPanelQuery","Search"],
-            "writes_enabled":false,"revision":6}), StatusCode::OK).await;
-    assert_eq!(legacy["write_permissions"], overrides["write_permissions"]);
-    f.mutate(put.clone(), "/settings/grafana",
-        json!({"enabled_categories":["Alerting","Connection","Dashboard","Datasources","Navigation","Prometheus","RunPanelQuery","Search"],
-            "writes_enabled":false,"revision":7,"write_permissions":{"grafana_query_prometheus":"allow"}}),
-        StatusCode::UNPROCESSABLE_ENTITY).await;
+    overrides
+}
+
+async fn verify_grafana_strict_rejections(f: &Fixture, current: &serde_json::Value) {
+    // The full current contract is mandatory. Older and partial updates fail.
+    let mut retired = grafana_update_from(current);
+    retired["writes_enabled"] = json!(true);
+    f.mutate(
+        reqwest::Method::PUT,
+        "/settings/grafana",
+        retired,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+
+    let mut partial = grafana_update_from(current);
+    partial.as_object_mut().unwrap().remove("disabled_tools");
+    f.mutate(
+        reqwest::Method::PUT,
+        "/settings/grafana",
+        partial,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+
+    let mut invalid = grafana_update_from(current);
+    invalid["write_permissions"] = json!({"grafana_query_prometheus":"allow"});
+    f.mutate(
+        reqwest::Method::PUT,
+        "/settings/grafana",
+        invalid,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+
+    assert_eq!(
+        f.get("/settings/grafana").await["revision"],
+        current["revision"]
+    );
+}
+
+async fn verify_grafana_write_policy(f: &Fixture) {
+    let current = verify_grafana_write_modes(f).await;
+    verify_grafana_strict_rejections(f, &current).await;
 }
 
 async fn verify_grafana_admin_policy(f: &Fixture) {
     let put = reqwest::Method::PUT;
-    let g = f.get("/settings/grafana").await;
-    assert_eq!(g["available_tools"].as_array().unwrap().len(), 145);
-    assert_eq!(g["effective_tools"].as_array().unwrap().len(), 24);
-    let p = json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":g["revision"],
-        "disabled_tools":["grafana_query_sql"]});
-    assert_eq!(
-        f.mutate(put.clone(), "/settings/grafana", p.clone(), StatusCode::OK)
-            .await["revision"],
-        2
-    );
-    f.mutate(put.clone(), "/settings/grafana", p, StatusCode::CONFLICT)
-        .await;
-    let updated = f
+    let initial = f.get("/settings/grafana").await;
+    assert_eq!(initial["available_tools"].as_array().unwrap().len(), 145);
+    assert_eq!(initial["effective_tools"].as_array().unwrap().len(), 24);
+    let mut disable = grafana_update_from(&initial);
+    disable["enabled_categories"] = json!(["SQL"]);
+    disable["disabled_tools"] = json!(["grafana_query_sql"]);
+    let after = f
         .mutate(
             put.clone(),
             "/settings/grafana",
-            json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":2}),
+            disable.clone(),
             StatusCode::OK,
         )
         .await;
-    assert_eq!(updated["disabled_tools"], json!(["grafana_query_sql"]));
+    assert_eq!(after["revision"], initial["revision"].as_i64().unwrap() + 1);
+    f.mutate(
+        put.clone(),
+        "/settings/grafana",
+        disable,
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    let mut unchanged = grafana_update_from(&after);
+    unchanged["inline_approval_minutes"] = json!(30);
+    let saved = f
+        .mutate(put.clone(), "/settings/grafana", unchanged, StatusCode::OK)
+        .await;
+    assert_eq!(saved["disabled_tools"], json!(["grafana_query_sql"]));
     assert!(
-        !updated["effective_tools"]
+        !saved["effective_tools"]
             .as_array()
             .unwrap()
             .iter()
             .any(|n| n == "grafana_query_sql")
     );
-    f.mutate(put.clone(), "/settings/grafana",
-        json!({"enabled_categories":["SQL"],"writes_enabled":false,"revision":3,"disabled_tools":["unknown"]}),
-        StatusCode::UNPROCESSABLE_ENTITY).await;
 
+    let mut invalid = grafana_update_from(&saved);
+    invalid["disabled_tools"] = json!(["unknown"]);
     f.mutate(
         put.clone(),
         "/settings/grafana",
-        json!({"enabled_categories":["unknown"],"writes_enabled":false,"revision":3}),
+        invalid,
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;
+    let mut invalid = grafana_update_from(&saved);
+    invalid["enabled_categories"] = json!(["unknown"]);
+    f.mutate(
+        put.clone(),
+        "/settings/grafana",
+        invalid,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+
+    // Restore the original core module catalog before exercising writes.
+    let mut restore = grafana_update_from(&saved);
+    restore["enabled_categories"] = initial["enabled_categories"].clone();
+    restore["disabled_tools"] = json!([]);
+    f.mutate(put.clone(), "/settings/grafana", restore, StatusCode::OK)
+        .await;
     verify_grafana_write_policy(f).await;
 }
 

@@ -4066,14 +4066,8 @@ mod catalog_policy_contracts {
             .find(|t| t.name == "grafana_query_prometheus")
             .unwrap();
         policy = PolicyUpdate {
-            revision: policy.revision,
-            enabled_categories: policy.enabled_categories.clone(),
-            writes_enabled: false,
-            ask_for_write_permission: None,
-            inline_approval_enabled: None,
-            inline_approval_minutes: None,
-            write_permissions: None,
-            disabled_tools: Some(vec!["grafana_query_prometheus".to_owned()]),
+            disabled_tools: vec!["grafana_query_prometheus".to_owned()],
+            ..PolicyUpdate::from(&policy)
         }
         .apply(&policy)
         .unwrap();
@@ -4085,26 +4079,15 @@ mod catalog_policy_contracts {
         assert!(
             PolicyUpdate {
                 revision: 1,
-                enabled_categories: policy.enabled_categories.clone(),
-                writes_enabled: true,
-                ask_for_write_permission: None,
-                inline_approval_enabled: None,
-                inline_approval_minutes: None,
-                write_permissions: None,
-                disabled_tools: None,
+                default_write_permission: briareus_grafana_policy::WritePermission::Allow,
+                ..PolicyUpdate::from(&policy)
             }
             .apply(&policy)
             .is_err()
         );
         policy = PolicyUpdate {
-            revision: policy.revision,
-            enabled_categories: policy.enabled_categories.clone(),
-            writes_enabled: false,
-            ask_for_write_permission: None,
-            inline_approval_enabled: None,
-            inline_approval_minutes: None,
-            write_permissions: None,
-            disabled_tools: Some(vec![]),
+            disabled_tools: vec![],
+            ..PolicyUpdate::from(&policy)
         }
         .apply(&policy)
         .unwrap();

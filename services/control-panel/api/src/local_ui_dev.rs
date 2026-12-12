@@ -554,7 +554,11 @@ mod tests {
         assert_eq!(current["published_tools"].as_array().unwrap().len(), 31);
         let updated = serde_json::json!({
             "revision":1,"enabled_categories":current["enabled_categories"],
-            "writes_enabled":false,"ask_for_write_permission":true
+            "default_write_permission":"ask",
+            "inline_approval_enabled":current["inline_approval_enabled"],
+            "inline_approval_minutes":current["inline_approval_minutes"],
+            "write_permissions":current["write_permissions"],
+            "disabled_tools":current["disabled_tools"]
         });
         let saved = request(
             &app,
@@ -566,7 +570,10 @@ mod tests {
         .await;
         assert_eq!(saved.status(), StatusCode::OK);
         assert_eq!(load_policy(&policy_path).unwrap().revision, 2);
-        assert!(load_policy(&policy_path).unwrap().ask_for_write_permission);
+        assert_eq!(
+            load_policy(&policy_path).unwrap().default_write_permission,
+            briareus_grafana_policy::WritePermission::Ask
+        );
         let stale = request(
             &app,
             Some(csrf),

@@ -7,9 +7,6 @@ use briareus_tool_permissions::{ToolAccess, effective_permission};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::LazyLock};
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
 fn default_inline_minutes() -> u16 {
     60
 }
@@ -57,27 +54,17 @@ pub fn categories() -> Vec<&'static str> {
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub enabled_categories: Vec<String>,
-    pub writes_enabled: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub ask_for_write_permission: bool,
-    // Optional agent-side chat prompt; never a server-issued write grant.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// Default for writes without a per-tool override.
+    pub default_write_permission: WritePermission,
+    /// Optional agent chat-level confirmation; never a server grant.
     pub inline_approval_enabled: bool,
-    #[serde(default = "default_inline_minutes")]
     pub inline_approval_minutes: u16,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub write_permissions: BTreeMap<String, WritePermission>,
     pub revision: i32,
-    // Empty exclusions keep the old wire shape. New callers accept the old
-    // policy; an old Hand must not ignore a nonempty deny list.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tools: Vec<String>,
 }
 impl Policy {
     pub fn normalized(mut self) -> Result<Self, &'static str> {
-        if self.writes_enabled && self.ask_for_write_permission {
-            return Err("conflicting Grafana write permissions");
-        }
         if !(5..=60).contains(&self.inline_approval_minutes) {
             return Err("Grafana inline approval duration must be 5–60 minutes");
         }
@@ -121,14 +108,7 @@ impl Policy {
         rule(name).is_some_and(|r| self.access(r, true).discoverable())
     }
     pub fn write_permission(&self, name: &str) -> WritePermission {
-        let fallback = if self.writes_enabled {
-            WritePermission::Allow
-        } else if self.ask_for_write_permission {
-            WritePermission::Ask
-        } else {
-            WritePermission::Deny
-        };
-        effective_permission(name, fallback, &self.write_permissions)
+        effective_permission(name, self.default_write_permission, &self.write_permissions)
     }
     fn access(&self, r: &ToolRule, dependencies_satisfied: bool) -> ToolAccess {
         ToolAccess {
@@ -184,19 +164,12 @@ pub const MANAGEMENT_PATH: &str = "/private/grafana/tool-policy";
 #[serde(deny_unknown_fields)]
 pub struct PolicyUpdate {
     pub enabled_categories: Vec<String>,
-    pub writes_enabled: bool,
-    #[serde(default)]
-    pub ask_for_write_permission: Option<bool>,
-    // Omission preserves settings across rolling UI/API deployments.
-    #[serde(default)]
-    pub inline_approval_enabled: Option<bool>,
-    #[serde(default)]
-    pub inline_approval_minutes: Option<u16>,
-    #[serde(default)]
-    pub write_permissions: Option<BTreeMap<String, WritePermission>>,
+    pub default_write_permission: WritePermission,
+    pub inline_approval_enabled: bool,
+    pub inline_approval_minutes: u16,
+    pub write_permissions: BTreeMap<String, WritePermission>,
     pub revision: i32,
-    // Older clients may omit this field. Omission preserves exclusions.
-    pub disabled_tools: Option<Vec<String>>,
+    pub disabled_tools: Vec<String>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateError {
@@ -214,37 +187,36 @@ impl PolicyUpdate {
             .ok_or(UpdateError::Invalid)?;
         Policy {
             enabled_categories: self.enabled_categories,
-            writes_enabled: self.writes_enabled,
-            ask_for_write_permission: if self.writes_enabled {
-                false
-            } else {
-                self.ask_for_write_permission
-                    .unwrap_or(current.ask_for_write_permission)
-            },
+            default_write_permission: self.default_write_permission,
+            inline_approval_enabled: self.inline_approval_enabled,
+            inline_approval_minutes: self.inline_approval_minutes,
+            write_permissions: self.write_permissions,
             revision,
-            inline_approval_enabled: self
-                .inline_approval_enabled
-                .unwrap_or(current.inline_approval_enabled),
-            inline_approval_minutes: self
-                .inline_approval_minutes
-                .unwrap_or(current.inline_approval_minutes),
-            write_permissions: self
-                .write_permissions
-                .unwrap_or_else(|| current.write_permissions.clone()),
-            disabled_tools: self
-                .disabled_tools
-                .unwrap_or_else(|| current.disabled_tools.clone()),
+            disabled_tools: self.disabled_tools,
         }
         .normalized()
         .map_err(|_| UpdateError::Invalid)
     }
 }
+impl From<&Policy> for PolicyUpdate {
+    fn from(policy: &Policy) -> Self {
+        Self {
+            enabled_categories: policy.enabled_categories.clone(),
+            default_write_permission: policy.default_write_permission,
+            inline_approval_enabled: policy.inline_approval_enabled,
+            inline_approval_minutes: policy.inline_approval_minutes,
+            write_permissions: policy.write_permissions.clone(),
+            revision: policy.revision,
+            disabled_tools: policy.disabled_tools.clone(),
+        }
+    }
+}
+
 impl Policy {
     pub fn core_read_only() -> Self {
         Self {
             enabled_categories: CORE.iter().map(|s| s.to_string()).collect(),
-            writes_enabled: false,
-            ask_for_write_permission: false,
+            default_write_permission: WritePermission::Deny,
             inline_approval_enabled: false,
             inline_approval_minutes: default_inline_minutes(),
             write_permissions: BTreeMap::new(),
@@ -257,11 +229,8 @@ impl Policy {
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub enabled_categories: Vec<String>,
-    pub writes_enabled: bool,
-    pub ask_for_write_permission: bool,
-    #[serde(default)]
+    pub default_write_permission: WritePermission,
     pub inline_approval_enabled: bool,
-    #[serde(default = "default_inline_minutes")]
     pub inline_approval_minutes: u16,
     pub published_tools: Vec<String>,
     pub write_permissions: BTreeMap<String, WritePermission>,
@@ -286,8 +255,7 @@ impl Snapshot {
             .collect();
         Self {
             enabled_categories: policy.enabled_categories,
-            writes_enabled: policy.writes_enabled,
-            ask_for_write_permission: policy.ask_for_write_permission,
+            default_write_permission: policy.default_write_permission,
             inline_approval_enabled: policy.inline_approval_enabled,
             inline_approval_minutes: policy.inline_approval_minutes,
             published_tools,
@@ -333,8 +301,7 @@ impl Snapshot {
         }
         let policy = Policy {
             enabled_categories: self.enabled_categories.clone(),
-            writes_enabled: self.writes_enabled,
-            ask_for_write_permission: self.ask_for_write_permission,
+            default_write_permission: self.default_write_permission,
             inline_approval_enabled: self.inline_approval_enabled,
             inline_approval_minutes: self.inline_approval_minutes,
             write_permissions: self.write_permissions.clone(),
@@ -376,8 +343,7 @@ mod tests {
     fn core() -> Policy {
         Policy {
             enabled_categories: CORE.iter().map(|s| s.to_string()).collect(),
-            writes_enabled: false,
-            ask_for_write_permission: false,
+            default_write_permission: WritePermission::Deny,
             inline_approval_enabled: false,
             inline_approval_minutes: default_inline_minutes(),
             write_permissions: BTreeMap::new(),
@@ -408,7 +374,7 @@ mod tests {
         p.disabled_tools.push("grafana_query_loki_logs".into());
         assert!(!p.allows_name("grafana_run_panel_query"));
         assert!(!p.allows_name("grafana_render_grafana_app"));
-        p.writes_enabled = true;
+        p.default_write_permission = WritePermission::Allow;
         assert!(!p.allows_name("grafana_query_prometheus"));
         assert!(!p.allows_name("unknown"));
     }
@@ -420,7 +386,7 @@ mod tests {
         assert!(policy.publishes_name("grafana_update_dashboard"));
         assert!(!policy.allows_name("grafana_update_dashboard"));
         assert!(!policy.publishes_name("grafana_query_loki_logs"));
-        policy.ask_for_write_permission = true;
+        policy.default_write_permission = WritePermission::Ask;
         assert_eq!(policy.published_tools().len(), 31);
         assert!(policy.can_request_approval("grafana_update_dashboard"));
         assert!(policy.can_request_approval("grafana_alerting_rules_write"));
@@ -462,7 +428,7 @@ mod tests {
         assert!(!p.inline_approval_enabled);
         assert_eq!(p.inline_approval_minutes, 60);
         let mut asks = p.clone();
-        asks.ask_for_write_permission = true;
+        asks.default_write_permission = WritePermission::Ask;
         asks.inline_approval_enabled = true;
         asks.inline_approval_minutes = 60;
         assert!(asks.can_request_approval("grafana_update_dashboard"));
@@ -474,13 +440,12 @@ mod tests {
         assert_eq!(saved.inline_approval_minutes, 60);
         let change = PolicyUpdate {
             enabled_categories: asks.enabled_categories.clone(),
-            writes_enabled: false,
-            ask_for_write_permission: Some(true),
-            inline_approval_enabled: Some(false),
-            inline_approval_minutes: Some(30),
-            write_permissions: None,
+            default_write_permission: WritePermission::Ask,
+            inline_approval_enabled: false,
+            inline_approval_minutes: 30,
+            write_permissions: asks.write_permissions.clone(),
             revision: asks.revision,
-            disabled_tools: None,
+            disabled_tools: asks.disabled_tools.clone(),
         };
         let reverted = change.apply(&asks).unwrap();
         assert!(!reverted.inline_approval_enabled);
@@ -493,23 +458,72 @@ mod tests {
     }
 
     #[test]
-    fn legacy_wire_and_rejected_policy() {
-        let mut p:Policy=serde_json::from_value(serde_json::json!({"enabled_categories":["Prometheus"],"writes_enabled":false,"revision":3})).unwrap();
-        assert!(p.disabled_tools.is_empty());
-        assert!(
-            serde_json::to_value(&p)
-                .unwrap()
-                .get("disabled_tools")
-                .is_none()
-        );
-        p.disabled_tools.push("grafana_query_prometheus".into());
-        assert!(
-            serde_json::to_value(&p)
-                .unwrap()
-                .get("disabled_tools")
-                .is_some()
-        );
-        p.disabled_tools.push("unknown".into());
-        assert!(p.normalized().is_err());
+    fn legacy_and_partial_policy_payloads_are_rejected() {
+        let p = core();
+        let value = serde_json::to_value(&p).unwrap();
+        assert_eq!(value["default_write_permission"], "deny");
+        assert_eq!(value["disabled_tools"], serde_json::json!([]));
+        assert_eq!(value["write_permissions"], serde_json::json!({}));
+        for missing in [
+            "default_write_permission",
+            "disabled_tools",
+            "inline_approval_enabled",
+            "inline_approval_minutes",
+            "write_permissions",
+        ] {
+            let mut partial = value.clone();
+            partial.as_object_mut().unwrap().remove(missing);
+            assert!(
+                serde_json::from_value::<Policy>(partial).is_err(),
+                "{missing}"
+            );
+        }
+        let mut old = value.clone();
+        old["writes_enabled"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<Policy>(old).is_err());
+        let mut old = value.clone();
+        old["ask_for_write_permission"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<Policy>(old).is_err());
+        let mut invalid = p.clone();
+        invalid.disabled_tools.push("unknown".into());
+        assert!(invalid.normalized().is_err());
+    }
+
+    #[test]
+    fn policy_update_requires_complete_current_contract() {
+        let p = core();
+        let update = PolicyUpdate {
+            enabled_categories: p.enabled_categories.clone(),
+            default_write_permission: WritePermission::Ask,
+            inline_approval_enabled: true,
+            inline_approval_minutes: 30,
+            write_permissions: BTreeMap::new(),
+            revision: p.revision,
+            disabled_tools: vec![],
+        };
+        let value = serde_json::to_value(&update).unwrap();
+        for field in [
+            "enabled_categories",
+            "default_write_permission",
+            "inline_approval_enabled",
+            "inline_approval_minutes",
+            "write_permissions",
+            "disabled_tools",
+            "revision",
+        ] {
+            let mut partial = value.clone();
+            partial.as_object_mut().unwrap().remove(field);
+            assert!(
+                serde_json::from_value::<PolicyUpdate>(partial).is_err(),
+                "{field}"
+            );
+        }
+        let mut retired = value;
+        retired["writes_enabled"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<PolicyUpdate>(retired).is_err());
+        let current = update.apply(&p).unwrap();
+        assert_eq!(current.default_write_permission, WritePermission::Ask);
+        assert!(current.inline_approval_enabled);
+        assert_eq!(current.revision, p.revision + 1);
     }
 }

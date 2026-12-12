@@ -40,8 +40,9 @@ const tools = Array.from({ length: 145 }, (_, n) => ({
   name: "grafana_fixture_" + String(n + 1).padStart(3, "0"), category: categories[n % categories.length]!, read_only: n % 3 === 0,
 }))
 let grafanaPolicy: GrafanaPolicySnapshot = { enabled_categories: coreCategories,
-  writes_enabled: false, disabled_tools: [], revision: 1, available_categories: categories,
-  core_categories: coreCategories,
+  default_write_permission: "deny", inline_approval_enabled: false, inline_approval_minutes: 60,
+  write_permissions: {}, disabled_tools: [], revision: 1, available_categories: categories,
+  core_categories: coreCategories, published_tools: tools.filter(t => coreCategories.includes(t.category)).map(t => t.name),
   available_tools: tools, effective_tools: tools.filter(t => t.read_only && coreCategories.includes(t.category)).map(t => t.name) }
 let signozPolicy: SignozPolicy = { grants: [], revision: 1 }
 accountsApi.accounts = async () => ({ accounts: records, count: records.length })
