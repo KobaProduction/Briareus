@@ -8,11 +8,10 @@ use url::Url;
 
 const DEADLINE: Duration = Duration::from_secs(2);
 
-fn document(tree: &Value) -> Option<(String, String, Url)> {
-    let frame = &tree["frameTree"]["frame"];
+fn https_document_url(frame: &Value) -> Option<Url> {
     if frame
         .get("unreachableUrl")
-        .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        .is_some_and(|value| value.as_str().is_some_and(|url| !url.is_empty()))
     {
         return None;
     }
@@ -20,14 +19,16 @@ fn document(tree: &Value) -> Option<(String, String, Url)> {
     if let Some(fragment) = frame["urlFragment"].as_str() {
         url.set_fragment(Some(fragment.strip_prefix('#').unwrap_or(fragment)));
     }
-    if url.scheme() != "https" || url.host_str().is_none() {
-        return None;
-    }
-    let id = frame["id"].as_str()?;
-    let loader = frame["loaderId"].as_str()?;
-    if id.is_empty() || loader.is_empty() {
-        return None;
-    }
+    (url.scheme() == "https" && url.host_str().is_some()).then_some(url)
+}
+
+fn document(tree: &Value) -> Option<(String, String, Url)> {
+    let frame = &tree["frameTree"]["frame"];
+    let url = https_document_url(frame)?;
+    let id = frame["id"].as_str().filter(|value| !value.is_empty())?;
+    let loader = frame["loaderId"]
+        .as_str()
+        .filter(|value| !value.is_empty())?;
     Some((id.into(), loader.into(), url))
 }
 
@@ -41,56 +42,110 @@ fn bounded_text(value: &Value, limit: usize) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn security_summary(state: &Value) -> Option<Value> {
-    let level = state["securityState"].as_str()?;
-    if !matches!(
+fn certificate_network_error(certificate: &Value) -> Option<&str> {
+    let raw = certificate["certificateNetworkError"].as_str()?;
+    let code = raw
+        .strip_prefix("net::")
+        .unwrap_or(raw)
+        .strip_prefix("ERR_")?;
+    (raw.len() <= 96
+        && !code.is_empty()
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'))
+    .then_some(raw)
+}
+
+fn certificate_texts(certificate: &Value, details: &mut Value) {
+    for (field, output, limit) in [
+        ("protocol", "protocol", 64),
+        ("cipher", "cipher", 128),
+        ("subjectName", "subject", 512),
+        ("issuer", "issuer", 512),
+    ] {
+        if let Some(value) = bounded_text(&certificate[field], limit) {
+            details[output] = json!(value);
+        }
+    }
+}
+
+fn certificate_dates(certificate: &Value, details: &mut Value) {
+    for (field, output) in [("validFrom", "valid_from"), ("validTo", "valid_to")] {
+        if let Some(value) = certificate[field]
+            .as_f64()
+            .filter(|value| value.is_finite() && (-62135596800. ..=253402300799.).contains(value))
+        {
+            details[output] = json!(value);
+        }
+    }
+}
+
+fn certificate_details(certificate: &Value) -> Option<Value> {
+    let mut details = json!({});
+    certificate_texts(certificate, &mut details);
+    certificate_dates(certificate, &mut details);
+    if let Some(error) = certificate_network_error(certificate) {
+        details["network_error"] = json!(error);
+    }
+    details
+        .as_object()
+        .is_some_and(|map| !map.is_empty())
+        .then_some(details)
+}
+
+fn valid_security_level(level: &str) -> bool {
+    matches!(
         level,
         "secure" | "insecure" | "insecure-broken" | "neutral" | "info" | "unknown"
-    ) {
-        return None;
-    }
+    )
+}
+
+fn security_summary(state: &Value) -> Option<Value> {
+    let level = state["securityState"]
+        .as_str()
+        .filter(|value| valid_security_level(value))?;
     let mut result = json!({"state":level});
-    if let Some(certificate) = state
+    if let Some(details) = state
         .get("certificateSecurityState")
-        .filter(|v| v.is_object())
+        .filter(|value| value.is_object())
+        .and_then(certificate_details)
     {
-        let mut details = json!({});
-        for (source, target, limit) in [
-            ("protocol", "protocol", 64),
-            ("cipher", "cipher", 128),
-            ("subjectName", "subject", 512),
-            ("issuer", "issuer", 512),
-        ] {
-            if let Some(value) = bounded_text(&certificate[source], limit) {
-                details[target] = json!(value);
-            }
-        }
-        for (source, target) in [("validFrom", "valid_from"), ("validTo", "valid_to")] {
-            if let Some(value) = certificate[source]
-                .as_f64()
-                .filter(|n| n.is_finite() && (-62135596800. ..=253402300799.).contains(n))
-            {
-                details[target] = json!(value);
-            }
-        }
-        if let Some(error) = certificate["certificateNetworkError"].as_str().filter(|s| {
-            s.len() <= 96
-                && s.strip_prefix("net::")
-                    .unwrap_or(s)
-                    .strip_prefix("ERR_")
-                    .is_some_and(|v| {
-                        !v.is_empty()
-                            && v.bytes()
-                                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-                    })
-        }) {
-            details["network_error"] = json!(error);
-        }
-        if details.as_object().is_some_and(|v| !v.is_empty()) {
-            result["certificate"] = details;
-        }
+        result["certificate"] = details;
     }
     Some(result)
+}
+
+async fn page_document(cdp: &Cdp) -> Option<(String, String, Url)> {
+    document(
+        &cdp.call("Page.getFrameTree", json!({}), DEADLINE)
+            .await
+            .ok()?,
+    )
+}
+
+async fn visible_security_change(
+    events: &mut tokio::sync::broadcast::Receiver<crate::cdp::Event>,
+) -> Option<Value> {
+    loop {
+        let event = events.recv().await.ok()?;
+        if event.session_id.is_none() && event.method == "Security.visibleSecurityStateChanged" {
+            return security_summary(&event.params["visibleSecurityState"]);
+        }
+    }
+}
+
+async fn observed_security(cdp: &Cdp, expected: &Url) -> Option<Value> {
+    let before = page_document(cdp).await?;
+    if &before.2 != expected {
+        return None;
+    }
+    let mut events = cdp.events();
+    cdp.call("Security.enable", json!({}), DEADLINE)
+        .await
+        .ok()?;
+    let summary = visible_security_change(&mut events).await?;
+    let after = page_document(cdp).await?;
+    (before == after).then_some(summary)
 }
 
 pub(crate) async fn inspect(
@@ -104,31 +159,7 @@ pub(crate) async fn inspect(
     }
     tokio::time::timeout(DEADLINE, async {
         let cdp = Cdp::connect_page(endpoint, page_id, DEADLINE).await.ok()?;
-        let before = document(
-            &cdp.call("Page.getFrameTree", json!({}), DEADLINE)
-                .await
-                .ok()?,
-        )?;
-        if before.2 != expected {
-            return None;
-        }
-        let mut events = cdp.events();
-        cdp.call("Security.enable", json!({}), DEADLINE)
-            .await
-            .ok()?;
-        let summary = loop {
-            let event = events.recv().await.ok()?;
-            if event.session_id.is_none() && event.method == "Security.visibleSecurityStateChanged"
-            {
-                break security_summary(&event.params["visibleSecurityState"])?;
-            }
-        };
-        let after = document(
-            &cdp.call("Page.getFrameTree", json!({}), DEADLINE)
-                .await
-                .ok()?,
-        )?;
-        (before == after).then_some(summary)
+        observed_security(&cdp, &expected).await
     })
     .await
     .ok()
@@ -154,6 +185,10 @@ mod tests {
         );
         assert!(!summary.to_string().contains("raw-chain"));
         assert!(!summary.to_string().contains("private.test"));
+    }
+
+    #[test]
+    fn unknown_security_states_cannot_be_promoted_to_secure() {
         assert!(security_summary(&json!({"securityState":"invented"})).is_none());
         assert_eq!(
             security_summary(&json!({"securityState":"unknown"})).unwrap(),

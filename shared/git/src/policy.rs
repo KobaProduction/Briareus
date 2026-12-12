@@ -1,5 +1,5 @@
 //! Shared local-first enforcement, separate from upstream provider authorization.
-use briareus_owner_accounts::{Owner, OwnerStore};
+use briareus_provider_accounts::{ProviderAccountStore, ProviderHand};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::Provider;
@@ -80,40 +80,42 @@ pub enum Denial {
     LocalGitTransport,
 }
 
+const GITHUB_SOURCE_MUTATIONS: &[&str] = &[
+    "create_branch",
+    "put_file",
+    "delete_file",
+    "copy_files",
+    "commit_files",
+    "delete_branch",
+    "rename_branch",
+    "reset_branch",
+    "create_tag",
+    "delete_tag",
+    "fast_forward",
+    "merge_branch",
+    "update_pull_branch",
+    "rewrite_branch_identity",
+    "rewrite_branch_identity_graph",
+    "repoint_reserved_branch",
+];
+const GITLAB_SOURCE_MUTATIONS: &[&str] = &[
+    "put_file",
+    "delete_file",
+    "commit_actions",
+    "create_branch",
+    "delete_branch",
+    "create_tag",
+    "delete_tag",
+    "rebase_merge_request",
+];
+
 impl RuntimePolicy {
     pub fn is_source_mutation(&self, provider: Provider, tool: &str) -> bool {
-        match provider {
-            Provider::GitHub => matches!(
-                tool,
-                "create_branch"
-                    | "put_file"
-                    | "delete_file"
-                    | "copy_files"
-                    | "commit_files"
-                    | "delete_branch"
-                    | "rename_branch"
-                    | "reset_branch"
-                    | "create_tag"
-                    | "delete_tag"
-                    | "fast_forward"
-                    | "merge_branch"
-                    | "update_pull_branch"
-                    | "rewrite_branch_identity"
-                    | "rewrite_branch_identity_graph"
-                    | "repoint_reserved_branch"
-            ),
-            Provider::GitLab => matches!(
-                tool,
-                "put_file"
-                    | "delete_file"
-                    | "commit_actions"
-                    | "create_branch"
-                    | "delete_branch"
-                    | "create_tag"
-                    | "delete_tag"
-                    | "rebase_merge_request"
-            ),
-        }
+        let mutations = match provider {
+            Provider::GitHub => GITHUB_SOURCE_MUTATIONS,
+            Provider::GitLab => GITLAB_SOURCE_MUTATIONS,
+        };
+        mutations.contains(&tool)
     }
 
     pub fn denial(&self, provider: Provider, tool: &str) -> Option<Denial> {
@@ -143,30 +145,30 @@ mod tests {
         ));
     }
 
+    fn assert_policy_rules(provider: Provider, policy: &RuntimePolicy) {
+        assert_eq!(
+            policy.denial(provider, "put_file"),
+            (!policy.remote_source_mutations_enabled).then_some(Denial::RemoteSourceMutation)
+        );
+        assert_eq!(
+            policy.denial(provider, "authorize_local_git"),
+            (!policy.local_git_transport_enabled).then_some(Denial::LocalGitTransport)
+        );
+        assert_eq!(policy.denial(provider, "create_issue"), None);
+        assert_eq!(policy.denial(provider, "fork_repository"), None);
+    }
+
     #[test]
     fn all_eight_policy_combinations_per_provider() {
         for provider in [Provider::GitHub, Provider::GitLab] {
-            for guidance in [false, true] {
-                for local in [false, true] {
-                    for remote in [false, true] {
-                        let policy = RuntimePolicy {
-                            local_first_guidance: guidance,
-                            local_git_transport_enabled: local,
-                            remote_source_mutations_enabled: remote,
-                            commit_identity: CommitIdentity::default(),
-                        };
-                        assert_eq!(
-                            policy.denial(provider, "put_file"),
-                            (!remote).then_some(Denial::RemoteSourceMutation)
-                        );
-                        assert_eq!(
-                            policy.denial(provider, "authorize_local_git"),
-                            (!local).then_some(Denial::LocalGitTransport)
-                        );
-                        assert_eq!(policy.denial(provider, "create_issue"), None);
-                        assert_eq!(policy.denial(provider, "fork_repository"), None);
-                    }
-                }
+            for mask in 0..8 {
+                let policy = RuntimePolicy {
+                    local_first_guidance: mask & 1 != 0,
+                    local_git_transport_enabled: mask & 2 != 0,
+                    remote_source_mutations_enabled: mask & 4 != 0,
+                    commit_identity: CommitIdentity::default(),
+                };
+                assert_policy_rules(provider, &policy);
             }
         }
     }
@@ -193,6 +195,24 @@ impl Denial {
         }
     }
 }
+fn mutation_guidance(provider: Provider) -> &'static str {
+    match provider {
+        Provider::GitHub => GITHUB_LOCAL_FIRST_GUIDANCE,
+        Provider::GitLab => GITLAB_LOCAL_FIRST_GUIDANCE,
+    }
+}
+
+fn checkout_description(provider: Provider) -> &'static str {
+    match provider {
+        Provider::GitHub => {
+            "Preferred entry point for substantial source work. Checkout with mode='git', continue in the persistent Terminal workspace, and publish once after validation."
+        }
+        Provider::GitLab => {
+            "Preferred entry point for substantial source work. Use mode='git', continue in Terminal, then authorize and push the local checkout."
+        }
+    }
+}
+
 impl RuntimePolicy {
     pub fn guidance(&self, provider: Provider, tool: &str) -> Option<&'static str> {
         if !self.local_first_guidance {
@@ -206,16 +226,9 @@ impl RuntimePolicy {
                 Provider::GitLab => GITLAB_LOCAL_FIRST_GUIDANCE,
             });
         }
-        if self.is_source_mutation(provider, tool)
-            || (provider == Provider::GitLab
-                && matches!(tool, "authorize_local_git" | "push_local_git"))
-        {
-            return Some(match provider {
-                Provider::GitHub => GITHUB_LOCAL_FIRST_GUIDANCE,
-                Provider::GitLab => GITLAB_LOCAL_FIRST_GUIDANCE,
-            });
-        }
-        None
+        let local_git = provider == Provider::GitLab
+            && matches!(tool, "authorize_local_git" | "push_local_git");
+        (self.is_source_mutation(provider, tool) || local_git).then(|| mutation_guidance(provider))
     }
     pub fn description_prefix(&self, provider: Provider, tool: &str) -> Option<&'static str> {
         if let Some(denial) = self.denial(provider, tool) {
@@ -225,58 +238,126 @@ impl RuntimePolicy {
             return None;
         }
         if tool == "checkout_repository" {
-            return Some(match provider {
-                Provider::GitHub => {
-                    "Preferred entry point for substantial source work. Checkout with mode='git', continue in the persistent Terminal workspace, and publish once after validation."
-                }
-                Provider::GitLab => {
-                    "Preferred entry point for substantial source work. Use mode='git', continue in Terminal, then authorize and push the local checkout."
-                }
-            });
+            return Some(checkout_description(provider));
         }
-        if self.is_source_mutation(provider, tool) {
-            return self.guidance(provider, tool);
-        }
-        None
+        self.is_source_mutation(provider, tool)
+            .then(|| mutation_guidance(provider))
     }
 }
 
 #[derive(Clone)]
 pub struct PolicyClient {
-    // Legacy HTTP is only retained for isolated local fixtures. Deployed Git
-    // Hands read the authoritative, revisioned policy from their own schema.
-    http: Option<briareus_hand_core::JsonHttp>,
-    owner: Option<OwnerStore>,
+    owner: Option<ProviderAccountStore>,
+    #[cfg(debug_assertions)]
+    fixture: Option<std::sync::Arc<FixtureResolver>>,
 }
-impl PolicyClient {
-    pub fn new(url: &str, token: &str) -> Result<Self, briareus_hand_core::HandError> {
-        if token.trim().is_empty() {
-            return Err(briareus_hand_core::HandError::MissingToken);
-        }
-        Ok(Self {
-            http: Some(briareus_hand_core::JsonHttp::new(
-                url,
-                "Authorization",
-                &format!("Bearer {token}"),
-                true,
-                None,
-            )?),
-            owner: None,
-        })
+
+#[cfg(debug_assertions)]
+type FixtureResolver = dyn Fn(Provider, Option<&str>) -> Result<RuntimePolicy, briareus_hand_core::HandError>
+    + Send
+    + Sync;
+
+fn expected_git_provider_hand(provider: Provider) -> ProviderHand {
+    match provider {
+        Provider::GitHub => ProviderHand::Github,
+        Provider::GitLab => ProviderHand::Gitlab,
     }
-    /// An isolated loopback instance has no account authority or fallback
-    /// to the optional administration API; every policy request fails closed.
+}
+
+fn git_policy_from_provider_accounts(
+    stored: briareus_provider_accounts::GitRuntimePolicy,
+) -> RuntimePolicy {
+    RuntimePolicy {
+        local_first_guidance: stored.local_first_guidance,
+        local_git_transport_enabled: stored.local_git_transport_enabled,
+        remote_source_mutations_enabled: stored.remote_source_mutations_enabled,
+        commit_identity: CommitIdentity::default(),
+    }
+}
+
+fn bound_commit_identity(
+    account: &briareus_provider_accounts::AccountPublic,
+) -> Result<CommitIdentity, briareus_hand_core::HandError> {
+    let Some(identity) = &account.commit_identity else {
+        return Ok(CommitIdentity::default());
+    };
+    let selected = CommitIdentity {
+        name: identity.name.clone(),
+        email: identity.email.clone(),
+        account_id: Some(account.id.clone()),
+    };
+    selected.validate()?;
+    Ok(selected)
+}
+
+async fn selected_commit_identity(
+    owner: &ProviderAccountStore,
+    selector: &str,
+) -> Result<CommitIdentity, briareus_hand_core::HandError> {
+    let accounts = owner.list().await.map_err(|_| {
+        briareus_hand_core::HandError::Runtime("owner-local Git account unavailable")
+    })?;
+    let selected: Vec<_> = accounts
+        .into_iter()
+        .filter(|account| account.id == selector || account.alias == selector)
+        .collect();
+    let [account] = selected.as_slice() else {
+        return Err(briareus_hand_core::HandError::AccountUnavailable);
+    };
+    if !account.enabled {
+        return Err(briareus_hand_core::HandError::AccountUnavailable);
+    }
+    bound_commit_identity(account)
+}
+
+async fn current_provider_git_policy(
+    owner: &ProviderAccountStore,
+    provider: Provider,
+    account_id: Option<&str>,
+) -> Result<RuntimePolicy, briareus_hand_core::HandError> {
+    if owner.provider_hand() != expected_git_provider_hand(provider) {
+        return Err(briareus_hand_core::HandError::Configuration);
+    }
+    let stored = owner.git_policy().await.map_err(|_| {
+        briareus_hand_core::HandError::Runtime("owner-local Git policy unavailable")
+    })?;
+    let mut policy = git_policy_from_provider_accounts(stored);
+    if let Some(selector) = account_id.filter(|id| !id.is_empty()) {
+        policy.commit_identity = selected_commit_identity(owner, selector).await?;
+    }
+    Ok(policy)
+}
+
+impl PolicyClient {
+    /// Local development has no account authority and never falls back to admin HTTP.
     pub fn local_unavailable() -> Self {
         Self {
-            http: None,
             owner: None,
+            #[cfg(debug_assertions)]
+            fixture: None,
         }
     }
 
-    pub fn from_owner(owner: OwnerStore) -> Self {
+    pub fn from_provider_accounts(owner: ProviderAccountStore) -> Self {
         Self {
-            http: None,
             owner: Some(owner),
+            #[cfg(debug_assertions)]
+            fixture: None,
+        }
+    }
+
+    /// Available only in non-release debug builds for isolated synthetic MCP fixtures.
+    #[cfg(debug_assertions)]
+    pub fn fixture<F>(resolver: F) -> Self
+    where
+        F: Fn(Provider, Option<&str>) -> Result<RuntimePolicy, briareus_hand_core::HandError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self {
+            owner: None,
+            fixture: Some(std::sync::Arc::new(resolver)),
         }
     }
 
@@ -286,79 +367,12 @@ impl PolicyClient {
         account_id: Option<&str>,
     ) -> Result<RuntimePolicy, briareus_hand_core::HandError> {
         if let Some(owner) = &self.owner {
-            let expected = match provider {
-                Provider::GitHub => Owner::Github,
-                Provider::GitLab => Owner::Gitlab,
-            };
-            if owner.owner() != expected {
-                return Err(briareus_hand_core::HandError::Configuration);
-            }
-            let stored = owner.git_policy().await.map_err(|_| {
-                briareus_hand_core::HandError::Runtime("owner-local Git policy unavailable")
-            })?;
-            let mut policy = RuntimePolicy {
-                local_first_guidance: stored.local_first_guidance,
-                local_git_transport_enabled: stored.local_git_transport_enabled,
-                remote_source_mutations_enabled: stored.remote_source_mutations_enabled,
-                commit_identity: CommitIdentity::default(),
-            };
-            if let Some(id) = account_id.filter(|id| !id.is_empty()) {
-                let selected: Vec<_> = owner
-                    .list()
-                    .await
-                    .map_err(|_| {
-                        briareus_hand_core::HandError::Runtime(
-                            "owner-local Git account unavailable",
-                        )
-                    })?
-                    .into_iter()
-                    .filter(|a| a.id == id || a.alias == id)
-                    .collect();
-                if selected.len() != 1 || !selected[0].enabled {
-                    return Err(briareus_hand_core::HandError::AccountUnavailable);
-                }
-                if let Some(identity) = &selected[0].commit_identity {
-                    policy.commit_identity = CommitIdentity {
-                        name: identity.name.clone(),
-                        email: identity.email.clone(),
-                        account_id: Some(selected[0].id.clone()),
-                    };
-                    policy.commit_identity.validate()?;
-                }
-            }
-            return Ok(policy);
+            return current_provider_git_policy(owner, provider, account_id).await;
         }
-        // Request the extended projection explicitly. Older Panels return the
-        // legacy flags and therefore retain automatic identity during rollout.
-        let mut query = vec![("include_commit_identity", "true")];
-        if let Some(id) = account_id {
-            query.push(("account_id", id));
+        #[cfg(debug_assertions)]
+        if let Some(resolver) = &self.fixture {
+            return resolver(provider, account_id);
         }
-        let data = self
-            .http
-            .as_ref()
-            .ok_or(briareus_hand_core::HandError::Configuration)?
-            .json(
-                reqwest::Method::GET,
-                &["internal", "runtime-settings", provider.id()],
-                &query,
-                None,
-            )
-            .await?;
-        let policy: RuntimePolicy = serde_json::from_value(data)
-            .map_err(|_| briareus_hand_core::HandError::InvalidResponse)?;
-        policy.commit_identity.validate()?;
-        // During rolling upgrades the old API may return a provider-wide
-        // pair. Never apply a nonempty unbound identity to an account.
-        if account_id.is_some_and(|id| !id.is_empty())
-            && policy.commit_identity.account_id.is_none()
-            && policy.commit_identity.configured().is_some()
-        {
-            return Err(briareus_hand_core::HandError::Invalid(
-                "account-specific commit identity unavailable; retry after Control Panel update"
-                    .into(),
-            ));
-        }
-        Ok(policy)
+        Err(briareus_hand_core::HandError::Configuration)
     }
 }

@@ -59,83 +59,64 @@ pub struct PageConnection {
     monitored: Arc<AtomicBool>,
     monitor_started: AtomicBool,
 }
-impl PageConnection {
-    pub async fn attach(cdp: Cdp, target_id: String, deadline: Duration) -> Result<Arc<Self>> {
-        tokio::spawn(async move {
-            // The transport owns late attachment cleanup. A renderer-local
-            // timeout must not tear down the browser-wide connection.
-            let mut target_events = cdp.target_events();
-            let id = cdp.attach(&target_id, deadline).await?;
-            let connection = Arc::new(Self {
-                cdp,
-                id,
-                timeout: deadline,
-                operation: Arc::new(Mutex::new(())),
-                target_gone: AtomicBool::new(false),
-                session_lost: AtomicBool::new(false),
-                monitor: CancellationToken::new(),
-                monitored: Arc::new(AtomicBool::new(false)),
-                monitor_started: AtomicBool::new(false),
-            });
-            let weak = Arc::downgrade(&connection);
-            let cdp = connection.cdp.clone();
-            let cancel = connection.monitor.clone();
-            let session_id = connection.id.clone();
-            tokio::spawn(async move {
-                loop {
-                    let event = tokio::select! {
-                        _ = cancel.cancelled() => break,
-                        _ = cdp.closed() => break,
-                        event = target_events.recv() => event,
-                    };
-                    let lost = match event {
-                        Ok(e) => match e.method.as_str() {
-                            "Target.detachedFromTarget" => e.params["sessionId"] == session_id,
-                            "Target.targetDestroyed" | "Target.targetCrashed" => {
-                                e.params["targetId"] == target_id
-                            }
-                            "Inspector.detached" | "Inspector.targetCrashed" => {
-                                e.session_id.as_deref() == Some(session_id.as_str())
-                            }
-                            _ => false,
-                        },
-                        // A missing lifecycle signal makes this attachment
-                        // uncertain; invalidate only the local page session.
-                        Err(_) => true,
-                    };
-                    if lost {
-                        if let Some(page) = weak.upgrade() {
-                            page.session_lost.store(true, Ordering::Release);
-                            page.monitored.store(false, Ordering::Release);
-                            page.monitor.cancel();
-                        }
-                        break;
-                    }
-                }
-            });
-            let session = connection.operation().await;
-            session.call("Page.enable", json!({})).await?;
-            session.call("Network.enable", json!({})).await?;
-            session
-                .call("Page.setLifecycleEventsEnabled", json!({"enabled":true}))
-                .await?;
-            drop(session);
-            Ok(connection)
-        })
-        .await
-        .map_err(|_| PageError::Worker)?
+struct DetachObserver {
+    page: std::sync::Weak<PageConnection>,
+    cdp: Cdp,
+    cancel: CancellationToken,
+    events: broadcast::Receiver<Event>,
+    target_id: String,
+    session_id: String,
+}
+
+impl DetachObserver {
+    fn start(page: &Arc<PageConnection>, target_id: String, events: broadcast::Receiver<Event>) {
+        let observer = Self {
+            page: Arc::downgrade(page),
+            cdp: page.cdp.clone(),
+            cancel: page.monitor.clone(),
+            events,
+            target_id,
+            session_id: page.id.clone(),
+        };
+        tokio::spawn(observer.watch());
     }
-    /// Track trusted user interaction without exposing page contents.
-    /// A failed or lagged observer must never allow an idle close.
-    pub async fn monitor_activity(&self, tabs: Tabs, target: String) -> Result<()> {
-        if self.monitor_started.swap(true, Ordering::AcqRel) {
-            return Ok(());
+
+    fn lost(&self, result: std::result::Result<Event, broadcast::error::RecvError>) -> bool {
+        let Ok(event) = result else {
+            return true;
+        };
+        match event.method.as_str() {
+            "Target.detachedFromTarget" => event.params["sessionId"] == self.session_id,
+            "Target.targetDestroyed" | "Target.targetCrashed" => {
+                event.params["targetId"] == self.target_id
+            }
+            "Inspector.detached" | "Inspector.targetCrashed" => {
+                event.session_id.as_deref() == Some(self.session_id.as_str())
+            }
+            _ => false,
         }
-        let binding = format!("__briareusActivity_{}", uuid::Uuid::new_v4().simple());
-        let mut events = self.cdp.events();
-        let name = json!(binding);
-        let source = format!(
-            r#"(() => {{
+    }
+
+    async fn watch(mut self) {
+        loop {
+            let result = tokio::select! {
+                _ = self.cancel.cancelled() => break,
+                _ = self.cdp.closed() => break,
+                event = self.events.recv() => event,
+            };
+            if self.lost(result) {
+                if let Some(page) = self.page.upgrade() {
+                    page.invalidate_attachment();
+                }
+                break;
+            }
+        }
+    }
+}
+
+fn activity_script(binding: &str) -> String {
+    format!(
+        r#"(() => {{
             let last = -1000;
             for (const event of ['pointerdown','keydown','input','wheel']) {{
                 addEventListener(event, e => {{
@@ -145,8 +126,114 @@ impl PageConnection {
                 }}, {{capture:true, passive:true}});
             }}
         }})()"#,
-            name
-        );
+        json!(binding)
+    )
+}
+
+struct ActivityObserver {
+    cdp: Cdp,
+    session_id: String,
+    cancel: CancellationToken,
+    monitored: Arc<AtomicBool>,
+    events: broadcast::Receiver<Event>,
+    tabs: Tabs,
+    target: String,
+    binding: String,
+}
+
+impl ActivityObserver {
+    fn new(
+        page: &PageConnection,
+        tabs: Tabs,
+        target: String,
+        binding: String,
+        events: broadcast::Receiver<Event>,
+    ) -> Self {
+        Self {
+            cdp: page.cdp.clone(),
+            session_id: page.id.clone(),
+            cancel: page.monitor.clone(),
+            monitored: page.monitored.clone(),
+            events,
+            tabs,
+            target,
+            binding,
+        }
+    }
+
+    fn observed(&self, event: &Event) -> bool {
+        event.session_id.as_deref() == Some(self.session_id.as_str())
+            && ((event.method == "Runtime.bindingCalled" && event.params["name"] == self.binding)
+                || event.method == "Page.frameNavigated")
+    }
+
+    async fn watch(mut self) {
+        loop {
+            let event = tokio::select! {
+                _ = self.cancel.cancelled() => break,
+                _ = self.cdp.closed() => break,
+                event = self.events.recv() => event,
+            };
+            match event {
+                Ok(event) if self.observed(&event) => self.tabs.touch(&self.target),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        // A lagged observer must never grant an unverified idle close.
+        self.monitored.store(false, Ordering::Release);
+        self.tabs.touch(&self.target);
+    }
+}
+
+impl PageConnection {
+    fn from_attachment(cdp: Cdp, id: String, timeout: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            cdp,
+            id,
+            timeout,
+            operation: Arc::new(Mutex::new(())),
+            target_gone: AtomicBool::new(false),
+            session_lost: AtomicBool::new(false),
+            monitor: CancellationToken::new(),
+            monitored: Arc::new(AtomicBool::new(false)),
+            monitor_started: AtomicBool::new(false),
+        })
+    }
+
+    fn invalidate_attachment(&self) {
+        self.session_lost.store(true, Ordering::Release);
+        self.monitored.store(false, Ordering::Release);
+        self.monitor.cancel();
+    }
+
+    async fn configure_attachment(self: &Arc<Self>) -> Result<()> {
+        let session = self.operation().await;
+        session.call("Page.enable", json!({})).await?;
+        session.call("Network.enable", json!({})).await?;
+        session
+            .call("Page.setLifecycleEventsEnabled", json!({"enabled":true}))
+            .await?;
+        Ok(())
+    }
+
+    async fn attach_owned(cdp: Cdp, target_id: String, deadline: Duration) -> Result<Arc<Self>> {
+        // Listen before attach; otherwise an early detach could be missed.
+        let events = cdp.target_events();
+        let id = cdp.attach(&target_id, deadline).await?;
+        let page = Self::from_attachment(cdp, id, deadline);
+        DetachObserver::start(&page, target_id, events);
+        page.configure_attachment().await?;
+        Ok(page)
+    }
+
+    pub async fn attach(cdp: Cdp, target_id: String, deadline: Duration) -> Result<Arc<Self>> {
+        // Spawn the owner task so cancellation cannot abandon a late attachment.
+        tokio::spawn(Self::attach_owned(cdp, target_id, deadline))
+            .await
+            .map_err(|_| PageError::Worker)?
+    }
+    async fn enable_activity_binding(&self, binding: &str) -> Result<()> {
         self.cdp
             .call_session(Some(&self.id), "Runtime.enable", json!({}), self.timeout)
             .await?;
@@ -158,6 +245,10 @@ impl PageConnection {
                 self.timeout,
             )
             .await?;
+        Ok(())
+    }
+
+    async fn install_activity_script(&self, binding: &str, source: &str) -> Result<()> {
         self.cdp
             .call_session(
                 Some(&self.id),
@@ -166,28 +257,23 @@ impl PageConnection {
                 self.timeout,
             )
             .await?;
-        let cdp = self.cdp.clone();
-        let id = self.id.clone();
-        let cancel = self.monitor.clone();
-        let monitored = self.monitored.clone();
-        monitored.store(true, Ordering::Release);
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _=cancel.cancelled()=>break,
-                    _=cdp.closed()=>break,
-                    event=events.recv()=>match event {
-                        Ok(e) if e.session_id.as_deref()==Some(&id) &&
-                            (e.method=="Runtime.bindingCalled" && e.params["name"]==binding ||
-                             e.method=="Page.frameNavigated") => tabs.touch(&target),
-                        Ok(_)=>{},
-                        Err(_)=>break,
-                    }
-                }
-            }
-            monitored.store(false, Ordering::Release);
-            tabs.touch(&target);
-        });
+        Ok(())
+    }
+
+    /// Trusted user activity is observed without exposing page contents.
+    /// A failed or lagged observer must never allow an idle close.
+    pub async fn monitor_activity(&self, tabs: Tabs, target: String) -> Result<()> {
+        if self.monitor_started.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let binding = format!("__briareusActivity_{}", uuid::Uuid::new_v4().simple());
+        let events = self.cdp.events();
+        let source = activity_script(&binding);
+        self.enable_activity_binding(&binding).await?;
+        self.install_activity_script(&binding, &source).await?;
+        self.monitored.store(true, Ordering::Release);
+        let observer = ActivityObserver::new(self, tabs, target, binding, events);
+        tokio::spawn(observer.watch());
         Ok(())
     }
     pub fn activity_monitored(&self) -> bool {
@@ -246,6 +332,145 @@ pub struct PageSession {
     _connection: Arc<PageConnection>,
     _guard: OwnedMutexGuard<()>,
 }
+fn snapshot_expression(text_limit: usize, element_limit: usize) -> Result<String> {
+    let limits = serde_json::to_string(&json!({
+        "textLimit": text_limit,
+        "elementLimit": element_limit,
+    }))
+    .map_err(|_| PageError::Input)?;
+    Ok(format!(
+        "({})({})",
+        include_str!("scripts/snapshot.js"),
+        limits
+    ))
+}
+
+fn screenshot_extent(content: &Value, key: &str) -> Result<f64> {
+    content[key]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0. && *value <= 32768.)
+        .ok_or(PageError::Protocol)
+}
+
+fn screenshot_clip(metrics: &Value) -> Result<Value> {
+    let content = &metrics["cssContentSize"];
+    let width = screenshot_extent(content, "width")?;
+    let height = screenshot_extent(content, "height")?;
+    if width * height > 100_000_000. {
+        return Err(PageError::Input);
+    }
+    Ok(json!({
+        "x":content["x"].as_f64().unwrap_or(0.),
+        "y":content["y"].as_f64().unwrap_or(0.),
+        "width":width,"height":height,"scale":1
+    }))
+}
+
+fn document_response<'a>(event: &'a Event, frame: &str) -> Option<(&'a str, Option<f64>)> {
+    if event.method != "Network.responseReceived"
+        || event.params["frameId"] != frame
+        || event.params["type"] != "Document"
+    {
+        return None;
+    }
+    Some((
+        event.params["loaderId"].as_str()?,
+        event.params["response"]["status"].as_f64(),
+    ))
+}
+
+fn loaded_frame<'a>(event: &'a Event, frame: &str) -> Option<&'a str> {
+    (event.method == "Page.lifecycleEvent"
+        && event.params["frameId"] == frame
+        && event.params["name"] == "DOMContentLoaded")
+        .then(|| event.params["loaderId"].as_str())
+        .flatten()
+}
+
+fn prior_history_entry(history: &Value) -> Result<Option<i64>> {
+    let index = history["currentIndex"]
+        .as_u64()
+        .ok_or(PageError::Protocol)? as usize;
+    if index == 0 {
+        return Ok(None);
+    }
+    history["entries"]
+        .as_array()
+        .and_then(|items| items.get(index - 1))
+        .and_then(|entry| entry["id"].as_i64())
+        .map(Some)
+        .ok_or(PageError::Protocol)
+}
+
+fn root_navigation_ids(frame: &Value) -> Result<(String, String)> {
+    let root = &frame["frameTree"]["frame"];
+    let id = root["id"].as_str().ok_or(PageError::Protocol)?.to_owned();
+    let previous = root["loaderId"].as_str().unwrap_or("").to_owned();
+    Ok((id, previous))
+}
+
+fn sanitized_navigation_error(raw: &str) -> String {
+    let code = raw.strip_prefix("net::ERR_").filter(|value| {
+        !value.is_empty()
+            && value.len() <= 80
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+    });
+    code.map(|value| format!("net::ERR_{value}"))
+        .unwrap_or_else(|| "Chromium rejected navigation".into())
+}
+
+fn committed_new_tab_url(value: &str) -> bool {
+    matches!(
+        value,
+        "chrome://newtab/" | "chrome://new-tab-page/" | "chrome://new-tab-page-third-party/"
+    )
+}
+
+fn snapshot_value(reply: &Value) -> Result<Value> {
+    if reply.get("exceptionDetails").is_some() {
+        return Err(PageError::Evaluation);
+    }
+    reply
+        .get("result")
+        .and_then(|value| value.get("value"))
+        .cloned()
+        .ok_or(PageError::Protocol)
+}
+
+fn navigation_error(reply: &Value) -> Option<&str> {
+    reply
+        .get("errorText")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+fn navigation_target(reply: &Value) -> Result<(&str, Option<&str>)> {
+    let frame = reply
+        .get("frameId")
+        .and_then(Value::as_str)
+        .ok_or(PageError::Protocol)?;
+    Ok((frame, reply.get("loaderId").and_then(Value::as_str)))
+}
+
+fn track_document_response(
+    responses: &mut std::collections::BTreeMap<String, u16>,
+    event: &Event,
+    frame: &str,
+    previous: &str,
+) -> Result<()> {
+    if let Some((loader, Some(status))) = document_response(event, frame)
+        && loader != previous
+    {
+        if responses.len() >= 32 {
+            return Err(PageError::EventLoss);
+        }
+        responses.insert(loader.into(), status as u16);
+    }
+    Ok(())
+}
+
 impl PageSession {
     pub fn session_id(&self) -> &str {
         &self.id
@@ -304,61 +529,52 @@ impl PageSession {
         ))
         .await
     }
+    async fn await_new_tab_document(&mut self, until: Instant) -> Result<bool> {
+        let until = until.min(Instant::now() + Duration::from_secs(2));
+        loop {
+            let tree = self
+                .call_until("Page.getFrameTree", json!({}), until)
+                .await?;
+            if tree["frameTree"]["frame"]["url"]
+                .as_str()
+                .is_some_and(committed_new_tab_url)
+            {
+                return Ok(true);
+            }
+            if Instant::now() + Duration::from_millis(50) >= until {
+                return Ok(false);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn rejected_navigation(
+        &mut self,
+        error: &str,
+        url: &str,
+        until: Instant,
+    ) -> Result<Option<u16>> {
+        let error = sanitized_navigation_error(error);
+        if error == "net::ERR_ABORTED"
+            && matches!(url, "chrome://newtab" | "chrome://newtab/")
+            && self.await_new_tab_document(until).await?
+        {
+            return Ok(None);
+        }
+        Err(PageError::Navigation(error))
+    }
+
     pub async fn navigate(&mut self, url: &str) -> Result<Option<u16>> {
         let until = Instant::now() + self.timeout;
         self.events = self.cdp.events();
         let reply = self
             .call_until("Page.navigate", json!({"url":url}), until)
             .await?;
-        if let Some(error) = reply
-            .get("errorText")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            // Retain only Chromium's bounded net error identifier, never
-            // provider text that might contain the navigated URL or secrets.
-            let code = error.strip_prefix("net::ERR_").filter(|s| {
-                s.len() <= 80
-                    && !s.is_empty()
-                    && s.bytes()
-                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-            });
-            let error = code
-                .map(|s| format!("net::ERR_{s}"))
-                .unwrap_or_else(|| "Chromium rejected navigation".into());
-            if error == "net::ERR_ABORTED" && matches!(url, "chrome://newtab" | "chrome://newtab/")
-            {
-                // Chromium can replace its internal New Tab document while
-                // aborting the provisional navigation. Require the committed
-                // NTP document; an ordinary aborted URL is still an error.
-                let check_until = until.min(Instant::now() + Duration::from_secs(2));
-                loop {
-                    let tree = self
-                        .call_until("Page.getFrameTree", json!({}), check_until)
-                        .await?;
-                    if tree["frameTree"]["frame"]["url"].as_str().is_some_and(|s| {
-                        matches!(
-                            s,
-                            "chrome://newtab/"
-                                | "chrome://new-tab-page/"
-                                | "chrome://new-tab-page-third-party/"
-                        )
-                    }) {
-                        return Ok(None);
-                    }
-                    if Instant::now() + Duration::from_millis(50) >= check_until {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            }
-            return Err(PageError::Navigation(error));
+        if let Some(error) = navigation_error(&reply) {
+            return self.rejected_navigation(error, url, until).await;
         }
-        let frame = reply
-            .get("frameId")
-            .and_then(Value::as_str)
-            .ok_or(PageError::Protocol)?;
-        let Some(loader) = reply.get("loaderId").and_then(Value::as_str) else {
+        let (frame, loader) = navigation_target(&reply)?;
+        let Some(loader) = loader else {
             // Same-document navigation does not create a loader.
             return Ok(None);
         };
@@ -378,33 +594,15 @@ impl PageSession {
     }
     pub async fn back(&mut self) -> Result<()> {
         let until = Instant::now() + self.timeout;
-        let history = self
-            .call_until("Page.getNavigationHistory", json!({}), until)
-            .await?;
-        let index = history["currentIndex"]
-            .as_u64()
-            .ok_or(PageError::Protocol)? as usize;
-        if index == 0 {
+        let Some(entry) = self.previous_history_entry(until).await? else {
             return Ok(());
-        }
-        let entry = history["entries"]
-            .as_array()
-            .and_then(|a| a.get(index - 1))
-            .and_then(|e| e["id"].as_i64())
-            .ok_or(PageError::Protocol)?;
+        };
         let frame = self
             .call_until("Page.getFrameTree", json!({}), until)
             .await?;
-        let root = &frame["frameTree"]["frame"];
-        let frame_id = root["id"].as_str().ok_or(PageError::Protocol)?.to_owned();
-        let previous = root["loaderId"].as_str().unwrap_or("").to_owned();
+        let (frame_id, previous) = root_navigation_ids(&frame)?;
         self.events = self.cdp.events();
-        self.call_until(
-            "Page.navigateToHistoryEntry",
-            json!({"entryId":entry}),
-            until,
-        )
-        .await?;
+        self.navigate_history_entry(entry, until).await?;
         self.wait_new_document(&frame_id, &previous, until).await?;
         Ok(())
     }
@@ -435,21 +633,12 @@ impl PageSession {
         let mut status = None;
         loop {
             let event = self.next_event(until).await?;
-            let p = &*event.params;
-            if event.method == "Network.responseReceived"
-                && p["frameId"] == frame
-                && p["loaderId"] == loader
-                && p["type"] == "Document"
+            if let Some((observed, code)) = document_response(&event, frame)
+                && observed == loader
             {
-                status = p["response"]["status"]
-                    .as_f64()
-                    .and_then(|v| u16::try_from(v as u64).ok());
+                status = code.and_then(|value| u16::try_from(value as u64).ok());
             }
-            if event.method == "Page.lifecycleEvent"
-                && p["frameId"] == frame
-                && p["loaderId"] == loader
-                && p["name"] == "DOMContentLoaded"
-            {
+            if loaded_frame(&event, frame) == Some(loader) {
                 return Ok(status);
             }
         }
@@ -460,31 +649,14 @@ impl PageSession {
         previous: &str,
         until: Instant,
     ) -> Result<Option<u16>> {
-        // Unlike Page.navigate, reload/history navigation returns no loader ID.
-        // Track the first committed document response and its load event.
         let mut responses = std::collections::BTreeMap::<String, u16>::new();
         loop {
             let event = self.next_event(until).await?;
-            let p = &*event.params;
-            if event.method == "Page.navigatedWithinDocument" && p["frameId"] == frame {
+            if event.method == "Page.navigatedWithinDocument" && event.params["frameId"] == frame {
                 return Ok(None);
             }
-            if event.method == "Network.responseReceived"
-                && p["frameId"] == frame
-                && p["type"] == "Document"
-                && let (Some(loader), Some(status)) =
-                    (p["loaderId"].as_str(), p["response"]["status"].as_f64())
-                && loader != previous
-            {
-                if responses.len() >= 32 {
-                    return Err(PageError::EventLoss);
-                }
-                responses.insert(loader.into(), status as u16);
-            }
-            if event.method == "Page.lifecycleEvent"
-                && p["frameId"] == frame
-                && p["name"] == "DOMContentLoaded"
-                && let Some(loader) = p["loaderId"].as_str()
+            track_document_response(&mut responses, &event, frame, previous)?;
+            if let Some(loader) = loaded_frame(&event, frame)
                 && loader != previous
             {
                 return Ok(responses.get(loader).copied());
@@ -516,19 +688,14 @@ impl PageSession {
     }
     pub async fn frame_ids(&self) -> Result<Vec<String>> {
         let response = self.call("Page.getFrameTree", json!({})).await?;
-        let root = &response["frameTree"];
-        let mut pending = vec![root];
+        let mut pending = vec![&response["frameTree"]];
         let mut ids = Vec::new();
         while let Some(frame) = pending.pop() {
             if ids.len() >= 1024 {
                 return Err(PageError::Protocol);
             }
-            ids.push(
-                frame["frame"]["id"]
-                    .as_str()
-                    .ok_or(PageError::Protocol)?
-                    .to_owned(),
-            );
+            let id = frame["frame"]["id"].as_str().ok_or(PageError::Protocol)?;
+            ids.push(id.to_owned());
             if let Some(children) = frame["childFrames"].as_array() {
                 pending.extend(children);
             }
@@ -537,28 +704,13 @@ impl PageSession {
     }
     pub async fn screenshot(cdp: &Cdp, deadline: Duration, full_page: bool) -> Result<Vec<u8>> {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
-        // A screenshot owns an independent page CDP connection. The shared
-        // browser control socket also carries target inventory, downloads and
-        // other sessions; large image replies must not contend with it.
         let mut params =
             json!({"format":"png","fromSurface":true,"captureBeyondViewport":full_page});
         if full_page {
             let metrics = cdp
                 .call("Page.getLayoutMetrics", json!({}), deadline)
                 .await?;
-            let content = &metrics["cssContentSize"];
-            let width = content["width"]
-                .as_f64()
-                .filter(|v| v.is_finite() && *v > 0. && *v <= 32768.)
-                .ok_or(PageError::Protocol)?;
-            let height = content["height"]
-                .as_f64()
-                .filter(|v| v.is_finite() && *v > 0. && *v <= 32768.)
-                .ok_or(PageError::Protocol)?;
-            if width * height > 100_000_000. {
-                return Err(PageError::Input);
-            }
-            params["clip"] = json!({"x":content["x"].as_f64().unwrap_or(0.),"y":content["y"].as_f64().unwrap_or(0.),"width":width,"height":height,"scale":1});
+            params["clip"] = screenshot_clip(&metrics)?;
         }
         let response = cdp.call("Page.captureScreenshot", params, deadline).await?;
         let data = response["data"].as_str().ok_or(PageError::Protocol)?;
@@ -568,72 +720,107 @@ impl PageSession {
         }
         Ok(bytes)
     }
+    async fn wait_document_state(&mut self, expression: &str, until: Instant) -> Result<()> {
+        loop {
+            if self.evaluated_ready(expression, until).await? {
+                return Ok(());
+            }
+            if Instant::now() + Duration::from_millis(50) >= until {
+                return Err(PageError::LoadTimeout);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn current_frame_loader(&mut self, until: Instant) -> Result<(String, String)> {
+        let reply = self
+            .call_until("Page.getFrameTree", json!({}), until)
+            .await?;
+        let root = &reply["frameTree"]["frame"];
+        let frame = root["id"].as_str().ok_or(PageError::Protocol)?.to_owned();
+        let loader = root["loaderId"]
+            .as_str()
+            .ok_or(PageError::Protocol)?
+            .to_owned();
+        Ok((frame, loader))
+    }
+
+    async fn reset_lifecycle_events(&mut self, until: Instant) -> Result<()> {
+        self.events = self.cdp.events();
+        self.call_until(
+            "Page.setLifecycleEventsEnabled",
+            json!({"enabled":false}),
+            until,
+        )
+        .await?;
+        self.call_until(
+            "Page.setLifecycleEventsEnabled",
+            json!({"enabled":true}),
+            until,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn wait_network_idle(&mut self, until: Instant) -> Result<()> {
+        // Only Chromium's lifecycle signal proves network quiescence.
+        self.reset_lifecycle_events(until).await?;
+        let (frame, loader) = self.current_frame_loader(until).await?;
+        loop {
+            let event = self.next_event(until).await?;
+            if event.method == "Page.lifecycleEvent"
+                && event.params["frameId"] == frame
+                && event.params["loaderId"] == loader
+                && event.params["name"] == "networkIdle"
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    async fn previous_history_entry(&self, until: Instant) -> Result<Option<i64>> {
+        let history = self
+            .call_until("Page.getNavigationHistory", json!({}), until)
+            .await?;
+        prior_history_entry(&history)
+    }
+
+    async fn navigate_history_entry(&self, entry: i64, until: Instant) -> Result<()> {
+        self.call_until(
+            "Page.navigateToHistoryEntry",
+            json!({"entryId":entry}),
+            until,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn evaluated_ready(&self, expression: &str, until: Instant) -> Result<bool> {
+        let reply = self
+            .call_until(
+                "Runtime.evaluate",
+                json!({"expression":expression,"returnByValue":true}),
+                until,
+            )
+            .await?;
+        if reply.get("exceptionDetails").is_some() {
+            return Err(PageError::Evaluation);
+        }
+        Ok(reply["result"]["value"] == true)
+    }
+
     pub async fn wait(&mut self, state: &str, deadline: Duration) -> Result<()> {
         let until = Instant::now() + deadline;
         match state {
-            "load" | "domcontentloaded" => {
-                let expected = if state == "load" {
-                    "document.readyState === 'complete'"
-                } else {
-                    "document.readyState !== 'loading'"
-                };
-                loop {
-                    let reply = self
-                        .call_until(
-                            "Runtime.evaluate",
-                            json!({"expression":expected,"returnByValue":true}),
-                            until,
-                        )
-                        .await?;
-                    if reply.get("exceptionDetails").is_some() {
-                        return Err(PageError::Evaluation);
-                    }
-                    if reply["result"]["value"] == true {
-                        return Ok(());
-                    }
-                    if Instant::now() + Duration::from_millis(50) >= until {
-                        return Err(PageError::LoadTimeout);
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
+            "load" => {
+                self.wait_document_state("document.readyState === 'complete'", until)
+                    .await
             }
-            "networkidle" => {
-                // Chromium's lifecycle event is emitted after network
-                // quiescence. Request the current lifecycle snapshot rather
-                // than falsely treating document.readyState as network idle.
-                self.events = self.cdp.events();
-                self.call_until(
-                    "Page.setLifecycleEventsEnabled",
-                    json!({"enabled":false}),
-                    until,
-                )
-                .await?;
-                self.call_until(
-                    "Page.setLifecycleEventsEnabled",
-                    json!({"enabled":true}),
-                    until,
-                )
-                .await?;
-                let frames = self
-                    .call_until("Page.getFrameTree", json!({}), until)
-                    .await?;
-                let frame = frames["frameTree"]["frame"]["id"]
-                    .as_str()
-                    .ok_or(PageError::Protocol)?;
-                let loader = frames["frameTree"]["frame"]["loaderId"]
-                    .as_str()
-                    .ok_or(PageError::Protocol)?;
-                loop {
-                    let event = self.next_event(until).await?;
-                    if event.method == "Page.lifecycleEvent"
-                        && event.params["frameId"] == frame
-                        && event.params["loaderId"] == loader
-                        && event.params["name"] == "networkIdle"
-                    {
-                        return Ok(());
-                    }
-                }
+            "domcontentloaded" => {
+                self.wait_document_state("document.readyState !== 'loading'", until)
+                    .await
             }
+            "networkidle" => self.wait_network_idle(until).await,
             _ => Err(PageError::Input),
         }
     }
@@ -658,37 +845,67 @@ impl PageSession {
         if text_limit == 0 || element_limit == 0 {
             return Err(PageError::Input);
         }
-        // Snapshot operates on an independent page CDP socket while the Browser
-        // owner keeps its existing per-page activity/operation guard. This
-        // prevents large DOM replies or busy shared sessions from interfering
-        // with browser inventory, screencast and other independent targets.
-        let expression = format!(
-            "({})({})",
-            include_str!("scripts/snapshot.js"),
-            serde_json::to_string(&json!({
-                "textLimit": text_limit,
-                "elementLimit": element_limit,
-            }))
-            .map_err(|_| PageError::Input)?
-        );
+        // Independent page socket; browser owner retains per-page lock.
+        let expression = snapshot_expression(text_limit, element_limit)?;
         let reply = cdp
             .call(
                 "Runtime.evaluate",
                 json!({
-                    "expression": expression,
-                    "returnByValue": true,
-                    "awaitPromise": true,
+                    "expression":expression,"returnByValue":true,"awaitPromise":true
                 }),
                 deadline,
             )
             .await?;
-        if reply.get("exceptionDetails").is_some() {
-            return Err(PageError::Evaluation);
-        }
-        reply
-            .get("result")
-            .and_then(|value| value.get("value"))
-            .cloned()
-            .ok_or(PageError::Protocol)
+        snapshot_value(&reply)
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+
+    #[test]
+    fn navigation_errors_do_not_expose_destination_or_provider_text() {
+        assert_eq!(
+            sanitized_navigation_error("net::ERR_CONNECTION_REFUSED"),
+            "net::ERR_CONNECTION_REFUSED"
+        );
+        assert_eq!(
+            sanitized_navigation_error("net::ERR_name_and_secret"),
+            "Chromium rejected navigation"
+        );
+        assert_eq!(
+            sanitized_navigation_error("customer token:secret"),
+            "Chromium rejected navigation"
+        );
+        assert!(committed_new_tab_url("chrome://new-tab-page/"));
+        assert!(!committed_new_tab_url("https://example.test/"));
+    }
+
+    #[test]
+    fn snapshots_reject_runtime_exceptions_and_missing_values() {
+        assert!(matches!(
+            snapshot_value(&json!({"exceptionDetails":{"text":"sensitive"}})),
+            Err(PageError::Evaluation)
+        ));
+        let reply = json!({"result":{"value":{"text":"visible"}}});
+        assert_eq!(snapshot_value(&reply).unwrap()["text"], "visible");
+        assert!(matches!(
+            snapshot_value(&json!({"result":{}})),
+            Err(PageError::Protocol)
+        ));
+    }
+
+    #[test]
+    fn screenshot_clip_requires_bounded_positive_geometry() {
+        let good = json!({"cssContentSize":{"x":0,"y":1,"width":900,"height":600}});
+        assert_eq!(screenshot_clip(&good).unwrap()["width"], 900.);
+        let invalid = json!({"cssContentSize":{"width":900,"height":0}});
+        assert!(matches!(
+            screenshot_clip(&invalid),
+            Err(PageError::Protocol)
+        ));
+        let excessive = json!({"cssContentSize":{"width":32768,"height":32768}});
+        assert!(matches!(screenshot_clip(&excessive), Err(PageError::Input)));
     }
 }

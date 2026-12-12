@@ -207,7 +207,7 @@ dependencies = [
  "axum",
  "briareus-hand-core",
  "briareus-mcp-runtime",
- "briareus-owner-accounts",
+ "briareus-provider-accounts",
  "fernet",
  "regex",
  "reqwest 0.12.28",
@@ -249,7 +249,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "briareus-owner-accounts"
+name = "briareus-provider-accounts"
 version = "0.1.0"
 dependencies = [
  "anyhow",

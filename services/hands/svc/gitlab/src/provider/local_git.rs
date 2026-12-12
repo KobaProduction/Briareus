@@ -2,8 +2,8 @@ use super::GitLab;
 use briareus_git::{
     domain::Provider,
     local_git::{
-        Authority, CheckoutAccess, LocalGit, LocalOperation, PushResult, basic_header, clone_url,
-        credential_url, valid_identity,
+        Authority, Checkout, CheckoutAccess, LocalGit, LocalOperation, Push, PushResult,
+        basic_header, clone_url, credential_url, valid_identity,
     },
     policy::CommitIdentity,
     read::selected_account,
@@ -36,94 +36,203 @@ fn git_signature(user: &Value) -> Result<(&str, &str), HandError> {
     Ok((name, email))
 }
 
-impl GitLab {
-    async fn authorize_checkout(
+struct LocalContext<'a> {
+    provider: &'a GitLab,
+    local: LocalGit<'a>,
+    account: Option<ResolvedAccount>,
+    identity: &'a CommitIdentity,
+    project: String,
+    base: String,
+    url: String,
+}
+
+impl<'a> LocalContext<'a> {
+    fn new(
+        provider: &'a GitLab,
+        account: Option<ResolvedAccount>,
+        identity: &'a CommitIdentity,
+        project: String,
+    ) -> Result<Self, HandError> {
+        let base = account
+            .as_ref()
+            .map(|account| account.base_url.as_str())
+            .unwrap_or("https://gitlab.com")
+            .trim_end_matches('/')
+            .to_owned();
+        let url = clone_url(&base, &project)?;
+        let local = local_checkout(provider)?;
+        Ok(Self {
+            provider,
+            local,
+            account,
+            identity,
+            project,
+            base,
+            url,
+        })
+    }
+
+    fn authenticated(&self) -> Result<&ResolvedAccount, HandError> {
+        let account = self.account.as_ref().ok_or(HandError::Forbidden)?;
+        self.identity.require_account(&account.id)?;
+        Ok(account)
+    }
+
+    fn checkout_header(&self) -> Result<String, HandError> {
+        self.account
+            .as_ref()
+            .map(scoped_checkout_header)
+            .transpose()
+            .map(|header| header.unwrap_or_default())
+    }
+
+    fn job_token(&self) -> bool {
+        self.account
+            .as_ref()
+            .is_some_and(|a| a.auth_type == "job_token")
+    }
+
+    async fn checkout(&self, v: Checkout) -> Result<Value, HandError> {
+        let header = self.checkout_header()?;
+        let scope = format!("{}/", self.base);
+        let mut result = self
+            .local
+            .checkout(
+                &v,
+                CheckoutAccess {
+                    url: &self.url,
+                    auth_scope: &scope,
+                    header: &header,
+                    fallback_without_auth: !self.job_token(),
+                },
+            )
+            .await?;
+        self.annotate_checkout(&mut result, &v);
+        Ok(result)
+    }
+
+    async fn signed_identity(
         &self,
-        local: &LocalGit<'_>,
         account: &ResolvedAccount,
-        project: &str,
-        checkout: (&str, &str),
-        url: &str,
-        identity: &CommitIdentity,
-    ) -> Result<Value, HandError> {
-        let (destination, remote) = checkout;
-        let http = self.client(account)?;
+    ) -> Result<(String, String), HandError> {
+        let http = self.provider.client(account)?;
         let user = http.json(Method::GET, &["user"], &[], None).await?;
-        // The configured pair can supply a missing provider email, but never
-        // substitute for a successful authenticated /user response.
+        // Never substitute configured identity for a failed or empty authenticated /user response.
         if user["username"]
             .as_str()
             .is_none_or(|name| name.trim().is_empty())
         {
             return Err(HandError::InvalidResponse);
         }
-        let (name, email) = match identity.configured() {
+        let (name, email) = match self.identity.configured() {
             Some(pair) => pair,
             None => git_signature(&user)?,
         };
-        let credential = credential_url(url, "oauth2", account.credential.trim())?;
-        let mut result = local
-            .authorize(
-                destination,
-                remote,
-                Authority {
-                    repository: project,
-                    account_id: &account.id,
-                    url,
-                    accepted: vec![url.into()],
-                    name,
-                    email,
-                    credential: &credential,
-                },
-            )
-            .await?;
-        result["git_identity"]["source"] = json!(if identity.configured().is_some() {
+        Ok((name.into(), email.into()))
+    }
+
+    async fn authorize(&self, destination: &str, remote: &str) -> Result<Value, HandError> {
+        let account = self.authenticated()?;
+        let (name, email) = self.signed_identity(account).await?;
+        let credential = credential_url(&self.url, "oauth2", account.credential.trim())?;
+        let authority = self.git_authority(account, &name, &email, &credential);
+        let mut result = self.local.authorize(destination, remote, authority).await?;
+        result["git_identity"]["source"] = json!(if self.identity.configured().is_some() {
             "account_settings"
         } else {
             "provider_account"
         });
         Ok(result)
     }
-    async fn push_selected(
-        &self,
-        local: &LocalGit<'_>,
-        account: &ResolvedAccount,
-        project: &str,
-        url: &str,
-        v: &briareus_git::local_git::Push,
-        identity: &CommitIdentity,
-    ) -> Result<Value, HandError> {
-        // Selected account resolution and credential refresh happen before
-        // a push; no stale account ID in common Git state can block it.
-        self.authorize_checkout(
-            local,
-            account,
-            project,
-            (&v.destination, &v.remote),
-            url,
-            identity,
-        )
-        .await?;
-        match local.push(v, &account.id, project, url, false).await? {
+
+    async fn push(&self, v: Push) -> Result<Value, HandError> {
+        let account = self.authenticated()?;
+        // Refresh the currently selected GitLab account's credentials and verified
+        // commit identity before every push, never reusing an old checkout account.
+        self.authorize(&v.destination, &v.remote).await?;
+        match self
+            .local
+            .push(&v, &account.id, &self.project, &self.url, false)
+            .await?
+        {
             PushResult::Done(result) => Ok(result),
-            PushResult::RefreshRequired => {
-                self.authorize_checkout(
-                    local,
-                    account,
-                    project,
-                    (&v.destination, &v.remote),
-                    url,
-                    identity,
-                )
-                .await?;
-                match local.push(v, &account.id, project, url, true).await? {
-                    PushResult::Done(result) => Ok(result),
-                    PushResult::RefreshRequired => Err(HandError::Forbidden),
-                }
-            }
+            PushResult::RefreshRequired => self.refresh_push(&v, account).await,
         }
     }
 
+    async fn refresh_push(&self, v: &Push, account: &ResolvedAccount) -> Result<Value, HandError> {
+        self.authorize(&v.destination, &v.remote).await?;
+        match self
+            .local
+            .push(v, &account.id, &self.project, &self.url, true)
+            .await?
+        {
+            PushResult::Done(result) => Ok(result),
+            PushResult::RefreshRequired => Err(HandError::Forbidden),
+        }
+    }
+}
+
+fn scoped_checkout_header(account: &ResolvedAccount) -> Result<String, HandError> {
+    let token = account.credential.trim();
+    match account.auth_type.as_str() {
+        "private_token" => Ok(basic_header("oauth2", token)),
+        "bearer" => Ok(format!("Authorization: Bearer {token}")),
+        "job_token" => Ok(basic_header("gitlab-ci-token", token)),
+        _ => Err(HandError::Forbidden),
+    }
+}
+
+fn local_checkout(provider: &GitLab) -> Result<LocalGit<'_>, HandError> {
+    let root = provider
+        .workspace_root
+        .as_deref()
+        .unwrap_or(Path::new("/workspace"));
+    Ok(
+        LocalGit::new(root, Provider::GitLab, &provider.protected_branches)?
+            .with_server_push(provider.server_push.as_ref()),
+    )
+}
+
+impl LocalContext<'_> {
+    fn annotate_checkout(&self, result: &mut Value, v: &Checkout) {
+        let job = self.job_token();
+        if job {
+            result["access_mode"] = json!("ci_job_token");
+        }
+        if job && v.mode.trim().eq_ignore_ascii_case("git") {
+            result["local_git_hint"] = json!(
+                "CI job token checkout is read-only in Briareus; select an authorized persistent account before local author/committer authorization or push."
+            );
+        }
+        result["project"] = json!(self.project);
+        result["profile_id"] = json!(
+            self.account
+                .as_ref()
+                .map(|account| account.id.as_str())
+                .unwrap_or("public")
+        );
+    }
+
+    fn git_authority<'a>(
+        &'a self,
+        account: &'a ResolvedAccount,
+        name: &'a str,
+        email: &'a str,
+        credential: &'a str,
+    ) -> Authority<'a> {
+        Authority {
+            repository: &self.project,
+            account_id: &account.id,
+            url: &self.url,
+            accepted: vec![self.url.clone()],
+            name,
+            email,
+            credential,
+        }
+    }
+}
+impl GitLab {
     pub(super) async fn local_repository<D: AccountDirectory>(
         &self,
         directory: &D,
@@ -136,73 +245,11 @@ impl GitLab {
         }
         let account = selected_account(directory, op.account_id()).await?;
         super::require_job_operation(account.as_ref(), matches!(&op, LocalOperation::Checkout(_)))?;
-        let base = account
-            .as_ref()
-            .map(|a| a.base_url.as_str())
-            .unwrap_or("https://gitlab.com")
-            .trim_end_matches('/');
-        let url = clone_url(base, &project)?;
-        let root = self
-            .workspace_root
-            .as_deref()
-            .unwrap_or(Path::new("/workspace"));
-        let local = LocalGit::new(root, Provider::GitLab, &self.protected_branches)?
-            .with_server_push(self.server_push.as_ref());
+        let context = LocalContext::new(self, account, identity, project)?;
         match op {
-            LocalOperation::Checkout(v) => {
-                let header = match &account {
-                    None => String::new(),
-                    Some(a) => match a.auth_type.as_str() {
-                        "private_token" => basic_header("oauth2", a.credential.trim()),
-                        "bearer" => format!("Authorization: Bearer {}", a.credential.trim()),
-                        "job_token" => basic_header("gitlab-ci-token", a.credential.trim()),
-                        _ => return Err(HandError::Forbidden),
-                    },
-                };
-                let job_token = account.as_ref().is_some_and(|a| a.auth_type == "job_token");
-                let mut r = local
-                    .checkout(
-                        &v,
-                        CheckoutAccess {
-                            url: &url,
-                            auth_scope: &format!("{base}/"),
-                            header: &header,
-                            fallback_without_auth: !job_token,
-                        },
-                    )
-                    .await?;
-                if job_token {
-                    r["access_mode"] = json!("ci_job_token");
-                }
-                if job_token && v.mode.trim().eq_ignore_ascii_case("git") {
-                    r["local_git_hint"] = json!(
-                        "CI job token checkout is read-only in Briareus; select an authorized persistent account before local author/committer authorization or push."
-                    );
-                }
-                r["project"] = json!(project);
-                r["profile_id"] =
-                    json!(account.as_ref().map(|a| a.id.as_str()).unwrap_or("public"));
-                Ok(r)
-            }
-            LocalOperation::Authorize(v) => {
-                let account = account.ok_or(HandError::Forbidden)?;
-                identity.require_account(&account.id)?;
-                self.authorize_checkout(
-                    &local,
-                    &account,
-                    &project,
-                    (&v.destination, &v.remote),
-                    &url,
-                    identity,
-                )
-                .await
-            }
-            LocalOperation::Push(v) => {
-                let account = account.ok_or(HandError::Forbidden)?;
-                identity.require_account(&account.id)?;
-                self.push_selected(&local, &account, &project, &url, &v, identity)
-                    .await
-            }
+            LocalOperation::Checkout(v) => context.checkout(v).await,
+            LocalOperation::Authorize(v) => context.authorize(&v.destination, &v.remote).await,
+            LocalOperation::Push(v) => context.push(v).await,
         }
     }
 }

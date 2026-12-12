@@ -30,6 +30,23 @@ type Result<T> = std::result::Result<T, FileError>;
 pub struct Workspace {
     root: PathBuf,
 }
+fn canonical_component(current: &mut PathBuf, component: Component<'_>) -> Result<()> {
+    match component {
+        Component::CurDir => {}
+        Component::Normal(name) => {
+            current.push(name);
+            match fs::symlink_metadata(&current) {
+                Ok(_) => *current = current.canonicalize().map_err(|_| FileError::Path)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Err(FileError::Io),
+            }
+        }
+        Component::ParentDir if current.pop() => {}
+        _ => return Err(FileError::Path),
+    }
+    Ok(())
+}
+
 impl Workspace {
     pub fn new(root: &Path) -> Result<Self> {
         if !root.is_absolute() {
@@ -44,10 +61,26 @@ impl Workspace {
     pub fn root(&self) -> &Path {
         &self.root
     }
-    /// Accept the previous relative, virtual-root and mount-prefixed forms.
-    /// Normalize existing symlinks, reject traversal outside the mount and
-    /// repeated mount prefixes. For a missing suffix, canonicalize its
-    /// nearest existing ancestor instead of trusting a textual prefix.
+    fn resolve_relative(&self, relative: &Path) -> Result<PathBuf> {
+        let prefix = self.root.strip_prefix("/").map_err(|_| FileError::Path)?;
+        if relative.starts_with(prefix) {
+            return Err(FileError::Path);
+        }
+        let mut current = self.root.clone();
+        for part in relative.components() {
+            canonical_component(&mut current, part)?;
+            if !current.starts_with(&self.root) {
+                return Err(FileError::Path);
+            }
+        }
+        if current == self.root || current.starts_with(self.root.join(prefix)) {
+            return Err(FileError::Path);
+        }
+        Ok(current)
+    }
+
+    /// Normalize existing symlinks and reject traversal outside the mount.
+    /// A missing suffix is interpreted through its nearest existing ancestor.
     pub fn resolve(&self, value: &str) -> Result<PathBuf> {
         let raw = value.trim().replace('\\', "/");
         if raw.is_empty() || raw.contains('\0') {
@@ -57,37 +90,7 @@ impl Workspace {
         let relative = path
             .strip_prefix(&self.root)
             .unwrap_or_else(|_| Path::new(raw.trim_start_matches('/')));
-        let prefix = self.root.strip_prefix("/").map_err(|_| FileError::Path)?;
-        if relative.starts_with(prefix) {
-            return Err(FileError::Path);
-        }
-        let mut current = self.root.clone();
-        for part in relative.components() {
-            match part {
-                Component::CurDir => {}
-                Component::Normal(name) => {
-                    current.push(name);
-                    match fs::symlink_metadata(&current) {
-                        Ok(_) => current = current.canonicalize().map_err(|_| FileError::Path)?,
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                        Err(_) => return Err(FileError::Io),
-                    }
-                }
-                Component::ParentDir => {
-                    if current == self.root || !current.pop() {
-                        return Err(FileError::Path);
-                    }
-                }
-                _ => return Err(FileError::Path),
-            }
-            if !current.starts_with(&self.root) {
-                return Err(FileError::Path);
-            }
-        }
-        if current == self.root || current.starts_with(self.root.join(prefix)) {
-            return Err(FileError::Path);
-        }
-        Ok(current)
+        self.resolve_relative(relative)
     }
     pub fn existing_file(&self, value: &str) -> Result<PathBuf> {
         let path = self.resolve(value)?;
@@ -140,19 +143,20 @@ impl Workspace {
             "mime_type":mime_guess::from_path(&path).first_raw().unwrap_or("")
         }))
     }
-    pub fn publish(
-        &self,
-        value: &str,
-        source: impl Read,
-        overwrite: bool,
-        limit: u64,
-    ) -> Result<Value> {
-        let target = self.destination(value, overwrite)?;
+    fn publication_parent(target: &Path) -> Result<&Path> {
         let parent = target.parent().ok_or(FileError::Path)?;
         fs::create_dir_all(parent).map_err(|_| FileError::Io)?;
         if parent.canonicalize().map_err(|_| FileError::Io)? != parent {
             return Err(FileError::Path);
         }
+        Ok(parent)
+    }
+
+    fn stage_publication(
+        parent: &Path,
+        source: impl Read,
+        limit: u64,
+    ) -> Result<tempfile::NamedTempFile> {
         let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| FileError::Io)?;
         let copied = io::copy(&mut source.take(limit.saturating_add(1)), &mut temp)
             .map_err(|_| FileError::Io)?;
@@ -161,20 +165,43 @@ impl Workspace {
         }
         temp.flush().map_err(|_| FileError::Io)?;
         temp.as_file().sync_all().map_err(|_| FileError::Io)?;
-        if self.destination(value, overwrite)? != target {
-            return Err(FileError::Path);
-        }
+        Ok(temp)
+    }
+
+    fn persist_publication(
+        temp: tempfile::NamedTempFile,
+        target: &Path,
+        overwrite: bool,
+    ) -> Result<()> {
         if overwrite {
-            temp.persist(&target).map_err(|_| FileError::Io)?;
+            temp.persist(target).map_err(|_| FileError::Io)?;
         } else {
-            temp.persist_noclobber(&target).map_err(|e| {
-                if e.error.kind() == io::ErrorKind::AlreadyExists {
+            temp.persist_noclobber(target).map_err(|error| {
+                if error.error.kind() == io::ErrorKind::AlreadyExists {
                     FileError::Exists
                 } else {
                     FileError::Io
                 }
             })?;
         }
+        Ok(())
+    }
+
+    pub fn publish(
+        &self,
+        value: &str,
+        source: impl Read,
+        overwrite: bool,
+        limit: u64,
+    ) -> Result<Value> {
+        let target = self.destination(value, overwrite)?;
+        let parent = Self::publication_parent(&target)?;
+        let temp = Self::stage_publication(parent, source, limit)?;
+        // Recheck resolved target after creating the temporary file.
+        if self.destination(value, overwrite)? != target {
+            return Err(FileError::Path);
+        }
+        Self::persist_publication(temp, &target, overwrite)?;
         self.info(&target)
     }
     pub fn copy_completed(&self, source: &Path, value: &str, overwrite: bool) -> Result<Value> {
@@ -201,39 +228,50 @@ impl Workspace {
         Ok(result)
     }
 }
-pub fn download_filename(value: &str) -> String {
+fn cleaned_download_name(value: &str) -> String {
     let name = value.rsplit(['/', '\\']).next().unwrap_or("");
-    let clean: String = name
-        .chars()
-        .map(|c| {
-            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+    name.chars()
+        .map(|ch| {
+            if ch.is_control() || "<>:\"/\\|?*".contains(ch) {
                 '_'
             } else {
-                c
+                ch
             }
         })
-        .collect();
-    let clean = clean.trim_matches([' ', '.']);
-    let mut end = clean.len().min(200);
-    while !clean.is_char_boundary(end) {
+        .collect()
+}
+
+fn limited_download_name(value: &str) -> String {
+    let value = value.trim_matches([' ', '.']);
+    let mut end = value.len().min(200);
+    while !value.is_char_boundary(end) {
         end -= 1;
     }
     if end == 0 {
         "download".into()
     } else {
-        clean[..end].into()
+        value[..end].into()
     }
+}
+
+pub fn download_filename(value: &str) -> String {
+    limited_download_name(&cleaned_download_name(value))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn paths_and_atomic_publication() {
+    fn temporary_workspace() -> (tempfile::TempDir, Workspace, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("workspace");
         fs::create_dir(&root).unwrap();
         let store = Workspace::new(&root).unwrap();
+        (dir, store, root)
+    }
+
+    #[test]
+    fn paths_and_atomic_publication() {
+        let (dir, store, root) = temporary_workspace();
         let outside = dir.path().join("outside");
         fs::create_dir(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
@@ -246,6 +284,12 @@ mod tests {
         );
         let target = root.join("projects/x");
         assert_eq!(store.resolve(target.to_str().unwrap()).unwrap(), target);
+    }
+
+    #[test]
+    fn atomic_publication_preserves_contents_on_collision_and_size_limit() {
+        let (_dir, store, root) = temporary_workspace();
+        let target = root.join("projects/x");
         let info = store.publish("projects/x", &b"one"[..], false, 20).unwrap();
         assert_eq!(info["size_bytes"], 3);
         assert!(matches!(

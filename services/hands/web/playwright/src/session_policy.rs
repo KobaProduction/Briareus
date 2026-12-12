@@ -40,6 +40,21 @@ impl Default for Rights {
         }
     }
 }
+fn capability_allowed(rights: &Rights, operation: &str) -> bool {
+    match operation {
+        "run_code_unsafe" => {
+            rights.developer && rights.unsafe_code && rights.read && rights.interact
+        }
+        "evaluate" => rights.developer && rights.read && rights.interact,
+        "remote_file_upload" | "drop" => rights.files && rights.interact,
+        "remote_screenshot" | "console_messages" | "network_requests" | "network_request"
+        | "find" => rights.read,
+        "hover" | "drag" | "fill_form" | "handle_dialog" | "emulate_media" | "resize_window"
+        | "wait_for" => rights.interact,
+        _ => false,
+    }
+}
+
 impl Rights {
     pub fn allows(&self, tool: &str, operation: Option<&str>) -> bool {
         match tool {
@@ -50,18 +65,7 @@ impl Rights {
             | "browser_press"
             | "browser_select_option"
             | "browser_close_page" => self.interact,
-            "browser_capability" => match operation.unwrap_or("") {
-                "run_code_unsafe" => {
-                    self.developer && self.unsafe_code && self.read && self.interact
-                }
-                "evaluate" => self.developer && self.read && self.interact,
-                "remote_file_upload" | "drop" => self.files && self.interact,
-                "remote_screenshot" | "console_messages" | "network_requests"
-                | "network_request" | "find" => self.read,
-                "hover" | "drag" | "fill_form" | "handle_dialog" | "emulate_media"
-                | "resize_window" | "wait_for" => self.interact,
-                _ => false,
-            },
+            "browser_capability" => capability_allowed(self, operation.unwrap_or("")),
             _ => false,
         }
     }
@@ -173,6 +177,15 @@ impl Default for Configuration {
         }
     }
 }
+fn valid_session_guidance(value: &str) -> bool {
+    value.is_ascii()
+        && !value.trim().is_empty()
+        && value.len() <= 8192
+        && !value
+            .chars()
+            .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+}
+
 impl Configuration {
     pub fn validate(&self) -> Result<(), StoreError> {
         // Existing unnamed connector and named-session policy remain separate.
@@ -187,13 +200,7 @@ impl Configuration {
 
     fn validate_metadata(&self) -> Result<(), StoreError> {
         if self.revision < 1
-            || !self.prompt_english.is_ascii()
-            || self.prompt_english.trim().is_empty()
-            || self.prompt_english.len() > 8192
-            || self
-                .prompt_english
-                .chars()
-                .any(|c| c.is_control() && c != '\n' && c != '\t')
+            || !valid_session_guidance(&self.prompt_english)
             || self.sessions.len() > 64
             || self.creation_window_until.is_some_and(|until| until <= 0)
             || self.external_mcp_url.len() > 2048
@@ -305,152 +312,223 @@ pub enum Store {
     },
     Sqlite(SqlitePool),
 }
+fn setting(key: &str, default: &str) -> String {
+    env::var(key).unwrap_or_else(|_| default.into())
+}
+
+struct StoredConfiguration {
+    revision: i32,
+    payload: String,
+    lease: String,
+}
+
+impl StoredConfiguration {
+    fn decode(self) -> Result<Configuration, StoreError> {
+        let mut policy: Configuration =
+            serde_json::from_str(&self.payload).map_err(|_| StoreError::StoredPayloadInvalid)?;
+        policy.lease_policy =
+            serde_json::from_str(&self.lease).map_err(|_| StoreError::StoredPayloadInvalid)?;
+        policy
+            .validate()
+            .map_err(|_| StoreError::StoredPolicyInvalid)?;
+        if policy.revision != self.revision {
+            return Err(StoreError::StoredRevisionMismatch);
+        }
+        Ok(policy)
+    }
+}
+
+struct PreparedReplacement {
+    current: Configuration,
+    old_revision: i32,
+    json: String,
+    lease_json: String,
+}
+
+impl PreparedReplacement {
+    fn encode(current: Configuration, old_revision: i32) -> Result<Self, StoreError> {
+        // Old Hand images reject unknown top-level fields. Lease policy is
+        // held in a separate row but committed with the original revision.
+        let mut value = serde_json::to_value(&current).map_err(|_| StoreError::Invalid)?;
+        value
+            .as_object_mut()
+            .ok_or(StoreError::Invalid)?
+            .remove("lease_policy");
+        let json = serde_json::to_string(&value).map_err(|_| StoreError::Invalid)?;
+        let lease_json =
+            serde_json::to_string(&current.lease_policy).map_err(|_| StoreError::Invalid)?;
+        Ok(Self {
+            current,
+            old_revision,
+            json,
+            lease_json,
+        })
+    }
+}
+
 impl Store {
+    fn postgres_options(password: &str, port: u16) -> PgConnectOptions {
+        PgConnectOptions::new_without_pgpass()
+            .host(&setting("POSTGRES_HOST", "postgres"))
+            .port(port)
+            .username(&setting("POSTGRES_USERNAME", "postgres"))
+            .password(password)
+            .database(&setting("POSTGRES_DATABASE", "briareus"))
+    }
+
+    fn postgres_from_env() -> anyhow::Result<Self> {
+        let password = setting("POSTGRES_PASSWORD", "");
+        anyhow::ensure!(
+            !password.is_empty(),
+            "Playwright PostgreSQL password required"
+        );
+        let port: u16 = setting("POSTGRES_PORT", "5432").parse()?;
+        // Never block Internal Chromium startup on managed policy storage.
+        let pool = PgPoolOptions::new()
+            .max_connections(4)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_lazy_with(Self::postgres_options(&password, port));
+        Ok(Self::Postgres {
+            pool,
+            initialized: Arc::new(Mutex::new(false)),
+        })
+    }
+
+    async fn sqlite_from_env() -> anyhow::Result<Self> {
+        let path = setting("PLAYWRIGHT_SQLITE_PATH", "");
+        anyhow::ensure!(!path.is_empty(), "explicit Playwright SQLite path required");
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(5));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await?;
+        sqlx::raw_sql("CREATE TABLE IF NOT EXISTS playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
+            .execute(&pool).await?;
+        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1) ON CONFLICT(id) DO NOTHING")
+            .bind(serde_json::to_string(&Configuration::default())?)
+            .execute(&pool).await?;
+        Ok(Self::Sqlite(pool))
+    }
+
     pub async fn from_env() -> anyhow::Result<Self> {
-        let value = |k: &str, d: &str| env::var(k).unwrap_or_else(|_| d.into());
-        match value("PLAYWRIGHT_DATABASE_BACKEND", "postgresql").as_str() {
-            "postgresql" => {
-                let password = value("POSTGRES_PASSWORD", "");
-                anyhow::ensure!(
-                    !password.is_empty(),
-                    "Playwright PostgreSQL password required"
-                );
-                let port: u16 = value("POSTGRES_PORT", "5432").parse()?;
-                // Internal Chromium and the legacy External transport must not
-                // depend on the session policy database being reachable. The
-                // pool and schema are initialized on the first *managed*
-                // operation; that operation fails closed if storage is down.
-                let pool = PgPoolOptions::new()
-                    .max_connections(4)
-                    .acquire_timeout(Duration::from_secs(5))
-                    .connect_lazy_with(
-                        PgConnectOptions::new_without_pgpass()
-                            .host(&value("POSTGRES_HOST", "postgres"))
-                            .port(port)
-                            .username(&value("POSTGRES_USERNAME", "postgres"))
-                            .password(&password)
-                            .database(&value("POSTGRES_DATABASE", "briareus")),
-                    );
-                Ok(Self::Postgres {
-                    pool,
-                    initialized: Arc::new(Mutex::new(false)),
-                })
-            }
-            "sqlite" => {
-                let path = value("PLAYWRIGHT_SQLITE_PATH", "");
-                anyhow::ensure!(!path.is_empty(), "explicit Playwright SQLite path required");
-                let pool = SqlitePoolOptions::new()
-                    .max_connections(1)
-                    .connect_with(
-                        SqliteConnectOptions::new()
-                            .filename(path)
-                            .create_if_missing(true)
-                            .busy_timeout(Duration::from_secs(5)),
-                    )
-                    .await?;
-                sqlx::raw_sql("CREATE TABLE IF NOT EXISTS playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)").execute(&pool).await?;
-                sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1) ON CONFLICT(id) DO NOTHING")
-                    .bind(serde_json::to_string(&Configuration::default())?).execute(&pool).await?;
-                Ok(Self::Sqlite(pool))
-            }
+        match setting("PLAYWRIGHT_DATABASE_BACKEND", "postgresql").as_str() {
+            "postgresql" => Self::postgres_from_env(),
+            "sqlite" => Self::sqlite_from_env().await,
             _ => anyhow::bail!("invalid Playwright database backend"),
         }
     }
-    async fn ensure_schema(&self) -> Result<(), StoreError> {
-        let Self::Postgres { pool, initialized } = self else {
-            // SQLite fixtures create the base table themselves. Initialize
-            // the isolated lease owner record here for test compatibility.
-            if let Self::Sqlite(pool) = self {
-                sqlx::raw_sql("CREATE TABLE IF NOT EXISTS playwright_lease_configuration (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
-                    .execute(pool).await.map_err(|_| StoreError::Unavailable)?;
-                sqlx::query("INSERT INTO playwright_lease_configuration(id,payload) VALUES(1,?1) ON CONFLICT(id) DO NOTHING")
-                    .bind(serde_json::to_string(&BrowserLeasePolicy::default()).map_err(|_| StoreError::Invalid)?)
-                    .execute(pool).await.map_err(|_| StoreError::Unavailable)?;
-            }
-            return Ok(());
-        };
-        let mut ready = initialized.lock().await;
-        if *ready {
-            return Ok(());
-        }
-        // A failed attempt leaves the flag false and the transaction rolled
-        // back. The next managed request may retry when PostgreSQL recovers;
-        // it cannot turn missing or invalid policy into a permissive default.
+    async fn sqlite_schema(pool: &SqlitePool) -> Result<(), StoreError> {
+        sqlx::raw_sql("CREATE TABLE IF NOT EXISTS playwright_lease_configuration (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
+            .execute(pool).await.map_err(|_| StoreError::Unavailable)?;
+        sqlx::query("INSERT INTO playwright_lease_configuration(id,payload) VALUES(1,?1) ON CONFLICT(id) DO NOTHING")
+            .bind(serde_json::to_string(&BrowserLeasePolicy::default()).map_err(|_| StoreError::Invalid)?)
+            .execute(pool).await.map_err(|_| StoreError::Unavailable)?;
+        Ok(())
+    }
+
+    async fn postgres_tables(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<(), StoreError> {
+        sqlx::raw_sql(
+            "CREATE SCHEMA IF NOT EXISTS playwright_hand; CREATE TABLE IF NOT EXISTS playwright_hand.configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS playwright_hand.lease_configuration (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)"
+        ).execute(&mut **tx).await.map_err(|_| StoreError::Unavailable)?;
+        Ok(())
+    }
+
+    async fn postgres_seed_configuration(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<(), StoreError> {
+        sqlx::query("INSERT INTO playwright_hand.configuration(id,revision,payload) VALUES(1,1,$1) ON CONFLICT(id) DO NOTHING")
+            .bind(serde_json::to_string(&Configuration::default()).map_err(|_| StoreError::Invalid)?)
+            .execute(&mut **tx).await.map_err(|_| StoreError::Unavailable)?;
+        Ok(())
+    }
+
+    async fn postgres_seed_lease(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<(), StoreError> {
+        sqlx::query("INSERT INTO playwright_hand.lease_configuration(id,payload) VALUES(1,$1) ON CONFLICT(id) DO NOTHING")
+            .bind(serde_json::to_string(&BrowserLeasePolicy::default()).map_err(|_| StoreError::Invalid)?)
+            .execute(&mut **tx).await.map_err(|_| StoreError::Unavailable)?;
+        Ok(())
+    }
+
+    async fn postgres_schema(pool: &PgPool) -> Result<(), StoreError> {
         let mut tx = pool.begin().await.map_err(|_| StoreError::Unavailable)?;
         sqlx::query("SELECT pg_advisory_xact_lock(1831647271, 736005)")
             .execute(&mut *tx)
             .await
             .map_err(|_| StoreError::Unavailable)?;
-        sqlx::raw_sql(
-            "CREATE SCHEMA IF NOT EXISTS playwright_hand; CREATE TABLE IF NOT EXISTS playwright_hand.configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS playwright_hand.lease_configuration (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)",
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| StoreError::Unavailable)?;
-        sqlx::query("INSERT INTO playwright_hand.configuration(id,revision,payload) VALUES(1,1,$1) ON CONFLICT(id) DO NOTHING")
-            .bind(serde_json::to_string(&Configuration::default()).map_err(|_| StoreError::Invalid)?)
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| StoreError::Unavailable)?;
-        sqlx::query("INSERT INTO playwright_hand.lease_configuration(id,payload) VALUES(1,$1) ON CONFLICT(id) DO NOTHING")
-            .bind(serde_json::to_string(&BrowserLeasePolicy::default()).map_err(|_| StoreError::Invalid)?)
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| StoreError::Unavailable)?;
-        tx.commit().await.map_err(|_| StoreError::Unavailable)?;
-        *ready = true;
+        Self::postgres_tables(&mut tx).await?;
+        Self::postgres_seed_configuration(&mut tx).await?;
+        Self::postgres_seed_lease(&mut tx).await?;
+        tx.commit().await.map_err(|_| StoreError::Unavailable)
+    }
+
+    async fn ensure_schema(&self) -> Result<(), StoreError> {
+        match self {
+            Self::Postgres { pool, initialized } => {
+                let mut ready = initialized.lock().await;
+                if !*ready {
+                    // Failure rolls back and retries on a later managed operation.
+                    Self::postgres_schema(pool).await?;
+                    *ready = true;
+                }
+            }
+            Self::Sqlite(pool) => Self::sqlite_schema(pool).await?,
+        }
         Ok(())
     }
 
-    /// Read the stored policy without triggering the one-time guidance upgrade.
-    /// A policy write may need this to preserve unrelated owner-owned fields;
-    /// using the public read() there would recursively invoke replace().
+    async fn stored_postgres(pool: &PgPool) -> Result<StoredConfiguration, StoreError> {
+        let (revision, payload) =
+            sqlx::query_as("SELECT revision,payload FROM playwright_hand.configuration WHERE id=1")
+                .fetch_one(pool)
+                .await
+                .map_err(|_| StoreError::Unavailable)?;
+        let lease = sqlx::query_scalar(
+            "SELECT payload FROM playwright_hand.lease_configuration WHERE id=1",
+        )
+        .fetch_one(pool)
+        .await
+        .map_err(|_| StoreError::Unavailable)?;
+        Ok(StoredConfiguration {
+            revision,
+            payload,
+            lease,
+        })
+    }
+
+    async fn stored_sqlite(pool: &SqlitePool) -> Result<StoredConfiguration, StoreError> {
+        let (revision, payload) =
+            sqlx::query_as("SELECT revision,payload FROM playwright_configuration WHERE id=1")
+                .fetch_one(pool)
+                .await
+                .map_err(|_| StoreError::Unavailable)?;
+        let lease =
+            sqlx::query_scalar("SELECT payload FROM playwright_lease_configuration WHERE id=1")
+                .fetch_one(pool)
+                .await
+                .map_err(|_| StoreError::Unavailable)?;
+        Ok(StoredConfiguration {
+            revision,
+            payload,
+            lease,
+        })
+    }
+
+    /// Read stored policy without triggering the one-time guidance upgrade.
+    /// Decoding errors fail closed without leaking the raw policy payload.
     async fn read_stored(&self) -> Result<Configuration, StoreError> {
         self.ensure_schema().await?;
-        let (revision, payload): (i32, String) = match self {
-            Self::Postgres { pool, .. } => {
-                sqlx::query_as(
-                    "SELECT revision,payload FROM playwright_hand.configuration WHERE id=1",
-                )
-                .fetch_one(pool)
-                .await
-            }
-            Self::Sqlite(pool) => {
-                sqlx::query_as("SELECT revision,payload FROM playwright_configuration WHERE id=1")
-                    .fetch_one(pool)
-                    .await
-            }
-        }
-        .map_err(|_| StoreError::Unavailable)?;
-        // Never log, return or export the raw policy payload. Report
-        // a fixed, actionable stage and deny managed operations if it cannot
-        // be decoded or validated; Internal Chromium remains independent.
-        let mut policy: Configuration =
-            serde_json::from_str(&payload).map_err(|_| StoreError::StoredPayloadInvalid)?;
-        let lease_payload: String = match self {
-            Self::Postgres { pool, .. } => {
-                sqlx::query_scalar(
-                    "SELECT payload FROM playwright_hand.lease_configuration WHERE id=1",
-                )
-                .fetch_one(pool)
-                .await
-            }
-            Self::Sqlite(pool) => {
-                sqlx::query_scalar("SELECT payload FROM playwright_lease_configuration WHERE id=1")
-                    .fetch_one(pool)
-                    .await
-            }
-        }
-        .map_err(|_| StoreError::Unavailable)?;
-        policy.lease_policy =
-            serde_json::from_str(&lease_payload).map_err(|_| StoreError::StoredPayloadInvalid)?;
-        policy
-            .validate()
-            .map_err(|_| StoreError::StoredPolicyInvalid)?;
-        if policy.revision != revision {
-            return Err(StoreError::StoredRevisionMismatch);
-        }
-        Ok(policy)
+        let stored = match self {
+            Self::Postgres { pool, .. } => Self::stored_postgres(pool).await?,
+            Self::Sqlite(pool) => Self::stored_sqlite(pool).await?,
+        };
+        stored.decode()
     }
 
     pub async fn read(&self) -> Result<Configuration, StoreError> {
@@ -465,99 +543,137 @@ impl Store {
         Ok(policy)
     }
 
-    pub async fn replace(&self, next: Configuration) -> Result<Configuration, StoreError> {
+    async fn prepare_replacement(
+        &self,
+        next: Configuration,
+    ) -> Result<PreparedReplacement, StoreError> {
         next.validate()?;
         self.ensure_schema().await?;
-        let old_rev = next.revision;
+        let old_revision = next.revision;
         let mut current = next;
-        // Older management clients omit the newly transferred unnamed
-        // External policy. Do not silently erase that authoritative policy
-        // when they change only managed sessions or their separate endpoint.
+        // Older management clients omit transferred policy. Preserve it.
         if current.external_runtime_policy.is_none() {
             current.external_runtime_policy = self.read_stored().await?.external_runtime_policy;
         }
         current.validate()?;
         current.revision = current.revision.checked_add(1).ok_or(StoreError::Invalid)?;
-        // Preserve the original strict V1 configuration JSON for safe rollback.
-        // Old Hand images reject unknown top-level fields, so the new lease
-        // policy lives in its own Hand-owned table, updated in the same SQL
-        // transaction as the existing revision-checked configuration.
-        let mut value = serde_json::to_value(&current).map_err(|_| StoreError::Invalid)?;
-        value
-            .as_object_mut()
-            .ok_or(StoreError::Invalid)?
-            .remove("lease_policy");
-        let json = serde_json::to_string(&value).map_err(|_| StoreError::Invalid)?;
-        let lease_json =
-            serde_json::to_string(&current.lease_policy).map_err(|_| StoreError::Invalid)?;
-        match self {
-            Self::Postgres { pool, .. } => {
-                let mut tx = pool.begin().await.map_err(|_| StoreError::Unavailable)?;
-                let updated = sqlx::query(
-                    "UPDATE playwright_hand.configuration SET revision=$1,payload=$2 WHERE id=1 AND revision=$3",
-                )
-                .bind(current.revision)
-                .bind(&json)
-                .bind(old_rev)
-                .execute(&mut *tx).await.map_err(|_| StoreError::Unavailable)?;
-                if updated.rows_affected() != 1 {
-                    return Err(StoreError::Conflict);
-                }
-                let lease_updated = sqlx::query(
-                    "UPDATE playwright_hand.lease_configuration SET payload=$1 WHERE id=1",
-                )
-                .bind(&lease_json)
-                .execute(&mut *tx)
+        PreparedReplacement::encode(current, old_revision)
+    }
+
+    async fn postgres_update_config(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        data: &PreparedReplacement,
+    ) -> Result<(), StoreError> {
+        let updated = sqlx::query(
+            "UPDATE playwright_hand.configuration SET revision=$1,payload=$2 WHERE id=1 AND revision=$3"
+        ).bind(data.current.revision).bind(&data.json).bind(data.old_revision)
+            .execute(&mut **tx).await.map_err(|_| StoreError::Unavailable)?;
+        if updated.rows_affected() != 1 {
+            return Err(StoreError::Conflict);
+        }
+        Ok(())
+    }
+
+    async fn postgres_update_lease(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        data: &PreparedReplacement,
+    ) -> Result<(), StoreError> {
+        let updated =
+            sqlx::query("UPDATE playwright_hand.lease_configuration SET payload=$1 WHERE id=1")
+                .bind(&data.lease_json)
+                .execute(&mut **tx)
                 .await
                 .map_err(|_| StoreError::Unavailable)?;
-                if lease_updated.rows_affected() != 1 {
-                    return Err(StoreError::Unavailable);
-                }
-                tx.commit().await.map_err(|_| StoreError::Unavailable)?;
-            }
-            Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await.map_err(|_| StoreError::Unavailable)?;
-                let updated = sqlx::query(
-                    "UPDATE playwright_configuration SET revision=?1,payload=?2 WHERE id=1 AND revision=?3",
-                )
-                .bind(current.revision)
-                .bind(&json)
-                .bind(old_rev)
-                .execute(&mut *tx).await.map_err(|_| StoreError::Unavailable)?;
-                if updated.rows_affected() != 1 {
-                    return Err(StoreError::Conflict);
-                }
-                let lease_updated =
-                    sqlx::query("UPDATE playwright_lease_configuration SET payload=?1 WHERE id=1")
-                        .bind(&lease_json)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|_| StoreError::Unavailable)?;
-                if lease_updated.rows_affected() != 1 {
-                    return Err(StoreError::Unavailable);
-                }
-                tx.commit().await.map_err(|_| StoreError::Unavailable)?;
-            }
+        if updated.rows_affected() != 1 {
+            return Err(StoreError::Unavailable);
         }
-        Ok(current)
+        Ok(())
     }
+
+    async fn postgres_replace(pool: &PgPool, data: &PreparedReplacement) -> Result<(), StoreError> {
+        let mut tx = pool.begin().await.map_err(|_| StoreError::Unavailable)?;
+        Self::postgres_update_config(&mut tx, data).await?;
+        Self::postgres_update_lease(&mut tx, data).await?;
+        tx.commit().await.map_err(|_| StoreError::Unavailable)
+    }
+
+    async fn sqlite_update_config(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        data: &PreparedReplacement,
+    ) -> Result<(), StoreError> {
+        let updated = sqlx::query(
+            "UPDATE playwright_configuration SET revision=?1,payload=?2 WHERE id=1 AND revision=?3",
+        )
+        .bind(data.current.revision)
+        .bind(&data.json)
+        .bind(data.old_revision)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| StoreError::Unavailable)?;
+        if updated.rows_affected() != 1 {
+            return Err(StoreError::Conflict);
+        }
+        Ok(())
+    }
+
+    async fn sqlite_update_lease(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        data: &PreparedReplacement,
+    ) -> Result<(), StoreError> {
+        let updated =
+            sqlx::query("UPDATE playwright_lease_configuration SET payload=?1 WHERE id=1")
+                .bind(&data.lease_json)
+                .execute(&mut **tx)
+                .await
+                .map_err(|_| StoreError::Unavailable)?;
+        if updated.rows_affected() != 1 {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(())
+    }
+
+    async fn sqlite_replace(
+        pool: &SqlitePool,
+        data: &PreparedReplacement,
+    ) -> Result<(), StoreError> {
+        let mut tx = pool.begin().await.map_err(|_| StoreError::Unavailable)?;
+        Self::sqlite_update_config(&mut tx, data).await?;
+        Self::sqlite_update_lease(&mut tx, data).await?;
+        tx.commit().await.map_err(|_| StoreError::Unavailable)
+    }
+
+    pub async fn replace(&self, next: Configuration) -> Result<Configuration, StoreError> {
+        let data = self.prepare_replacement(next).await?;
+        match self {
+            Self::Postgres { pool, .. } => Self::postgres_replace(pool, &data).await?,
+            Self::Sqlite(pool) => Self::sqlite_replace(pool, &data).await?,
+        }
+        Ok(data.current)
+    }
+    fn take_connect_arm(config: &mut Configuration, id: &str) -> Result<bool, StoreError> {
+        let session = config
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == id)
+            .ok_or(StoreError::NotFound)?;
+        if session.auto_connect {
+            return Ok(false);
+        }
+        if !session.connection_armed {
+            return Err(StoreError::ConnectionNotArmed);
+        }
+        session.connection_armed = false;
+        Ok(true)
+    }
+
     pub async fn consume_connect_arm(&self, id: &str) -> Result<(), StoreError> {
-        // Automatic sessions may initialize an upstream client on demand.
-        // Manual sessions require and consume a single stored operator grant.
+        // Manual grants are consumed by revision-checked CAS. Automatic
+        // sessions never modify storage simply for being eligible.
         for _ in 0..8 {
             let mut config = self.read().await?;
-            let session = config
-                .sessions
-                .iter_mut()
-                .find(|s| s.id == id)
-                .ok_or(StoreError::NotFound)?;
-            if session.auto_connect {
+            if !Self::take_connect_arm(&mut config, id)? {
                 return Ok(());
             }
-            if !session.connection_armed {
-                return Err(StoreError::ConnectionNotArmed);
-            }
-            session.connection_armed = false;
             match self.replace(config).await {
                 Ok(_) => return Ok(()),
                 Err(StoreError::Conflict) => continue,
@@ -664,7 +780,34 @@ impl Store {
         self.create_session_admitted(label, requested, false).await
     }
 
-    /// `elicited` is accepted only from a validated MCP client consent round-trip.
+    fn validate_creation(config: &Configuration, elicited: bool) -> Result<(), StoreError> {
+        if !elicited && !config.can_create_session(chrono::Utc::now().timestamp()) {
+            return Err(StoreError::CreationDenied);
+        }
+        if config.sessions.len() >= 64 {
+            return Err(StoreError::Invalid);
+        }
+        Ok(())
+    }
+
+    fn new_session(id: &str, label: &str, requested: Option<&Rights>, count: usize) -> Session {
+        Session {
+            id: id.into(),
+            label: if label.trim().is_empty() {
+                format!("Session {}", count + 1)
+            } else {
+                label.trim().into()
+            },
+            // Never silently narrow an explicitly admitted session through
+            // an obsolete global default; per-session grants remain explicit.
+            rights: requested.cloned().unwrap_or_default(),
+            connection_armed: false,
+            auto_connect: true,
+            tabs: vec![],
+        }
+    }
+
+    /// `elicited` is accepted only from validated MCP consent.
     pub async fn create_session_admitted(
         &self,
         label: String,
@@ -676,33 +819,14 @@ impl Store {
         }
         let id = format!("bs_{}", Uuid::new_v4().simple());
         for _ in 0..5 {
-            let mut configuration = self.read().await?;
-            if !elicited && !configuration.can_create_session(chrono::Utc::now().timestamp()) {
-                return Err(StoreError::CreationDenied);
-            }
-            if configuration.sessions.len() >= 64 {
-                return Err(StoreError::Invalid);
-            }
-            // A previously saved restrictive global default must not narrow new sessions.
-            // New sessions start with all capabilities; admins restrict each session explicitly.
-            let rights = requested.clone().unwrap_or_default();
-            let session = Session {
-                id: id.clone(),
-                label: if label.trim().is_empty() {
-                    format!("Session {}", configuration.sessions.len() + 1)
-                } else {
-                    label.trim().to_owned()
-                },
-                rights,
-                connection_armed: false,
-                auto_connect: true,
-                tabs: vec![],
-            };
-            configuration.sessions.push(session.clone());
-            match self.replace(configuration).await {
+            let mut config = self.read().await?;
+            Self::validate_creation(&config, elicited)?;
+            let session = Self::new_session(&id, &label, requested.as_ref(), config.sessions.len());
+            config.sessions.push(session.clone());
+            match self.replace(config).await {
                 Ok(_) => return Ok(session),
                 Err(StoreError::Conflict) => continue,
-                Err(e) => return Err(e),
+                Err(error) => return Err(error),
             }
         }
         Err(StoreError::Conflict)
@@ -712,9 +836,8 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn rights_are_bounded_by_session_grants() {
-        let s = Session {
+    fn narrowed_session() -> Session {
+        Session {
             id: "bs_123".into(),
             label: "One".into(),
             connection_armed: false,
@@ -731,12 +854,22 @@ mod tests {
                     ..Rights::default()
                 },
             }],
-        };
-        assert!(!s.effective(Some("ext_a")).read);
-        assert!(!s.effective(Some("ext_a")).developer);
-        assert!(!s.effective(Some("ext_a")).allows("browser_snapshot", None));
+        }
+    }
+
+    #[test]
+    fn rights_are_bounded_by_session_grants() {
+        let session = narrowed_session();
+        assert!(!session.effective(Some("ext_a")).read);
+        assert!(!session.effective(Some("ext_a")).developer);
         assert!(
-            !s.effective(None)
+            !session
+                .effective(Some("ext_a"))
+                .allows("browser_snapshot", None)
+        );
+        assert!(
+            !session
+                .effective(None)
                 .allows("browser_capability", Some("run_code_unsafe"))
         );
     }
@@ -775,157 +908,264 @@ mod tests {
 mod persistence_tests {
     use super::*;
 
-    #[tokio::test]
-    async fn sqlite_configuration_is_durable_revision_checked_and_session_scoped() {
-        let dir = tempfile::tempdir().unwrap();
-        let filename = dir.path().join("playwright-policy.sqlite");
-        let pool = SqlitePoolOptions::new()
-            .max_connections(2)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(&filename)
-                    .create_if_missing(true),
-            )
-            .await
-            .unwrap();
-        sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
-            .execute(&pool).await.unwrap();
+    async fn seed_policy(pool: &SqlitePool, configuration: &Configuration) {
+        sqlx::raw_sql(
+            "CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)"
+        ).execute(pool).await.unwrap();
         sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
-            .bind(
-                serde_json::to_string(&Configuration {
-                    agent_session_creation_enabled: true,
-                    ..Configuration::default()
-                })
-                .unwrap(),
-            )
-            .execute(&pool)
+            .bind(serde_json::to_string(configuration).unwrap())
+            .execute(pool)
             .await
             .unwrap();
-        let store = Store::Sqlite(pool.clone());
-        let initial = store.read().await.unwrap();
-        assert_eq!(initial.prompt_english, GUIDANCE);
-        assert!(initial.sessions.is_empty());
-        let a = store.create_session("Agent A".into(), None).await.unwrap();
-        let b = store.create_session("Agent B".into(), None).await.unwrap();
-        assert_ne!(a.id, b.id);
-        let mut editor1 = store.read().await.unwrap();
-        let mut editor2 = editor1.clone();
-        editor1.prompt_english =
-            "Use Internal Chromium unless explicitly instructed otherwise.".into();
-        editor1.external_mcp_url = "http://127.0.0.1:8931/mcp".into();
-        editor1.sessions[0].rights.interact = false;
-        let written = store.replace(editor1).await.unwrap();
-        assert_eq!(written.revision, 4);
-        editor2.sessions[0].rights.developer = true;
-        assert!(matches!(
-            store.replace(editor2).await,
-            Err(StoreError::Conflict)
-        ));
-        let state = store.read().await.unwrap();
-        assert!(!state.session(&a.id).unwrap().rights.interact);
-        assert!(state.session(&b.id).unwrap().rights.interact);
-        assert_eq!(state.prompt_english, written.prompt_english);
-        pool.close().await;
-        let again = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(SqliteConnectOptions::new().filename(&filename))
-            .await
-            .unwrap();
-        let restored = Store::Sqlite(again).read().await.unwrap();
-        assert_eq!(restored, state);
     }
 
-    #[tokio::test]
-    async fn lease_policy_is_revision_checked_persistent_and_independent() {
+    async fn memory_policy(configuration: Configuration) -> (Store, SqlitePool) {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
-            .execute(&pool).await.unwrap();
-        // Simulate an existing strict V1 payload without a lease_policy key.
+        seed_policy(&pool, &configuration).await;
+        (Store::Sqlite(pool.clone()), pool)
+    }
+
+    async fn set_raw_payload(pool: &SqlitePool, payload: &str) {
+        sqlx::query("UPDATE playwright_configuration SET payload=?1 WHERE id=1")
+            .bind(payload)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    async fn stored_raw_payload(pool: &SqlitePool) -> String {
+        sqlx::query_scalar("SELECT payload FROM playwright_configuration WHERE id=1")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    fn legacy_lease_json() -> String {
         let mut legacy = serde_json::to_value(Configuration::default()).unwrap();
         legacy.as_object_mut().unwrap().remove("lease_policy");
-        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
-            .bind(serde_json::to_string(&legacy).unwrap())
-            .execute(&pool)
+        legacy.to_string()
+    }
+
+    async fn legacy_lease_store() -> (Store, SqlitePool) {
+        let (store, pool) = memory_policy(Configuration::default()).await;
+        set_raw_payload(&pool, &legacy_lease_json()).await;
+        (store, pool)
+    }
+
+    async fn file_policy(path: &std::path::Path, configuration: Configuration) -> SqlitePool {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(options)
             .await
             .unwrap();
-        let store = Store::Sqlite(pool);
+        seed_policy(&pool, &configuration).await;
+        pool
+    }
+
+    fn legacy_external_runtime_json() -> serde_json::Value {
+        serde_json::json!({
+            "external_enabled": true,
+            "external_mcp_url": "http://192.168.1.11:8931/mcp",
+            "call_timeout_seconds": 300,
+            "auto_disconnect_enabled": false,
+            "idle_timeout_seconds": 300,
+            "profile_dir_name": "Default",
+            "extension_token_configured": false
+        })
+    }
+
+    fn enabled_creation_policy() -> Configuration {
+        Configuration {
+            agent_session_creation_enabled: true,
+            ..Configuration::default()
+        }
+    }
+
+    async fn concurrent_session_editors(store: &Store) -> (Session, Session, Configuration) {
+        let a = store.create_session("Agent A".into(), None).await.unwrap();
+        let b = store.create_session("Agent B".into(), None).await.unwrap();
+        assert_ne!(a.id, b.id);
+        let mut first = store.read().await.unwrap();
+        let mut stale = first.clone();
+        first.prompt_english =
+            "Use Internal Chromium unless explicitly instructed otherwise.".into();
+        first.external_mcp_url = "http://127.0.0.1:8931/mcp".into();
+        first.sessions[0].rights.interact = false;
+        let written = store.replace(first).await.unwrap();
+        assert_eq!(written.revision, 4);
+        stale.sessions[0].rights.developer = true;
+        assert!(matches!(
+            store.replace(stale).await,
+            Err(StoreError::Conflict)
+        ));
+        (a, b, written)
+    }
+
+    async fn assert_isolated_sessions(
+        store: &Store,
+        a: &Session,
+        b: &Session,
+        written: &Configuration,
+    ) -> Configuration {
+        let state = store.read().await.unwrap();
+        assert!(!state.session(&a.id).unwrap().rights.interact);
+        assert!(state.session(&b.id).unwrap().rights.interact);
+        assert_eq!(state.prompt_english, written.prompt_english);
+        state
+    }
+
+    async fn open_creation_window(store: &Store, now: i64) -> Configuration {
+        let initial = store.read().await.unwrap();
+        store
+            .set_creation_window(initial.revision, true, now)
+            .await
+            .unwrap()
+    }
+
+    fn unreached_postgres_pool(port: u16) -> PgPool {
+        PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_millis(600))
+            .connect_lazy_with(
+                PgConnectOptions::new_without_pgpass()
+                    .host("127.0.0.1")
+                    .port(port)
+                    .username("fixture")
+                    .password("fixture")
+                    .database("fixture"),
+            )
+    }
+
+    async fn stored_lease_value(pool: &SqlitePool) -> BrowserLeasePolicy {
+        let payload: String =
+            sqlx::query_scalar("SELECT payload FROM playwright_lease_configuration WHERE id=1")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        serde_json::from_str(&payload).unwrap()
+    }
+
+    fn previous_guidance_config() -> Configuration {
+        Configuration {
+            prompt_english: PREVIOUS_BUILTIN_GUIDANCE.into(),
+            ..Configuration::default()
+        }
+    }
+
+    async fn assert_external_metadata_unchanged(store: &Store, expected: &serde_json::Value) {
+        let config = store.read().await.unwrap();
+        config.validate().unwrap();
+        assert_eq!(
+            serde_json::to_value(&config).unwrap()["external_runtime_policy"],
+            *expected
+        );
+        let updated = store.replace(config).await.unwrap();
+        assert_eq!(updated.revision, 2);
+        let reread = store.read().await.unwrap();
+        assert_eq!(
+            serde_json::to_value(reread).unwrap()["external_runtime_policy"],
+            *expected
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_configuration_is_durable_revision_checked_and_session_scoped() {
+        let dir = tempfile::tempdir().unwrap();
+        let filename = dir.path().join("playwright-policy.sqlite");
+        let pool = file_policy(&filename, enabled_creation_policy()).await;
+        let store = Store::Sqlite(pool.clone());
+        let initial = store.read().await.unwrap();
+        assert_eq!(initial.prompt_english, GUIDANCE);
+        assert!(initial.sessions.is_empty());
+        let (a, b, written) = concurrent_session_editors(&store).await;
+        let state = assert_isolated_sessions(&store, &a, &b, &written).await;
+        pool.close().await;
+        let reopened = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(&filename))
+            .await
+            .unwrap();
+        assert_eq!(Store::Sqlite(reopened).read().await.unwrap(), state);
+    }
+
+    fn persisted_lease_policy() -> BrowserLeasePolicy {
+        BrowserLeasePolicy {
+            idle_close_enabled: true,
+            idle_timeout_seconds: 7200,
+        }
+    }
+
+    fn assert_other_fields_unchanged(before: &Configuration, after: &Configuration) {
+        assert_eq!(after.prompt_english, before.prompt_english);
+        assert_eq!(
+            after.agent_session_creation_enabled,
+            before.agent_session_creation_enabled
+        );
+        assert_eq!(after.sessions, before.sessions);
+    }
+
+    async fn stored_lease_revision(store: &Store) -> (Configuration, Configuration) {
         let before = store.read().await.unwrap();
         let revised = store
-            .set_lease_policy(
-                before.revision,
-                BrowserLeasePolicy {
-                    idle_close_enabled: true,
-                    idle_timeout_seconds: 7200,
-                },
-            )
+            .set_lease_policy(before.revision, persisted_lease_policy())
             .await
             .unwrap();
+        (before, revised)
+    }
+
+    #[tokio::test]
+    async fn lease_policy_is_revision_checked_persistent_and_independent() {
+        let (store, _) = legacy_lease_store().await;
+        let (before, revised) = stored_lease_revision(&store).await;
         assert_eq!(revised.lease_policy.idle_timeout_seconds, 7200);
         assert_eq!(revised.revision, before.revision + 1);
+        let reread = store.read().await.unwrap();
+        assert_eq!(reread.lease_policy, revised.lease_policy);
+        assert_other_fields_unchanged(&before, &reread);
+    }
+
+    #[tokio::test]
+    async fn lease_policy_rejects_stale_revision_and_invalid_duration() {
+        let (store, _) = legacy_lease_store().await;
+        let (before, revised) = stored_lease_revision(&store).await;
         assert!(matches!(
             store
                 .set_lease_policy(before.revision, BrowserLeasePolicy::default())
                 .await,
             Err(StoreError::Conflict)
         ));
+        let invalid = BrowserLeasePolicy {
+            idle_close_enabled: true,
+            idle_timeout_seconds: 1,
+        };
         assert!(matches!(
-            store
-                .set_lease_policy(
-                    revised.revision,
-                    BrowserLeasePolicy {
-                        idle_close_enabled: true,
-                        idle_timeout_seconds: 1
-                    }
-                )
-                .await,
+            store.set_lease_policy(revised.revision, invalid).await,
             Err(StoreError::Invalid)
         ));
-        let reread = store.read().await.unwrap();
-        assert_eq!(reread.lease_policy, revised.lease_policy);
-        if let Store::Sqlite(pool) = &store {
-            let legacy_payload: String =
-                sqlx::query_scalar("SELECT payload FROM playwright_configuration WHERE id=1")
-                    .fetch_one(pool)
-                    .await
-                    .unwrap();
-            assert!(
-                !legacy_payload.contains("lease_policy"),
-                "rollback to the previous strict Hand parser must remain possible"
-            );
-            let saved_lease: String =
-                sqlx::query_scalar("SELECT payload FROM playwright_lease_configuration WHERE id=1")
-                    .fetch_one(pool)
-                    .await
-                    .unwrap();
-            assert_eq!(
-                serde_json::from_str::<BrowserLeasePolicy>(&saved_lease).unwrap(),
-                revised.lease_policy
-            );
-        }
-        assert_eq!(reread.prompt_english, before.prompt_english);
-        assert_eq!(
-            reread.agent_session_creation_enabled,
-            before.agent_session_creation_enabled
-        );
-        assert_eq!(reread.sessions, before.sessions);
     }
 
     #[tokio::test]
-    async fn named_endpoint_updates_preserve_unnamed_external_policy() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, payload TEXT NOT NULL)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let unnamed = ExternalPolicy {
+    async fn legacy_configuration_never_embeds_separate_lease_policy() {
+        let (store, pool) = legacy_lease_store().await;
+        let (initial, revised) = stored_lease_revision(&store).await;
+        assert_eq!(revised.revision, initial.revision + 1);
+        let payload = stored_raw_payload(&pool).await;
+        assert!(
+            !payload.contains("lease_policy"),
+            "rollback to the previous strict Hand parser must remain possible"
+        );
+        assert_eq!(stored_lease_value(&pool).await, revised.lease_policy);
+    }
+
+    fn configured_unnamed_external() -> ExternalPolicy {
+        ExternalPolicy {
             external_enabled: true,
             external_mcp_url: "http://127.0.0.1:7777/shared".into(),
             call_timeout_seconds: 91,
@@ -933,18 +1173,18 @@ mod persistence_tests {
             idle_timeout_seconds: 300,
             profile_dir_name: "Default".into(),
             extension_token_configured: false,
-        };
-        let original = Configuration {
+        }
+    }
+
+    #[tokio::test]
+    async fn named_endpoint_updates_preserve_unnamed_external_policy() {
+        let unnamed = configured_unnamed_external();
+        let initial = Configuration {
             external_mcp_url: "http://127.0.0.1:8888/named".into(),
             external_runtime_policy: Some(unnamed.clone()),
             ..Configuration::default()
         };
-        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
-            .bind(serde_json::to_string(&original).unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
-        let store = Store::Sqlite(pool);
+        let (store, _) = memory_policy(initial).await;
         let mut update = store.read().await.unwrap();
         update.external_mcp_url = "http://127.0.0.1:9999/new-named".into();
         update.external_runtime_policy = None; // Older management client.
@@ -960,45 +1200,39 @@ mod persistence_tests {
 
     #[tokio::test]
     async fn default_creation_is_denied_until_global_switch_or_five_minute_window() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)").execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
-            .bind(serde_json::to_string(&Configuration::default()).unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
-        let store = Store::Sqlite(pool);
+        let (store, _) = memory_policy(Configuration::default()).await;
         assert!(matches!(
             store.create_session("denied".into(), None).await,
             Err(StoreError::CreationDenied)
         ));
         let now = chrono::Utc::now().timestamp();
-        let original = store.read().await.unwrap();
-        assert!(!original.can_create_session(now));
-        let window = store
-            .set_creation_window(original.revision, true, now)
-            .await
-            .unwrap();
+        let initial = store.read().await.unwrap();
+        assert!(!initial.can_create_session(now));
+        let window = open_creation_window(&store, now).await;
         assert_eq!(window.creation_window_until, Some(now + 300));
         assert!(window.can_create_session(now + 299));
         assert!(!window.can_create_session(now + 300));
         assert!(matches!(
             store
-                .set_creation_window(original.revision, false, now)
+                .set_creation_window(initial.revision, false, now)
                 .await,
             Err(StoreError::Conflict)
         ));
+    }
+
+    #[tokio::test]
+    async fn temporary_creation_window_can_be_revoked_without_granting_legacy_sessions() {
+        let (store, _) = memory_policy(Configuration::default()).await;
+        let now = chrono::Utc::now().timestamp();
+        open_creation_window(&store, now).await;
         let session = store
             .create_session("in-window".into(), None)
             .await
             .unwrap();
         assert!(session.rights.unsafe_code && session.rights.developer && session.rights.files);
+        let revision = store.read().await.unwrap().revision;
         let revoked = store
-            .set_creation_window(store.read().await.unwrap().revision, false, now)
+            .set_creation_window(revision, false, now)
             .await
             .unwrap();
         assert!(!revoked.can_create_session(now));
@@ -1006,19 +1240,22 @@ mod persistence_tests {
             store.create_session("denied".into(), None).await,
             Err(StoreError::CreationDenied)
         ));
+    }
+
+    #[tokio::test]
+    async fn global_session_creation_switch_does_not_inherit_legacy_auto_connect() {
+        let (store, _) = memory_policy(Configuration::default()).await;
+        let original = store.read().await.unwrap();
         let enabled = store
-            .set_creation_enabled(revoked.revision, true)
+            .set_creation_enabled(original.revision, true)
             .await
             .unwrap();
         assert!(enabled.agent_session_creation_enabled);
         assert!(enabled.creation_window_until.is_none());
         assert!(store.create_session("allowed".into(), None).await.is_ok());
-        let stopped = store
-            .set_creation_enabled(store.read().await.unwrap().revision, false)
-            .await
-            .unwrap();
-        assert!(!stopped.can_create_session(now));
-        // Per-session auto_connect is legacy data, never a creation admission grant.
+        let revision = store.read().await.unwrap().revision;
+        let stopped = store.set_creation_enabled(revision, false).await.unwrap();
+        assert!(!stopped.can_create_session(chrono::Utc::now().timestamp()));
         assert!(matches!(
             store.create_session("still denied".into(), None).await,
             Err(StoreError::CreationDenied)
@@ -1027,22 +1264,7 @@ mod persistence_tests {
 
     #[tokio::test]
     async fn prior_builtin_prompt_is_upgraded_exactly_once_without_overwriting_custom_guidance() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)").execute(&pool).await.unwrap();
-        let prior = Configuration {
-            prompt_english: PREVIOUS_BUILTIN_GUIDANCE.into(),
-            ..Configuration::default()
-        };
-        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
-            .bind(serde_json::to_string(&prior).unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
-        let store = Store::Sqlite(pool);
+        let (store, _) = memory_policy(previous_guidance_config()).await;
         let updated = store.read().await.unwrap();
         assert_eq!(updated.revision, 2);
         assert_eq!(updated.prompt_english, GUIDANCE);
@@ -1063,154 +1285,73 @@ mod persistence_tests {
     async fn stored_external_runtime_metadata_survives_legacy_config_reads_and_updates() {
         let dir = tempfile::tempdir().unwrap();
         let filename = dir.path().join("forward-compatible.sqlite");
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(filename)
-                    .create_if_missing(true),
-            )
-            .await
-            .unwrap();
-        sqlx::raw_sql(
-            "CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        let pool = file_policy(&filename, Configuration::default()).await;
         let mut raw = serde_json::to_value(Configuration::default()).unwrap();
-        raw["external_runtime_policy"] = serde_json::json!({
-            "external_enabled": true,
-            "external_mcp_url": "http://192.168.1.11:8931/mcp",
-            "call_timeout_seconds": 300,
-            "auto_disconnect_enabled": false,
-            "idle_timeout_seconds": 300,
-            "profile_dir_name": "Default",
-            "extension_token_configured": false
-        });
-        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
-            .bind(raw.to_string())
-            .execute(&pool)
-            .await
-            .unwrap();
-
+        raw["external_runtime_policy"] = legacy_external_runtime_json();
+        set_raw_payload(&pool, &raw.to_string()).await;
         let store = Store::Sqlite(pool);
-        let config = store.read().await.unwrap();
-        config.validate().unwrap();
-        assert_eq!(
-            serde_json::to_value(&config).unwrap()["external_runtime_policy"],
-            raw["external_runtime_policy"]
-        );
-        let updated = store.replace(config).await.unwrap();
-        assert_eq!(updated.revision, 2);
-        assert_eq!(
-            serde_json::to_value(store.read().await.unwrap()).unwrap()["external_runtime_policy"],
-            raw["external_runtime_policy"]
-        );
+        assert_external_metadata_unchanged(&store, &raw["external_runtime_policy"]).await;
     }
 
     #[tokio::test]
     async fn malformed_and_inconsistent_stored_policies_fail_closed_without_data_loss() {
-        let dir = tempfile::tempdir().unwrap();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(dir.path().join("invalid-policy.sqlite"))
-                    .create_if_missing(true),
-            )
-            .await
-            .unwrap();
-        sqlx::raw_sql(
-            "CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
-            .bind(serde_json::to_string(&Configuration::default()).unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
-        let store = Store::Sqlite(pool.clone());
-
-        sqlx::query("UPDATE playwright_configuration SET payload=?1 WHERE id=1")
-            .bind("{not-json")
-            .execute(&pool)
-            .await
-            .unwrap();
+        let (store, pool) = memory_policy(Configuration::default()).await;
+        set_raw_payload(&pool, "{not-json").await;
         assert!(matches!(
             store.read().await,
             Err(StoreError::StoredPayloadInvalid)
         ));
-        let retained: (String,) =
-            sqlx::query_as("SELECT payload FROM playwright_configuration WHERE id=1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
         assert_eq!(
-            retained.0, "{not-json",
+            stored_raw_payload(&pool).await,
+            "{not-json",
             "a failed read must never repair or erase the policy"
         );
-
-        let bad = Configuration {
-            prompt_english: String::new(),
-            ..Configuration::default()
-        };
-        sqlx::query("UPDATE playwright_configuration SET payload=?1 WHERE id=1")
-            .bind(serde_json::to_string(&bad).unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert!(matches!(
-            store.read().await,
-            Err(StoreError::StoredPolicyInvalid)
-        ));
-
-        let inconsistent = Configuration {
-            revision: 2,
-            ..Configuration::default()
-        };
-        sqlx::query("UPDATE playwright_configuration SET payload=?1 WHERE id=1")
-            .bind(serde_json::to_string(&inconsistent).unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert!(matches!(
-            store.read().await,
-            Err(StoreError::StoredRevisionMismatch)
-        ));
-
-        // No fallback grants were published. Restoring the original row
-        // explicitly is the only way to recover the managed policy.
-        sqlx::query("UPDATE playwright_configuration SET payload=?1 WHERE id=1")
-            .bind(serde_json::to_string(&Configuration::default()).unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
+        set_raw_payload(
+            &pool,
+            &serde_json::to_string(&Configuration::default()).unwrap(),
+        )
+        .await;
         assert!(store.read().await.is_ok());
     }
 
     #[tokio::test]
+    async fn invalid_persisted_policy_stays_unavailable_instead_of_granting_default_access() {
+        let (store, pool) = memory_policy(Configuration::default()).await;
+        let bad = Configuration {
+            prompt_english: String::new(),
+            ..Configuration::default()
+        };
+        set_raw_payload(&pool, &serde_json::to_string(&bad).unwrap()).await;
+        assert!(matches!(
+            store.read().await,
+            Err(StoreError::StoredPolicyInvalid)
+        ));
+    }
+
+    #[tokio::test]
+    async fn mismatched_persisted_revision_cannot_be_auto_repaired_on_read() {
+        let (store, pool) = memory_policy(Configuration::default()).await;
+        let inconsistent = Configuration {
+            revision: 2,
+            ..Configuration::default()
+        };
+        let raw = serde_json::to_string(&inconsistent).unwrap();
+        set_raw_payload(&pool, &raw).await;
+        assert!(matches!(
+            store.read().await,
+            Err(StoreError::StoredRevisionMismatch)
+        ));
+        assert_eq!(stored_raw_payload(&pool).await, raw);
+    }
+
+    #[tokio::test]
     async fn unreachable_postgres_remains_lazy_and_retries_without_cache_bypass() {
-        // Bind and release a distinct local port; no PostgreSQL or Docker is
-        // required and the test cannot inspect production credentials.
+        // Only a released loopback port; no PostgreSQL or Docker required.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        let pool = PgPoolOptions::new()
-            .max_connections(1)
-            .acquire_timeout(Duration::from_millis(600))
-            .connect_lazy_with(
-                PgConnectOptions::new_without_pgpass()
-                    .host("127.0.0.1")
-                    .port(port)
-                    .username("fixture")
-                    .password("fixture")
-                    .database("fixture"),
-            );
         let store = Store::Postgres {
-            pool,
+            pool: unreached_postgres_pool(port),
             initialized: Arc::new(Mutex::new(false)),
         };
         assert!(matches!(store.read().await, Err(StoreError::Unavailable)));

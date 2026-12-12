@@ -14,17 +14,36 @@ pub const ACCEPT_LANGUAGE: &str = "ru,en";
 pub const POSIX_LOCALE: &str = "ru_RU.UTF-8";
 pub const DISPLAY: &str = ":99";
 
-pub fn chromium_args(dri: &Path) -> Vec<String> {
-    let hardware = fs::read_dir(dri).is_ok_and(|entries| {
+fn has_hardware_renderer(dri: &Path) -> bool {
+    fs::read_dir(dri).is_ok_and(|entries| {
         entries
             .filter_map(Result::ok)
-            .any(|e| e.file_name().to_string_lossy().starts_with("renderD"))
-    });
+            .any(|entry| entry.file_name().to_string_lossy().starts_with("renderD"))
+    })
+}
+
+fn extension_argument(extensions: &Extensions) -> Result<Option<String>, PolicyError> {
+    let paths = extensions.load_paths()?;
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let mut encoded = Vec::new();
+    for path in &paths {
+        let value = path.to_str().ok_or(PolicyError::Invalid)?;
+        if value.contains(',') {
+            return Err(PolicyError::Invalid);
+        }
+        encoded.push(value);
+    }
+    Ok(Some(format!("--load-extension={}", encoded.join(","))))
+}
+
+pub fn chromium_args(dri: &Path) -> Vec<String> {
     let mut args = vec![
         "--force-device-scale-factor=2".into(),
         "--use-gl=angle".into(),
     ];
-    if hardware {
+    if has_hardware_renderer(dri) {
         args.extend(
             [
                 "--use-angle=vulkan",
@@ -48,18 +67,8 @@ pub fn arguments(
     if policy.snapshot()?.color_scheme == ColorScheme::Dark {
         flags.push("--force-dark-mode".into());
     }
-    let paths = extensions.load_paths()?;
-    if !paths.is_empty() {
-        let mut encoded = Vec::new();
-        for path in &paths {
-            let value = path.to_str().ok_or(PolicyError::Invalid)?;
-            // A comma is Chromium's list separator, not an escaped path byte.
-            if value.contains(',') {
-                return Err(PolicyError::Invalid);
-            }
-            encoded.push(value);
-        }
-        flags.push(format!("--load-extension={}", encoded.join(",")));
+    if let Some(flag) = extension_argument(extensions)? {
+        flags.push(flag);
     }
     flags.extend([
         format!("--lang={LOCALE}"),
@@ -86,8 +95,13 @@ pub fn write_manifest(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn manifest_preserves_desktop_identity_and_extensions() {
+    fn manifest_fixture() -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        PolicyStore,
+        Extensions,
+        std::path::PathBuf,
+    ) {
         let root = tempfile::tempdir().unwrap();
         let profile = root.path().join("browser/profile");
         let workspace = root.path().join("workspace");
@@ -97,13 +111,24 @@ mod tests {
         let policy = PolicyStore::open(&profile).unwrap();
         let extensions = Extensions::open(&profile, &workspace).unwrap();
         extensions.record("test", &extension).unwrap();
+        (root, profile, policy, extensions, extension)
+    }
+
+    #[test]
+    fn manifest_preserves_desktop_identity_and_extensions() {
+        let (root, _profile, policy, extensions, extension) = manifest_fixture();
         let flags = arguments(&policy, &extensions, &root.path().join("missing-dri")).unwrap();
         assert_eq!(flags[0], "--window-size=1280,720");
         assert!(flags.contains(&"--use-angle=swiftshader".into()));
         assert!(flags.contains(&"--force-dark-mode".into()));
         assert!(flags.contains(&format!("--load-extension={}", extension.display())));
+    }
+
+    #[test]
+    fn saved_manifest_reflects_current_policy_without_losing_locale() {
+        let (_root, profile, policy, extensions, _extension) = manifest_fixture();
         policy
-            .update(|p| p.color_scheme = ColorScheme::Light)
+            .update(|policy| policy.color_scheme = ColorScheme::Light)
             .unwrap();
         let dest = write_manifest(&profile, &policy, &extensions).unwrap();
         let saved: Vec<String> = serde_json::from_slice(&fs::read(dest).unwrap()).unwrap();

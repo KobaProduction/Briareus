@@ -32,59 +32,73 @@ impl IntoResponse for Failure {
         (self.0, Json(json!({"message":self.1}))).into_response()
     }
 }
+const CONNECT_NOT_ARMED: Failure = Failure(
+    StatusCode::CONFLICT,
+    "Automatic Chrome connection attempts are disabled; enable automatic connections or permit one attempt in session settings",
+);
+const CREATION_DENIED: Failure = Failure(
+    StatusCode::FORBIDDEN,
+    "agent session creation is disabled; enable global automatic creation or grant a five-minute window",
+);
+const INVALID_PAYLOAD: Failure = Failure(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Stored Playwright session policy JSON is invalid; administrator repair required",
+);
+const INVALID_POLICY: Failure = Failure(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Stored Playwright session policy fails validation; administrator repair required",
+);
+const REVISION_MISMATCH: Failure = Failure(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Playwright session policy revision mismatch; administrator repair required",
+);
+const DATABASE_UNAVAILABLE: Failure = Failure(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Playwright session policy database is unavailable; verify PostgreSQL connectivity and schema",
+);
+
+fn storage_failure(error: StoreError) -> Failure {
+    match error {
+        StoreError::ConnectionNotArmed => CONNECT_NOT_ARMED,
+        StoreError::CreationDenied => CREATION_DENIED,
+        StoreError::Conflict => Failure(StatusCode::CONFLICT, "Playwright configuration changed"),
+        StoreError::NotFound => Failure(StatusCode::NOT_FOUND, "browser session not found"),
+        StoreError::Invalid => Failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid Playwright configuration",
+        ),
+        StoreError::StoredPayloadInvalid => INVALID_PAYLOAD,
+        StoreError::StoredPolicyInvalid => INVALID_POLICY,
+        StoreError::StoredRevisionMismatch => REVISION_MISMATCH,
+        StoreError::Unavailable => DATABASE_UNAVAILABLE,
+    }
+}
+
+const STATE_UNAVAILABLE: Failure = Failure(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Valkey connection history unavailable; new Chrome approval denied",
+);
+const TAB_IDENTITY_CONFLICT: Failure = Failure(
+    StatusCode::CONFLICT,
+    "tab identity changed; administrator must rebind its permissions",
+);
+const RIGHTS_DENIED: Failure = Failure(
+    StatusCode::FORBIDDEN,
+    "browser session rights deny this operation",
+);
+const SESSION_UNAVAILABLE: Failure = Failure(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Playwright policy or session unavailable",
+);
+
 impl From<SessionError> for Failure {
-    fn from(e: SessionError) -> Self {
-        match e {
-            SessionError::Policy(StoreError::ConnectionNotArmed) => Self(
-                StatusCode::CONFLICT,
-                "Automatic Chrome connection attempts are disabled; enable automatic connections or permit one attempt in session settings",
-            ),
-            SessionError::State(_) => Self(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Valkey connection history unavailable; new Chrome approval denied",
-            ),
-            SessionError::Policy(StoreError::CreationDenied) => Self(
-                StatusCode::FORBIDDEN,
-                "agent session creation is disabled; enable global automatic creation or grant a five-minute window",
-            ),
-            SessionError::Policy(StoreError::Conflict) => {
-                Self(StatusCode::CONFLICT, "Playwright configuration changed")
-            }
-            SessionError::Policy(StoreError::NotFound) => {
-                Self(StatusCode::NOT_FOUND, "browser session not found")
-            }
-            SessionError::Policy(StoreError::Invalid) => Self(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "invalid Playwright configuration",
-            ),
-            SessionError::Policy(StoreError::StoredPayloadInvalid) => Self(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Stored Playwright session policy JSON is invalid; administrator repair required",
-            ),
-            SessionError::Policy(StoreError::StoredPolicyInvalid) => Self(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Stored Playwright session policy fails validation; administrator repair required",
-            ),
-            SessionError::Policy(StoreError::StoredRevisionMismatch) => Self(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Playwright session policy revision mismatch; administrator repair required",
-            ),
-            SessionError::Policy(StoreError::Unavailable) => Self(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Playwright session policy database is unavailable; verify PostgreSQL connectivity and schema",
-            ),
-            SessionError::TabIdentityChanged => Self(
-                StatusCode::CONFLICT,
-                "tab identity changed; administrator must rebind its permissions",
-            ),
-            SessionError::Denied => Self(
-                StatusCode::FORBIDDEN,
-                "browser session rights deny this operation",
-            ),
-            _ => Self(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Playwright policy or session unavailable",
-            ),
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::Policy(error) => storage_failure(error),
+            SessionError::State(_) => STATE_UNAVAILABLE,
+            SessionError::TabIdentityChanged => TAB_IDENTITY_CONFLICT,
+            SessionError::Denied => RIGHTS_DENIED,
+            _ => SESSION_UNAVAILABLE,
         }
     }
 }
@@ -105,13 +119,8 @@ async fn authorize(State(expected): State<Arc<String>>, req: Request, next: Next
         StatusCode::UNAUTHORIZED.into_response()
     }
 }
-pub fn router(sessions: Sessions, settings: Settings, token: &str) -> anyhow::Result<Router> {
-    anyhow::ensure!(
-        !token.is_empty(),
-        "Playwright management requires a private token"
-    );
-    let auth = Arc::new(format!("Bearer {token}"));
-    Ok(Router::new()
+fn configuration_routes() -> Router<Admin> {
+    Router::new()
         .route(PATH, get(read).put(update))
         .route(
             "/internal/playwright/administration/creation-policy",
@@ -129,6 +138,10 @@ pub fn router(sessions: Sessions, settings: Settings, token: &str) -> anyhow::Re
             "/internal/playwright/administration/creation-window",
             axum::routing::post(creation_window),
         )
+}
+
+fn session_routes() -> Router<Admin> {
+    Router::new()
         .route(
             "/internal/playwright/administration/sessions/{id}",
             get(session).put(update_session).delete(delete_session),
@@ -137,6 +150,16 @@ pub fn router(sessions: Sessions, settings: Settings, token: &str) -> anyhow::Re
             "/internal/playwright/administration/sessions/{id}/pages",
             get(pages),
         )
+}
+
+pub fn router(sessions: Sessions, settings: Settings, token: &str) -> anyhow::Result<Router> {
+    anyhow::ensure!(
+        !token.is_empty(),
+        "Playwright management requires a private token"
+    );
+    let auth = Arc::new(format!("Bearer {token}"));
+    Ok(configuration_routes()
+        .merge(session_routes())
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(auth, authorize))
         .with_state(Admin { sessions, settings }))
@@ -292,15 +315,19 @@ mod lease_versioning_tests {
     use super::*;
     use crate::session_policy::BrowserLeasePolicy;
 
-    #[test]
-    fn old_panel_api_never_receives_unknown_lease_policy_fields() {
-        let config = Configuration {
+    fn lease_config() -> Configuration {
+        Configuration {
             lease_policy: BrowserLeasePolicy {
                 idle_close_enabled: true,
                 idle_timeout_seconds: 7299,
             },
             ..Configuration::default()
-        };
+        }
+    }
+
+    #[test]
+    fn old_panel_api_never_receives_unknown_lease_policy_fields() {
+        let config = lease_config();
         let old_json = versioned_configuration(config.clone(), ReadOptions::default())
             .unwrap()
             .0;
@@ -314,6 +341,10 @@ mod lease_versioning_tests {
         .unwrap()
         .0;
         assert_eq!(new_json["lease_policy"]["idle_timeout_seconds"], 7299);
+    }
+
+    #[test]
+    fn unknown_lease_query_options_remain_fail_closed() {
         let invalid = serde_json::from_value::<ReadOptions>(json!({"unexpected":true}));
         assert!(invalid.is_err(), "unknown query options remain fail closed");
     }

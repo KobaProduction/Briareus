@@ -2,9 +2,9 @@
 //! All provider, Panel, collector and policy storage are disposable local fixtures.
 //! This replaces Python-only FastMCP contract harnesses without weakening owner security.
 #![cfg(unix)]
-#[path = "../../../../../shared/owner-accounts/tests/support/ephemeral.rs"]
+#[path = "../../../../../shared/provider-accounts/tests/support/ephemeral.rs"]
 mod owner_pg;
-use briareus_owner_accounts::Owner;
+use briareus_provider_accounts::ProviderHand;
 
 use axum::{
     Router,
@@ -906,7 +906,7 @@ impl TestRuntime {
         prepare_policy(&policy, all).await;
         let provider = FixtureHttp::start(native, external_oncall).await;
         let owner = owner_pg::PgTestFixture::start(
-            Owner::Grafana,
+            ProviderHand::Grafana,
             Some(owner_pg::Account {
                 id: owner_pg::ACCOUNT_ID,
                 alias: "fixture",

@@ -1,9 +1,9 @@
 //! Real SigNoz binary against a disposable in-process Valkey RESP fixture.
 //! Equivalent to the historical Python discovery/lease lifecycle contract.
 #![cfg(unix)]
-#[path = "../../../../../shared/owner-accounts/tests/support/ephemeral.rs"]
+#[path = "../../../../../shared/provider-accounts/tests/support/ephemeral.rs"]
 mod owner_pg;
-use briareus_owner_accounts::Owner;
+use briareus_provider_accounts::ProviderHand;
 
 use serde_json::{Value, json};
 use std::{
@@ -264,7 +264,7 @@ async fn terminate_and_verify(process: &mut Process, fake: &FakeValkey, lease_ke
 #[tokio::test]
 async fn real_resp_auth_inventory_renewal_and_graceful_withdraw() {
     let fake = FakeValkey::start().await;
-    let owner = owner_pg::PgTestFixture::start(Owner::Signoz, None).await;
+    let owner = owner_pg::PgTestFixture::start(ProviderHand::Signoz, None).await;
     let (mut process, port) = spawn_signoz(&owner, fake.port);
     wait_for_discovery(&mut process, port).await;
     let lease_key = registry_lease_key(&fake.calls());

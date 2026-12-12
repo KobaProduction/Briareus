@@ -33,8 +33,8 @@ fn native_panel_api_docker_context_keeps_nested_rust_modules_and_excludes_secret
         // the complete transitive path dependency, not just its direct owner.
         "COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml",
         "COPY shared/hand-core/src/ shared/hand-core/src/",
-        "COPY shared/owner-accounts/Cargo.toml shared/owner-accounts/Cargo.toml",
-        "COPY shared/owner-accounts/src/ shared/owner-accounts/src/",
+        "COPY shared/provider-accounts/Cargo.toml shared/provider-accounts/Cargo.toml",
+        "COPY shared/provider-accounts/src/ shared/provider-accounts/src/",
     ] {
         assert!(
             dockerfile.lines().any(|line| line == value),
@@ -46,10 +46,10 @@ fn native_panel_api_docker_context_keeps_nested_rust_modules_and_excludes_secret
         "!shared/hand-core/Cargo.toml",
         "!shared/hand-core/src/",
         "!shared/hand-core/src/**",
-        "!shared/owner-accounts/",
-        "!shared/owner-accounts/Cargo.toml",
-        "!shared/owner-accounts/src/",
-        "!shared/owner-accounts/src/**",
+        "!shared/provider-accounts/",
+        "!shared/provider-accounts/Cargo.toml",
+        "!shared/provider-accounts/src/",
+        "!shared/provider-accounts/src/**",
     ] {
         assert!(
             ignores.lines().any(|line| line == value),

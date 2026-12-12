@@ -31,6 +31,28 @@ struct PeerState {
 }
 #[derive(Clone)]
 struct Peer(Arc<PeerState>);
+async fn upstream_tabs_reply(state: &PeerState) -> CallToolResult {
+    state.probes.fetch_add(1, Ordering::Relaxed);
+    if state.stall_probe.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+    } else if state.slow.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    if state.reject.load(Ordering::Relaxed) {
+        CallToolResult::error(vec![ContentBlock::text("private fixture response")])
+    } else {
+        CallToolResult::success(vec![ContentBlock::text("tabs listed")])
+    }
+}
+
+async fn upstream_action_reply(state: &PeerState) -> CallToolResult {
+    state.actions.fetch_add(1, Ordering::Relaxed);
+    if state.stall_action.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+    }
+    CallToolResult::success(vec![ContentBlock::text("external action")])
+}
+
 impl ServerHandler for Peer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -106,26 +128,12 @@ impl ServerHandler for Peer {
         request: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let result = if request.name == "browser_tabs" {
-            self.0.probes.fetch_add(1, Ordering::Relaxed);
-            if self.0.stall_probe.load(Ordering::Relaxed) {
-                tokio::time::sleep(Duration::from_millis(1300)).await;
-            } else if self.0.slow.load(Ordering::Relaxed) {
-                tokio::time::sleep(Duration::from_millis(300)).await;
-            }
-            if self.0.reject.load(Ordering::Relaxed) {
-                CallToolResult::error(vec![ContentBlock::text("private fixture response")])
-            } else {
-                CallToolResult::success(vec![ContentBlock::text("tabs listed")])
-            }
+        let reply = if request.name == "browser_tabs" {
+            upstream_tabs_reply(&self.0).await
         } else {
-            self.0.actions.fetch_add(1, Ordering::Relaxed);
-            if self.0.stall_action.load(Ordering::Relaxed) {
-                tokio::time::sleep(Duration::from_millis(1300)).await;
-            }
-            CallToolResult::success(vec![ContentBlock::text("external action")])
+            upstream_action_reply(&self.0).await
         };
-        Ok(CallToolResponse::Complete(result))
+        Ok(CallToolResponse::Complete(reply))
     }
 }
 struct Fixture {
@@ -134,43 +142,56 @@ struct Fixture {
     peer: Arc<PeerState>,
     server: tokio::task::JoinHandle<()>,
 }
+async fn start_fixture_peer(peer: Arc<PeerState>) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = private_mcp_router(
+        Peer(peer),
+        ServiceIdentity::new("playwright", "Fixture", "web").unwrap(),
+        "test".into(),
+        PrivateMcpSettings::from_csv(None, None),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    (base, server)
+}
+
+fn fixture_external_policy(base: &str) -> ExternalPolicy {
+    ExternalPolicy {
+        external_enabled: true,
+        external_mcp_url: format!("{base}/mcp?fixture=private-value"),
+        call_timeout_seconds: 5,
+        auto_disconnect_enabled: false,
+        idle_timeout_seconds: 300,
+        profile_dir_name: "Default".into(),
+        extension_token_configured: false,
+    }
+}
+
+async fn fixture_policy_store(base: &str) -> Store {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
+        .execute(&pool).await.unwrap();
+    let config = Configuration {
+        external_runtime_policy: Some(fixture_external_policy(base)),
+        ..Configuration::default()
+    };
+    sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
+        .bind(serde_json::to_string(&config).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    Store::Sqlite(pool)
+}
+
 impl Fixture {
     async fn new() -> Self {
         let peer = Arc::new(PeerState::default());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let upstream = private_mcp_router(
-            Peer(peer.clone()),
-            ServiceIdentity::new("playwright", "Fixture", "web").unwrap(),
-            "test".into(),
-            PrivateMcpSettings::from_csv(None, None),
-        );
-        let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::raw_sql("CREATE TABLE playwright_configuration (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
-            .execute(&pool).await.unwrap();
-        let config = Configuration {
-            external_runtime_policy: Some(ExternalPolicy {
-                external_enabled: true,
-                external_mcp_url: format!("{base}/mcp?fixture=private-value"),
-                call_timeout_seconds: 5,
-                auto_disconnect_enabled: false,
-                idle_timeout_seconds: 300,
-                profile_dir_name: "Default".into(),
-                extension_token_configured: false,
-            }),
-            ..Configuration::default()
-        };
-        sqlx::query("INSERT INTO playwright_configuration(id,revision,payload) VALUES(1,1,?1)")
-            .bind(serde_json::to_string(&config).unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
-        let store = Store::Sqlite(pool);
+        let (base, server) = start_fixture_peer(peer.clone()).await;
+        let store = fixture_policy_store(&base).await;
         let external = External::new(PolicyClient::managed(store.clone()));
         Self {
             external,
@@ -204,15 +225,15 @@ impl Drop for Fixture {
     }
 }
 
-#[tokio::test]
-async fn explicit_connect_and_namespace_without_implicit_sessions() {
-    let f = Fixture::new().await;
-    f.peer.slow.store(true, Ordering::Relaxed);
+async fn assert_no_implicit_connect(f: &Fixture) {
     let status = f.external.status().await.unwrap();
     assert_eq!(status["connected"], false);
     assert!(!status.to_string().contains("private-value"));
     assert!(f.external.tools().await.is_empty());
     assert_eq!(f.peer.catalogs.load(Ordering::Relaxed), 0);
+}
+
+async fn assert_connected_catalog(f: &Fixture) {
     let (a, b) = tokio::join!(f.external.connect(), f.external.connect());
     assert_eq!(a.unwrap()["connecting"], true);
     assert_eq!(b.unwrap()["connecting"], true);
@@ -222,7 +243,10 @@ async fn explicit_connect_and_namespace_without_implicit_sessions() {
     assert_eq!(f.peer.probes.load(Ordering::Relaxed), 1);
     let tools = f.external.tools().await;
     assert_eq!(tools.len(), 2);
-    assert!(tools.iter().all(|t| t.name.starts_with("external_")));
+    assert!(tools.iter().all(|tool| tool.name.starts_with("external_")));
+}
+
+async fn assert_approved_call(f: &Fixture) {
     let args = json!({"url":"https://fixture.example"})
         .as_object()
         .cloned()
@@ -234,6 +258,9 @@ async fn explicit_connect_and_namespace_without_implicit_sessions() {
         .unwrap();
     assert_ne!(result.is_error, Some(true));
     assert_eq!(f.peer.actions.load(Ordering::Relaxed), 1);
+}
+
+async fn assert_disconnected_call_rejected(f: &Fixture) {
     f.external.disconnect().await.unwrap();
     assert!(f.external.tools().await.is_empty());
     assert!(
@@ -246,11 +273,16 @@ async fn explicit_connect_and_namespace_without_implicit_sessions() {
 }
 
 #[tokio::test]
-async fn failed_tab_probe_reuses_existing_mcp_session_without_new_approval() {
-    let fixture = Fixture::new().await;
-    fixture
-        .change_policy(|policy| policy.call_timeout_seconds = 1)
-        .await;
+async fn explicit_connect_and_namespace_without_implicit_sessions() {
+    let f = Fixture::new().await;
+    f.peer.slow.store(true, Ordering::Relaxed);
+    assert_no_implicit_connect(&f).await;
+    assert_connected_catalog(&f).await;
+    assert_approved_call(&f).await;
+    assert_disconnected_call_rejected(&f).await;
+}
+
+async fn assert_failed_tab_probe(fixture: &Fixture) {
     fixture.peer.stall_probe.store(true, Ordering::Relaxed);
     fixture.external.connect().await.unwrap();
     let failed = fixture.complete().await;
@@ -259,7 +291,9 @@ async fn failed_tab_probe_reuses_existing_mcp_session_without_new_approval() {
     assert_eq!(failed["connected"], true, "{failed}");
     assert_eq!(failed["browser_ready"], false);
     assert_eq!(failed["session_connect_count"], 1);
+}
 
+async fn assert_revalidated_probe(fixture: &Fixture) {
     fixture.peer.stall_probe.store(false, Ordering::Relaxed);
     fixture.external.connect().await.unwrap();
     let recovered = fixture.complete().await;
@@ -269,16 +303,8 @@ async fn failed_tab_probe_reuses_existing_mcp_session_without_new_approval() {
     assert_eq!(fixture.peer.probes.load(Ordering::Relaxed), 2);
 }
 
-#[tokio::test]
-async fn timed_out_action_is_not_replayed_and_same_session_can_be_revalidated() {
-    let fixture = Fixture::new().await;
-    fixture
-        .change_policy(|policy| policy.call_timeout_seconds = 1)
-        .await;
-    fixture.external.connect().await.unwrap();
-    assert_eq!(fixture.complete().await["browser_ready"], true);
+async fn assert_fenced_action_timeout(fixture: &Fixture) {
     fixture.peer.stall_action.store(true, Ordering::Relaxed);
-
     let result = fixture
         .external
         .call(CallToolRequestParams::new("external_browser_open"))
@@ -293,26 +319,40 @@ async fn timed_out_action_is_not_replayed_and_same_session_can_be_revalidated() 
     assert_eq!(status["browser_ready"], false, "{status}");
     assert_eq!(status["session_connect_count"], 1);
     assert!(fixture.external.tools().await.is_empty());
+}
 
+async fn assert_revalidation_does_not_replay(fixture: &Fixture) {
     fixture.peer.stall_action.store(false, Ordering::Relaxed);
     fixture.external.connect().await.unwrap();
     let recovered = fixture.complete().await;
     assert_eq!(recovered["browser_ready"], true, "{recovered}");
     assert_eq!(recovered["session_connect_count"], 1, "{recovered}");
-    // Revalidating the existing session is read-only: the unknown action
-    // remains the caller's responsibility and is never automatically replayed.
     assert_eq!(fixture.peer.actions.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
-async fn metadata_and_deadline_updates_do_not_drop_approved_session() {
+async fn failed_tab_probe_reuses_existing_mcp_session_without_new_approval() {
     let fixture = Fixture::new().await;
-    fixture.external.connect().await.unwrap();
-    let before = fixture.complete().await;
-    assert_eq!(before["session_connect_count"], 1);
+    fixture
+        .change_policy(|policy| policy.call_timeout_seconds = 1)
+        .await;
+    assert_failed_tab_probe(&fixture).await;
+    assert_revalidated_probe(&fixture).await;
+}
 
-    // Updating owner-local display metadata or a per-call deadline must not
-    // tear down the Chrome debugger and create another upstream session.
+#[tokio::test]
+async fn timed_out_action_is_not_replayed_and_same_session_can_be_revalidated() {
+    let fixture = Fixture::new().await;
+    fixture
+        .change_policy(|policy| policy.call_timeout_seconds = 1)
+        .await;
+    fixture.external.connect().await.unwrap();
+    assert_eq!(fixture.complete().await["browser_ready"], true);
+    assert_fenced_action_timeout(&fixture).await;
+    assert_revalidation_does_not_replay(&fixture).await;
+}
+
+async fn assert_display_policy_keeps_transport(fixture: &Fixture) {
     fixture
         .change_policy(|policy| policy.extension_token_configured = true)
         .await;
@@ -323,7 +363,9 @@ async fn metadata_and_deadline_updates_do_not_drop_approved_session() {
     assert_eq!(status["extension_token_configured"], true);
     assert_eq!(status["browser_ready"], true, "{status}");
     assert_eq!(status["session_connect_count"], 1);
+}
 
+async fn assert_reused_transport_is_not_recreated(fixture: &Fixture) {
     let connect = fixture.external.connect().await.unwrap();
     assert_eq!(connect["ok"], true, "{connect}");
     assert_eq!(connect["session_connect_count"], 1);
@@ -336,9 +378,8 @@ async fn metadata_and_deadline_updates_do_not_drop_approved_session() {
     assert_eq!(fixture.peer.actions.load(Ordering::Relaxed), 1);
     assert_eq!(fixture.peer.catalogs.load(Ordering::Relaxed), 1);
 }
-#[tokio::test]
-async fn failed_probe_is_not_a_grant_and_disconnect_cancels_pending() {
-    let f = Fixture::new().await;
+
+async fn assert_rejected_tabs_are_not_grants(f: &Fixture) {
     f.peer.reject.store(true, Ordering::Relaxed);
     f.external.connect().await.unwrap();
     let rejected = f.complete().await;
@@ -346,6 +387,9 @@ async fn failed_probe_is_not_a_grant_and_disconnect_cancels_pending() {
     assert_eq!(rejected["last_error"]["code"], "BROWSER_TABS_FAILED");
     assert!(!rejected.to_string().contains("private fixture response"));
     assert!(f.external.tools().await.is_empty());
+}
+
+async fn assert_disconnected_probe_cannot_publish_grants(f: &Fixture) {
     f.external.disconnect().await.unwrap();
     f.peer.slow.store(true, Ordering::Relaxed);
     f.peer.reject.store(false, Ordering::Relaxed);
@@ -362,8 +406,22 @@ async fn failed_probe_is_not_a_grant_and_disconnect_cancels_pending() {
 }
 
 #[tokio::test]
-async fn external_resources_templates_and_prompts_keep_previous_namespace() {
+async fn metadata_and_deadline_updates_do_not_drop_approved_session() {
     let fixture = Fixture::new().await;
+    fixture.external.connect().await.unwrap();
+    let before = fixture.complete().await;
+    assert_eq!(before["session_connect_count"], 1);
+    assert_display_policy_keeps_transport(&fixture).await;
+    assert_reused_transport_is_not_recreated(&fixture).await;
+}
+#[tokio::test]
+async fn failed_probe_is_not_a_grant_and_disconnect_cancels_pending() {
+    let f = Fixture::new().await;
+    assert_rejected_tabs_are_not_grants(&f).await;
+    assert_disconnected_probe_cannot_publish_grants(&f).await;
+}
+
+async fn assert_unconnected_namespaces_are_empty(fixture: &Fixture) {
     assert!(fixture.external.resources().await.unwrap().is_empty());
     assert!(
         fixture
@@ -375,6 +433,9 @@ async fn external_resources_templates_and_prompts_keep_previous_namespace() {
     );
     assert!(fixture.external.prompts().await.unwrap().is_empty());
     assert_eq!(fixture.peer.catalogs.load(Ordering::Relaxed), 0);
+}
+
+async fn assert_connected_namespaces(fixture: &Fixture) {
     fixture.external.connect().await.unwrap();
     let status = fixture.complete().await;
     assert_eq!(status["browser_ready"], true);
@@ -390,6 +451,9 @@ async fn external_resources_templates_and_prompts_keep_previous_namespace() {
         fixture.external.prompts().await.unwrap()[0].name,
         "external_fixture_prompt"
     );
+}
+
+async fn assert_external_resource_content(fixture: &Fixture) {
     let result = fixture
         .external
         .read_resource(
@@ -401,6 +465,9 @@ async fn external_resources_templates_and_prompts_keep_previous_namespace() {
         serde_json::to_value(result).unwrap()["contents"][0]["uri"],
         "fixture://external/document"
     );
+}
+
+async fn assert_external_prompt_content(fixture: &Fixture) {
     let result = fixture
         .external
         .get_prompt(serde_json::from_value(json!({"name":"external_fixture_prompt"})).unwrap())
@@ -410,6 +477,9 @@ async fn external_resources_templates_and_prompts_keep_previous_namespace() {
         serde_json::to_value(result).unwrap()["messages"][0]["content"]["text"],
         "fixture prompt"
     );
+}
+
+async fn assert_disconnected_namespace_is_hidden(fixture: &Fixture) {
     fixture.external.disconnect().await.unwrap();
     assert!(fixture.external.resources().await.unwrap().is_empty());
     assert!(
@@ -419,4 +489,14 @@ async fn external_resources_templates_and_prompts_keep_previous_namespace() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn external_resources_templates_and_prompts_keep_previous_namespace() {
+    let fixture = Fixture::new().await;
+    assert_unconnected_namespaces_are_empty(&fixture).await;
+    assert_connected_namespaces(&fixture).await;
+    assert_external_resource_content(&fixture).await;
+    assert_external_prompt_content(&fixture).await;
+    assert_disconnected_namespace_is_hidden(&fixture).await;
 }

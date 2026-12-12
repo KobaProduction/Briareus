@@ -1,14 +1,25 @@
-# V1 provider-owned account storage — issue #594
+# V1 external provider accounts — issues #594 and #612
 
 This is a reusable Rust implementation, not a new service or a shared database.
-Each of the five provider Hands binds a closed Owner identity to its own
+Each of the five provider Hands binds a closed `ProviderHand` identity to its own
 PostgreSQL schema: coolify_hand, github_hand, gitlab_hand, grafana_hand,
 or signoz_hand. Grafana's existing tool-policy tables are not replaced.
 
+The crate `briareus-provider-accounts` contains provider account metadata,
+encrypted credential persistence, credential verification and private
+administration. It does **not** implement human/OIDC login or provide a
+separately deployed database/service. `ProviderHand` denotes the fixed service
+owning a provider's account schema and private endpoint, not the human owner
+of an account.
+
+The established PostgreSQL `owner_accounts` table and private HTTP
+`/internal/owner-accounts/v1` prefix remain unchanged compatibility contracts;
+Rust and package symbol names are not wire/storage migrations.
+
 ## Storage, authority and handoff
 
-- OwnerStore::prepare_empty is an explicit migration operation, never a
-  startup fallback. Runtime uses OwnerStore::new with the exact owner
+- ProviderAccountStore::prepare_empty is an explicit migration operation, never a
+  startup fallback. Runtime uses ProviderAccountStore::new with the exact owner
   search_path. A missing, inactive or corrupt schema cannot resolve accounts.
 - All five owner stores and the Control Panel API consume the same protected
   `BRIAREUS_ENCRYPTION_KEY` Fernet key from the node's approved Shared secret
@@ -28,7 +39,7 @@ or signoz_hand. Grafana's existing tool-policy tables are not replaced.
   public-metadata digest. A partially imported set stays inactive.
 - AccountDirectory::sources returns public metadata only. Every resolve
   hits owner-local durable storage; disabled accounts and invalid keys
-  fail closed. OwnerStore::revoke applies revision-checked soft revocation.
+  fail closed. ProviderAccountStore::revoke applies revision-checked soft revocation.
 - **Operator-approved Tambov configuration:** all five Hands reuse the existing
   PostgreSQL principal `postgres`, without new user accounts or new server
   containers. Fixed per-Hand `search_path` isolates application queries by
@@ -37,21 +48,24 @@ or signoz_hand. Grafana's existing tool-policy tables are not replaced.
 
 ## Current implementation boundary
 
-The feature branch `feat/v1-owner-accounts-594` contains owner-local account
-lookup, revision-checked GitHub/GitLab policies, SigNoz alert grants and
-fixed-destination administrative clients. On **Tambov**, the operator migrated
-all nine accounts to the five active owner schemas and separately transferred
-three non-secret policy records. Grafana and Coolify Hands have completed
-individual owner-backed canary deployments. The other Hands, Control Panel
-administration and Morshansk are not yet accepted as a coordinated production
-rollout; `v1` is deliberately unchanged while Morshansk lacks required
-secrets. Historical Panel rows remain recoverable, not an authorized runtime
-fallback. Additional Server/Playwright policy decoupling and full cold-start
-runtime independence acceptance remain before closing #594.
+Provider Hand-local account resolution, revision-checked policies and
+fixed-destination administrative clients are integrated into shared `v1`.
+The accepted #594 migration transferred provider accounts and retired the
+former Panel compatibility account/policy tables through
+`0009_retire_panel_compat`, after checking owner-local coverage. The historical
+one-off `migrate_live` executable was retired because its `public.*_accounts`
+source tables no longer exist; it was not a runtime dependency. A historical
+Panel account table is not a runtime fallback; the Control Panel administers
+the owning Hands through private authenticated contracts.
 
-## Private management HTTP contract (mounted in feature-branch Hands)
+The #594 rollout was accepted with a documented qualification: physical
+cold startup with both Panel applications absent and the extended
+outage/revocation/recovery matrix remain unverified. Do not equate published
+source, owner schemas or healthy deployments with that missing evidence.
 
-The library exports `owner_accounts_router(store, service_token)`, intended
+## Private management HTTP contract (mounted in owner Hands)
+
+The library exports `provider_accounts_router(store, service_token)`, intended
 for **only** the existing Hand's private listener and network, never the
 Gateway public MCP router. It independently enforces the exact canonical
 private Host for its fixed Hand identity and validates the service bearer
@@ -89,7 +103,7 @@ production databases, real credentials and live account mutations are not used.
 
 ## Fixed-destination Panel administration client
 
-The library also provides `OwnerAdminClient::new(owner, private_token)`, a
+The library also provides `ProviderAccountAdminClient::new(owner, private_token)`, a
 closed-provider HTTP client that targets exactly the selected Hand's private
 Compose hostname and `/internal/owner-accounts/v1` routes. It cannot forward a
 caller-supplied URL, account provider `base_url`, absolute path, redirect or
@@ -97,7 +111,8 @@ proxy. The service token is a sensitive HTTP header; requests have bounded
 connection/response deadlines and responses are size-limited and validated
 against the exact owner identity. It exposes typed state/manifest, public list,
 import, activation, CAS update and durable revocation, with no generic forward
-or raw secret response. The feature-branch Panel API delegates PostgreSQL account administration to
-this client and keeps the existing SQLite fixture path local. Live UI/API
-acceptance and all remaining runtime settings cutover must be completed before
-retiring the old Panel-owned tables.
+or raw secret response. The released `v1` Panel API delegates PostgreSQL account administration to
+this owner-local client. SQLite remains an explicit local/test backend, not a
+production fallback. Legacy Panel compatibility tables were retired in
+revision `0009_retire_panel_compat`; independent cold-start and extended-outage
+acceptance remain separate from this source contract.

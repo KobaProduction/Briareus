@@ -5,7 +5,7 @@ use crate::{
     },
 };
 use axum::{Json, Router, extract::State, routing::get};
-use briareus_owner_accounts::{GitRuntimePolicy, SignozRuntimePolicy};
+use briareus_provider_accounts::{GitRuntimePolicy, SignozRuntimePolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -68,7 +68,7 @@ async fn snapshot(s: &AdminState) -> Result<Settings, ApiError> {
     let p = &s.core.policies;
     // Never serve stale terminal limits from Panel SQL when the owner is offline.
     // SQLite-only native fixtures use the old store to exercise historical data.
-    let terminal = if s.owners.is_some() {
+    let terminal = if s.provider_account_admin.is_some() {
         if !s.hands.connected("server").await {
             return Err(ApiError::unavailable());
         }
@@ -79,7 +79,7 @@ async fn snapshot(s: &AdminState) -> Result<Settings, ApiError> {
     // In production the Panel reads the owner's durable browser policy.
     // Its legacy database is retained only for old local/test fixtures and
     // encrypted launcher migration, never as the runtime policy authority.
-    let browser = if s.owners.is_some() {
+    let browser = if s.provider_account_admin.is_some() {
         crate::playwright_admin::read(&s.core.token)
             .await?
             .external_runtime_policy
@@ -88,7 +88,7 @@ async fn snapshot(s: &AdminState) -> Result<Settings, ApiError> {
     } else {
         p.browser().await?
     };
-    let (github, gitlab) = if let Some(owners) = &s.owners {
+    let (github, gitlab) = if let Some(owners) = &s.provider_account_admin {
         let (github, gitlab) =
             tokio::try_join!(owners.github.git_policy(), owners.gitlab.git_policy())?;
         (git_projection(github), git_projection(gitlab))
@@ -272,7 +272,7 @@ async fn update(
     // Validate all local fields before issuing the independent provider mutation.
     let analysis = reverse(&s, Some(input.reverse_idle_timeout_seconds)).await?;
     let p = &s.core.policies;
-    let terminal = if s.owners.is_some() && s.hands.connected("server").await {
+    let terminal = if s.provider_account_admin.is_some() && s.hands.connected("server").await {
         let old = crate::server_admin::read(&s.core.token).await?;
         if old.policy == terminal {
             old.policy
@@ -287,7 +287,7 @@ async fn update(
             .await?
             .policy
         }
-    } else if s.owners.is_some() {
+    } else if s.provider_account_admin.is_some() {
         // Do not write a legacy Panel policy while its owner is unavailable:
         // that write would be invisible to the Hand on recovery.
         if terminal != current.terminal {
@@ -297,7 +297,7 @@ async fn update(
     } else {
         s.core.events.terminal_policy(p, Some(terminal)).await?
     };
-    let browser = if s.owners.is_some() {
+    let browser = if s.provider_account_admin.is_some() {
         let mut config = crate::playwright_admin::read(&s.core.token).await?;
         let policy = if config.external_runtime_policy.as_ref() == Some(&browser) {
             browser
@@ -324,7 +324,7 @@ async fn update(
         )
         .await?
     };
-    let (github, gitlab) = if let Some(owners) = &s.owners {
+    let (github, gitlab) = if let Some(owners) = &s.provider_account_admin {
         if github.commit_identity != current.github.commit_identity
             || gitlab.commit_identity != current.gitlab.commit_identity
         {
@@ -415,7 +415,7 @@ fn signoz_projection(p: SignozRuntimePolicy) -> Result<SignozPolicy, ApiError> {
         .map_err(|_| ApiError::unavailable())
 }
 async fn signoz(State(s): State<AdminState>) -> Result<Json<SignozPolicy>, ApiError> {
-    if let Some(owners) = &s.owners {
+    if let Some(owners) = &s.provider_account_admin {
         return Ok(Json(signoz_projection(
             owners.signoz.signoz_policy().await?,
         )?));
@@ -427,7 +427,7 @@ async fn signoz_update(
     crate::admin::Input(p): crate::admin::Input<SignozPolicy>,
 ) -> Result<Json<SignozPolicy>, ApiError> {
     let p = p.normalized()?;
-    if let Some(owners) = &s.owners {
+    if let Some(owners) = &s.provider_account_admin {
         let accounts = owners.signoz.list().await?;
         if p.grants.iter().any(|g| {
             !accounts

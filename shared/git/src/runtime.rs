@@ -9,11 +9,11 @@ use std::{
 };
 
 use briareus_hand_core::{
-    AccountDirectory, DiscoveryConfig, DiscoveryRegistry, HandError, ResolvedAccount, Telemetry,
-    TelemetryConfig,
+    AccountDirectory, DiscoveryConfig, DiscoveryRegistry, HandError, ResolvedAccount,
+    ServiceIdentity, Telemetry, TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
-use briareus_owner_accounts::{Owner, OwnerStore, owner_accounts_router};
+use briareus_provider_accounts::{ProviderAccountStore, ProviderHand, provider_accounts_router};
 use serde_json::{Value, json};
 
 use crate::{
@@ -26,28 +26,28 @@ type RuntimeResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Only explicit loopback --local mode may run without configured accounts.
 /// It has no credentials, no Panel callback, and no authority to read/write
-/// provider resources. Private/production startup always requires OwnerStore.
+/// provider resources. Private/production startup always requires ProviderAccountStore.
 #[derive(Clone)]
 enum AccountSource {
-    Owner(OwnerStore),
+    ProviderAccounts(ProviderAccountStore),
     EmptyLocal(&'static str),
 }
 impl AccountDirectory for AccountSource {
     fn provider(&self) -> &str {
         match self {
-            Self::Owner(owner) => owner.provider(),
+            Self::ProviderAccounts(owner) => owner.provider(),
             Self::EmptyLocal(provider) => provider,
         }
     }
     async fn sources(&self) -> Result<Value, HandError> {
         match self {
-            Self::Owner(owner) => owner.sources().await,
+            Self::ProviderAccounts(owner) => owner.sources().await,
             Self::EmptyLocal(_) => Ok(json!({"sources":[],"count":0})),
         }
     }
     async fn resolve(&self, selector: &str) -> Result<ResolvedAccount, HandError> {
         match self {
-            Self::Owner(owner) => AccountDirectory::resolve(owner, selector).await,
+            Self::ProviderAccounts(owner) => AccountDirectory::resolve(owner, selector).await,
             Self::EmptyLocal(_) => Err(HandError::AccountUnavailable),
         }
     }
@@ -103,130 +103,287 @@ impl Mode {
     }
 }
 
-pub async fn run<P: SourceControlProvider + 'static>(provider: P, mode: Mode) -> RuntimeResult<()> {
-    let id = provider.provider().id();
-    let private = mode == Mode::Private;
-    let bind: IpAddr = value("BIND_HOST", if private { "0.0.0.0" } else { "127.0.0.1" }).parse()?;
-    let port: u16 = value("PORT", "8000").parse()?;
-    let discovery_enabled = boolean("RUST_MCP_DISCOVERY_ENABLED", private)?;
-    let valkey_url = value(
+fn discovery_url(private: bool) -> String {
+    value(
         "VALKEY_URL",
         if private {
             "redis://valkey:6379/0"
         } else {
             "redis://127.0.0.1:6379/0"
         },
-    );
-    if private {
-        if !bind.is_unspecified()
-            || port != 8000
-            || valkey_url != "redis://valkey:6379/0"
-            || !discovery_enabled
+    )
+}
+
+fn private_bind_default(private: bool) -> &'static str {
+    if private { "0.0.0.0" } else { "127.0.0.1" }
+}
+
+struct GitHandRuntimeSettings {
+    mode: Mode,
+    bind: IpAddr,
+    port: u16,
+    discovery_enabled: bool,
+    valkey_url: String,
+    environment: String,
+    otel_endpoint: String,
+}
+
+impl GitHandRuntimeSettings {
+    fn load(mode: Mode) -> RuntimeResult<Self> {
+        let private = mode == Mode::Private;
+        let bind = value("BIND_HOST", private_bind_default(private)).parse()?;
+        let port = value("PORT", "8000").parse()?;
+        let discovery_enabled = boolean("RUST_MCP_DISCOVERY_ENABLED", private)?;
+        let valkey_url = discovery_url(private);
+        let environment = value("DEPLOYMENT_ENVIRONMENT", "local");
+        let otel_endpoint = value("OTEL_ENDPOINT", "");
+        let settings = Self {
+            mode,
+            bind,
+            port,
+            discovery_enabled,
+            valkey_url,
+            environment,
+            otel_endpoint,
+        };
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    fn validate_private(&self) -> Result<(), HandError> {
+        if !self.bind.is_unspecified()
+            || self.port != 8000
+            || self.valkey_url != "redis://valkey:6379/0"
+            || !self.discovery_enabled
             || env::var("DEPLOYMENT_ENVIRONMENT")
                 .ok()
                 .is_none_or(|v| v.is_empty())
         {
-            return Err(HandError::Configuration.into());
+            return Err(HandError::Configuration);
         }
-    } else if !bind.is_loopback() || (discovery_enabled && !is_loopback_url(&valkey_url)) {
-        return Err(HandError::Invalid("local loopback validation only".into()).into());
+        Ok(())
     }
-    let service_token = value("BRIAREUS_SERVICE_TOKEN", "");
-    let owner = match id {
-        "github" => Owner::Github,
-        "gitlab" => Owner::Gitlab,
-        _ => return Err(HandError::Configuration.into()),
-    };
-    let (directory, owner_management) = if private {
-        let directory = OwnerStore::from_env(owner).await?;
-        let management = owner_accounts_router(directory.clone(), &service_token)?;
-        (AccountSource::Owner(directory), Some(management))
-    } else {
-        // Loopback-only test/local startup has zero configured accounts.
-        // Never allow this mode on the private production listener.
-        (AccountSource::EmptyLocal(owner.provider()), None)
-    };
-    let policy = match &directory {
-        AccountSource::Owner(owner) => PolicyClient::from_owner(owner.clone()),
-        AccountSource::EmptyLocal(_) => PolicyClient::local_unavailable(),
-    };
-    let identity = briareus_service_catalog::builtin_services()?
-        .into_iter()
-        .find(|service| service.id == id)
-        .ok_or(HandError::Configuration)?;
-    let environment = value("DEPLOYMENT_ENVIRONMENT", "local");
-    let endpoint = value("OTEL_ENDPOINT", "");
-    if !private && !endpoint.is_empty() && !is_loopback_url(&endpoint) {
-        return Err(HandError::Invalid(
-            "local acceptance requires a loopback OTLP collector".into(),
-        )
-        .into());
+
+    fn validate_local(&self) -> Result<(), HandError> {
+        if !self.bind.is_loopback()
+            || (self.discovery_enabled && !is_loopback_url(&self.valkey_url))
+        {
+            return Err(HandError::Invalid("local loopback validation only".into()));
+        }
+        Ok(())
     }
-    let discovery = DiscoveryRegistry::new(
+
+    fn validate(&self) -> Result<(), HandError> {
+        match self.mode {
+            Mode::Private => self.validate_private()?,
+            Mode::Local => self.validate_local()?,
+        }
+        self.validate_telemetry()
+    }
+
+    fn validate_telemetry(&self) -> Result<(), HandError> {
+        if self.mode == Mode::Local
+            && !self.otel_endpoint.is_empty()
+            && !is_loopback_url(&self.otel_endpoint)
+        {
+            return Err(HandError::Invalid(
+                "local acceptance requires a loopback OTLP collector".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn discovery_config(&self) -> DiscoveryConfig {
         DiscoveryConfig {
-            enabled: discovery_enabled,
-            valkey_url,
+            enabled: self.discovery_enabled,
+            valkey_url: self.valkey_url.clone(),
             username: value("VALKEY_USERNAME", "default"),
             password: value("VALKEY_PASSWORD", ""),
             namespace: value("VALKEY_NAMESPACE", "briareus:v1"),
-            environment: environment.clone(),
-        },
-        &identity,
-        &uuid::Uuid::new_v4().simple().to_string(),
-    )?;
-    let listener = tokio::net::TcpListener::bind(SocketAddr::new(bind, port)).await?;
-    let config = TelemetryConfig {
-        endpoint,
-        bearer_token: value("OTEL_BEARER_TOKEN", ""),
-        environment: environment.clone(),
-        service_name: value("OTEL_SERVICE_NAME", &format!("briareus-{id}")),
-        scope: id.into(),
-        namespace: value("OTEL_NAMESPACE", "briareus"),
-        metric_interval: Duration::from_millis(
-            value("OTEL_METRIC_EXPORT_INTERVAL_MS", "30000").parse()?,
-        ),
-    };
-    let telemetry = tokio::task::spawn_blocking(move || Telemetry::start(config)).await??;
-    let handler =
-        SourceControlMcp::new(SourceControl::new(directory, provider)?, telemetry.clone())
-            .with_policy(policy);
-    let settings = if private {
-        let alias = format!("{id}-mcp-hand");
-        PrivateMcpSettings::from_csv(
-            Some(&format!("{alias}:*,localhost:*,127.0.0.1:*")),
-            Some(&format!(
-                "http://{alias}:*,http://localhost:*,http://127.0.0.1:*"
-            )),
-        )
-    } else {
+            environment: self.environment.clone(),
+        }
+    }
+
+    fn telemetry_config(&self, id: &str) -> RuntimeResult<TelemetryConfig> {
+        Ok(TelemetryConfig {
+            endpoint: self.otel_endpoint.clone(),
+            bearer_token: value("OTEL_BEARER_TOKEN", ""),
+            environment: self.environment.clone(),
+            service_name: value("OTEL_SERVICE_NAME", &format!("briareus-{id}")),
+            scope: id.into(),
+            namespace: value("OTEL_NAMESPACE", "briareus"),
+            metric_interval: Duration::from_millis(
+                value("OTEL_METRIC_EXPORT_INTERVAL_MS", "30000").parse()?,
+            ),
+        })
+    }
+
+    fn mcp_settings(&self, id: &str) -> PrivateMcpSettings {
+        if self.mode == Mode::Private {
+            return private_provider_mcp_settings(id);
+        }
         PrivateMcpSettings::from_csv(
             env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
             env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
         )
-    };
-    let router = private_mcp_router(handler, identity, environment, settings);
-    let router = match owner_management {
-        Some(management) => router.merge(management),
-        None => router,
-    };
-    let (discovery_stop, receiver) = tokio::sync::watch::channel(false);
-    let registration = if let Some(discovery) = discovery {
-        discovery.announce().await?;
-        Some(Arc::new(discovery).launch(receiver))
-    } else {
-        None
-    };
+    }
+}
+
+fn private_provider_mcp_settings(id: &str) -> PrivateMcpSettings {
+    let alias = format!("{id}-mcp-hand");
+    PrivateMcpSettings::from_csv(
+        Some(&format!("{alias}:*,localhost:*,127.0.0.1:*")),
+        Some(&format!(
+            "http://{alias}:*,http://localhost:*,http://127.0.0.1:*"
+        )),
+    )
+}
+
+fn git_provider_hand(id: &str) -> Result<ProviderHand, HandError> {
+    match id {
+        "github" => Ok(ProviderHand::Github),
+        "gitlab" => Ok(ProviderHand::Gitlab),
+        _ => Err(HandError::Configuration),
+    }
+}
+
+async fn account_source(
+    owner: ProviderHand,
+    mode: Mode,
+    service_token: &str,
+) -> RuntimeResult<(AccountSource, Option<axum::Router>)> {
+    if mode == Mode::Private {
+        let store = ProviderAccountStore::from_env(owner).await?;
+        let router = provider_accounts_router(store.clone(), service_token)?;
+        return Ok((AccountSource::ProviderAccounts(store), Some(router)));
+    }
+    // Local fixtures remain loopback-only, with no imported authority.
+    Ok((AccountSource::EmptyLocal(owner.provider()), None))
+}
+
+fn account_policy(source: &AccountSource) -> PolicyClient {
+    match source {
+        AccountSource::ProviderAccounts(store) => {
+            PolicyClient::from_provider_accounts(store.clone())
+        }
+        AccountSource::EmptyLocal(_) => PolicyClient::local_unavailable(),
+    }
+}
+
+struct DiscoveryLease {
+    stop: tokio::sync::watch::Sender<bool>,
+    renewal: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl DiscoveryLease {
+    async fn announce(registry: Option<DiscoveryRegistry>) -> RuntimeResult<Self> {
+        let (stop, receiver) = tokio::sync::watch::channel(false);
+        let renewal = if let Some(registry) = registry {
+            registry.announce().await?;
+            Some(Arc::new(registry).launch(receiver))
+        } else {
+            None
+        };
+        Ok(Self { stop, renewal })
+    }
+
+    async fn finish(self) {
+        let _ = self.stop.send(true);
+        if let Some(renewal) = self.renewal {
+            let _ = renewal.await;
+        }
+    }
+}
+
+async fn serve_git_hand(
+    listener: tokio::net::TcpListener,
+    router: axum::Router,
+    registry: Option<DiscoveryRegistry>,
+    telemetry: Telemetry,
+    id: &str,
+) -> RuntimeResult<()> {
+    let lease = DiscoveryLease::announce(registry).await?;
     eprintln!("{id} MCP listening on {}", listener.local_addr()?);
-    let result = axum::serve(listener, router)
+    let response = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
         .await;
-    let _ = discovery_stop.send(true);
-    if let Some(registration) = registration {
-        let _ = registration.await;
-    }
+    lease.finish().await;
     tokio::task::spawn_blocking(move || telemetry.shutdown()).await?;
-    result?;
+    response?;
     Ok(())
+}
+
+struct GitHandSession {
+    id: String,
+    settings: GitHandRuntimeSettings,
+    accounts: AccountSource,
+    management: Option<axum::Router>,
+    policy: PolicyClient,
+    identity: ServiceIdentity,
+}
+
+impl GitHandSession {
+    async fn for_provider(id: &str, mode: Mode) -> RuntimeResult<Self> {
+        let settings = GitHandRuntimeSettings::load(mode)?;
+        let owner = git_provider_hand(id)?;
+        let token = value("BRIAREUS_SERVICE_TOKEN", "");
+        let (accounts, management) = account_source(owner, mode, &token).await?;
+        let policy = account_policy(&accounts);
+        let identity = briareus_service_catalog::builtin_services()?
+            .into_iter()
+            .find(|service| service.id == id)
+            .ok_or(HandError::Configuration)?;
+        Ok(Self {
+            id: id.into(),
+            settings,
+            accounts,
+            management,
+            policy,
+            identity,
+        })
+    }
+
+    async fn bind_private_listener(
+        &self,
+    ) -> RuntimeResult<(tokio::net::TcpListener, Option<DiscoveryRegistry>)> {
+        let registry = DiscoveryRegistry::new(
+            self.settings.discovery_config(),
+            &self.identity,
+            &uuid::Uuid::new_v4().simple().to_string(),
+        )?;
+        let listener =
+            tokio::net::TcpListener::bind(SocketAddr::new(self.settings.bind, self.settings.port))
+                .await?;
+        Ok((listener, registry))
+    }
+
+    async fn serve<P: SourceControlProvider + 'static>(self, provider: P) -> RuntimeResult<()> {
+        let (listener, registry) = self.bind_private_listener().await?;
+        let config = self.settings.telemetry_config(&self.id)?;
+        let telemetry = tokio::task::spawn_blocking(move || Telemetry::start(config)).await??;
+        let handler = SourceControlMcp::new(
+            SourceControl::new(self.accounts, provider)?,
+            telemetry.clone(),
+        )
+        .with_policy(self.policy);
+        let router = private_mcp_router(
+            handler,
+            self.identity,
+            self.settings.environment.clone(),
+            self.settings.mcp_settings(&self.id),
+        );
+        let router = if let Some(admin) = self.management {
+            router.merge(admin)
+        } else {
+            router
+        };
+        serve_git_hand(listener, router, registry, telemetry, &self.id).await
+    }
+}
+
+pub async fn run<P: SourceControlProvider + 'static>(provider: P, mode: Mode) -> RuntimeResult<()> {
+    let runtime = GitHandSession::for_provider(provider.provider().id(), mode).await?;
+    runtime.serve(provider).await
 }
 
 async fn shutdown_signal() {

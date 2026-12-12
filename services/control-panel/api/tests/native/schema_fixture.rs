@@ -89,7 +89,7 @@ pub(crate) async fn seed_owner_account_coverage(db: &Database) {
             .await
             .unwrap();
         sqlx::raw_sql(include_str!(
-            "../../../../../shared/owner-accounts/src/schema_postgres.sql"
+            "../../../../../shared/provider-accounts/src/schema_postgres.sql"
         ))
         .execute(&mut *tx)
         .await

@@ -5,7 +5,7 @@ use briareus_hand_core::{
     DiscoveryConfig, DiscoveryRegistry, HandError, ServiceIdentity, Telemetry, TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
-use briareus_owner_accounts::{Owner, OwnerStore, owner_accounts_router};
+use briareus_provider_accounts::{ProviderAccountStore, ProviderHand, provider_accounts_router};
 use rmcp::{
     ErrorData, ServerHandler,
     model::*,
@@ -87,12 +87,12 @@ fn error_text(error: &HandError, permission: &str) -> String {
 }
 #[derive(Clone)]
 struct CoolifyHand {
-    api: Arc<CoolifyApi<OwnerStore>>,
+    api: Arc<CoolifyApi<ProviderAccountStore>>,
     telemetry: Telemetry,
     version: String,
 }
 impl CoolifyHand {
-    fn new(api: CoolifyApi<OwnerStore>, telemetry: Telemetry) -> Self {
+    fn new(api: CoolifyApi<ProviderAccountStore>, telemetry: Telemetry) -> Self {
         Self {
             api: Arc::new(api),
             telemetry,
@@ -292,8 +292,8 @@ fn router(server: CoolifyHand, settings: PrivateMcpSettings, environment: String
 pub async fn run() -> anyhow::Result<()> {
     // Intentionally no fallback to guest privileges or a baked-in service token.
     let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
-    let directory = OwnerStore::from_env(Owner::Coolify).await?;
-    let owner_management = owner_accounts_router(directory.clone(), &token)?;
+    let directory = ProviderAccountStore::from_env(ProviderHand::Coolify).await?;
+    let owner_management = provider_accounts_router(directory.clone(), &token)?;
     // Reuse provider HTTP connection pools only after every account lookup;
     // zero disables pooling. Bounded to avoid uncontrolled per-account memory.
     let configured_capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();

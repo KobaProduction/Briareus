@@ -3,9 +3,9 @@
 #![cfg(unix)]
 #[path = "support/mcp.rs"]
 mod mcp_fixture;
-#[path = "../../../../../shared/owner-accounts/tests/support/ephemeral.rs"]
+#[path = "../../../../../shared/provider-accounts/tests/support/ephemeral.rs"]
 mod owner_pg;
-use briareus_owner_accounts::{AccountMutation, Owner};
+use briareus_provider_accounts::{AccountMutation, ProviderHand};
 use zeroize::Zeroizing;
 
 use axum::{
@@ -323,7 +323,7 @@ async fn fixture_services(shared: &Arc<Mutex<FixtureState>>) -> (Server, Server,
 
 async fn owner_fixture(provider_url: &str) -> owner_pg::PgTestFixture {
     owner_pg::PgTestFixture::start(
-        Owner::Signoz,
+        ProviderHand::Signoz,
         Some(owner_pg::Account {
             id: owner_pg::ACCOUNT_ID,
             alias: "fixture",

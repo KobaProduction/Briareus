@@ -3,9 +3,9 @@
 #![cfg(unix)]
 #[path = "support/mcp.rs"]
 mod mcp_fixture;
-#[path = "../../../../../shared/owner-accounts/tests/support/ephemeral.rs"]
+#[path = "../../../../../shared/provider-accounts/tests/support/ephemeral.rs"]
 mod owner_pg;
-use briareus_owner_accounts::Owner;
+use briareus_provider_accounts::ProviderHand;
 
 use axum::{
     Router,
@@ -200,7 +200,7 @@ async fn verify_redirect_safety(collector: &Sink, attacker: &Sink) {
 async fn exported_otel_bearer_never_follows_307_redirect() {
     let attacker = Sink::start(None).await;
     let collector = Sink::start(Some(attacker.url.clone())).await;
-    let owner = owner_pg::PgTestFixture::start(Owner::Signoz, None).await;
+    let owner = owner_pg::PgTestFixture::start(ProviderHand::Signoz, None).await;
     let port = unused_port();
     let mut process = spawn_signoz(&owner, &collector, port);
     let client = reqwest::Client::builder()

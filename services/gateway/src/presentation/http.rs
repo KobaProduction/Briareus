@@ -1,4 +1,6 @@
 //! HTTP composition of application use cases and transport adapters.
+mod audit;
+mod mcp_route;
 use super::{
     auth::{self, GatewayAuth},
     browser_sessions, browser_sockets,
@@ -55,226 +57,141 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     })
 }
 
-async fn handle(State(state): State<Arc<AppState>>, mut request: Request<Body>) -> Response {
-    let path = request.uri().path();
-    if let Some(identity) = state.identity.as_ref() {
-        match (request.method(), path) {
-            (&axum::http::Method::GET, identity_routes::METADATA_PATH) => {
-                return identity.metadata(request.headers());
-            }
-            (&axum::http::Method::POST, identity_routes::VERIFY_PATH) => {
-                return identity
-                    .verify(&state.auth, &state.node, state.sessions.as_ref(), request)
-                    .await;
-            }
-            (_, identity_routes::METADATA_PATH | identity_routes::VERIFY_PATH) => {
-                return StatusCode::METHOD_NOT_ALLOWED.into_response();
-            }
-            _ => {}
-        }
-    }
-    if path == "/internal/audit/v1/recent" {
-        let Some(identity) = state.identity.as_ref() else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if let Some(rejected) = identity.admission_error(request.headers()) {
-            return rejected;
-        }
-        if request.method() != axum::http::Method::GET {
-            return StatusCode::METHOD_NOT_ALLOWED.into_response();
-        }
-        let mut limit = 100usize;
-        let mut before: Option<u64> = None;
-        let mut keys = std::collections::BTreeSet::new();
-        for (key, value) in
-            url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
-        {
-            if !keys.insert(key.to_string()) {
-                return StatusCode::BAD_REQUEST.into_response();
-            }
-            match key.as_ref() {
-                "limit" => {
-                    limit = match value.parse::<usize>() {
-                        Ok(v) if (1..=100).contains(&v) => v,
-                        _ => return StatusCode::BAD_REQUEST.into_response(),
-                    };
-                }
-                "before" => {
-                    before = match value.parse::<u64>() {
-                        Ok(v) => Some(v),
-                        _ => return StatusCode::BAD_REQUEST.into_response(),
-                    };
-                }
-                _ => return StatusCode::BAD_REQUEST.into_response(),
-            }
-        }
-        let mut response = match state.mcp.audit_recent(before, limit).await {
-            Ok(value) => axum::Json(value).into_response(),
-            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        };
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            axum::http::HeaderValue::from_static("no-store"),
-        );
-        return response;
-    }
-    if path == "/internal/audit/v1/events" {
-        let Some(identity) = state.identity.as_ref() else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if let Some(rejected) = identity.admission_error(request.headers()) {
-            return rejected;
-        }
-        if request.method() != axum::http::Method::GET {
-            return StatusCode::METHOD_NOT_ALLOWED.into_response();
-        }
-        let mut cursor = 0u64;
-        let mut limit = 16384usize;
-        let mut keys = std::collections::BTreeSet::new();
-        for (key, value) in
-            url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
-        {
-            if !keys.insert(key.to_string()) {
-                return StatusCode::BAD_REQUEST.into_response();
-            }
-            match key.as_ref() {
-                "cursor" => match value.parse::<u64>() {
-                    Ok(v) => cursor = v,
-                    Err(_) => return StatusCode::BAD_REQUEST.into_response(),
-                },
-                "max_bytes" => match value.parse::<usize>() {
-                    Ok(v) if (2048..=65536).contains(&v) => limit = v,
-                    _ => return StatusCode::BAD_REQUEST.into_response(),
-                },
-                _ => return StatusCode::BAD_REQUEST.into_response(),
-            }
-        }
-        let mut response = match state.mcp.audit_page(cursor, limit).await {
-            Ok(value) => axum::Json(value).into_response(),
-            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        };
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            axum::http::HeaderValue::from_static("no-store"),
-        );
-        return response;
-    }
-    if path.starts_with("/internal/") {
+async fn identity_route(state: &AppState, request: Request<Body>) -> Response {
+    let Some(identity) = state.identity.as_ref() else {
         return StatusCode::NOT_FOUND.into_response();
+    };
+    if request.method() == axum::http::Method::GET
+        && request.uri().path() == identity_routes::METADATA_PATH
+    {
+        return identity.metadata(request.headers());
+    }
+    if request.method() == axum::http::Method::POST
+        && request.uri().path() == identity_routes::VERIFY_PATH
+    {
+        return identity
+            .verify(&state.auth, &state.node, state.sessions.as_ref(), request)
+            .await;
+    }
+    StatusCode::METHOD_NOT_ALLOWED.into_response()
+}
+
+async fn api_route(state: &AppState, mut request: Request<Body>) -> Response {
+    if let Some(sessions) = state.sessions.as_ref()
+        && let Err(status) = sessions.prepare_api(&mut request).await
+    {
+        return browser_sessions::session_failure(status);
+    }
+    forward_panel(state.api.as_ref(), request, ProxyKind::Api).await
+}
+
+async fn admin_route(state: &AppState, mut request: Request<Body>) -> Response {
+    if let Some(sessions) = state.sessions.as_ref() {
+        sessions.strip_gateway_cookies(request.headers_mut());
+    }
+    forward_panel(state.ui.as_ref(), request, ProxyKind::Ui).await
+}
+
+async fn metadata_route(state: &AppState, request: Request<Body>) -> Response {
+    // Metadata queries only require the URI and headers, never the request body.
+    let request = request.map(|_| ());
+    let Some(path) = request
+        .uri()
+        .path()
+        .strip_prefix("/.well-known/oauth-protected-resource")
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if request.method() == axum::http::Method::GET
+        && let Some(identity) = state.directory.lookup_identity(path).await
+        && let Some(metadata) = state.auth.resource_metadata(&identity)
+    {
+        if let Err(status) = state.auth.validate_mcp_headers(request.headers()) {
+            return status.into_response();
+        }
+        return axum::Json(metadata).into_response();
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+fn blocked_route(state: &AppState, request: &Request<Body>) -> Option<Response> {
+    let path = request.uri().path();
+    if path.starts_with("/internal/") {
+        return Some(StatusCode::NOT_FOUND.into_response());
     }
     if state.mode == GatewayMode::Public
         && let Err(status) = state.auth.validate_mcp_headers(request.headers())
     {
-        return status.into_response();
+        return Some(status.into_response());
     }
-    if path == "/admin/api" || path.starts_with("/admin/api/") {
-        return StatusCode::NOT_FOUND.into_response();
+    if path == "/admin/api" || path.starts_with("/admin/api/") || path == "/api/identity/config" {
+        return Some(StatusCode::NOT_FOUND.into_response());
     }
-    if path == "/api/identity/config" {
-        return StatusCode::NOT_FOUND.into_response();
-    }
+    None
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PublicRoute {
+    Browser,
+    Api,
+    Admin,
+    Metadata,
+    Mcp,
+    Missing,
+}
+
+fn endpoint_path(path: &str, prefix: &str) -> bool {
+    path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+}
+
+fn public_route(request: &Request<Body>) -> PublicRoute {
     if browser_sessions::BrowserSessions::is_route(request.uri()) {
-        let Some(sessions) = state.sessions.as_ref() else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        };
-        return sessions.route(request).await;
+        return PublicRoute::Browser;
     }
-    if path == "/api" || path.starts_with("/api/") {
-        if let Some(sessions) = state.sessions.as_ref()
-            && let Err(status) = sessions.prepare_api(&mut request).await
-        {
-            return browser_sessions::session_failure(status);
-        }
-        return forward_panel(state.api.as_ref(), request, ProxyKind::Api).await;
+    match request.uri().path() {
+        path if endpoint_path(path, "/api") => PublicRoute::Api,
+        path if endpoint_path(path, "/admin") => PublicRoute::Admin,
+        path if path.starts_with("/.well-known/oauth-protected-resource") => PublicRoute::Metadata,
+        path if path != "/mcp" && path.ends_with("/mcp") => PublicRoute::Mcp,
+        _ => PublicRoute::Missing,
     }
-    if path == "/admin" || path.starts_with("/admin/") {
-        if let Some(sessions) = state.sessions.as_ref() {
-            sessions.strip_gateway_cookies(request.headers_mut());
-        }
-        return forward_panel(state.ui.as_ref(), request, ProxyKind::Ui).await;
+}
+
+async fn forward_request(state: &AppState, request: Request<Body>) -> Response {
+    match public_route(&request) {
+        PublicRoute::Browser => match state.sessions.as_ref() {
+            Some(sessions) => sessions.route(request).await,
+            None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+        PublicRoute::Api => api_route(state, request).await,
+        PublicRoute::Admin => admin_route(state, request).await,
+        PublicRoute::Metadata => metadata_route(state, request).await,
+        PublicRoute::Mcp => mcp_route::route(state, request).await,
+        PublicRoute::Missing => StatusCode::NOT_FOUND.into_response(),
     }
-    if let Some(path) = path.strip_prefix("/.well-known/oauth-protected-resource") {
-        if request.method() == axum::http::Method::GET
-            && let Some(identity) = state.directory.lookup_identity(path).await
-            && let Some(metadata) = state.auth.resource_metadata(&identity)
-        {
-            if let Err(status) = state.auth.validate_mcp_headers(request.headers()) {
-                return status.into_response();
-            }
-            return axum::Json(metadata).into_response();
-        }
-        return StatusCode::NOT_FOUND.into_response();
+}
+
+async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
+    let path = request.uri().path();
+    if matches!(
+        path,
+        identity_routes::METADATA_PATH | identity_routes::VERIFY_PATH
+    ) {
+        return identity_route(&state, request).await;
     }
-    if path.ends_with("/mcp") && path != "/mcp" {
-        let mut phases = McpPhases::default();
-        let started = Instant::now();
-        let service = state.directory.lookup(path).await;
-        phases.discovery = Some(started.elapsed());
-        let Some(service) = service else {
-            let mut response = StatusCode::NOT_FOUND.into_response();
-            response.extensions_mut().insert(phases);
-            return response;
-        };
-        if let Err(status) = state.auth.validate_mcp_headers(request.headers()) {
-            let mut response = status.into_response();
-            response.extensions_mut().insert(phases);
-            return response;
-        }
-        if let Some(failure) = service.failure {
-            let mut response = (
-                StatusCode::SERVICE_UNAVAILABLE,
-                axum::Json(ServiceUnavailable {
-                    code: "service_unavailable",
-                    service: service.identity.id,
-                }),
-            )
-                .into_response();
-            response.extensions_mut().insert(phases);
-            response
-                .extensions_mut()
-                .insert(ProxyFailure::Discovery(failure));
-            return response;
-        }
-        // Every MCP HTTP request is authenticated *before* any session lookup.
-        let started = Instant::now();
-        let token = auth::bearer_token(request.headers());
-        let bearer_present = request.headers().contains_key(header::AUTHORIZATION);
-        let principal = if let (Some(verifier), Some(token)) = (state.auth.verifier.as_ref(), token)
-            && !token.starts_with(TICKET_PREFIX)
-        {
-            verifier.verify(token).await.ok()
-        } else {
-            None
-        };
-        phases.authorization = Some(started.elapsed());
-        let mut response = if let Some(principal) = principal {
-            let started = Instant::now();
-            let backend_url = state.directory.backend_mcp_url(&service.identity);
-            let response = state
-                .mcp
-                .handle(service.identity.clone(), backend_url, &principal, request)
-                .await;
-            phases.relay = Some(started.elapsed());
-            response
-        } else {
-            StatusCode::UNAUTHORIZED.into_response()
-        };
-        let challenge = || {
-            state
-                .auth
-                .challenge(&service.identity, bearer_present)
-                .and_then(|raw| header::HeaderValue::from_str(&raw).ok())
-                .unwrap_or_else(|| header::HeaderValue::from_static("Bearer"))
-        };
-        response.extensions_mut().insert(phases);
-        if response.status() == StatusCode::UNAUTHORIZED {
-            response
-                .headers_mut()
-                .insert(header::WWW_AUTHENTICATE, challenge());
-        }
-        return response;
+    if matches!(
+        path,
+        "/internal/audit/v1/recent" | "/internal/audit/v1/events"
+    ) {
+        return audit::route(&state, request).await;
     }
-    StatusCode::NOT_FOUND.into_response()
+    if let Some(rejected) = blocked_route(&state, &request) {
+        return rejected;
+    }
+    forward_request(&state, request).await
 }
 
 fn route_category(path: &str) -> Option<Route> {
@@ -325,4 +242,29 @@ pub(crate) fn app(state: AppState) -> Router {
         .fallback(any(handle))
         .layer(axum::middleware::from_fn_with_state(telemetry, observe))
         .with_state(Arc::new(state))
+}
+
+#[cfg(test)]
+mod routing_contracts {
+    use super::*;
+
+    #[test]
+    fn public_fallback_routes_preserve_canonical_targets() {
+        for (path, expected) in [
+            ("/api", PublicRoute::Api),
+            ("/api/telemetry", PublicRoute::Api),
+            ("/admin", PublicRoute::Admin),
+            ("/admin/dashboard", PublicRoute::Admin),
+            (
+                "/.well-known/oauth-protected-resource/svc/github/mcp",
+                PublicRoute::Metadata,
+            ),
+            ("/svc/github/mcp", PublicRoute::Mcp),
+            ("/mcp", PublicRoute::Missing),
+            ("/", PublicRoute::Missing),
+        ] {
+            let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+            assert_eq!(public_route(&request), expected, "{path}");
+        }
+    }
 }

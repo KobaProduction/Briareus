@@ -1,6 +1,6 @@
 //! Public administrative HTTP surface. Gateway remains the identity authority.
 use crate::{
-    accounts::{AccountError, AccountPayload, Provider, owner_mutation},
+    accounts::{AccountError, AccountPayload, Provider, provider_account_mutation},
     dependencies::{Directory, Hands, ProviderError},
     files::{FileError, Files},
     identity::{GatewayIdentity, IdentityError, Principal},
@@ -18,7 +18,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use briareus_owner_accounts::{Owner, OwnerAdminClient, OwnerError};
+use briareus_provider_accounts::{ProviderAccountAdminClient, ProviderAccountError, ProviderHand};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,25 +33,25 @@ use tokio::{
 };
 
 #[derive(Clone)]
-pub struct OwnerClients {
-    pub github: OwnerAdminClient,
-    pub gitlab: OwnerAdminClient,
-    pub coolify: OwnerAdminClient,
-    pub grafana: OwnerAdminClient,
-    pub signoz: OwnerAdminClient,
+pub struct ProviderAccountAdminClients {
+    pub github: ProviderAccountAdminClient,
+    pub gitlab: ProviderAccountAdminClient,
+    pub coolify: ProviderAccountAdminClient,
+    pub grafana: ProviderAccountAdminClient,
+    pub signoz: ProviderAccountAdminClient,
 }
-impl OwnerClients {
-    pub fn new(service_token: &str) -> Result<Self, OwnerError> {
+impl ProviderAccountAdminClients {
+    pub fn new(service_token: &str) -> Result<Self, ProviderAccountError> {
         Ok(Self {
-            github: OwnerAdminClient::new(Owner::Github, service_token)?,
-            gitlab: OwnerAdminClient::new(Owner::Gitlab, service_token)?,
-            coolify: OwnerAdminClient::new(Owner::Coolify, service_token)?,
-            grafana: OwnerAdminClient::new(Owner::Grafana, service_token)?,
-            signoz: OwnerAdminClient::new(Owner::Signoz, service_token)?,
+            github: ProviderAccountAdminClient::new(ProviderHand::Github, service_token)?,
+            gitlab: ProviderAccountAdminClient::new(ProviderHand::Gitlab, service_token)?,
+            coolify: ProviderAccountAdminClient::new(ProviderHand::Coolify, service_token)?,
+            grafana: ProviderAccountAdminClient::new(ProviderHand::Grafana, service_token)?,
+            signoz: ProviderAccountAdminClient::new(ProviderHand::Signoz, service_token)?,
         })
     }
 
-    pub fn provider(&self, provider: Provider) -> &OwnerAdminClient {
+    pub fn provider(&self, provider: Provider) -> &ProviderAccountAdminClient {
         match provider {
             Provider::Github => &self.github,
             Provider::Gitlab => &self.gitlab,
@@ -64,12 +64,15 @@ impl OwnerClients {
     pub async fn list(
         &self,
         provider: Option<Provider>,
-    ) -> Result<crate::accounts::AccountList, OwnerError> {
+    ) -> Result<crate::accounts::AccountList, ProviderAccountError> {
         let mut accounts = Vec::new();
         for p in Provider::ALL {
             if provider.is_none_or(|selected| selected == p) {
                 for row in self.provider(p).list().await? {
-                    accounts.push(owner_public_to_panel(row).map_err(|_| OwnerError::Storage)?);
+                    accounts.push(
+                        provider_account_to_admin_view(row)
+                            .map_err(|_| ProviderAccountError::Storage)?,
+                    );
                 }
             }
         }
@@ -80,8 +83,8 @@ impl OwnerClients {
     }
 }
 
-fn owner_public_to_panel(
-    account: briareus_owner_accounts::AccountPublic,
+fn provider_account_to_admin_view(
+    account: briareus_provider_accounts::AccountPublic,
 ) -> Result<crate::accounts::AccountPublic, serde_json::Error> {
     let mut value = serde_json::to_value(&account)?;
     if let Some(obj) = value.as_object_mut() {
@@ -105,7 +108,7 @@ pub struct AdminState {
     pub files: Files,
     pub snapshots: Snapshots,
     pub telemetry: crate::frontend_telemetry::Telemetry,
-    pub owners: Option<OwnerClients>,
+    pub provider_account_admin: Option<ProviderAccountAdminClients>,
     pub settings_lock: Arc<Mutex<()>>,
     pub coverage_wake: Arc<tokio::sync::Notify>,
     verify_slots: Arc<Semaphore>,
@@ -129,15 +132,15 @@ impl AdminState {
             files,
             snapshots,
             telemetry,
-            owners: None,
+            provider_account_admin: None,
             settings_lock: Arc::new(Mutex::new(())),
             coverage_wake: Arc::new(tokio::sync::Notify::new()),
             verify_slots: Arc::new(Semaphore::new(4)),
             verify_attempts: Arc::new(Mutex::new(HashMap::new())),
         }
     }
-    pub fn with_owners(mut self, owners: OwnerClients) -> Self {
-        self.owners = Some(owners);
+    pub fn with_provider_account_admin(mut self, owners: ProviderAccountAdminClients) -> Self {
+        self.provider_account_admin = Some(owners);
         self
     }
     pub async fn publish(&self, topic: &str, event: &str, value: Value) {
@@ -187,12 +190,14 @@ impl IntoResponse for ApiError {
         (self.0,Json(json!({"error":{"version":1,"code":code,"message":self.1,"status":self.0.as_u16()}}))).into_response()
     }
 }
-impl From<OwnerError> for ApiError {
-    fn from(error: OwnerError) -> Self {
+impl From<ProviderAccountError> for ApiError {
+    fn from(error: ProviderAccountError) -> Self {
         match error {
-            OwnerError::Invalid => Self::validation("invalid owner policy"),
-            OwnerError::Conflict => Self::conflict("owner policy revision changed; reload"),
-            OwnerError::Unavailable => Self::not_found("owner account unavailable"),
+            ProviderAccountError::Invalid => Self::validation("invalid owner policy"),
+            ProviderAccountError::Conflict => {
+                Self::conflict("owner policy revision changed; reload")
+            }
+            ProviderAccountError::Unavailable => Self::not_found("owner account unavailable"),
             _ => Self::unavailable(),
         }
     }
@@ -381,7 +386,7 @@ async fn account_list(
     s: &AdminState,
     provider: Option<Provider>,
 ) -> Result<crate::accounts::AccountList, ApiError> {
-    if let Some(owners) = &s.owners {
+    if let Some(owners) = &s.provider_account_admin {
         return Ok(owners.list(provider).await?);
     }
     Ok(s.core.accounts.list(provider).await?)
@@ -439,10 +444,10 @@ async fn create_account(
     State(s): State<AdminState>,
     Input(p): Input<AccountPayload>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let a = if let Some(owners) = &s.owners {
+    let a = if let Some(owners) = &s.provider_account_admin {
         let provider = p.provider;
-        let change = owner_mutation(p, None)?;
-        owner_public_to_panel(owners.provider(provider).upsert(&change).await?)
+        let change = provider_account_mutation(p, None)?;
+        provider_account_to_admin_view(owners.provider(provider).upsert(&change).await?)
             .map_err(|_| ApiError::unavailable())?
     } else {
         s.core.accounts.create(p).await?
@@ -473,7 +478,7 @@ async fn update_account(
         .as_deref()
         .map(parse_timestamp)
         .transpose()?;
-    let a = if let Some(owners) = &s.owners {
+    let a = if let Some(owners) = &s.provider_account_admin {
         let client = owners.provider(provider);
         let matches: Vec<_> = client
             .list()
@@ -491,8 +496,9 @@ async fn update_account(
                 "account changed since it was loaded; reload",
             ));
         }
-        let change = owner_mutation(p.account, Some(old))?;
-        owner_public_to_panel(client.upsert(&change).await?).map_err(|_| ApiError::unavailable())?
+        let change = provider_account_mutation(p.account, Some(old))?;
+        provider_account_to_admin_view(client.upsert(&change).await?)
+            .map_err(|_| ApiError::unavailable())?
     } else {
         s.core
             .accounts
@@ -507,7 +513,7 @@ async fn delete_account(
     State(s): State<AdminState>,
     Path((provider, id)): Path<(Provider, String)>,
 ) -> Result<Json<Value>, ApiError> {
-    let actual = if let Some(owners) = &s.owners {
+    let actual = if let Some(owners) = &s.provider_account_admin {
         let client = owners.provider(provider);
         let matches: Vec<_> = client
             .list()
@@ -651,7 +657,7 @@ async fn verify_candidate(
         bucket.push_back(now);
     }
     let provider = input.account.provider;
-    let verification = if let Some(owners) = &s.owners {
+    let verification = if let Some(owners) = &s.provider_account_admin {
         let client = owners.provider(provider);
         let selected = if input.account_id.is_empty() {
             None
@@ -670,10 +676,10 @@ async fn verify_candidate(
             }
         };
         let supplied_credential = !input.account.credential.trim().is_empty();
-        let change = owner_mutation(input.account, selected.as_ref())?;
+        let change = provider_account_mutation(input.account, selected.as_ref())?;
         if supplied_credential {
-            let account =
-                owner_public_to_panel(change.public).map_err(|_| ApiError::unavailable())?;
+            let account = provider_account_to_admin_view(change.public)
+                .map_err(|_| ApiError::unavailable())?;
             let credential = change
                 .credential
                 .ok_or_else(|| ApiError::validation("credential required"))?;
@@ -720,7 +726,7 @@ async fn verify_account(
     State(s): State<AdminState>,
     Path((provider, id)): Path<(Provider, String)>,
 ) -> Result<Json<Value>, VerificationFailure> {
-    let (actual, result) = if let Some(owners) = &s.owners {
+    let (actual, result) = if let Some(owners) = &s.provider_account_admin {
         let client = owners.provider(provider);
         let matches: Vec<_> = client
             .list()

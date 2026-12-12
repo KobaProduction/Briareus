@@ -4,8 +4,9 @@
 
 use std::{net::TcpListener, path::PathBuf, process::Command};
 
-use briareus_owner_accounts::{
-    AccountPublic, ImportAccount, Owner, OwnerStore, SignozGrant, SignozRuntimePolicy,
+use briareus_provider_accounts::{
+    AccountPublic, ImportAccount, ProviderAccountStore, ProviderHand, SignozGrant,
+    SignozRuntimePolicy,
 };
 use sqlx::{
     PgPool,
@@ -36,7 +37,7 @@ pub struct PgTestFixture {
     port: u16,
     key: Zeroizing<String>,
     _pool: PgPool,
-    pub store: OwnerStore,
+    pub store: ProviderAccountStore,
 }
 
 impl PgTestFixture {
@@ -125,7 +126,7 @@ impl PgTestFixture {
         );
     }
 
-    async fn owner_pool(owner: Owner, port: u16) -> PgPool {
+    async fn owner_pool(owner: ProviderHand, port: u16) -> PgPool {
         PgPoolOptions::new()
             .max_connections(3)
             .connect_with(
@@ -141,13 +142,15 @@ impl PgTestFixture {
             .expect("disposable PostgreSQL unavailable")
     }
 
-    async fn prepare_policy(pool: &PgPool, owner: Owner) {
-        OwnerStore::prepare_empty(pool, owner).await.unwrap();
+    async fn prepare_policy(pool: &PgPool, owner: ProviderHand) {
+        ProviderAccountStore::prepare_empty(pool, owner)
+            .await
+            .unwrap();
         let statement = match owner {
-            Owner::Github | Owner::Gitlab => Some(
+            ProviderHand::Github | ProviderHand::Gitlab => Some(
                 "INSERT INTO git_runtime_policy(id,revision,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled) VALUES(1,1,TRUE,TRUE,FALSE)",
             ),
-            Owner::Signoz => {
+            ProviderHand::Signoz => {
                 Some("INSERT INTO signoz_alert_policy(id,revision,grants_json) VALUES(1,1,'[]')")
             }
             _ => None,
@@ -157,17 +160,17 @@ impl PgTestFixture {
         }
     }
 
-    fn auth_type(owner: Owner) -> &'static str {
+    fn auth_type(owner: ProviderHand) -> &'static str {
         match owner {
-            Owner::Coolify => "coolify_api_token",
-            Owner::Github => "github_token",
-            Owner::Gitlab => "private_token",
-            Owner::Grafana => "grafana_service_token",
-            Owner::Signoz => "signoz_api_key",
+            ProviderHand::Coolify => "coolify_api_token",
+            ProviderHand::Github => "github_token",
+            ProviderHand::Gitlab => "private_token",
+            ProviderHand::Grafana => "grafana_service_token",
+            ProviderHand::Signoz => "signoz_api_key",
         }
     }
 
-    fn imported_public(owner: Owner, account: &Account<'_>) -> AccountPublic {
+    fn imported_public(owner: ProviderHand, account: &Account<'_>) -> AccountPublic {
         AccountPublic {
             id: account.id.into(),
             alias: account.alias.into(),
@@ -185,7 +188,11 @@ impl PgTestFixture {
         }
     }
 
-    async fn stage_account(store: &OwnerStore, owner: Owner, account: Account<'_>) {
+    async fn stage_account(
+        store: &ProviderAccountStore,
+        owner: ProviderHand,
+        account: Account<'_>,
+    ) {
         store
             .stage(ImportAccount {
                 public: Self::imported_public(owner, &account),
@@ -195,7 +202,7 @@ impl PgTestFixture {
             .unwrap();
     }
 
-    async fn activate(store: &OwnerStore) {
+    async fn activate(store: &ProviderAccountStore) {
         let (count, digest) = store.manifest().await.unwrap();
         store.activate(count, &digest).await.unwrap();
     }
@@ -217,8 +224,8 @@ impl PgTestFixture {
     }
 
     async fn stage_requested_account(
-        store: &OwnerStore,
-        owner: Owner,
+        store: &ProviderAccountStore,
+        owner: ProviderHand,
         account: Option<Account<'_>>,
     ) {
         if let Some(account) = account {
@@ -226,17 +233,28 @@ impl PgTestFixture {
         }
     }
 
-    pub async fn start(owner: Owner, account: Option<Account<'_>>) -> Self {
+    async fn loaded_provider_accounts(
+        owner: ProviderHand,
+        pool: &PgPool,
+        account: Option<Account<'_>>,
+    ) -> (Zeroizing<String>, ProviderAccountStore) {
+        Self::prepare_policy(pool, owner).await;
+        let key = Zeroizing::new(fernet::Fernet::generate_key());
+        let store = ProviderAccountStore::new(pool.clone(), owner, &key)
+            .await
+            .unwrap();
+        Self::stage_requested_account(&store, owner, account).await;
+        Self::activate(&store).await;
+        (key, store)
+    }
+
+    pub async fn start(owner: ProviderHand, account: Option<Account<'_>>) -> Self {
         let bin = Self::postgres_bins();
         let (root, data, socket, port) = Self::temporary_cluster();
         Self::initdb(&bin, &data);
         Self::launch_postgres(&bin, root.path(), &socket, &data, port);
         let pool = Self::owner_pool(owner, port).await;
-        Self::prepare_policy(&pool, owner).await;
-        let key = Zeroizing::new(fernet::Fernet::generate_key());
-        let store = OwnerStore::new(pool.clone(), owner, &key).await.unwrap();
-        Self::stage_requested_account(&store, owner, account).await;
-        Self::activate(&store).await;
+        let (key, store) = Self::loaded_provider_accounts(owner, &pool, account).await;
         Self {
             root,
             bin,

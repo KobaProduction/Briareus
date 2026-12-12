@@ -29,77 +29,142 @@ fn flag(key: &str, default: bool) -> Result<bool> {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let browser = Browser::new(Settings::from_env()?)?;
-    let environment = read("DEPLOYMENT_ENVIRONMENT", "");
-    let token = read("BRIAREUS_SERVICE_TOKEN", "");
-    ensure!(!token.is_empty(), "BRIAREUS_SERVICE_TOKEN is required");
-    // Account and session permissions live in the Hand-owned PostgreSQL.
-    // Existing Valkey records only upstream connection attempts, not grants.
-    let store = Store::from_env().await?;
-    let runtime = ValkeyState::from_env()?;
-    let sessions = Sessions::new(store).with_runtime(runtime);
-    let management = administration::router(sessions.clone(), browser.settings().clone(), &token)?;
-    let config = telemetry_config(&environment)?;
-    let telemetry = tokio::task::spawn_blocking(move || Telemetry::start(config)).await??;
-    let identity = ServiceIdentity::new("playwright", "Playwright", "web")?;
-    let discovery = DiscoveryRegistry::new(
-        DiscoveryConfig {
-            enabled: flag("RUST_MCP_DISCOVERY_ENABLED", false)?,
-            valkey_url: read("VALKEY_URL", "redis://valkey:6379/0"),
-            username: read("VALKEY_USERNAME", "default"),
-            password: read("VALKEY_PASSWORD", ""),
-            namespace: read("VALKEY_NAMESPACE", "briareus:v1"),
-            environment: environment.clone(),
-        },
-        &identity,
-        &Uuid::new_v4().simple().to_string(),
-    )?;
-    let settings = PrivateMcpSettings::from_csv(
+struct OwnerRuntime {
+    browser: Browser,
+    sessions: Sessions,
+    telemetry: Telemetry,
+    token: String,
+    environment: String,
+    identity: ServiceIdentity,
+    discovery: Option<DiscoveryRegistry>,
+}
+
+fn discovery_config(environment: &str) -> Result<DiscoveryConfig> {
+    Ok(DiscoveryConfig {
+        enabled: flag("RUST_MCP_DISCOVERY_ENABLED", false)?,
+        valkey_url: read("VALKEY_URL", "redis://valkey:6379/0"),
+        username: read("VALKEY_USERNAME", "default"),
+        password: read("VALKEY_PASSWORD", ""),
+        namespace: read("VALKEY_NAMESPACE", "briareus:v1"),
+        environment: environment.into(),
+    })
+}
+
+fn private_settings() -> PrivateMcpSettings {
+    PrivateMcpSettings::from_csv(
         env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
         env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
-    );
-    let app = private_mcp_router(
-        Hand {
-            browser: browser.clone(),
-            sessions: Some(sessions.clone()),
-            telemetry: telemetry.clone(),
-        },
-        identity,
-        environment,
-        settings,
     )
-    .merge(operator::router(browser.clone(), token))
-    .merge(management);
-    let listen: SocketAddr = format!(
+}
+
+fn listen_address() -> Result<SocketAddr> {
+    Ok(format!(
         "{}:{}",
         read("BIND_HOST", "127.0.0.1"),
         number("PORT", 8000, 1, 65535)?
     )
-    .parse()?;
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    let (stop, receiver) = watch::channel(false);
-    let registration = if let Some(discovery) = discovery {
-        discovery.announce().await?;
-        Some(Arc::new(discovery).launch(receiver))
-    } else {
-        None
+    .parse()?)
+}
+
+async fn start_registration(
+    discovery: Option<DiscoveryRegistry>,
+    receiver: watch::Receiver<bool>,
+) -> Result<Option<tokio::task::JoinHandle<()>>> {
+    let Some(discovery) = discovery else {
+        return Ok(None);
     };
-    let (reaper, lease_reaper) = spawn_reapers(&browser, &sessions);
-    let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
-    let result = server.await;
-    reaper.abort();
-    lease_reaper.abort();
-    let _ = tokio::join!(reaper, lease_reaper);
-    browser.shutdown().await;
-    let _ = stop.send(true);
-    if let Some(registration) = registration {
-        let _ = registration.await;
+    discovery.announce().await?;
+    Ok(Some(Arc::new(discovery).launch(receiver)))
+}
+
+async fn owner_sessions() -> Result<Sessions> {
+    let store = Store::from_env().await?;
+    let runtime = ValkeyState::from_env()?;
+    Ok(Sessions::new(store).with_runtime(runtime))
+}
+
+async fn owner_telemetry(environment: &str) -> Result<Telemetry> {
+    let config = telemetry_config(environment)?;
+    Ok(tokio::task::spawn_blocking(move || Telemetry::start(config)).await??)
+}
+
+fn owner_discovery(
+    environment: &str,
+    identity: &ServiceIdentity,
+) -> Result<Option<DiscoveryRegistry>> {
+    Ok(DiscoveryRegistry::new(
+        discovery_config(environment)?,
+        identity,
+        &Uuid::new_v4().simple().to_string(),
+    )?)
+}
+
+impl OwnerRuntime {
+    async fn new() -> Result<Self> {
+        let browser = Browser::new(Settings::from_env()?)?;
+        let environment = read("DEPLOYMENT_ENVIRONMENT", "");
+        let token = read("BRIAREUS_SERVICE_TOKEN", "");
+        ensure!(!token.is_empty(), "BRIAREUS_SERVICE_TOKEN is required");
+        let sessions = owner_sessions().await?;
+        let telemetry = owner_telemetry(&environment).await?;
+        let identity = ServiceIdentity::new("playwright", "Playwright", "web")?;
+        let discovery = owner_discovery(&environment, &identity)?;
+        Ok(Self {
+            browser,
+            sessions,
+            telemetry,
+            token,
+            environment,
+            identity,
+            discovery,
+        })
     }
-    let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
-    result?;
-    Ok(())
+
+    fn router(&self) -> Result<axum::Router> {
+        let management = administration::router(
+            self.sessions.clone(),
+            self.browser.settings().clone(),
+            &self.token,
+        )?;
+        Ok(private_mcp_router(
+            Hand {
+                browser: self.browser.clone(),
+                sessions: Some(self.sessions.clone()),
+                telemetry: self.telemetry.clone(),
+            },
+            self.identity.clone(),
+            self.environment.clone(),
+            private_settings(),
+        )
+        .merge(operator::router(self.browser.clone(), self.token.clone()))
+        .merge(management))
+    }
+
+    async fn serve(self) -> Result<()> {
+        let app = self.router()?;
+        let listener = tokio::net::TcpListener::bind(listen_address()?).await?;
+        let (stop, receiver) = watch::channel(false);
+        let registration = start_registration(self.discovery, receiver).await?;
+        let (reaper, lease_reaper) = spawn_reapers(&self.browser, &self.sessions);
+        let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
+        let result = server.await;
+        reaper.abort();
+        lease_reaper.abort();
+        let _ = tokio::join!(reaper, lease_reaper);
+        self.browser.shutdown().await;
+        let _ = stop.send(true);
+        if let Some(registration) = registration {
+            let _ = registration.await;
+        }
+        let _ = tokio::task::spawn_blocking(move || self.telemetry.shutdown()).await;
+        result?;
+        Ok(())
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    OwnerRuntime::new().await?.serve().await
 }
 fn telemetry_config(environment: &str) -> Result<TelemetryConfig> {
     Ok(TelemetryConfig {
@@ -118,40 +183,37 @@ fn telemetry_config(environment: &str) -> Result<TelemetryConfig> {
     })
 }
 
-/// Reuse the existing cleanup cadence while keeping internal tab and
-/// external lease lifetimes independent.
+async fn reap_internal_tabs(browser: Browser) {
+    loop {
+        tokio::time::sleep(browser.settings().idle_cleanup_interval).await;
+        // Never start/restart the browser from the idle owner.
+        if browser.cleanup_idle().await.is_err() {
+            eprintln!("Playwright idle cleanup failed");
+        }
+    }
+}
+
+async fn reap_external_sessions(sessions: Sessions, interval: Duration) {
+    loop {
+        tokio::time::sleep(interval).await;
+        // Lease authority stays in Hand-owned PostgreSQL.
+        if sessions.reap_idle().await.is_err() {
+            eprintln!("Playwright managed-session idle check failed");
+        }
+    }
+}
+
+/// Independent cleanup lifetimes with existing browser cadence.
 fn spawn_reapers(
     browser: &Browser,
     sessions: &Sessions,
 ) -> (tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>) {
-    let reaper = tokio::spawn({
-        let browser = browser.clone();
-        async move {
-            loop {
-                tokio::time::sleep(browser.settings().idle_cleanup_interval).await;
-                // Existing idle policy: no new scheduler, browser process
-                // remains independent and failures never trigger a restart.
-                if browser.cleanup_idle().await.is_err() {
-                    eprintln!("Playwright idle cleanup failed");
-                }
-            }
-        }
-    });
-    // External managed leases share the existing browser cleanup tick, but
-    // use their own PostgreSQL-owned duration and browser-side group release.
-    let lease_reaper = tokio::spawn({
-        let sessions = sessions.clone();
-        let interval = browser.settings().idle_cleanup_interval;
-        async move {
-            loop {
-                tokio::time::sleep(interval).await;
-                if sessions.reap_idle().await.is_err() {
-                    eprintln!("Playwright managed-session idle check failed");
-                }
-            }
-        }
-    });
-    (reaper, lease_reaper)
+    let internal = tokio::spawn(reap_internal_tabs(browser.clone()));
+    let external = tokio::spawn(reap_external_sessions(
+        sessions.clone(),
+        browser.settings().idle_cleanup_interval,
+    ));
+    (internal, external)
 }
 async fn shutdown_signal() {
     #[cfg(unix)]

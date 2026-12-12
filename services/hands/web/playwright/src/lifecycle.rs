@@ -95,94 +95,104 @@ impl Lifecycle {
         Ok(self.0.control.state().await?)
     }
 
-    async fn connect_locked(&self, state: &mut State) -> Result<Cdp> {
-        if self.0.closed.load(Ordering::Acquire) {
-            return Err(LifecycleError::Worker);
-        }
-        if state.explicitly_stopped {
-            return Err(LifecycleError::Stopped);
-        }
-        if let Some(client) = state.client.as_ref().filter(|c| c.alive()) {
-            // Coalesce bursts of inventory/read requests. A missed probe is
-            // not proof of disconnection; keep all attachments on a live
-            // socket until sustained browser-wide unresponsiveness.
-            if state
-                .last_probe
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
-            {
-                return Ok(client.clone());
+    fn stalled_probe(&self, state: &mut State, client: &Cdp) -> Result<()> {
+        let responses = client.response_count();
+        let since = match state.probe_failed_since {
+            Some((since, observed)) if observed == responses => since,
+            _ => {
+                let now = Instant::now();
+                state.probe_failed_since = Some((now, responses));
+                now
             }
-            match client
-                .call("Browser.getVersion", json!({}), Duration::from_secs(2))
-                .await
-            {
-                Ok(_) => {
-                    state.last_probe = Some(Instant::now());
-                    state.probe_failed_since = None;
-                    return Ok(client.clone());
-                }
-                Err(CdpError::Deadline) if client.alive() => {
-                    let responses = client.response_count();
-                    let since = match state.probe_failed_since {
-                        Some((since, observed)) if observed == responses => since,
-                        _ => {
-                            let now = Instant::now();
-                            state.probe_failed_since = Some((now, responses));
-                            now
-                        }
-                    };
-                    if since.elapsed() < self.0.deadlines.connect.max(Duration::from_secs(10)) {
-                        return Err(CdpError::Deadline.into());
-                    }
-                    eprintln!(
-                        "shared CDP browser probe persistently unresponsive; recovering transport"
-                    );
-                }
-                Err(error) if client.alive() && error != CdpError::Disconnected => {
-                    return Err(error.into());
-                }
-                Err(_) => {}
+        };
+        if since.elapsed() < self.0.deadlines.connect.max(Duration::from_secs(10)) {
+            return Err(CdpError::Deadline.into());
+        }
+        eprintln!("shared CDP browser probe persistently unresponsive; recovering transport");
+        Ok(())
+    }
+
+    fn observed_probe(
+        &self,
+        state: &mut State,
+        client: Cdp,
+        outcome: std::result::Result<serde_json::Value, CdpError>,
+    ) -> Result<Option<Cdp>> {
+        match outcome {
+            Ok(_) => {
+                state.last_probe = Some(Instant::now());
+                state.probe_failed_since = None;
+                Ok(Some(client))
             }
+            Err(CdpError::Deadline) if client.alive() => {
+                self.stalled_probe(state, &client)?;
+                Ok(None)
+            }
+            Err(error) if client.alive() && error != CdpError::Disconnected => Err(error.into()),
+            Err(_) => Ok(None),
         }
-        if state.next_retry.is_some_and(|until| Instant::now() < until) {
-            return Err(LifecycleError::Cooldown);
+    }
+
+    async fn probe_existing(&self, state: &mut State) -> Result<Option<Cdp>> {
+        let Some(client) = state
+            .client
+            .as_ref()
+            .filter(|client| client.alive())
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        if state
+            .last_probe
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+        {
+            return Ok(Some(client));
         }
+        let outcome = client
+            .call("Browser.getVersion", json!({}), Duration::from_secs(2))
+            .await;
+        self.observed_probe(state, client, outcome)
+    }
+
+    async fn abandon_transport(state: &mut State) {
         state.last_probe = None;
         state.probe_failed_since = None;
         if let Some(client) = state.client.take() {
             client.close().await;
         }
-        let result = timeout(self.0.deadlines.startup, async {
-            let remote = self.0.control.state().await?;
-            if remote.manually_stopped {
-                return Err(LifecycleError::Stopped);
-            }
-            let client = Cdp::connect(&self.0.endpoint, self.0.deadlines.connect).await?;
-            let ready = async {
-                client
-                    .call("Browser.getVersion", json!({}), self.0.deadlines.connect)
-                    .await?;
-                client
-                    .call("Target.getTargets", json!({}), self.0.deadlines.connect)
-                    .await?;
-                client
-                    .call(
-                        "Target.setDiscoverTargets",
-                        json!({"discover":true}),
-                        self.0.deadlines.connect,
-                    )
-                    .await?;
-                Ok::<_, CdpError>(())
-            }
-            .await;
-            if let Err(error) = ready {
-                client.close().await;
-                return Err(error.into());
-            }
-            Ok(client)
-        })
-        .await
-        .unwrap_or(Err(LifecycleError::StartupTimeout));
+    }
+
+    async fn configure_connected(&self, client: &Cdp) -> std::result::Result<(), CdpError> {
+        client
+            .call("Browser.getVersion", json!({}), self.0.deadlines.connect)
+            .await?;
+        client
+            .call("Target.getTargets", json!({}), self.0.deadlines.connect)
+            .await?;
+        client
+            .call(
+                "Target.setDiscoverTargets",
+                json!({"discover":true}),
+                self.0.deadlines.connect,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn start_transport(&self) -> Result<Cdp> {
+        let remote = self.0.control.state().await?;
+        if remote.manually_stopped {
+            return Err(LifecycleError::Stopped);
+        }
+        let client = Cdp::connect(&self.0.endpoint, self.0.deadlines.connect).await?;
+        if let Err(error) = self.configure_connected(&client).await {
+            client.close().await;
+            return Err(error.into());
+        }
+        Ok(client)
+    }
+
+    fn commit_transport(&self, state: &mut State, result: Result<Cdp>) -> Result<Cdp> {
         match result {
             Ok(client) => {
                 state.next_retry = None;
@@ -196,6 +206,26 @@ impl Lifecycle {
                 Err(error)
             }
         }
+    }
+
+    async fn connect_locked(&self, state: &mut State) -> Result<Cdp> {
+        if self.0.closed.load(Ordering::Acquire) {
+            return Err(LifecycleError::Worker);
+        }
+        if state.explicitly_stopped {
+            return Err(LifecycleError::Stopped);
+        }
+        if let Some(client) = self.probe_existing(state).await? {
+            return Ok(client);
+        }
+        if state.next_retry.is_some_and(|until| Instant::now() < until) {
+            return Err(LifecycleError::Cooldown);
+        }
+        Self::abandon_transport(state).await;
+        let result = timeout(self.0.deadlines.startup, self.start_transport())
+            .await
+            .unwrap_or(Err(LifecycleError::StartupTimeout));
+        self.commit_transport(state, result)
     }
 
     /// An independent owner task holds the transition lock. Dropping one

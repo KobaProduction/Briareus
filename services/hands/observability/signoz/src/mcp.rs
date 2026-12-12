@@ -13,7 +13,7 @@ use briareus_hand_core::{
     TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
-use briareus_owner_accounts::{Owner, OwnerStore, owner_accounts_router};
+use briareus_provider_accounts::{ProviderAccountStore, ProviderHand, provider_accounts_router};
 use rmcp::{
     Json, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -780,10 +780,10 @@ fn telemetry_config() -> anyhow::Result<TelemetryConfig> {
     })
 }
 
-async fn owner_api() -> anyhow::Result<(SigNozApi<OwnerStore>, Router)> {
+async fn owner_api() -> anyhow::Result<(SigNozApi<ProviderAccountStore>, Router)> {
     let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
-    let directory = OwnerStore::from_env(Owner::Signoz).await?;
-    let management = owner_accounts_router(directory.clone(), &token)?;
+    let directory = ProviderAccountStore::from_env(ProviderHand::Signoz).await?;
+    let management = provider_accounts_router(directory.clone(), &token)?;
     let capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
     let entries = configured_http_cache_capacity(capacity.as_deref())?;
     let api = SigNozApi::with_http_cache_capacity(directory.clone(), entries)

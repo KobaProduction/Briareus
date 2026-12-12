@@ -93,30 +93,37 @@ pub(crate) fn supports(tools: &[Tool], name: &str, args: &Value) -> bool {
         .any(|(key, needs)| *key == name && needs.iter().all(|n| names.contains(n)))
 }
 
+fn supported_common(names: &BTreeMap<&str, &Tool>) -> Vec<&'static str> {
+    COMMON
+        .iter()
+        .filter(|(_, needs)| needs.iter().all(|name| names.contains_key(name)))
+        .map(|(name, _)| *name)
+        .collect()
+}
+
+fn supported_advanced(names: &BTreeMap<&str, &Tool>) -> Vec<Value> {
+    if !names.contains_key("browser_tabs") {
+        return Vec::new();
+    }
+    ADVANCED
+        .iter()
+        .filter_map(|(operation, name)| {
+            names.get(name).map(|tool| {
+                json!({
+                    "operation":operation,"input_schema":tool.input_schema,
+                    "unsafe":*operation=="run_code_unsafe"
+                })
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn capabilities(tools: &[Tool]) -> Value {
     let names: BTreeMap<_, _> = tools
         .iter()
-        .filter_map(|t| t.name.strip_prefix("external_").map(|n| (n, t)))
+        .filter_map(|tool| tool.name.strip_prefix("external_").map(|name| (name, tool)))
         .collect();
-    let common = COMMON
-        .iter()
-        .filter(|(_, needs)| needs.iter().all(|n| names.contains_key(n)))
-        .map(|(name, _)| *name)
-        .collect::<Vec<_>>();
-    let advanced = if names.contains_key("browser_tabs") {
-        ADVANCED
-            .iter()
-            .filter_map(|(op, name)| {
-                names.get(name).map(|t| {
-                    json!({"operation":op,"input_schema":t.input_schema,
-                "unsafe":*op=="run_code_unsafe"})
-                })
-            })
-            .collect::<Vec<_>>()
-    } else {
-        vec![]
-    };
-    json!({"common":common,"advanced":advanced,
+    json!({"common":supported_common(&names),"advanced":supported_advanced(&names),
     "limitations":{
         "page_ids":"verified Hand navigation keeps tab handles; external title/URL changes rotate handles",
         "references":"latest External snapshot only; refresh after actions or another snapshot",
@@ -165,6 +172,7 @@ pub(crate) struct Adapter {
     pages: Vec<PageHandle>,
     refs: BTreeMap<String, Reference>,
 }
+#[derive(Debug)]
 enum AdapterFailure {
     Contract(ExternalError),
     Upstream(CallToolResult),
@@ -202,9 +210,110 @@ struct AxRef<'a> {
     name: String,
     disabled: bool,
 }
+fn valid_ax_reference(raw: &str) -> bool {
+    (2..=64).contains(&raw.len())
+        && raw.starts_with('e')
+        && raw[1..].bytes().all(|byte| byte.is_ascii_digit())
+}
+
+struct AxCursor<'a> {
+    node: &'a str,
+    offset: usize,
+    at: usize,
+    name: String,
+    found: Option<(usize, usize, &'a str)>,
+    disabled: bool,
+}
+
+fn quoted_byte_ends_name(byte: u8, escaped: &mut bool) -> bool {
+    if *escaped {
+        *escaped = false;
+        return false;
+    }
+    if byte == b'\\' {
+        *escaped = true;
+        return false;
+    }
+    byte == b'"'
+}
+
+type AxTransformation<'a> = (String, Option<(String, AxRef<'a>)>);
+
+impl<'a> AxCursor<'a> {
+    fn new(node: &'a str, offset: usize, at: usize) -> Self {
+        Self {
+            node,
+            offset,
+            at,
+            name: String::new(),
+            found: None,
+            disabled: false,
+        }
+    }
+
+    fn quoted_name(&mut self) -> Option<()> {
+        let bytes = self.node.as_bytes();
+        let begin = self.at;
+        self.at += 1;
+        let mut escaped = false;
+        loop {
+            let byte = *bytes.get(self.at)?;
+            self.at += 1;
+            if quoted_byte_ends_name(byte, &mut escaped) {
+                break;
+            }
+        }
+        self.name = serde_json::from_str(&self.node[begin..self.at]).ok()?;
+        Some(())
+    }
+
+    fn marker(&mut self) -> Option<()> {
+        let begin = self.at;
+        let end = self.node[self.at..].find(']')? + self.at + 1;
+        let marker = &self.node[begin + 1..end - 1];
+        if let Some(raw) = marker.strip_prefix("ref=") {
+            if self.found.is_some() || !valid_ax_reference(raw) {
+                return None;
+            }
+            self.found = Some((self.offset + begin, self.offset + end, raw));
+        } else if marker == "disabled" {
+            self.disabled = true;
+        }
+        self.at = end;
+        Some(())
+    }
+
+    fn advance(&mut self) -> Option<bool> {
+        let bytes = self.node.as_bytes();
+        while self.at < bytes.len() && bytes[self.at].is_ascii_whitespace() {
+            self.at += 1;
+        }
+        if self.at == bytes.len() || bytes[self.at] == b':' {
+            return Some(false);
+        }
+        match bytes[self.at] {
+            b'"' => self.quoted_name()?,
+            b'[' => self.marker()?,
+            _ => return None,
+        }
+        Some(true)
+    }
+
+    fn finish(self, role: &'a str) -> Option<AxRef<'a>> {
+        let (start, end, raw) = self.found?;
+        Some(AxRef {
+            start,
+            end,
+            raw,
+            role,
+            name: self.name,
+            disabled: self.disabled,
+        })
+    }
+}
+
 fn ax_ref(line: &str) -> Option<AxRef<'_>> {
-    let trimmed = line.trim_start();
-    let node = trimmed.strip_prefix("- ")?;
+    let node = line.trim_start().strip_prefix("- ")?;
     let offset = line.len() - node.len();
     let role_end = node
         .find(|c: char| c.is_whitespace() || c == ':')
@@ -213,116 +322,72 @@ fn ax_ref(line: &str) -> Option<AxRef<'_>> {
     if role.is_empty() || !role.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return None;
     }
-    let bytes = node.as_bytes();
-    let mut at = role_end;
-    let mut name = String::new();
-    let mut found = None;
-    let mut disabled = false;
-    while at < bytes.len() {
-        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
-            at += 1;
-        }
-        if at == bytes.len() || bytes[at] == b':' {
-            break;
-        }
-        match bytes[at] {
-            b'"' => {
-                let begin = at;
-                at += 1;
-                let mut escaped = false;
-                while at < bytes.len() {
-                    let b = bytes[at];
-                    at += 1;
-                    if escaped {
-                        escaped = false;
-                    } else if b == b'\\' {
-                        escaped = true;
-                    } else if b == b'"' {
-                        break;
-                    }
-                }
-                if bytes.get(at.saturating_sub(1)) != Some(&b'"') {
-                    return None;
-                }
-                name = serde_json::from_str(&node[begin..at]).ok()?;
-            }
-            b'[' => {
-                let begin = at;
-                let end = node[at..].find(']')? + at + 1;
-                let marker = &node[at + 1..end - 1];
-                if let Some(raw) = marker.strip_prefix("ref=") {
-                    if found.is_some()
-                        || raw.len() < 2
-                        || raw.len() > 64
-                        || !raw.starts_with('e')
-                        || !raw[1..].bytes().all(|b| b.is_ascii_digit())
-                    {
-                        return None;
-                    }
-                    found = Some((offset + begin, offset + end, raw));
-                } else if marker == "disabled" {
-                    disabled = true;
-                }
-                at = end;
-            }
-            _ => return None,
-        }
+    let mut cursor = AxCursor::new(node, offset, role_end);
+    while cursor.advance()? {}
+    cursor.finish(role)
+}
+
+fn tab_title_and_url(raw: &str) -> Result<(&str, &str)> {
+    raw.strip_prefix('[')
+        .and_then(|value| value.rsplit_once("]("))
+        .and_then(|(title, url)| url.strip_suffix(')').map(|url| (title, url)))
+        .ok_or(ExternalError::InvalidReply.into())
+}
+
+fn parse_tab_line(line: &str, expected_index: usize) -> Result<Tab> {
+    let (index, rest) = line
+        .strip_prefix("- ")
+        .and_then(|value| value.split_once(": "))
+        .ok_or(ExternalError::InvalidReply)?;
+    let index = parsed_tab_index(index, expected_index)?;
+    let (current, rest) = rest
+        .strip_prefix("(current) ")
+        .map_or((false, rest), |value| (true, value));
+    let (title, url) = tab_title_and_url(rest)?;
+    if url::Url::parse(url).is_err() {
+        return Err(ExternalError::InvalidReply.into());
     }
-    let (start, end, raw) = found?;
-    Some(AxRef {
-        start,
-        end,
-        raw,
-        role,
-        name,
-        disabled,
+    Ok(Tab {
+        index,
+        title: title.into(),
+        url: url.into(),
+        current,
     })
 }
 
-fn parse_tabs(reply: &CallToolResult) -> Result<Vec<Tab>> {
-    let text = object(reply)?;
-    // The official browser_tabs reply has a Result section. For new/select
-    // it may also contain a duplicate Open tabs section. Only use Result.
+fn tab_result_section(text: &str) -> Result<&str> {
     let section = text
         .split_once("### Result\n")
         .map(|(_, rest)| rest)
         .ok_or(ExternalError::InvalidReply)?;
-    let section = section.split("\n### ").next().unwrap_or(section).trim();
+    Ok(section.split("\n### ").next().unwrap_or(section).trim())
+}
+
+fn parsed_tab_index(raw: &str, expected: usize) -> Result<usize> {
+    let index = raw
+        .parse::<usize>()
+        .map_err(|_| ExternalError::InvalidReply)?;
+    if index != expected || index >= MAX_TABS {
+        return Err(ExternalError::InvalidReply.into());
+    }
+    Ok(index)
+}
+
+fn parse_tabs(reply: &CallToolResult) -> Result<Vec<Tab>> {
+    let text = object(reply)?;
+    let section = tab_result_section(&text)?;
     if matches!(section, "No open tabs." | "No open tabs" | "(no open tabs)") {
         return Ok(vec![]);
     }
     let mut tabs = Vec::new();
-    for line in section.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let (index, rest) = line
-            .strip_prefix("- ")
-            .and_then(|v| v.split_once(": "))
-            .ok_or(ExternalError::InvalidReply)?;
-        let index = index
-            .parse::<usize>()
-            .map_err(|_| ExternalError::InvalidReply)?;
-        let (current, rest) = rest
-            .strip_prefix("(current) ")
-            .map_or((false, rest), |s| (true, s));
-        let (title, url) = rest
-            .strip_prefix('[')
-            .and_then(|s| s.rsplit_once("]("))
-            .and_then(|(t, u)| u.strip_suffix(')').map(|u| (t, u)))
-            .ok_or(ExternalError::InvalidReply)?;
-        if index != tabs.len() || tabs.len() >= MAX_TABS || url::Url::parse(url).is_err() {
-            return Err(ExternalError::InvalidReply.into());
-        }
-        tabs.push(Tab {
-            index,
-            title: title.into(),
-            url: url.into(),
-            current,
-        });
+    for line in section
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        tabs.push(parse_tab_line(line, tabs.len())?);
     }
-    if tabs.is_empty() || tabs.iter().filter(|t| t.current).count() != 1 {
+    if tabs.is_empty() || tabs.iter().filter(|tab| tab.current).count() != 1 {
         return Err(ExternalError::InvalidReply.into());
     }
     Ok(tabs)
@@ -348,49 +413,280 @@ fn empty_object() -> Value {
     json!({})
 }
 
+enum InteractionAction {
+    Click(Ref),
+    Fill(Fill),
+    Press(Press),
+    Select(Select),
+    Back(Page),
+}
+
+impl InteractionAction {
+    fn parse(name: &str, value: Value) -> Result<Self> {
+        Ok(match name {
+            "browser_click" => Self::Click(parse(value)?),
+            "browser_fill" => Self::Fill(parse(value)?),
+            "browser_press" => Self::Press(parse(value)?),
+            "browser_select_option" => Self::Select(parse(value)?),
+            "browser_back" => Self::Back(parse(value)?),
+            _ => return Err(ExternalError::Unsupported.into()),
+        })
+    }
+
+    fn page_id(&self) -> &str {
+        match self {
+            Self::Click(a) => &a.page_id,
+            Self::Fill(a) => &a.page_id,
+            Self::Press(a) => &a.page_id,
+            Self::Select(a) => &a.page_id,
+            Self::Back(a) => &a.page_id,
+        }
+    }
+
+    fn standard_upstream(
+        self,
+        adapter: &Adapter,
+        page: &PageHandle,
+    ) -> Result<(&'static str, Value)> {
+        Ok(match self {
+            Self::Click(a) => (
+                "browser_click",
+                json!({"target":adapter.reference(&page.id,&a.reference)?}),
+            ),
+            Self::Fill(a) => (
+                "browser_type",
+                json!({"target":adapter.reference(&page.id,&a.reference)?,
+                    "text":a.value,"submit":a.press_enter}),
+            ),
+            Self::Select(a) => (
+                "browser_select_option",
+                json!({"target":adapter.reference(&page.id,&a.reference)?,
+                    "values":[a.value]}),
+            ),
+            Self::Back(_) => ("browser_navigate_back", json!({})),
+            Self::Press(_) => return Err(ExternalError::Unsupported.into()),
+        })
+    }
+
+    async fn upstream(
+        self,
+        adapter: &Adapter,
+        external: &External,
+        page: &PageHandle,
+    ) -> Result<(&'static str, Value)> {
+        match self {
+            Self::Press(a) => {
+                adapter
+                    .focus_for_key(external, &page.id, &a.reference)
+                    .await?;
+                Ok(("browser_press_key", json!({"key":a.key})))
+            }
+            other => other.standard_upstream(adapter, page),
+        }
+    }
+}
+
+struct SnapshotLimits {
+    text: usize,
+    elements: usize,
+}
+
+impl SnapshotLimits {
+    fn new(args: &Snapshot, settings: &Settings) -> Result<Self> {
+        let text = args
+            .max_text_chars
+            .unwrap_or(settings.max_snapshot_text_chars)
+            .min(settings.max_snapshot_text_chars);
+        let elements = args
+            .max_elements
+            .unwrap_or(settings.max_snapshot_elements)
+            .min(settings.max_snapshot_elements);
+        if text == 0 || elements == 0 {
+            return Err(ExternalError::Invalid.into());
+        }
+        Ok(Self { text, elements })
+    }
+}
+
+fn snapshot_yaml(text: &str) -> Result<&str> {
+    text.split_once("### Snapshot\n")
+        .map(|(_, value)| value)
+        .and_then(|value| value.strip_prefix("```yaml\n"))
+        .and_then(|value| value.split_once("\n```").map(|(value, _)| value))
+        .ok_or(ExternalError::InvalidReply.into())
+}
+
+struct SnapshotAccumulator<'a> {
+    refs: &'a mut BTreeMap<String, Reference>,
+    page_id: &'a str,
+    remaining: usize,
+    element_limit: usize,
+    elements: Vec<Value>,
+    text: String,
+    truncated: bool,
+    seen: BTreeSet<String>,
+}
+
+impl<'a> SnapshotAccumulator<'a> {
+    fn new(
+        refs: &'a mut BTreeMap<String, Reference>,
+        page_id: &'a str,
+        text_limit: usize,
+        element_limit: usize,
+    ) -> Self {
+        refs.clear();
+        Self {
+            refs,
+            page_id,
+            remaining: text_limit,
+            element_limit,
+            elements: Vec::new(),
+            text: String::new(),
+            truncated: false,
+            seen: BTreeSet::new(),
+        }
+    }
+
+    fn transform<'b>(&mut self, line: &'b str) -> Result<AxTransformation<'b>> {
+        let Some(node) = ax_ref(line) else {
+            return Ok((line.to_owned(), None));
+        };
+        if !self.seen.insert(node.raw.to_owned()) {
+            self.refs.clear();
+            return Err(ExternalError::InvalidReply.into());
+        }
+        if self.elements.len() >= self.element_limit {
+            return Ok((
+                format!("{}{}", &line[..node.start], &line[node.end..]),
+                None,
+            ));
+        }
+        let id = format!("{REF_PREFIX}{}", Uuid::new_v4().simple());
+        let output = format!("{}[ref={id}]{}", &line[..node.start], &line[node.end..]);
+        Ok((output, Some((id, node))))
+    }
+
+    fn insert_ref(&mut self, id: String, node: AxRef<'_>) {
+        self.refs.insert(
+            id.clone(),
+            Reference {
+                page: self.page_id.to_owned(),
+                upstream: node.raw.into(),
+            },
+        );
+        self.elements.push(json!({
+            "ref":id,"role":node.role,"name":node.name,"disabled":node.disabled
+        }));
+    }
+
+    fn push(&mut self, line: &str) -> Result<bool> {
+        let (output, element) = self.transform(line)?;
+        let size = output.chars().count() + 1;
+        if size > self.remaining {
+            // Do not publish a ref whose text the caller cannot see.
+            self.text.extend(output.chars().take(self.remaining));
+            self.truncated = true;
+            return Ok(false);
+        }
+        if let Some((id, node)) = element {
+            self.insert_ref(id, node);
+        }
+        self.remaining -= size;
+        self.text.push_str(&output);
+        self.text.push('\n');
+        Ok(true)
+    }
+
+    fn finish(self, page: &PageHandle) -> Value {
+        let mut result = page.summary(true);
+        result["text"] = json!(self.text);
+        result["text_truncated"] = json!(self.truncated);
+        result["element_count"] = json!(self.elements.len());
+        result["elements"] = json!(self.elements);
+        result["snapshot_format"] = json!("accessibility");
+        result
+    }
+}
+
+fn screenshot_png(reply: &CallToolResult) -> Result<Vec<u8>> {
+    let image = reply
+        .content
+        .iter()
+        .find_map(|block| block.as_image())
+        .ok_or(ExternalError::RemoteScreenshot)?;
+    if image.mime_type != "image/png" || image.data.len() > MAX_PNG.div_ceil(3) * 4 {
+        return Err(ExternalError::RemoteScreenshot.into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&image.data)
+        .map_err(|_| ExternalError::InvalidReply)?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() > MAX_PNG {
+        return Err(ExternalError::InvalidReply.into());
+    }
+    Ok(bytes)
+}
+
+async fn publish_screenshot(store: Workspace, args: Screenshot, bytes: Vec<u8>) -> Result<Value> {
+    tokio::task::spawn_blocking(move || {
+        store.publish(
+            &args.workspace_path,
+            bytes.as_slice(),
+            args.overwrite,
+            MAX_PNG as u64,
+        )
+    })
+    .await
+    .map_err(|_| ExternalError::Workspace)?
+    .map_err(|_| ExternalError::Workspace.into())
+}
+
 impl Adapter {
     pub(crate) fn invalidate_references(&mut self) {
         self.refs.clear();
     }
 
+    fn same_inventory(&self, tabs: &[Tab]) -> bool {
+        tabs.len() == self.pages.len()
+            && tabs
+                .iter()
+                .zip(&self.pages)
+                .all(|(tab, page)| tab.same(&page.tab))
+    }
+
+    fn reconciled_handle(tab: &Tab, previous: &[PageHandle], next: &[Tab]) -> PageHandle {
+        let old_matches = previous
+            .iter()
+            .filter(|page| page.tab.identity(tab))
+            .count();
+        let new_matches = next.iter().filter(|other| other.identity(tab)).count();
+        let preserved = (old_matches == 1 && new_matches == 1)
+            .then(|| {
+                previous
+                    .iter()
+                    .find(|page| page.tab.identity(tab))
+                    .map(|page| page.id.clone())
+            })
+            .flatten();
+        PageHandle {
+            id: preserved.unwrap_or_else(|| format!("{PAGE_PREFIX}{}", Uuid::new_v4().simple())),
+            tab: tab.clone(),
+        }
+    }
+
     fn reconcile(&mut self, tabs: Vec<Tab>) {
-        let unchanged = tabs.len() == self.pages.len()
-            && tabs.iter().zip(&self.pages).all(|(a, b)| a.same(&b.tab));
-        if unchanged {
-            for (p, t) in self.pages.iter_mut().zip(tabs) {
-                p.tab.current = t.current;
+        if self.same_inventory(&tabs) {
+            for (page, tab) in self.pages.iter_mut().zip(tabs) {
+                page.tab.current = tab.current;
             }
             return;
         }
-
-        // Upstream exposes positional indices, not stable tab IDs. A changed
-        // neighbor must not invalidate every other agent-owned page handle.
-        // Reuse a handle only for an identity unique in BOTH inventories;
-        // duplicate title/URL pairs are deliberately unaddressable.
+        // Positional indices are not stable identities. Preserve a handle
+        // only when its title and URL are unique in both inventories.
         self.refs.clear();
         let previous = std::mem::take(&mut self.pages);
         self.pages = tabs
             .iter()
-            .map(|tab| {
-                let old_matches = previous
-                    .iter()
-                    .filter(|page| page.tab.identity(tab))
-                    .count();
-                let new_matches = tabs.iter().filter(|other| other.identity(tab)).count();
-                let id = if old_matches == 1 && new_matches == 1 {
-                    previous
-                        .iter()
-                        .find(|page| page.tab.identity(tab))
-                        .map(|page| page.id.clone())
-                } else {
-                    None
-                }
-                .unwrap_or_else(|| format!("{PAGE_PREFIX}{}", Uuid::new_v4().simple()));
-                PageHandle {
-                    id,
-                    tab: tab.clone(),
-                }
-            })
+            .map(|tab| Self::reconciled_handle(tab, &previous, &tabs))
             .collect();
     }
     fn addressable(&self, tab: &Tab) -> bool {
@@ -453,6 +749,18 @@ impl Adapter {
                 .enumerate()
                 .all(|(i, (p, b))| i == index || p.tab.same(b))
     }
+    fn verified_action_result(&self, before: &[Tab], index: usize, id: &str) -> bool {
+        self.same_other_tabs(before, index)
+            && self
+                .pages
+                .get(index)
+                .is_some_and(|page| page.tab.current && self.addressable(&page.tab))
+            && !self
+                .pages
+                .iter()
+                .any(|other| other.id == id && other.tab.index != index)
+    }
+
     async fn after(
         &mut self,
         external: &External,
@@ -460,31 +768,12 @@ impl Adapter {
         index: usize,
         original_id: &str,
     ) -> Result<Value> {
-        // Upstream exposes positional indices, not physical tab IDs.
-        // Preserve the authorized handle only for an action we ourselves
-        // dispatched, after proving every other tab is unchanged and that
-        // the selected result is uniquely addressable. An out-of-band
-        // navigation still receives a new handle from reconcile().
+        // An out-of-band navigation may rotate handles. Verify all other
+        // tabs and the selected current target before preserving this ID.
         self.refresh(external)
             .await
             .map_err(|_| ExternalError::OutcomeUnverified)?;
-        if !self.same_other_tabs(before, index) {
-            return Err(ExternalError::OutcomeUnverified.into());
-        }
-        if !self
-            .pages
-            .get(index)
-            .is_some_and(|p| p.tab.current && self.addressable(&p.tab))
-        {
-            return Err(ExternalError::OutcomeUnverified.into());
-        }
-        if self
-            .pages
-            .iter()
-            .any(|other| other.id == original_id && other.tab.index != index)
-        {
-            // The original identity was assigned to a different tab.
-            // Never steal its handle or relax a tab-specific permission.
+        if !self.verified_action_result(before, index, original_id) {
             return Err(ExternalError::OutcomeUnverified.into());
         }
         let page = self
@@ -494,28 +783,53 @@ impl Adapter {
         page.id = original_id.to_owned();
         Ok(page.summary(true))
     }
-    async fn open(&mut self, external: &External, args: Open) -> Result<Value> {
-        // Match native navigation safety rather than passing arbitrary schemes.
-        // The existing native URL validator is the authority for this contract.
-        let url =
-            super::super::browser::navigation_url(&args.url).map_err(|_| ExternalError::Invalid)?;
-        if !args.page_id.is_empty() {
-            if args.new_tab {
-                return Err(ExternalError::Invalid.into());
-            }
-            let page = self.select(external, &args.page_id).await?;
-            let before = self.identities();
-            self.invalidate(&page.id);
-            rpc(external, "browser_navigate", json!({"url":url})).await?;
-            return self
-                .after(external, &before, page.tab.index, &page.id)
-                .await;
+    async fn open_selected(
+        &mut self,
+        external: &External,
+        page_id: &str,
+        url: &str,
+    ) -> Result<Value> {
+        let page = self.select(external, page_id).await?;
+        let before = self.identities();
+        self.invalidate(&page.id);
+        rpc(external, "browser_navigate", json!({"url":url})).await?;
+        self.after(external, &before, page.tab.index, &page.id)
+            .await
+    }
+
+    fn unchanged_after_new_tab(&self, before: &[Tab], current: &PageHandle) -> bool {
+        let remaining = self
+            .pages
+            .iter()
+            .filter(|page| page.id != current.id)
+            .map(|page| &page.tab);
+        remaining.zip(before).all(|(page, old)| page.identity(old))
+            && self.addressable(&current.tab)
+    }
+
+    fn verify_new_page(&self, before: &[Tab]) -> Result<Value> {
+        if self.pages.len() != before.len() + 1 {
+            return Err(ExternalError::OutcomeUnverified.into());
         }
+        let current = self
+            .pages
+            .iter()
+            .find(|page| page.tab.current)
+            .ok_or(ExternalError::OutcomeUnverified)?;
+        if !self.unchanged_after_new_tab(before, current) {
+            return Err(ExternalError::OutcomeUnverified.into());
+        }
+        Ok(current.summary(true))
+    }
+
+    async fn open_new(
+        &mut self,
+        external: &External,
+        url: &str,
+        requested_new_tab: bool,
+    ) -> Result<Value> {
         self.refresh(external).await?;
-        // Never create another Chrome tab just because the caller omitted a
-        // page handle. Explicit new_tab is required when the approved group
-        // already has a usable page.
-        if !self.pages.is_empty() && !args.new_tab {
+        if !self.pages.is_empty() && !requested_new_tab {
             return Err(ExternalError::NewTabConfirmationRequired.into());
         }
         let before = self.identities();
@@ -525,19 +839,21 @@ impl Adapter {
         self.refresh(external)
             .await
             .map_err(|_| ExternalError::OutcomeUnverified)?;
-        if self.pages.len() != before.len() + 1 {
-            return Err(ExternalError::OutcomeUnverified.into());
+        self.verify_new_page(&before)
+    }
+
+    async fn open(&mut self, external: &External, args: Open) -> Result<Value> {
+        // Native navigation validator owns scheme and destination safety.
+        let url =
+            super::super::browser::navigation_url(&args.url).map_err(|_| ExternalError::Invalid)?;
+        if !args.page_id.is_empty() {
+            if args.new_tab {
+                return Err(ExternalError::Invalid.into());
+            }
+            return self.open_selected(external, &args.page_id, &url).await;
         }
-        let p = self
-            .pages
-            .iter()
-            .find(|p| p.tab.current)
-            .ok_or(ExternalError::OutcomeUnverified)?;
-        let remaining = self.pages.iter().filter(|v| v.id != p.id).map(|v| &v.tab);
-        if !remaining.zip(&before).all(|(a, b)| a.identity(b)) || !self.addressable(&p.tab) {
-            return Err(ExternalError::OutcomeUnverified.into());
-        }
-        Ok(p.summary(true))
+        // Never create a second tab without explicit new_tab confirmation.
+        self.open_new(external, &url, args.new_tab).await
     }
     fn normalize_snapshot(
         &mut self,
@@ -547,67 +863,15 @@ impl Adapter {
         element_limit: usize,
     ) -> Result<Value> {
         let text = object(reply)?;
-        let snapshot = text
-            .split_once("### Snapshot\n")
-            .map(|(_, v)| v)
-            .and_then(|v| v.strip_prefix("```yaml\n"))
-            .and_then(|v| v.split_once("\n```").map(|(v, _)| v))
-            .ok_or(ExternalError::InvalidReply)?;
-        // A shared upstream has one current selection. Retain only the
-        // latest bounded normalized snapshot, not an unbounded page-ref cache.
-        self.refs.clear();
-        let mut elements = Vec::new();
-        let mut normalized = String::new();
-        let mut remaining = text_limit;
-        let mut truncated = false;
-        let mut seen = BTreeSet::new();
+        let snapshot = snapshot_yaml(&text)?;
+        let mut output =
+            SnapshotAccumulator::new(&mut self.refs, &page.id, text_limit, element_limit);
         for line in snapshot.lines() {
-            let node = ax_ref(line);
-            let mut element = None;
-            let output = if let Some(n) = node {
-                if !seen.insert(n.raw.to_owned()) {
-                    self.refs.clear();
-                    return Err(ExternalError::InvalidReply.into());
-                }
-                if elements.len() < element_limit {
-                    let id = format!("{REF_PREFIX}{}", Uuid::new_v4().simple());
-                    let output = format!("{}[ref={id}]{}", &line[..n.start], &line[n.end..]);
-                    element = Some((id, n));
-                    output
-                } else {
-                    format!("{}{}", &line[..n.start], &line[n.end..])
-                }
-            } else {
-                line.to_owned()
-            };
-            let size = output.chars().count() + 1;
-            if size > remaining {
-                // Don't issue a ref for an element outside the delivered text.
-                normalized.extend(output.chars().take(remaining));
-                truncated = true;
+            if !output.push(line)? {
                 break;
             }
-            if let Some((id, n)) = element {
-                self.refs.insert(
-                    id.clone(),
-                    Reference {
-                        page: page.id.clone(),
-                        upstream: n.raw.into(),
-                    },
-                );
-                elements.push(json!({"ref":id,"role":n.role,"name":n.name,"disabled":n.disabled}));
-            }
-            remaining -= size;
-            normalized.push_str(&output);
-            normalized.push('\n');
         }
-        let mut result = page.summary(true);
-        result["text"] = json!(normalized);
-        result["text_truncated"] = json!(truncated);
-        result["element_count"] = json!(elements.len());
-        result["elements"] = json!(elements);
-        result["snapshot_format"] = json!("accessibility");
-        Ok(result)
+        Ok(output.finish(page))
     }
     async fn screenshot(
         &mut self,
@@ -629,55 +893,37 @@ impl Adapter {
         .await?;
         self.after(external, &before, page.tab.index, &page.id)
             .await?;
-        let image = reply
-            .content
-            .iter()
-            .find_map(|b| b.as_image())
-            .ok_or(ExternalError::RemoteScreenshot)?;
-        if image.mime_type != "image/png" || image.data.len() > MAX_PNG.div_ceil(3) * 4 {
-            return Err(ExternalError::RemoteScreenshot.into());
-        }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&image.data)
-            .map_err(|_| ExternalError::InvalidReply)?;
-        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() > MAX_PNG {
-            return Err(ExternalError::InvalidReply.into());
-        }
-        tokio::task::spawn_blocking(move || {
-            store.publish(
-                &args.workspace_path,
-                bytes.as_slice(),
-                args.overwrite,
-                MAX_PNG as u64,
-            )
-        })
-        .await
-        .map_err(|_| ExternalError::Workspace)?
-        .map_err(|_| ExternalError::Workspace.into())
+        let bytes = screenshot_png(&reply)?;
+        publish_screenshot(store, args, bytes).await
     }
+    fn resolve_target(&self, page: &str, raw: &str) -> Result<String> {
+        if let Some(selector) = raw.strip_prefix("selector:") {
+            if selector.trim().is_empty() {
+                return Err(ExternalError::Invalid.into());
+            }
+            return Ok(selector.to_owned());
+        }
+        self.reference(page, raw)
+    }
+
+    fn remap_object(&self, page: &str, map: &mut serde_json::Map<String, Value>) -> Result<()> {
+        for (key, value) in map {
+            if matches!(key.as_str(), "target" | "startTarget" | "endTarget") {
+                let raw = value.as_str().ok_or(ExternalError::Invalid)?;
+                *value = json!(self.resolve_target(page, raw)?);
+            } else {
+                self.remap_targets(page, value)?;
+            }
+        }
+        Ok(())
+    }
+
     // Translate references in explicitly selected provider-specific methods.
     // A selector must be explicitly prefixed; never mistake an old AX/native
     // ref for an upstream selector.
     fn remap_targets(&self, page: &str, args: &mut Value) -> Result<()> {
         match args {
-            Value::Object(map) => {
-                for (key, value) in map {
-                    if matches!(key.as_str(), "target" | "startTarget" | "endTarget") {
-                        let v = value.as_str().ok_or(ExternalError::Invalid)?;
-                        let target = if let Some(selector) = v.strip_prefix("selector:") {
-                            if selector.trim().is_empty() {
-                                return Err(ExternalError::Invalid.into());
-                            }
-                            selector.to_owned()
-                        } else {
-                            self.reference(page, v)?
-                        };
-                        *value = json!(target);
-                    } else {
-                        self.remap_targets(page, value)?;
-                    }
-                }
-            }
+            Value::Object(map) => self.remap_object(page, map)?,
             Value::Array(values) => {
                 for value in values {
                     self.remap_targets(page, value)?;
@@ -687,6 +933,138 @@ impl Adapter {
         }
         Ok(())
     }
+    async fn focus_for_key(
+        &self,
+        external: &External,
+        page_id: &str,
+        reference: &str,
+    ) -> Result<()> {
+        let target = self.reference(page_id, reference)?;
+        // Upstream keyboard input targets the focused element; verify focus.
+        let focus = rpc(external, "browser_evaluate", json!({
+            "target":target,
+            "function":"element => { element.focus(); return document.activeElement === element; }"
+        })).await?;
+        let result = object(&focus)?;
+        let verified = result
+            .split_once("### Result\n")
+            .and_then(|(_, text)| text.lines().next())
+            .is_some_and(|value| value.trim() == "true");
+        if !verified {
+            return Err(ExternalError::StaleTarget.into());
+        }
+        Ok(())
+    }
+
+    async fn dispatch_pages(&mut self, external: &External, args: Value) -> Result<CallToolResult> {
+        let _: Empty = parse(args)?;
+        self.refresh(external).await?;
+        Ok(CallToolResult::structured(self.list()))
+    }
+
+    async fn dispatch_capability(
+        &mut self,
+        external: &External,
+        args: Value,
+    ) -> Result<CallToolResult> {
+        let mut args: Advanced = parse(args)?;
+        let method = ADVANCED
+            .iter()
+            .find_map(|(op, name)| (*op == args.operation).then_some(*name))
+            .ok_or(ExternalError::Unsupported)?;
+        if !args.arguments.is_object() {
+            return Err(ExternalError::Invalid.into());
+        }
+        let page = self.select(external, &args.page_id).await?;
+        self.remap_targets(&page.id, &mut args.arguments)?;
+        self.invalidate(&page.id);
+        // Provider-specific output remains raw; next ordinary operation
+        // verifies tab identity rather than replaying this mutation.
+        rpc(external, method, args.arguments).await
+    }
+
+    async fn dispatch_snapshot(
+        &mut self,
+        external: &External,
+        args: Value,
+        settings: &Settings,
+    ) -> Result<CallToolResult> {
+        let args: Snapshot = parse(args)?;
+        let limits = SnapshotLimits::new(&args, settings)?;
+        let page = self.select(external, &args.page_id).await?;
+        let reply = rpc(external, "browser_snapshot", json!({})).await?;
+        self.refresh(external).await?;
+        let page = self.lookup(&page.id)?;
+        if !page.tab.current {
+            return Err(ExternalError::StaleTarget.into());
+        }
+        Ok(CallToolResult::structured(self.normalize_snapshot(
+            &page,
+            &reply,
+            limits.text,
+            limits.elements,
+        )?))
+    }
+
+    fn confirms_close(&self, before: &[Tab], closed_index: usize) -> bool {
+        let remaining = before
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != closed_index)
+            .map(|(_, tab)| tab);
+        self.pages.len() + 1 == before.len()
+            && self
+                .pages
+                .iter()
+                .zip(remaining)
+                .all(|(page, tab)| page.tab.identity(tab))
+    }
+
+    async fn close_selected_tab(&mut self, external: &External, page: &PageHandle) -> Result<()> {
+        self.invalidate(&page.id);
+        rpc(
+            external,
+            "browser_tabs",
+            json!({"action":"close","index":page.tab.index}),
+        )
+        .await?;
+        self.refresh(external)
+            .await
+            .map_err(|_| ExternalError::OutcomeUnverified)?;
+        Ok(())
+    }
+
+    async fn dispatch_close(&mut self, external: &External, args: Value) -> Result<CallToolResult> {
+        let args: Page = parse(args)?;
+        let page = self.select(external, &args.page_id).await?;
+        let before = self.identities();
+        self.close_selected_tab(external, &page).await?;
+        if !self.confirms_close(&before, page.tab.index) {
+            return Err(ExternalError::OutcomeUnverified.into());
+        }
+        Ok(CallToolResult::structured(
+            json!({"page_id":page.id,"closed":true}),
+        ))
+    }
+
+    async fn dispatch_action(
+        &mut self,
+        external: &External,
+        name: &str,
+        args: Value,
+    ) -> Result<CallToolResult> {
+        let action = InteractionAction::parse(name, args)?;
+        let page = self.select(external, action.page_id()).await?;
+        let before = self.identities();
+        let (method, arguments) = action.upstream(self, external, &page).await?;
+        self.invalidate(&page.id);
+        rpc(external, method, arguments).await?;
+        let result = self
+            .after(external, &before, page.tab.index, &page.id)
+            .await?;
+        Ok(CallToolResult::structured(result))
+    }
+
     async fn dispatch_inner(
         &mut self,
         external: &External,
@@ -694,160 +1072,19 @@ impl Adapter {
         args: Value,
         settings: &Settings,
     ) -> Result<CallToolResult> {
-        if name == "browser_pages" {
-            let _: Empty = parse(args)?;
-            self.refresh(external).await?;
-            return Ok(CallToolResult::structured(self.list()));
-        }
-        if name == "browser_open" {
-            return Ok(CallToolResult::structured(
+        match name {
+            "browser_pages" => self.dispatch_pages(external, args).await,
+            "browser_open" => Ok(CallToolResult::structured(
                 self.open(external, parse(args)?).await?,
-            ));
-        }
-        if name == "browser_screenshot" {
-            return Ok(CallToolResult::structured(
+            )),
+            "browser_screenshot" => Ok(CallToolResult::structured(
                 self.screenshot(external, parse(args)?, settings).await?,
-            ));
+            )),
+            "browser_capability" => self.dispatch_capability(external, args).await,
+            "browser_snapshot" => self.dispatch_snapshot(external, args, settings).await,
+            "browser_close_page" => self.dispatch_close(external, args).await,
+            _ => self.dispatch_action(external, name, args).await,
         }
-        if name == "browser_capability" {
-            let mut a: Advanced = parse(args)?;
-            let method = ADVANCED
-                .iter()
-                .find_map(|(op, n)| (*op == a.operation).then_some(*n))
-                .ok_or(ExternalError::Unsupported)?;
-            if !a.arguments.is_object() {
-                return Err(ExternalError::Invalid.into());
-            }
-            let page = self.select(external, &a.page_id).await?;
-            self.remap_targets(&page.id, &mut a.arguments)?;
-            self.invalidate(&page.id);
-            let result = rpc(external, method, a.arguments).await?;
-            // Provider-specific output remains the provider's actual result.
-            // Next ordinary operation verifies the inventory again.
-            return Ok(result);
-        }
-        if name == "browser_snapshot" {
-            let a: Snapshot = parse(args)?;
-            let text_limit = a
-                .max_text_chars
-                .unwrap_or(settings.max_snapshot_text_chars)
-                .min(settings.max_snapshot_text_chars);
-            let element_limit = a
-                .max_elements
-                .unwrap_or(settings.max_snapshot_elements)
-                .min(settings.max_snapshot_elements);
-            if text_limit == 0 || element_limit == 0 {
-                return Err(ExternalError::Invalid.into());
-            }
-            let page = self.select(external, &a.page_id).await?;
-            let reply = rpc(external, "browser_snapshot", json!({})).await?;
-            self.refresh(external).await?;
-            let page = self.lookup(&page.id)?;
-            if !page.tab.current {
-                return Err(ExternalError::StaleTarget.into());
-            }
-            return Ok(CallToolResult::structured(self.normalize_snapshot(
-                &page,
-                &reply,
-                text_limit,
-                element_limit,
-            )?));
-        }
-        if name == "browser_close_page" {
-            let a: Page = parse(args)?;
-            let page = self.select(external, &a.page_id).await?;
-            let before = self.identities();
-            self.invalidate(&page.id);
-            rpc(
-                external,
-                "browser_tabs",
-                json!({"action":"close","index":page.tab.index}),
-            )
-            .await?;
-            self.refresh(external)
-                .await
-                .map_err(|_| ExternalError::OutcomeUnverified)?;
-            let expected = before
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| *i != page.tab.index)
-                .map(|(_, t)| t);
-            if self.pages.len() + 1 != before.len()
-                || !self
-                    .pages
-                    .iter()
-                    .zip(expected)
-                    .all(|(p, b)| p.tab.identity(b))
-            {
-                return Err(ExternalError::OutcomeUnverified.into());
-            }
-            return Ok(CallToolResult::structured(
-                json!({"page_id":page.id,"closed":true}),
-            ));
-        }
-        enum Action {
-            Click(Ref),
-            Fill(Fill),
-            Press(Press),
-            Select(Select),
-            Back(Page),
-        }
-        let action = match name {
-            "browser_click" => Action::Click(parse(args)?),
-            "browser_fill" => Action::Fill(parse(args)?),
-            "browser_press" => Action::Press(parse(args)?),
-            "browser_select_option" => Action::Select(parse(args)?),
-            "browser_back" => Action::Back(parse(args)?),
-            _ => return Err(ExternalError::Unsupported.into()),
-        };
-        let id = match &action {
-            Action::Click(a) => &a.page_id,
-            Action::Fill(a) => &a.page_id,
-            Action::Press(a) => &a.page_id,
-            Action::Select(a) => &a.page_id,
-            Action::Back(a) => &a.page_id,
-        };
-        let page = self.select(external, id).await?;
-        let before = self.identities();
-        let (method, params) = match action {
-            Action::Click(a) => (
-                "browser_click",
-                json!({"target":self.reference(&page.id,&a.reference)?}),
-            ),
-            Action::Fill(a) => (
-                "browser_type",
-                json!({"target":self.reference(&page.id,&a.reference)?,
-                "text":a.value,"submit":a.press_enter}),
-            ),
-            Action::Press(a) => {
-                let reference = self.reference(&page.id, &a.reference)?;
-                // The upstream keyboard tool targets the focused element.
-                // Focus the exact reviewed element and verify focus first.
-                let focus=rpc(external,"browser_evaluate",json!({"target":reference,
-                    "function":"element => { element.focus(); return document.activeElement === element; }"})).await?;
-                let result = object(&focus)?;
-                if result
-                    .split_once("### Result\n")
-                    .and_then(|(_, v)| v.lines().next())
-                    .is_none_or(|v| v.trim() != "true")
-                {
-                    return Err(ExternalError::StaleTarget.into());
-                }
-                ("browser_press_key", json!({"key":a.key}))
-            }
-            Action::Select(a) => (
-                "browser_select_option",
-                json!({"target":self.reference(&page.id,&a.reference)?,
-                "values":[a.value]}),
-            ),
-            Action::Back(_) => ("browser_navigate_back", json!({})),
-        };
-        self.invalidate(&page.id);
-        rpc(external, method, params).await?;
-        Ok(CallToolResult::structured(
-            self.after(external, &before, page.tab.index, &page.id)
-                .await?,
-        ))
     }
     pub(crate) async fn dispatch(
         &mut self,
@@ -867,6 +1104,53 @@ impl Adapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn tab(index: usize, title: &str, url: &str, current: bool) -> Tab {
+        Tab {
+            index,
+            title: title.into(),
+            url: url.into(),
+            current,
+        }
+    }
+
+    fn two_tabs() -> (Adapter, String, String) {
+        let mut adapter = Adapter::default();
+        adapter.reconcile(vec![
+            tab(0, "One", "https://one.example/", true),
+            tab(1, "Two", "https://two.example/", false),
+        ]);
+        let one = adapter.pages[0].id.clone();
+        let two = adapter.pages[1].id.clone();
+        (adapter, one, two)
+    }
+
+    fn changed_tabs(navigated: bool) -> Vec<Tab> {
+        vec![
+            tab(0, "Three", "https://three.example/", false),
+            tab(
+                1,
+                "Two",
+                if navigated {
+                    "https://changed.example/"
+                } else {
+                    "https://two.example/"
+                },
+                true,
+            ),
+            tab(2, "One", "https://one.example/", false),
+        ]
+    }
+
+    fn snapshot_fixture() -> (Adapter, PageHandle, CallToolResult) {
+        let mut adapter = Adapter::default();
+        adapter.reconcile(vec![tab(0, "Fixture", "https://fixture.example/", true)]);
+        let page = adapter.pages[0].clone();
+        let reply = CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            "### Snapshot\n```yaml\n- button \"First\" [ref=e1]\n- button \"Second\" [ref=e2]\n```",
+        )]);
+        (adapter, page, reply)
+    }
+
     #[test]
     fn only_actual_ax_metadata_can_become_a_reference() {
         let line =
@@ -885,77 +1169,56 @@ mod tests {
 
     #[test]
     fn snapshot_bounds_and_ref_scope_do_not_admit_hidden_or_duplicate_handles() {
-        let mut a = Adapter::default();
-        a.reconcile(vec![Tab {
-            index: 0,
-            title: "Fixture".into(),
-            url: "https://fixture.example/".into(),
-            current: true,
-        }]);
-        let p = a.pages[0].clone();
+        let (mut adapter, page, reply) = snapshot_fixture();
+        let result = adapter
+            .normalize_snapshot(&page, &reply, 4096, 1)
+            .unwrap_or_else(|_| panic!("fixture snapshot invalid"));
+        assert_eq!(result["element_count"], 1);
+        assert_eq!(adapter.refs.len(), 1);
+        let id = result["elements"][0]["ref"].as_str().unwrap().to_owned();
+        assert!(adapter.reference(&page.id, &id).is_ok());
+        let truncated = adapter
+            .normalize_snapshot(&page, &reply, 5, 20)
+            .unwrap_or_else(|_| panic!("fixture snapshot invalid"));
+        assert_eq!(truncated["text_truncated"], true);
+        assert!(adapter.refs.is_empty());
+        assert!(adapter.reference(&page.id, &id).is_err());
+    }
+
+    #[test]
+    fn duplicate_upstream_refs_never_become_addressable() {
+        let (mut adapter, page, _) = snapshot_fixture();
         let reply = CallToolResult::success(vec![rmcp::model::ContentBlock::text(
-            "### Snapshot\n```yaml\n- button \"First\" [ref=e1]\n- button \"Second\" [ref=e2]\n```",
-        )]);
-        let v = a
-            .normalize_snapshot(&p, &reply, 4096, 1)
-            .unwrap_or_else(|_| panic!("snapshot rejected"));
-        assert_eq!(v["element_count"], 1);
-        assert_eq!(a.refs.len(), 1);
-        let id = v["elements"][0]["ref"].as_str().unwrap().to_owned();
-        assert!(a.reference(&p.id, &id).is_ok());
-        let v = a
-            .normalize_snapshot(&p, &reply, 5, 20)
-            .unwrap_or_else(|_| panic!("bounded snapshot rejected"));
-        assert_eq!(v["text_truncated"], true);
-        assert!(a.refs.is_empty());
-        assert!(a.reference(&p.id, &id).is_err());
-        let duplicate = CallToolResult::success(vec![rmcp::model::ContentBlock::text(
             "### Snapshot\n```yaml\n- button \"First\" [ref=e1]\n- button \"Second\" [ref=e1]\n```",
         )]);
-        assert!(a.normalize_snapshot(&p, &duplicate, 4096, 20).is_err());
-        assert!(a.refs.is_empty());
+        assert!(adapter.normalize_snapshot(&page, &reply, 4096, 20).is_err());
+        assert!(adapter.refs.is_empty());
     }
 
     #[test]
     fn unrelated_tab_changes_preserve_other_external_handles() {
-        let tab = |index, title: &str, url: &str, current| Tab {
-            index,
-            title: title.into(),
-            url: url.into(),
-            current,
-        };
-        let mut adapter = Adapter::default();
-        adapter.reconcile(vec![
-            tab(0, "One", "https://one.example/", true),
-            tab(1, "Two", "https://two.example/", false),
-        ]);
-        let one = adapter.pages[0].id.clone();
-        let two = adapter.pages[1].id.clone();
-
-        // An inserted or reordered neighboring tab must not make an agent
-        // lose a still-identifiable Chrome tab.
-        adapter.reconcile(vec![
-            tab(0, "Three", "https://three.example/", false),
-            tab(1, "Two", "https://two.example/", true),
-            tab(2, "One", "https://one.example/", false),
-        ]);
+        let (mut adapter, one, two) = two_tabs();
+        adapter.reconcile(changed_tabs(false));
         assert_eq!(adapter.pages[1].id, two);
         assert_eq!(adapter.pages[2].id, one);
         assert_eq!(adapter.pages[1].tab.index, 1);
         assert_eq!(adapter.pages[2].tab.index, 2);
+    }
 
-        // Navigation invalidates just the changed page, not other tabs.
-        adapter.reconcile(vec![
-            tab(0, "Three", "https://three.example/", false),
-            tab(1, "Two", "https://changed.example/", true),
-            tab(2, "One", "https://one.example/", false),
-        ]);
+    #[test]
+    fn changed_external_tab_rotates_only_its_handle() {
+        let (mut adapter, one, two) = two_tabs();
+        adapter.reconcile(changed_tabs(false));
+        adapter.reconcile(changed_tabs(true));
         assert_ne!(adapter.pages[1].id, two);
         assert_eq!(adapter.pages[2].id, one);
         assert!(adapter.lookup(&one).is_ok());
         assert!(adapter.lookup(&two).is_err());
+    }
 
-        // Indistinguishable tabs must never retain a guessed handle.
+    #[test]
+    fn ambiguous_duplicate_tabs_never_keep_guessed_handles() {
+        let (mut adapter, one, _) = two_tabs();
         adapter.reconcile(vec![
             tab(0, "One", "https://one.example/", true),
             tab(1, "One", "https://one.example/", false),

@@ -8,7 +8,7 @@ use briareus_git::{
     application::{SourceControl, SourceControlProvider},
     domain::Provider,
     mcp::SourceControlMcp,
-    policy::PolicyClient,
+    policy::{PolicyClient, RuntimePolicy},
 };
 use briareus_hand_core::{
     AccountDirectory, HandError, ResolvedAccount, ServiceIdentity, Telemetry, TelemetryConfig,
@@ -61,7 +61,7 @@ struct Fixture {
     policy_enabled: AtomicBool,
     account_enabled: AtomicBool,
     account_requests: AtomicUsize,
-    audit: Mutex<Vec<Value>>,
+    panel_requests: AtomicUsize,
 }
 #[derive(Clone)]
 struct OwnerFixtureDirectory(Arc<Fixture>);
@@ -92,6 +92,21 @@ impl AccountDirectory for OwnerFixtureDirectory {
         })).map_err(|_| HandError::InvalidResponse)
     }
 }
+fn owner_policy_fixture(state: Arc<Fixture>) -> PolicyClient {
+    PolicyClient::fixture(move |provider, _account_id| {
+        if provider != state.provider {
+            return Err(HandError::Configuration);
+        }
+        let enabled = state.policy_enabled.load(Ordering::SeqCst);
+        Ok(RuntimePolicy {
+            local_first_guidance: !enabled,
+            local_git_transport_enabled: enabled,
+            remote_source_mutations_enabled: enabled,
+            ..RuntimePolicy::default()
+        })
+    })
+}
+
 fn response(
     status: u16,
     body: Value,
@@ -109,13 +124,6 @@ fn response(
         })
         .unwrap()
 }
-fn json_response(body: Value) -> Response {
-    response(
-        200,
-        body,
-        &std::collections::BTreeMap::from([("content-type".into(), "application/json".into())]),
-    )
-}
 fn query(raw: &str) -> Vec<(String, String)> {
     let url = reqwest::Url::parse(&format!("http://example.test/?{raw}")).unwrap();
     let mut pairs = url.query_pairs().into_owned().collect::<Vec<_>>();
@@ -126,26 +134,14 @@ async fn handler(State(s): State<Arc<Fixture>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let path = parts.uri.path();
     if path.starts_with("/internal/") {
-        assert_eq!(parts.headers["authorization"], "Bearer fixture-panel");
-        if path.starts_with("/internal/runtime-settings/") {
-            let enabled = s.policy_enabled.load(Ordering::SeqCst);
-            return json_response(
-                json!({"local_first_guidance":!enabled,"remote_source_mutations_enabled":enabled,"local_git_transport_enabled":enabled}),
-            );
-        }
-        if path == "/internal/events/batch" {
-            assert_eq!(parts.method, "POST");
-            let raw = to_bytes(body, 1024 * 1024).await.unwrap();
-            let payload: Value = serde_json::from_slice(&raw).unwrap();
-            s.audit
-                .lock()
-                .unwrap()
-                .extend(payload["events"].as_array().unwrap().iter().cloned());
-            return response(204, Value::Null, &Default::default());
-        }
+        s.panel_requests.fetch_add(1, Ordering::SeqCst);
+        s.differences
+            .lock()
+            .unwrap()
+            .push("unexpected legacy Panel callback".into());
         return response(
             404,
-            json!({"message":"unknown panel route"}),
+            json!({"message":"unsupported private route"}),
             &Default::default(),
         );
     }
@@ -225,7 +221,7 @@ pub async fn replay<P: SourceControlProvider + 'static>(
             policy_enabled: AtomicBool::new(true),
             account_enabled: AtomicBool::new(true),
             account_requests: AtomicUsize::new(0),
-            audit: Mutex::new(Vec::new()),
+            panel_requests: AtomicUsize::new(0),
         });
         let router = Router::new().fallback(handler).with_state(state.clone());
         let upstream = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -244,7 +240,7 @@ pub async fn replay<P: SourceControlProvider + 'static>(
             SourceControl::new(directory, make(&origin)).unwrap(),
             telemetry,
         )
-        .with_policy(PolicyClient::new(&origin, "fixture-panel").unwrap());
+        .with_policy(owner_policy_fixture(state.clone()));
         let identity = ServiceIdentity::new(provider.id(), provider.id(), "svc").unwrap();
         let router = private_mcp_router(
             mcp,
@@ -299,7 +295,7 @@ pub async fn replay<P: SourceControlProvider + 'static>(
 }
 
 /// The baseline records the public MCP contract, not executable retired code.
-/// Exercise the real provider adapter with dynamic Panel policy and audit.
+/// Exercise the real provider adapter with independent owner policy and Gateway-owned audit.
 pub async fn surface<P: SourceControlProvider + 'static>(
     provider: Provider,
     make: impl Fn(&str) -> P,
@@ -316,7 +312,7 @@ pub async fn surface<P: SourceControlProvider + 'static>(
         policy_enabled: AtomicBool::new(true),
         account_enabled: AtomicBool::new(true),
         account_requests: AtomicUsize::new(0),
-        audit: Mutex::new(Vec::new()),
+        panel_requests: AtomicUsize::new(0),
     });
     let router = Router::new().fallback(handler).with_state(state.clone());
     let upstream = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -334,7 +330,7 @@ pub async fn surface<P: SourceControlProvider + 'static>(
         SourceControl::new(OwnerFixtureDirectory(state.clone()), make(&origin)).unwrap(),
         telemetry,
     )
-    .with_policy(PolicyClient::new(&origin, "fixture-panel").unwrap());
+    .with_policy(owner_policy_fixture(state.clone()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let uri = format!("http://{}/mcp", listener.local_addr().unwrap());
     let router = private_mcp_router(
@@ -482,10 +478,10 @@ pub async fn surface<P: SourceControlProvider + 'static>(
         .unwrap();
     assert!(denied.is_error.unwrap_or(false));
     assert!(state.differences.lock().unwrap().is_empty());
-    let events = state.audit.lock().unwrap().clone();
-    assert!(
-        events.is_empty(),
-        "Gateway owns public MCP audit; no Panel batch should be emitted"
+    assert_eq!(
+        state.panel_requests.load(Ordering::SeqCst),
+        0,
+        "Gateway owns public MCP audit; no Panel callback should be emitted"
     );
     client.cancel().await.unwrap();
     server.abort();

@@ -93,58 +93,88 @@ struct State {
     reserved: usize,
 }
 
+pub type ViewportState = (Option<(u32, u32)>, u64);
+
 #[derive(Clone, Default)]
 pub struct Tabs(Arc<Mutex<State>>);
 
+impl Tab {
+    fn updated(target: TargetInfo, old: Option<Self>) -> Self {
+        match old {
+            Some(mut tab) => {
+                if tab.target.url != target.url {
+                    tab.last_used = Instant::now();
+                }
+                tab.target = target;
+                tab
+            }
+            None => Self {
+                target,
+                label: String::new(),
+                last_used: Instant::now(),
+                busy: 0,
+                closing: false,
+                viewport: None,
+                viewport_revision: 0,
+            },
+        }
+    }
+
+    fn eligible_for_idle_close(&self, policy: &TabPolicy, now: Instant) -> bool {
+        self.busy == 0
+            && !self.closing
+            && now.saturating_duration_since(self.last_used)
+                >= Duration::from_secs(policy.idle_timeout_seconds)
+    }
+}
+
+fn filtered_targets(
+    targets: Vec<TargetInfo>,
+    other_contexts: &BTreeSet<String>,
+) -> Result<BTreeMap<String, TargetInfo>> {
+    let mut next = BTreeMap::new();
+    for target in targets {
+        if !target.default_page(other_contexts) || target.idle() {
+            continue;
+        }
+        if !target.valid() || next.insert(target.target_id.clone(), target).is_some() {
+            return Err(TabError::Inventory);
+        }
+    }
+    Ok(next)
+}
+
+impl State {
+    fn reconcile(&mut self, next: BTreeMap<String, TargetInfo>) {
+        let mut previous = std::mem::take(&mut self.tabs);
+        self.tabs = next
+            .into_iter()
+            .map(|(id, target)| {
+                let tab = Tab::updated(target, previous.remove(&id));
+                (id, tab)
+            })
+            .collect();
+        let live: BTreeSet<_> = self.tabs.keys().cloned().collect();
+        for selected in self.operators.values_mut() {
+            if !live.contains(selected) {
+                selected.clear();
+            }
+        }
+    }
+}
+
 impl Tabs {
-    /// Replace the observed inventory with the persistent browser context.
-    /// Incognito contexts are never accidentally included in the MCP catalog.
+    /// Replace observed default-context inventory. Never publish incognito targets.
     pub fn refresh(
         &self,
         targets: Vec<TargetInfo>,
         other_contexts: &BTreeSet<String>,
     ) -> Result<()> {
-        let mut next = BTreeMap::new();
-        for target in targets {
-            if !target.default_page(other_contexts) || target.idle() {
-                continue;
-            }
-            if !target.valid() || next.insert(target.target_id.clone(), target).is_some() {
-                return Err(TabError::Inventory);
-            }
-        }
-        let mut state = self.0.lock().map_err(|_| TabError::Registry)?;
-        let mut previous = std::mem::take(&mut state.tabs);
-        state.tabs = next
-            .into_iter()
-            .map(|(id, target)| {
-                let tab = match previous.remove(&id) {
-                    Some(mut old) => {
-                        if old.target.url != target.url {
-                            old.last_used = Instant::now();
-                        }
-                        old.target = target;
-                        old
-                    }
-                    None => Tab {
-                        target,
-                        label: String::new(),
-                        last_used: Instant::now(),
-                        busy: 0,
-                        closing: false,
-                        viewport: None,
-                        viewport_revision: 0,
-                    },
-                };
-                (id, tab)
-            })
-            .collect();
-        let live: BTreeSet<_> = state.tabs.keys().cloned().collect();
-        for selected in state.operators.values_mut() {
-            if !live.contains(selected) {
-                selected.clear();
-            }
-        }
+        let next = filtered_targets(targets, other_contexts)?;
+        self.0
+            .lock()
+            .map_err(|_| TabError::Registry)?
+            .reconcile(next);
         Ok(())
     }
 
@@ -193,7 +223,7 @@ impl Tabs {
         }
         true
     }
-    pub fn viewport_state(&self, id: &str) -> (Option<(u32, u32)>, u64) {
+    pub fn viewport_state(&self, id: &str) -> ViewportState {
         self.0
             .lock()
             .ok()
@@ -344,8 +374,15 @@ impl Tabs {
             state.operators.remove(token);
         }
     }
-    /// Reserve an idle target for closure under the same mutex used by
-    /// activity acquisition. This prevents a check-then-close race.
+    fn closure_lease(&self, id: &str) -> CloseLease {
+        CloseLease {
+            tabs: self.clone(),
+            id: id.into(),
+            finished: false,
+        }
+    }
+
+    /// Reserve closure under the same mutex used by activity acquisition.
     pub fn idle_candidates(&self, policy: &TabPolicy, now: Instant) -> Result<Vec<CloseLease>> {
         if !policy.idle_close_enabled {
             return Ok(Vec::new());
@@ -357,18 +394,9 @@ impl Tabs {
         let protected: BTreeSet<_> = state.operators.values().cloned().collect();
         let mut result = Vec::new();
         for (id, tab) in &mut state.tabs {
-            if tab.busy == 0
-                && !tab.closing
-                && !protected.contains(id)
-                && now.saturating_duration_since(tab.last_used)
-                    >= Duration::from_secs(policy.idle_timeout_seconds)
-            {
+            if tab.eligible_for_idle_close(policy, now) && !protected.contains(id) {
                 tab.closing = true;
-                result.push(CloseLease {
-                    tabs: self.clone(),
-                    id: id.clone(),
-                    finished: false,
-                });
+                result.push(self.closure_lease(id));
             }
         }
         Ok(result)
@@ -493,8 +521,7 @@ mod tests {
             browser_context_id: None,
         }
     }
-    #[test]
-    fn locked_tabs_and_incognito_targets_are_not_exposed() {
+    fn tabs_with_private_context() -> Tabs {
         let tabs = Tabs::default();
         let mut hidden = target("private", "https://private.example");
         hidden.browser_context_id = Some("private-context".into());
@@ -503,6 +530,12 @@ mod tests {
             &BTreeSet::from(["private-context".into()]),
         )
         .unwrap();
+        tabs
+    }
+
+    #[test]
+    fn locked_tabs_and_incognito_targets_are_not_exposed() {
+        let tabs = tabs_with_private_context();
         let mut policy = Policy::default();
         policy.blocked_target_ids.insert("main".into());
         let items = tabs.summaries(&policy, false).unwrap();
@@ -515,8 +548,7 @@ mod tests {
             "https://test.example"
         );
     }
-    #[test]
-    fn idle_close_is_atomic_and_protects_active_and_selected_tabs() {
+    fn guarded_tabs() -> Tabs {
         let tabs = Tabs::default();
         tabs.refresh(
             vec![
@@ -529,6 +561,12 @@ mod tests {
         .unwrap();
         tabs.operator_acquire("operator").unwrap();
         tabs.operator_select("operator", "a").unwrap();
+        tabs
+    }
+
+    #[test]
+    fn idle_close_is_atomic_and_protects_active_and_selected_tabs() {
+        let tabs = guarded_tabs();
         let busy = tabs.acquire("b").unwrap();
         let policy = TabPolicy::default();
         let now = Instant::now() + Duration::from_secs(301);
@@ -539,11 +577,20 @@ mod tests {
         drop(candidates.pop());
         assert!(tabs.acquire("c").is_ok());
         drop(busy);
+    }
+
+    #[test]
+    fn global_activity_lease_blocks_idle_cleanup_until_released() {
+        let tabs = guarded_tabs();
+        let now = Instant::now() + Duration::from_secs(301);
         let global = tabs.acquire("").unwrap();
-        assert!(tabs.idle_candidates(&policy, now).unwrap().is_empty());
+        assert!(
+            tabs.idle_candidates(&TabPolicy::default(), now)
+                .unwrap()
+                .is_empty()
+        );
         drop(global);
-        let candidates = tabs.idle_candidates(&policy, now).unwrap();
-        for candidate in candidates {
+        for candidate in tabs.idle_candidates(&TabPolicy::default(), now).unwrap() {
             candidate.commit().unwrap();
         }
         assert_eq!(tabs.summaries(&Policy::default(), false).unwrap().len(), 1);
@@ -559,9 +606,14 @@ mod tests {
         assert!(matches!(tabs.reserve(&policy), Err(TabError::Limit(1))));
         drop(reservation);
         assert!(tabs.reserve(&policy).is_ok());
-        for i in 0..22 {
+    }
+
+    #[test]
+    fn recently_closed_tab_history_has_a_strict_fixed_budget() {
+        let tabs = Tabs::default();
+        for index in 0..22 {
             tabs.record_closed(ClosedTab {
-                url: format!("https://example.test/{i}"),
+                url: format!("https://example.test/{index}"),
                 label: "fixture".into(),
                 agent_access: false,
             })

@@ -20,8 +20,8 @@ COPY shared/skills-registry/Cargo.toml shared/skills-registry/Cargo.toml
 COPY shared/skills-registry/src/ shared/skills-registry/src/
 COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml
 COPY shared/hand-core/src/ shared/hand-core/src/
-COPY shared/owner-accounts/Cargo.toml shared/owner-accounts/Cargo.toml
-COPY shared/owner-accounts/src/ shared/owner-accounts/src/
+COPY shared/provider-accounts/Cargo.toml shared/provider-accounts/Cargo.toml
+COPY shared/provider-accounts/src/ shared/provider-accounts/src/
 COPY services/control-panel/api/Cargo.toml services/control-panel/api/Cargo.toml
 COPY services/control-panel/api/Cargo.lock services/control-panel/api/Cargo.lock
 COPY services/control-panel/api/src/ services/control-panel/api/src/

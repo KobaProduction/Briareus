@@ -483,7 +483,7 @@ pub fn full_tests(root: &Path, backend: Backend) -> Result<()> {
     native_runtime_contracts(root)?;
     api_database_checks(root, backend)?;
     // Provider-owned encrypted accounts are part of the production authorization boundary.
-    native_checks(root, "shared/owner-accounts/Cargo.toml")?;
+    native_checks(root, "shared/provider-accounts/Cargo.toml")?;
     native_checks(root, "shared/skills-registry/Cargo.toml")?;
     native_checks(root, "services/hands/skills-manager/Cargo.toml")?;
     let ui = root.join("services/control-panel/ui");

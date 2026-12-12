@@ -7,7 +7,9 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-use briareus_owner_accounts::{AccountMutation, AccountPublic, ImportAccount, Owner, OwnerStore};
+use briareus_provider_accounts::{
+    AccountMutation, AccountPublic, ImportAccount, ProviderAccountStore, ProviderHand,
+};
 use postgres::FixturePostgres;
 use serde_json::{Value, json};
 use std::{
@@ -194,7 +196,7 @@ pub struct Fixture {
     pub state: Arc<Mutex<FixtureState>>,
     pub url: String,
     child: Child,
-    owner: OwnerStore,
+    owner: ProviderAccountStore,
     _database: sqlx::PgPool,
     _postgres: FixturePostgres,
     servers: [JoinHandle<()>; 2],
@@ -220,11 +222,11 @@ impl Fixture {
         .await;
         let postgres = FixturePostgres::start();
         let database = postgres.pool().await;
-        OwnerStore::prepare_empty(&database, Owner::Coolify)
+        ProviderAccountStore::prepare_empty(&database, ProviderHand::Coolify)
             .await
             .unwrap();
         let owner_key = fernet::Fernet::generate_key();
-        let owner = OwnerStore::new(database.clone(), Owner::Coolify, &owner_key)
+        let owner = ProviderAccountStore::new(database.clone(), ProviderHand::Coolify, &owner_key)
             .await
             .unwrap();
         owner

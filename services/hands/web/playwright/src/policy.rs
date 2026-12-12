@@ -209,6 +209,37 @@ pub struct Extensions {
     workspace: PathBuf,
     items: Mutex<BTreeMap<String, Extension>>,
 }
+fn admitted_extension(item: &Extension, workspace: &Path) -> bool {
+    !item.id.trim().is_empty()
+        && item.path.is_absolute()
+        && item.path.starts_with(workspace)
+        && item
+            .path
+            .components()
+            .all(|part| !matches!(part, std::path::Component::ParentDir))
+        && !item
+            .path
+            .canonicalize()
+            .is_ok_and(|path| !path.starts_with(workspace))
+}
+
+fn registered_extensions(file: ExtensionFile, workspace: &Path) -> BTreeMap<String, Extension> {
+    file.extensions
+        .into_iter()
+        .filter(|item| admitted_extension(item, workspace))
+        .map(|item| (item.id.clone(), item))
+        .collect()
+}
+
+fn persist_extensions(path: &Path, items: &BTreeMap<String, Extension>) -> Result<()> {
+    write_json(
+        path,
+        &ExtensionFile {
+            extensions: items.values().cloned().collect(),
+        },
+    )
+}
+
 impl Extensions {
     pub fn open(profile: &Path, workspace: &Path) -> Result<Self> {
         let workspace = workspace.canonicalize().map_err(|_| PolicyError::Storage)?;
@@ -216,26 +247,10 @@ impl Extensions {
             .parent()
             .ok_or(PolicyError::Invalid)?
             .join("dev-extensions.json");
+        // Preserve temporarily unavailable directories but never admit
+        // a registry entry resolving outside the owned workspace.
         let file = read_json::<ExtensionFile>(&path)?.unwrap_or_default();
-        let mut items = BTreeMap::new();
-        for item in file.extensions {
-            // Missing directories remain in the registry (e.g. a temporarily
-            // unavailable checkout), but never become a Chromium load argument.
-            if !item.id.trim().is_empty()
-                && item.path.is_absolute()
-                && item.path.starts_with(&workspace)
-                && item
-                    .path
-                    .components()
-                    .all(|c| !matches!(c, std::path::Component::ParentDir))
-                && !item
-                    .path
-                    .canonicalize()
-                    .is_ok_and(|p| !p.starts_with(&workspace))
-            {
-                items.insert(item.id.clone(), item);
-            }
-        }
+        let items = registered_extensions(file, &workspace);
         Ok(Self {
             path,
             workspace,
@@ -260,18 +275,13 @@ impl Extensions {
         let mut items = self.items.lock().map_err(|_| PolicyError::Storage)?;
         let mut next = items.clone();
         next.insert(
-            id.to_owned(),
+            id.into(),
             Extension {
                 id: id.into(),
                 path,
             },
         );
-        write_json(
-            &self.path,
-            &ExtensionFile {
-                extensions: next.values().cloned().collect(),
-            },
-        )?;
+        persist_extensions(&self.path, &next)?;
         *items = next;
         Ok(())
     }
@@ -316,12 +326,33 @@ impl Extensions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn old_policy(root: &Path) -> PolicyStore {
+        let path = root.join("koba-browser-policy.json");
+        fs::write(&path,r#"{"agent_access_enabled":true,"developer_access_enabled":false,"color_scheme":"light","blocked_target_ids":["A1"],"tab_policy":{"max_tabs":12,"idle_close_enabled":true,"idle_timeout_seconds":120}}"#).unwrap();
+        PolicyStore::open(root).unwrap()
+    }
+
+    fn extension_fixture() -> (
+        tempfile::TempDir,
+        Extensions,
+        std::path::PathBuf,
+        std::path::PathBuf,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let profile = root.path().join("browser/profile");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+        let valid = workspace.join("extension");
+        fs::create_dir(&valid).unwrap();
+        let registry = Extensions::open(&profile, &workspace).unwrap();
+        (root, registry, workspace, valid)
+    }
+
     #[test]
     fn old_policy_is_loaded_and_failed_updates_do_not_publish() {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("koba-browser-policy.json");
-        fs::write(&path,r#"{"agent_access_enabled":true,"developer_access_enabled":false,"color_scheme":"light","blocked_target_ids":["A1"],"tab_policy":{"max_tabs":12,"idle_close_enabled":true,"idle_timeout_seconds":120}}"#).unwrap();
-        let store = PolicyStore::open(root.path()).unwrap();
+        let store = old_policy(root.path());
         assert!(matches!(
             store.snapshot().unwrap().require_agent("A1"),
             Err(PolicyError::PageLocked)
@@ -330,9 +361,22 @@ mod tests {
             store.snapshot().unwrap().require_developer("A2"),
             Err(PolicyError::DeveloperDisabled)
         ));
-        assert!(store.update(|p| p.tab_policy.max_tabs = 101).is_err());
         assert_eq!(store.snapshot().unwrap().tab_policy.max_tabs, 12);
-        store.update(|p| p.agent_access_enabled = false).unwrap();
+    }
+
+    #[test]
+    fn invalid_policy_change_is_not_published_and_valid_change_persists() {
+        let root = tempfile::tempdir().unwrap();
+        let store = old_policy(root.path());
+        assert!(
+            store
+                .update(|policy| policy.tab_policy.max_tabs = 101)
+                .is_err()
+        );
+        assert_eq!(store.snapshot().unwrap().tab_policy.max_tabs, 12);
+        store
+            .update(|policy| policy.agent_access_enabled = false)
+            .unwrap();
         assert!(
             !PolicyStore::open(root.path())
                 .unwrap()
@@ -340,27 +384,33 @@ mod tests {
                 .unwrap()
                 .agent_access_enabled
         );
-        fs::write(&path, "{invalid").unwrap();
+    }
+
+    #[test]
+    fn corrupt_legacy_policy_is_not_silently_repaired() {
+        let root = tempfile::tempdir().unwrap();
+        old_policy(root.path());
+        fs::write(root.path().join("koba-browser-policy.json"), "{invalid").unwrap();
         assert!(PolicyStore::open(root.path()).is_err());
     }
     #[test]
     fn extension_paths_cannot_escape_workspace() {
-        let root = tempfile::tempdir().unwrap();
-        let workspace = root.path().join("workspace");
-        let profile = root.path().join("browser/profile");
-        fs::create_dir_all(&workspace).unwrap();
-        fs::create_dir_all(&profile).unwrap();
+        let (root, registry, workspace, valid) = extension_fixture();
         let outside = root.path().join("outside");
         fs::create_dir(&outside).unwrap();
-        let valid = workspace.join("extension");
-        fs::create_dir(&valid).unwrap();
-        let registry = Extensions::open(&profile, &workspace).unwrap();
         registry.record("good", &valid).unwrap();
         assert!(registry.record("bad", &outside).is_err());
         std::os::unix::fs::symlink(&outside, workspace.join("link")).unwrap();
         assert!(registry.record("bad", &workspace.join("link")).is_err());
         assert_eq!(registry.load_paths().unwrap(), vec![valid]);
+    }
+
+    #[test]
+    fn extension_remove_is_persistent() {
+        let (root, registry, workspace, valid) = extension_fixture();
+        registry.record("good", &valid).unwrap();
         registry.remove("good").unwrap();
+        let profile = root.path().join("browser/profile");
         assert!(
             Extensions::open(&profile, &workspace)
                 .unwrap()

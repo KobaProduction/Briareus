@@ -14,14 +14,15 @@ Cargo locks remain independent; there is no cross-provider source dependency.
   publication and bounded credential refresh signaling. Git remains the local transport.
 - `policy.rs`: deployed GitHub/GitLab read current policy directly from their
   revisioned owner-local PostgreSQL tables; account directory fixtures are
-  in-process, while historical Panel policy HTTP appears only in isolated tests.
+  in-process and reject legacy Panel callbacks; there is no runtime Panel policy HTTP fallback.
 - `mcp.rs`, `workflow.rs`, `runtime.rs`: native MCP handlers, embedded resources/prompts,
-  explicit local/private launch and shared discovery, audit and telemetry composition.
+  explicit local/private launch, discovery and telemetry composition.
 
 Provider-specific REST/GraphQL behavior stays in the owning Hand. Shared HTTP,
-account resolution, credential-scoped pools, bounded downloads, telemetry and
-audit are owned by `shared/hand-core`; private HTTP by `shared/mcp-runtime`.
-Feature-branch runtime authority is owner-local PostgreSQL for GitHub/GitLab.
+account resolution, credential-scoped pools, bounded downloads and telemetry
+are owned by `shared/hand-core`; private HTTP by `shared/mcp-runtime`.
+Gateway owns public MCP invocation audit, not the Git Hands or Control Panel.
+Runtime authority is owner-local PostgreSQL for GitHub/GitLab.
 The Panel remains an optional administrative client and a retained legacy
 recovery source, not a mandatory account or policy endpoint. The common layer
 never replaces actual provider authorization. Coolify watches only the existing

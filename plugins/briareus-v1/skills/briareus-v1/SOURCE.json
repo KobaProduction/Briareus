@@ -30,8 +30,8 @@
     "docs/hands/semantic.md": "3e0fa776a510fd1dbdf6798dc01b6e9b7814ab9dba11c49eb8fd4f503f956027",
     "docs/hands/server.md": "20fb31869b0cf95a43510c60205a93caaf939e1e342b94bab3462daee1e3b490",
     "docs/hands/skills.md": "9f7c0f85d33c79a3124fb58bab5704fd4f4521fe8ce471816612abd2e958b1b2",
-    "docs/hands/source-control.md": "913e639381c91e8cd79efaa03eeb50b7b09475f0a4a0ab2c02a36303d0ebeb34",
-    "docs/hands/telemetry.md": "a969a4fe153c6cbed892b898b5cd0d03073de5b321189e332574fa6a6c7c3f9e",
+    "docs/hands/source-control.md": "3aa990cda6184b5ed2165aad6535cef01931af8f39cdf09402dbdc15cf6bb654",
+    "docs/hands/telemetry.md": "4d8e5b1475dcc9cdaed7ca635c6bf19b3e06b7f871983c10e3ba778c527d50ed",
     "docs/hands/tool-catalog.md": "774c4ac264686243aaee23541b41b4dbe1ff3848a55afece2c07babed5273736",
     "docs/hands/troubleshooting/README.md": "4bf7d57c561e3be89e75f3ce7118ec00558ef463b3b9aad6fe8b6cceae7aaf7f",
     "docs/hands/troubleshooting/authentication.md": "09e01ad0d86935e1bc5664fc3d849a0e9fbd7df844e1f94886f988bbbba14b4b",
@@ -73,8 +73,8 @@
     "services/hands/serena/README.md": "712ace6565805e718160e743898c25ee0be18817d4aca33340e44531f790c954",
     "services/hands/server/README.md": "299c6b0ecf76dfb9fc8aed6ec2bfd5937e10796a8f0ba3e0f3c37d30af60d843",
     "services/hands/skills-manager/README.md": "6931d37a1092e4df0cd27d89c3866b63a038ae3b7f51e82ae195a5eb488f40cc",
-    "services/hands/svc/github/README.md": "e8c09321fe5fb107217113bd4335590964af273a7b8d5807aa322f9e6df572df",
-    "services/hands/svc/gitlab/README.md": "25305f6f921234a46e854c6933403543ecb46d9b79795b5d6a332ef7a701533f",
+    "services/hands/svc/github/README.md": "a6768ffe956d214b097ac6814cad9d8bd3f34a9ffaa761992d838d245e518673",
+    "services/hands/svc/gitlab/README.md": "e0b1de86463f0093c0c0ef769bb88b0d967b081897a0e58b89a7c8bc73a5ae2a",
     "services/hands/web/playwright/README.md": "74663d6cd3cc2a7b9f5a06c3dce36a045d4f82aea10657c6d957aa0eaaa7b7fa"
   },
   "original_files": {
@@ -106,8 +106,8 @@
     "docs/hands/semantic.md": "3e0fa776a510fd1dbdf6798dc01b6e9b7814ab9dba11c49eb8fd4f503f956027",
     "docs/hands/server.md": "6f9f7e58dbb5b48e2c51dee8148cce74a09e31cce0c2bb5c0964a0800fc7c2bd",
     "docs/hands/skills.md": "9f7c0f85d33c79a3124fb58bab5704fd4f4521fe8ce471816612abd2e958b1b2",
-    "docs/hands/source-control.md": "f632a97f91d018e7bc815b17c6962e8a0400b6a5169dc80e630c94cd4a2bb72f",
-    "docs/hands/telemetry.md": "a969a4fe153c6cbed892b898b5cd0d03073de5b321189e332574fa6a6c7c3f9e",
+    "docs/hands/source-control.md": "410a497fb7182ac269526229e45438ee9d85e2a934ca7373b0e964d40c3ac727",
+    "docs/hands/telemetry.md": "4d8e5b1475dcc9cdaed7ca635c6bf19b3e06b7f871983c10e3ba778c527d50ed",
     "docs/hands/tool-catalog.md": "774c4ac264686243aaee23541b41b4dbe1ff3848a55afece2c07babed5273736",
     "docs/hands/troubleshooting/README.md": "4bf7d57c561e3be89e75f3ce7118ec00558ef463b3b9aad6fe8b6cceae7aaf7f",
     "docs/hands/troubleshooting/authentication.md": "09e01ad0d86935e1bc5664fc3d849a0e9fbd7df844e1f94886f988bbbba14b4b",
@@ -149,8 +149,8 @@
     "services/hands/serena/README.md": "58e78119635a66972360c66691c9ea7571d559f48d90c83648a60c915d5db97f",
     "services/hands/server/README.md": "db91e0a3d5892d7f725e3ad597ee989b1b2db6e736b47fe376f844c3fa795038",
     "services/hands/skills-manager/README.md": "6931d37a1092e4df0cd27d89c3866b63a038ae3b7f51e82ae195a5eb488f40cc",
-    "services/hands/svc/github/README.md": "4bb26b111d3ccbec10665f4e5114ab874ae5199683f8b7cfa4d5f51b98b334fe",
-    "services/hands/svc/gitlab/README.md": "35f036b30332838fc6bdad60e1b5bd6b83f461b185324075b44b164e48374029",
+    "services/hands/svc/github/README.md": "abbd1d40406e79bd22a165d03765b3d2b26a19a1aa84c937f8a4d12ad1c64eb5",
+    "services/hands/svc/gitlab/README.md": "3142ea815978229ae637a76a7303e754ce39b3ef95bbd6ccf83121581f6a9969",
     "services/hands/web/playwright/README.md": "d2b00b785e083642b078aba5aaecb7767acb32cf58bdac3c77ca1180a95be12f"
   }
 }

@@ -372,33 +372,34 @@ async fn shared_runtime_preserves_wire_shape_and_rechecks_selected_account() {
 }
 
 #[tokio::test]
-async fn commit_identity_policy_is_read_from_panel_not_tool_arguments() {
-    use axum::{
-        Json, Router,
-        extract::{Query, State},
-        http::{HeaderMap, StatusCode},
-        routing::get,
-    };
-    use briareus_git::policy::PolicyClient;
+async fn commit_identity_comes_from_owner_policy_not_tool_arguments() {
+    use briareus_git::policy::{PolicyClient, RuntimePolicy};
     let state = Arc::new(AtomicUsize::new(0));
-    let policy = Router::new().route("/internal/runtime-settings/{provider}", get(|State(mode): State<Arc<AtomicUsize>>, Query(q): Query<std::collections::BTreeMap<String,String>>, headers: HeaderMap| async move {
-        assert_eq!(headers["authorization"], "Bearer fixture-panel");
-        assert_eq!(q.get("include_commit_identity").map(String::as_str), Some("true"));
-        let mut value = json!({"local_first_guidance":true,"local_git_transport_enabled":true,"remote_source_mutations_enabled":false});
-        let status = match mode.load(Ordering::SeqCst) {
-            0 => StatusCode::OK, // previous API / automatic mode
-            1 => { assert_eq!(q.get("account_id").map(String::as_str), Some("fixture")); value["commit_identity"] = json!({"name":"Configured Agent","email":"configured@example.test","account_id":"fixture"}); StatusCode::OK },
-            2 => { value["commit_identity"] = json!({"name":"Invalid","email":""}); StatusCode::OK },
-            3 => StatusCode::SERVICE_UNAVAILABLE,
-            4 => { value["commit_identity"] = json!({"name":"","email":"","account_id":"fixture"}); StatusCode::OK },
-            5 => { value["commit_identity"] = json!({"name":"Wrong account","email":"other@example.test","account_id":"other"}); StatusCode::OK },
-            _ => { value["commit_identity"] = json!({"name":"Old global","email":"legacy@example.test"}); StatusCode::OK }
-        };
-        (status,Json(value))
-    })).with_state(state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let policy_task = tokio::spawn(async move { axum::serve(listener, policy).await.unwrap() });
+    let current = state.clone();
+    let policy = PolicyClient::fixture(move |_, account_id| {
+        let mut policy = RuntimePolicy::default();
+        match current.load(Ordering::SeqCst) {
+            0 => {}
+            1 => {
+                if account_id != Some("fixture") {
+                    return Err(HandError::AccountUnavailable);
+                }
+                policy.commit_identity.name = "Configured Agent".into();
+                policy.commit_identity.email = "configured@example.test".into();
+                policy.commit_identity.account_id = Some("fixture".into());
+            }
+            2 => return Err(HandError::Invalid("invalid commit identity".into())),
+            3 => return Err(HandError::Runtime("owner policy unavailable")),
+            4 => policy.commit_identity.account_id = Some("fixture".into()),
+            5 => {
+                policy.commit_identity.name = "Wrong account".into();
+                policy.commit_identity.email = "other@example.test".into();
+                policy.commit_identity.account_id = Some("other".into());
+            }
+            _ => return Err(HandError::Invalid("unbound legacy identity".into())),
+        }
+        Ok(policy)
+    });
     for provider in [Provider::GitHub, Provider::GitLab] {
         let enabled = Arc::new(AtomicBool::new(true));
         let resolves = Arc::new(AtomicUsize::new(0));
@@ -424,8 +425,7 @@ async fn commit_identity_policy_is_read_from_panel_not_tool_arguments() {
             metric_interval: Duration::from_secs(30),
         })
         .unwrap();
-        let handler = SourceControlMcp::new(application, telemetry)
-            .with_policy(PolicyClient::new(&origin, "fixture-panel").unwrap());
+        let handler = SourceControlMcp::new(application, telemetry).with_policy(policy.clone());
         let router = private_mcp_router(
             handler,
             ServiceIdentity::new(provider.id(), provider.id(), "svc").unwrap(),
@@ -492,5 +492,4 @@ async fn commit_identity_policy_is_read_from_panel_not_tool_arguments() {
         client.cancel().await.unwrap();
         task.abort();
     }
-    policy_task.abort();
 }

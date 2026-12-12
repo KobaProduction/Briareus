@@ -8,14 +8,18 @@
 
 mod client;
 mod http;
+mod http_body;
 mod model;
 mod store;
 mod verify;
 
-pub use client::OwnerAdminClient;
-pub use http::{Manifest, OWNER_ACCOUNTS_PATH, OwnershipStatus, Revoke, owner_accounts_router};
-pub use model::{
-    AccountMutation, AccountPublic, CommitIdentity, GitRuntimePolicy, ImportAccount, Owner,
-    OwnerError, RevisionedAccount, SignozGrant, SignozRuntimePolicy,
+pub use client::ProviderAccountAdminClient;
+pub use http::{
+    Manifest, PROVIDER_ACCOUNT_ADMIN_PATH, ProviderAccountActivationStatus, Revoke,
+    provider_accounts_router,
 };
-pub use store::OwnerStore;
+pub use model::{
+    AccountMutation, AccountPublic, CommitIdentity, GitRuntimePolicy, ImportAccount,
+    ProviderAccountError, ProviderHand, RevisionedAccount, SignozGrant, SignozRuntimePolicy,
+};
+pub use store::ProviderAccountStore;

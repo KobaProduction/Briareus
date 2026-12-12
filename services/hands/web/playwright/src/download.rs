@@ -70,21 +70,70 @@ pub struct DownloadWorker {
     pub task: tokio::task::JoinHandle<()>,
     pub store: Downloads,
 }
+fn transfer_directory(workspace: &Workspace, root: &Path) -> Result<std::path::PathBuf> {
+    let root = root.canonicalize().map_err(|_| DownloadError::Path)?;
+    if !root.is_dir() || root == Path::new("/") || root.starts_with(workspace.root()) {
+        return Err(DownloadError::Path);
+    }
+    let transfer = root.join(format!(
+        "native-downloads-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir(&transfer).map_err(|_| DownloadError::Path)?;
+    Ok(transfer)
+}
+
+fn collision_name(safe: &str) -> String {
+    let path = Path::new(safe);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("download");
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| format!(".{value}"))
+        .unwrap_or_default();
+    format!(
+        "{stem}-{}{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..10],
+        extension
+    )
+}
+
+fn completed_state(state: &State, guid: &str) -> Option<Result<Completed>> {
+    if let Some(outcome) = state.completed.get(guid) {
+        return Some(match outcome {
+            Outcome::Saved(value) => Ok(value.clone()),
+            Outcome::Failed => Err(DownloadError::Failed),
+        });
+    }
+    state.lost.then_some(Err(DownloadError::Lost))
+}
+
+impl State {
+    fn register_begin(&mut self, guid: &str, filename: &str) -> bool {
+        if self.completed.contains_key(guid) || self.pending.contains_key(guid) {
+            return false;
+        }
+        if self.pending.len() >= MAX_PENDING {
+            self.lost = true;
+            return true;
+        }
+        self.pending.insert(
+            guid.into(),
+            Pending {
+                filename: filename.into(),
+            },
+        );
+        false
+    }
+}
+
 impl Downloads {
     pub fn new(workspace: Workspace, transfer_root: &Path) -> Result<Self> {
-        // Use the existing shared Chromium/Hand transfer volume, not the
-        // profile, workspace state or a second persistent volume.
-        let root = transfer_root
-            .canonicalize()
-            .map_err(|_| DownloadError::Path)?;
-        if !root.is_dir() || root == Path::new("/") || root.starts_with(workspace.root()) {
-            return Err(DownloadError::Path);
-        }
-        let transfer = root.join(format!(
-            "native-downloads-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir(&transfer).map_err(|_| DownloadError::Path)?;
+        // Reuse Chromium's transfer volume; never write into its profile.
+        let transfer = transfer_directory(&workspace, transfer_root)?;
         Ok(Self {
             workspace,
             transfer,
@@ -94,17 +143,7 @@ impl Downloads {
     }
     pub async fn start(self, client: Cdp, timeout: Duration) -> Result<DownloadWorker> {
         let events = client.download_events();
-        // Chromium writes a completed GUID, not a caller-controlled filename.
-        // Our publisher then chooses a collision-safe workspace filename.
-        client
-            .call(
-                "Browser.setDownloadBehavior",
-                json!({
-                    "behavior":"allowAndName","downloadPath":self.transfer,"eventsEnabled":true
-                }),
-                timeout,
-            )
-            .await?;
+        self.allow_downloads(&client, timeout).await?;
         let cancel = CancellationToken::new();
         let task = tokio::spawn(self.clone().run(client.clone(), events, cancel.clone()));
         Ok(DownloadWorker {
@@ -136,87 +175,94 @@ impl Downloads {
         cancel: CancellationToken,
     ) {
         loop {
-            tokio::select! {
-                _=cancel.cancelled()=>break,
-                _=client.closed()=>break,
-                event=events.recv()=> match event{
-                    Ok(event)=>self.process(event).await,
-                    Err(_)=>{
-                        self.state.lock().await.lost=true;
-                        self.notify.notify_waiters();
-                        break;
-                    }
-                }
+            let event = tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = client.closed() => break,
+                event = events.recv() => event,
+            };
+            match event {
+                Ok(event) => self.process(event).await,
+                Err(_) => break,
             }
         }
-        let mut state = self.state.lock().await;
-        state.lost = true;
-        drop(state);
+        self.finish_worker().await;
+    }
+    async fn allow_downloads(&self, client: &Cdp, deadline: Duration) -> Result<()> {
+        // Chromium owns the transfer GUID; workspace names never reach CDP.
+        client
+            .call(
+                "Browser.setDownloadBehavior",
+                json!({
+                    "behavior":"allowAndName",
+                    "downloadPath":self.transfer,
+                    "eventsEnabled":true
+                }),
+                deadline,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn finish_worker(&self) {
+        self.state.lock().await.lost = true;
         self.notify.notify_waiters();
-        // Remove only a confirmed empty directory created by this worker.
-        // An interrupted download remains available to the operator.
+        // Preserve interrupted payloads; remove only an empty worker directory.
         let _ = std::fs::remove_dir(&self.transfer);
     }
+
+    async fn record_begin(&self, guid: &str, data: &Value) {
+        let (Some(filename), Some(frame_id)) =
+            (data["suggestedFilename"].as_str(), data["frameId"].as_str())
+        else {
+            return;
+        };
+        if filename.len() > 4096 || frame_id.len() > 128 {
+            return;
+        }
+        let overflow = self.state.lock().await.register_begin(guid, filename);
+        if overflow {
+            self.notify.notify_waiters();
+        }
+    }
+
+    async fn publish_guid(&self, guid: &str, filename: String) -> Outcome {
+        let store = self.workspace.clone();
+        let source = self.transfer.join(guid);
+        match tokio::task::spawn_blocking(move || publish_completed(&store, &source, &filename))
+            .await
+        {
+            Ok(Ok(value)) => Outcome::Saved(value),
+            _ => Outcome::Failed,
+        }
+    }
+
+    async fn record_progress(&self, guid: &str, data: &Value) {
+        let state = data["state"].as_str();
+        if !matches!(state, Some("completed" | "canceled")) {
+            return;
+        }
+        let Some(pending) = self.state.lock().await.pending.remove(guid) else {
+            return;
+        };
+        let outcome = if state == Some("completed") {
+            self.publish_guid(guid, pending.filename).await
+        } else {
+            Outcome::Failed
+        };
+        self.remember(guid.into(), outcome).await;
+    }
+
     async fn process(&self, event: Event) {
         if event.session_id.is_some() {
             return;
         }
-        let p = &*event.params;
-        let Some(guid) = p["guid"].as_str().filter(|v| valid_guid(v)) else {
+        let data = &*event.params;
+        let Some(guid) = data["guid"].as_str().filter(|value| valid_guid(value)) else {
             return;
         };
         match event.method.as_str() {
-            "Browser.downloadWillBegin" => {
-                let (Some(filename), Some(frame_id)) =
-                    (p["suggestedFilename"].as_str(), p["frameId"].as_str())
-                else {
-                    return;
-                };
-                if filename.len() > 4096 || frame_id.len() > 128 {
-                    return;
-                }
-                let mut state = self.state.lock().await;
-                if state.completed.contains_key(guid) || state.pending.contains_key(guid) {
-                    return;
-                }
-                if state.pending.len() >= MAX_PENDING {
-                    state.lost = true;
-                    self.notify.notify_waiters();
-                    return;
-                }
-                state.pending.insert(
-                    guid.into(),
-                    Pending {
-                        filename: filename.into(),
-                    },
-                );
-            }
-            "Browser.downloadProgress" => {
-                let terminal = matches!(p["state"].as_str(), Some("completed" | "canceled"));
-                if !terminal {
-                    return;
-                }
-                let pending = self.state.lock().await.pending.remove(guid);
-                let Some(pending) = pending else {
-                    return;
-                };
-                let outcome = if p["state"] == "completed" {
-                    let store = self.workspace.clone();
-                    let source = self.transfer.join(guid);
-                    let filename = pending.filename;
-                    match tokio::task::spawn_blocking(move || {
-                        publish_completed(&store, &source, &filename)
-                    })
-                    .await
-                    {
-                        Ok(Ok(value)) => Outcome::Saved(value),
-                        _ => Outcome::Failed,
-                    }
-                } else {
-                    Outcome::Failed
-                };
-                self.remember(guid.into(), outcome).await;
-            }
+            "Browser.downloadWillBegin" => self.record_begin(guid, data).await,
+            "Browser.downloadProgress" => self.record_progress(guid, data).await,
             _ => {}
         }
     }
@@ -253,17 +299,8 @@ impl Downloads {
             let notified = self.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            {
-                let state = self.state.lock().await;
-                if let Some(outcome) = state.completed.get(guid) {
-                    return match outcome {
-                        Outcome::Saved(value) => Ok(value.clone()),
-                        Outcome::Failed => Err(DownloadError::Failed),
-                    };
-                }
-                if state.lost {
-                    return Err(DownloadError::Lost);
-                }
+            if let Some(outcome) = completed_state(&*self.state.lock().await, guid) {
+                return outcome;
             }
             timeout_at(until, notified)
                 .await
@@ -291,24 +328,8 @@ fn publish_completed(workspace: &Workspace, source: &Path, filename: &str) -> Re
                     suggested_filename: filename.into(),
                 });
             }
-            Err(FileError::Exists) => {
-                let path = Path::new(&safe);
-                let stem = path
-                    .file_stem()
-                    .and_then(|v| v.to_str())
-                    .unwrap_or("download");
-                let extension = path
-                    .extension()
-                    .and_then(|v| v.to_str())
-                    .map(|v| format!(".{v}"))
-                    .unwrap_or_default();
-                name = format!(
-                    "{stem}-{}{}",
-                    &uuid::Uuid::new_v4().simple().to_string()[..10],
-                    extension
-                );
-            }
-            Err(e) => return Err(e.into()),
+            Err(FileError::Exists) => name = collision_name(&safe),
+            Err(error) => return Err(error.into()),
         }
     }
     Err(DownloadError::Failed)

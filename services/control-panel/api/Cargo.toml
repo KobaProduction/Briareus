@@ -16,7 +16,7 @@ required-features = ["local-ui-dev"]
 [dependencies]
 tower = { version = "0.5", features = ["util"], optional = true }
 briareus-grafana-policy = { path = "../../../shared/contracts/grafana" }
-briareus-owner-accounts = { path = "../../../shared/owner-accounts" }
+briareus-provider-accounts = { path = "../../../shared/provider-accounts" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws", "multipart"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "stream"] }

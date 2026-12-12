@@ -10,7 +10,7 @@ no combined Observability MCP.
 
 ## Privacy and permission boundary
 
-Coolify uses the explicitly selected encrypted Control Panel API account.
+Coolify resolves the explicitly selected encrypted account from its own owner-managed PostgreSQL schema.
 Container runtime logs require Coolify `read:sensitive`; they are bounded and
 best-effort redacted, with their text omitted from invocation audit. Reading
 configuration is more restricted:
@@ -48,7 +48,7 @@ its Docker build downloads those universal documents.
 
 Use the [SigNoz Hand](../../services/hands/observability/signoz/README.md)
 and its canonical service-owned Compose entrypoint. It serves the existing
-`/observability/signoz/mcp` route through Gateway using Control Panel accounts.
+`/observability/signoz/mcp` routes through Gateway using owner-managed accounts.
 Keep only one active resource owning the private `signoz-mcp-hand` alias.
 Verify the saved branch, base directory, Compose path, private network and
 authenticated calls after changing a deployment. Check OTLP delivery and

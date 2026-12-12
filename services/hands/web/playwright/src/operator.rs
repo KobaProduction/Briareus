@@ -104,7 +104,76 @@ async fn cdp_upgrade(
         .on_upgrade(move |s| cdp_relay(s, state.browser, target))
         .into_response()
 }
-async fn cdp_relay(mut socket: WebSocket, browser: Browser, target: String) {
+type RelaySocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect_relay(browser: &Browser, target: &str) -> Result<RelaySocket, u16> {
+    let url = browser
+        .lifecycle()
+        .endpoint()
+        .page_ws(target)
+        .map_err(|_| 4400_u16)?;
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE))
+        .max_write_buffer_size(MAX_MESSAGE);
+    let response = tokio::time::timeout(
+        SOCKET_TIMEOUT,
+        connect_async_with_config(url.as_str(), Some(config), true),
+    )
+    .await;
+    response
+        .map_err(|_| 1011_u16)?
+        .map(|(socket, _)| socket)
+        .map_err(|_| 1011_u16)
+}
+
+async fn forward_operator(socket: &mut RelaySocket, message: Message) -> bool {
+    let message = match message {
+        Message::Text(text) => CdpMessage::Text(text.to_string().into()),
+        Message::Binary(data) => CdpMessage::Binary(data),
+        Message::Ping(data) => CdpMessage::Ping(data),
+        Message::Pong(data) => CdpMessage::Pong(data),
+        Message::Close(_) => return false,
+    };
+    matches!(
+        tokio::time::timeout(SOCKET_TIMEOUT, socket.send(message)).await,
+        Ok(Ok(()))
+    )
+}
+
+async fn forward_chromium(socket: &mut WebSocket, message: CdpMessage) -> bool {
+    let message = match message {
+        CdpMessage::Text(text) => Message::Text(text.to_string().into()),
+        CdpMessage::Binary(data) => Message::Binary(data),
+        CdpMessage::Ping(data) => Message::Ping(data),
+        CdpMessage::Pong(data) => Message::Pong(data),
+        CdpMessage::Close(_) => return false,
+        _ => return true,
+    };
+    matches!(
+        tokio::time::timeout(SOCKET_TIMEOUT, socket.send(message)).await,
+        Ok(Ok(()))
+    )
+}
+
+async fn relay_messages(mut browser_socket: WebSocket, mut upstream: RelaySocket) {
+    loop {
+        tokio::select! {
+            from_operator = browser_socket.next() => {
+                let Some(Ok(message)) = from_operator else { break; };
+                if !forward_operator(&mut upstream, message).await { break; }
+            }
+            from_chromium = upstream.next() => {
+                let Some(Ok(message)) = from_chromium else { break; };
+                if !forward_chromium(&mut browser_socket, message).await { break; }
+            }
+        }
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(1), upstream.close(None)).await;
+}
+
+async fn cdp_relay(socket: WebSocket, browser: Browser, target: String) {
     if browser.ensure().await.is_err() {
         close_with(socket, 4409).await;
         return;
@@ -113,51 +182,14 @@ async fn cdp_relay(mut socket: WebSocket, browser: Browser, target: String) {
         close_with(socket, 4404).await;
         return;
     };
-    let Ok(url) = browser.lifecycle().endpoint().page_ws(&target) else {
-        close_with(socket, 4400).await;
-        return;
-    };
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_MESSAGE))
-        .max_frame_size(Some(MAX_MESSAGE))
-        .max_write_buffer_size(MAX_MESSAGE);
-    let Ok(Ok((mut upstream, _))) = tokio::time::timeout(
-        SOCKET_TIMEOUT,
-        connect_async_with_config(url.as_str(), Some(config), true),
-    )
-    .await
-    else {
-        close_with(socket, 1011).await;
-        return;
-    };
-    loop {
-        tokio::select! {
-            from_browser=socket.next()=>{
-                let Some(Ok(message))=from_browser else{break;};
-                let message=match message{
-                    Message::Text(t)=>CdpMessage::Text(t.to_string().into()),
-                    Message::Binary(b)=>CdpMessage::Binary(b),
-                    Message::Ping(p)=>CdpMessage::Ping(p),
-                    Message::Pong(p)=>CdpMessage::Pong(p),
-                    Message::Close(_)=>break,
-                };
-                if !matches!(tokio::time::timeout(SOCKET_TIMEOUT,upstream.send(message)).await,Ok(Ok(()))){break;}
-            }
-            from_cdp=upstream.next()=>{
-                let Some(Ok(message))=from_cdp else{break;};
-                let message=match message{
-                    CdpMessage::Text(t)=>Message::Text(t.to_string().into()),
-                    CdpMessage::Binary(b)=>Message::Binary(b),
-                    CdpMessage::Ping(p)=>Message::Ping(p),
-                    CdpMessage::Pong(p)=>Message::Pong(p),
-                    CdpMessage::Close(_)=>break,
-                    _=>continue,
-                };
-                if !matches!(tokio::time::timeout(SOCKET_TIMEOUT,socket.send(message)).await,Ok(Ok(()))){break;}
-            }
+    let upstream = match connect_relay(&browser, &target).await {
+        Ok(upstream) => upstream,
+        Err(code) => {
+            close_with(socket, code).await;
+            return;
         }
-    }
-    let _ = tokio::time::timeout(Duration::from_secs(1), upstream.close(None)).await;
+    };
+    relay_messages(socket, upstream).await;
 }
 
 #[derive(Debug, Deserialize)]
@@ -216,26 +248,7 @@ enum Command {
     SetDeveloperAccess {
         allowed: bool,
     },
-    Mouse {
-        #[serde(default)]
-        page_id: String,
-        #[serde(default)]
-        event: String,
-        #[serde(default)]
-        x: f64,
-        #[serde(default)]
-        y: f64,
-        #[serde(default = "none")]
-        button: String,
-        #[serde(default)]
-        click_count: i32,
-        #[serde(default)]
-        buttons: u32,
-        #[serde(default)]
-        delta_x: f64,
-        #[serde(default)]
-        delta_y: f64,
-    },
+    Mouse(MouseInput),
     Key {
         #[serde(default)]
         page_id: String,
@@ -316,6 +329,73 @@ async fn send(outbox: &Outbox, value: Value) -> bool {
     )
 }
 
+#[derive(Default)]
+struct WriterSelection {
+    page: String,
+    revision: Option<u64>,
+    stream_id: String,
+}
+
+impl WriterSelection {
+    fn observe_control(&mut self, value: &Value) {
+        if value["type"] == "state" {
+            self.page = value["selected_page_id"].as_str().unwrap_or("").to_owned();
+            self.revision = value["viewport_revision"].as_u64();
+            self.stream_id = value["stream_id"].as_str().unwrap_or("").to_owned();
+        }
+        if value["type"] == "state_unavailable" {
+            self.page.clear();
+            self.stream_id.clear();
+            self.revision = None;
+        }
+    }
+
+    fn control_allowed(&mut self, value: &Value) -> bool {
+        self.observe_control(value);
+        if value["type"] == "stream_unavailable" {
+            return value["stream_id"] == self.stream_id && value["page_id"] == self.page;
+        }
+        if value["type"] == "error" {
+            return value["page_id"]
+                .as_str()
+                .is_none_or(|page| page == self.page);
+        }
+        true
+    }
+
+    fn accepts_frame(&self, value: &Value) -> bool {
+        value["page_id"] == self.page
+            && value["stream_id"] == self.stream_id
+            && value["viewport_revision"].as_u64() == self.revision
+    }
+
+    async fn next(
+        &mut self,
+        controls: &mut mpsc::Receiver<Value>,
+        frames: &mut watch::Receiver<Option<Value>>,
+        cancel: &CancellationToken,
+    ) -> Option<Value> {
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return None,
+                control = controls.recv() => {
+                    let value = control?;
+                    if self.control_allowed(&value) { return Some(value); }
+                }
+                // Do not consume a frame until state selects its generation.
+                changed = frames.changed(), if !self.stream_id.is_empty() => {
+                    if changed.is_err() { return None; }
+                    let value = frames.borrow_and_update().clone();
+                    if let Some(value) = value && self.accepts_frame(&value) {
+                        return Some(value);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Control replies remain ordered and reliable; frames are latest-only.
 /// The writer is independent of command execution (including navigation).
 async fn write_socket(
@@ -324,40 +404,11 @@ async fn write_socket(
     mut frames: watch::Receiver<Option<Value>>,
     cancel: CancellationToken,
 ) {
-    let mut selected = String::new();
-    let mut viewport_revision = None;
-    let mut stream_id = String::new();
-    loop {
-        let value = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => break,
-            control = controls.recv() => {
-                let Some(value) = control else { break; };
-                if value["type"]=="state" {
-                    selected = value["selected_page_id"].as_str().unwrap_or("").to_owned();
-                    viewport_revision = value["viewport_revision"].as_u64();
-                    stream_id = value["stream_id"].as_str().unwrap_or("").to_owned();
-                }
-                if value["type"]=="state_unavailable" {
-                    selected.clear(); stream_id.clear(); viewport_revision = None;
-                }
-                if value["type"]=="stream_unavailable" && (value["stream_id"]!=stream_id || value["page_id"]!=selected) {continue;}
-                if value["type"]=="error" && value["page_id"].as_str().is_some_and(|p|p!=selected) {continue;}
-                value
-            }
-            change = frames.changed() => {
-                if change.is_err() { break; }
-                let Some(value) = frames.borrow_and_update().clone() else { continue; };
-                if value["page_id"] != selected || value["stream_id"] != stream_id || value["viewport_revision"].as_u64() != viewport_revision { continue; }
-                value
-            }
-        };
+    let mut selection = WriterSelection::default();
+    while let Some(value) = selection.next(&mut controls, &mut frames, &cancel).await {
+        let response = socket.send(Message::Text(value.to_string().into()));
         if !matches!(
-            tokio::time::timeout(
-                SOCKET_TIMEOUT,
-                socket.send(Message::Text(value.to_string().into()))
-            )
-            .await,
+            tokio::time::timeout(SOCKET_TIMEOUT, response).await,
             Ok(Ok(()))
         ) {
             break;
@@ -366,14 +417,41 @@ async fn write_socket(
     cancel.cancel();
 }
 
+#[derive(Clone)]
+struct ScreencastContext {
+    browser: Browser,
+    page_id: String,
+    revision: u64,
+    stream_id: String,
+    cancel: CancellationToken,
+    frames: watch::Sender<Option<Value>>,
+    controls: Outbox,
+}
+
+fn frame_url(context: &ScreencastContext) -> std::result::Result<String, BrowserError> {
+    Ok(context
+        .browser
+        .tabs()
+        .summary(
+            &context.page_id,
+            &context.browser.policy().snapshot()?,
+            true,
+        )
+        .ok()
+        .and_then(|value| value["url"].as_str().map(str::to_owned))
+        .unwrap_or_default())
+}
+
+fn frame_message(context: &ScreencastContext, data: &str, metadata: Value, url: &str) -> Value {
+    json!({"type":"frame","page_id":context.page_id,
+        "viewport_revision":context.revision,"stream_id":context.stream_id,
+        "data":data,"metadata":metadata,"url":url})
+}
+
 fn publish_frame(
-    browser: &Browser,
-    page_id: &str,
-    viewport_revision: u64,
-    stream_id: &str,
+    context: &ScreencastContext,
     data: &str,
     metadata: Value,
-    frames: &watch::Sender<Option<Value>>,
 ) -> std::result::Result<(), BrowserError> {
     if data.is_empty() || data.len() > MAX_MESSAGE {
         return Err(PageError::Protocol.into());
@@ -381,22 +459,25 @@ fn publish_frame(
     let size = metadata["deviceWidth"]
         .as_f64()
         .zip(metadata["deviceHeight"].as_f64());
-    if !browser
+    if !context
+        .browser
         .tabs()
-        .observe_frame(page_id, viewport_revision, size)
+        .observe_frame(&context.page_id, context.revision, size)
     {
         return Ok(());
     }
-    let url = browser
-        .tabs()
-        .summary(page_id, &browser.policy().snapshot()?, true)
-        .ok()
-        .and_then(|v| v["url"].as_str().map(str::to_owned))
-        .unwrap_or_default();
-    frames.send_replace(Some(
-        json!({"type":"frame","page_id":page_id,"viewport_revision":viewport_revision,"stream_id":stream_id,"data":data,"metadata":metadata,"url":url}),
-    ));
+    let url = frame_url(context)?;
+    context
+        .frames
+        .send_replace(Some(frame_message(context, data, metadata, &url)));
     Ok(())
+}
+
+fn viewport_dimension(viewport: &Value, name: &str) -> std::result::Result<f64, BrowserError> {
+    viewport[name]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0. && *value <= 32768.)
+        .ok_or_else(|| PageError::Protocol.into())
 }
 
 async fn initial_frame(client: &Cdp) -> std::result::Result<(String, Value), BrowserError> {
@@ -404,18 +485,13 @@ async fn initial_frame(client: &Cdp) -> std::result::Result<(String, Value), Bro
         .call("Page.getLayoutMetrics", json!({}), FRAME_DEADLINE)
         .await?;
     let viewport = &metrics["cssVisualViewport"];
-    let width = viewport["clientWidth"]
-        .as_f64()
-        .filter(|v| v.is_finite() && *v > 0. && *v <= 32768.)
-        .ok_or(PageError::Protocol)?;
-    let height = viewport["clientHeight"]
-        .as_f64()
-        .filter(|v| v.is_finite() && *v > 0. && *v <= 32768.)
-        .ok_or(PageError::Protocol)?;
+    let width = viewport_dimension(viewport, "clientWidth")?;
+    let height = viewport_dimension(viewport, "clientHeight")?;
     let shot = client
         .call(
             "Page.captureScreenshot",
-            json!({"format":"jpeg","quality":72,"fromSurface":true,"captureBeyondViewport":false}),
+            json!({"format":"jpeg","quality":72,
+            "fromSurface":true,"captureBeyondViewport":false}),
             FRAME_DEADLINE,
         )
         .await?;
@@ -425,162 +501,257 @@ async fn initial_frame(client: &Cdp) -> std::result::Result<(String, Value), Bro
     ))
 }
 
-async fn screencast(
-    browser: Browser,
-    page_id: String,
-    viewport_revision: u64,
-    stream_id: String,
-    cancel: CancellationToken,
-    frames: watch::Sender<Option<Value>>,
-    controls: Outbox,
-) {
-    let result=async {
-        let _activity=browser.tabs().acquire(&page_id)?;
-        let client=tokio::select! {
-            _=cancel.cancelled()=>return Ok(()),
-            result=Cdp::connect_page(browser.lifecycle().endpoint(),&page_id,FRAME_DEADLINE)=>result?,
-        };
-        let mut events=client.frame_events();
-        let outcome=async {
-            client.call("Page.enable",json!({}),FRAME_DEADLINE).await?;
-            // A hidden Chromium renderer can stop acknowledging mouse input
-            // and producing frames even though the initial screenshot succeeds.
-            // Scope focus/visibility emulation to this dedicated stream session:
-            // closing its CDP connection releases it without activating a
-            // physical tab or disrupting another operator's stream.
-            client.call("Emulation.setFocusEmulationEnabled",json!({"enabled":true}),FRAME_DEADLINE).await?;
-            client.call("Page.startScreencast",json!({"format":"jpeg","quality":72,"maxWidth":crate::launch::VIEWPORT_WIDTH,"maxHeight":crate::launch::VIEWPORT_HEIGHT,"everyNthFrame":1}),FRAME_DEADLINE).await?;
-            // The screenshot fallback may stall on a background renderer.
-            // Poll it alongside the live frame channel, never ahead of it.
-            // A live event wins and cancels the outstanding fallback future.
-            let mut first=Some(Box::pin(async {
-                tokio::time::sleep(FIRST_FRAME_GRACE).await;
-                initial_frame(&client).await
-            }));
-            loop {
-                tokio::select! {
-                    biased;
-                    _=client.closed()=>return Err(crate::cdp::CdpError::Disconnected.into()),
-                    event=events.recv()=>{
-                        let event=event.map_err(|_|PageError::EventLoss)?;
-                        if event.method!="Page.screencastFrame"{continue;}
-                        let p=&*event.params;
-                        let id=p["sessionId"].as_u64().ok_or(PageError::Protocol)?;
-                        client.call("Page.screencastFrameAck",json!({"sessionId":id}),FRAME_DEADLINE).await?;
-                        publish_frame(&browser,&page_id,viewport_revision,&stream_id,p["data"].as_str().ok_or(PageError::Protocol)?,p["metadata"].clone(),&frames)?;
-                        first=None;
-                    }
-                    result=async { first.as_mut().expect("guarded fallback").await }, if first.is_some()=>{
-                        let (data,metadata)=result?;
-                        publish_frame(&browser,&page_id,viewport_revision,&stream_id,&data,metadata,&frames)?;
-                        first=None;
-                    }
-                }
+fn screencast_parameters() -> Value {
+    json!({"format":"jpeg","quality":72,
+        "maxWidth":crate::launch::VIEWPORT_WIDTH,
+        "maxHeight":crate::launch::VIEWPORT_HEIGHT,"everyNthFrame":1})
+}
+
+async fn delayed_initial_frame(client: &Cdp) -> std::result::Result<(String, Value), BrowserError> {
+    tokio::time::sleep(FIRST_FRAME_GRACE).await;
+    initial_frame(client).await
+}
+
+async fn enable_frame_focus(client: &Cdp) -> std::result::Result<(), BrowserError> {
+    client
+        .call(
+            "Emulation.setFocusEmulationEnabled",
+            json!({"enabled":true}),
+            FRAME_DEADLINE,
+        )
+        .await?;
+    Ok(())
+}
+
+async fn drive_stream(
+    client: &Cdp,
+    context: &ScreencastContext,
+) -> std::result::Result<(), BrowserError> {
+    // CDP may publish the first frame before the start command completes.
+    // Subscribe before issuing the command; a late subscriber loses that frame.
+    let events = client.frame_events();
+    start_screencast(client).await?;
+    stream_events(client, context, events).await
+}
+
+async fn start_screencast(client: &Cdp) -> std::result::Result<(), BrowserError> {
+    client
+        .call("Page.enable", json!({}), FRAME_DEADLINE)
+        .await?;
+    // Focus emulation belongs to the dedicated page socket, never the global CDP session.
+    enable_frame_focus(client).await?;
+    client
+        .call(
+            "Page.startScreencast",
+            screencast_parameters(),
+            FRAME_DEADLINE,
+        )
+        .await?;
+    Ok(())
+}
+
+async fn acknowledge_frame(
+    client: &Cdp,
+    context: &ScreencastContext,
+    event: crate::cdp::Event,
+) -> std::result::Result<bool, BrowserError> {
+    if event.method != "Page.screencastFrame" {
+        return Ok(false);
+    }
+    let params = &*event.params;
+    let id = params["sessionId"].as_u64().ok_or(PageError::Protocol)?;
+    client
+        .call(
+            "Page.screencastFrameAck",
+            json!({"sessionId":id}),
+            FRAME_DEADLINE,
+        )
+        .await?;
+    publish_frame(
+        context,
+        params["data"].as_str().ok_or(PageError::Protocol)?,
+        params["metadata"].clone(),
+    )?;
+    Ok(true)
+}
+
+// A live CDP frame outranks a bounded initial viewport capture.
+async fn stream_events(
+    client: &Cdp,
+    context: &ScreencastContext,
+    mut events: tokio::sync::broadcast::Receiver<crate::cdp::Event>,
+) -> std::result::Result<(), BrowserError> {
+    let mut first = Some(Box::pin(delayed_initial_frame(client)));
+    loop {
+        tokio::select! {
+            biased;
+            _ = client.closed() => return Err(crate::cdp::CdpError::Disconnected.into()),
+            event = events.recv() => {
+                let event = event.map_err(|_| PageError::EventLoss)?;
+                if acknowledge_frame(client, context, event).await? { first = None; }
             }
-        };
-        // Cancelling a selection stops its own socket only. Never detach or
-        // close the shared browser-wide CDP connection on a stream failure.
-        let result: std::result::Result<(), BrowserError> = tokio::select! {
-            _=cancel.cancelled()=>Ok(()),
-            result=outcome=>result,
-        };
-        let _=tokio::time::timeout(Duration::from_millis(500),client.call("Page.stopScreencast",json!({}),FRAME_DEADLINE)).await;
-        client.close().await;
-        result
-    }.await;
+            result = async { first.as_mut().expect("guarded fallback").await },
+                if first.is_some() => {
+                let (data, metadata) = result?;
+                publish_frame(context, &data, metadata)?;
+                first = None;
+            }
+        }
+    }
+}
+
+async fn run_screencast(context: &ScreencastContext) -> std::result::Result<(), BrowserError> {
+    let _activity = context.browser.tabs().acquire(&context.page_id)?;
+    let client = tokio::select! {
+        _ = context.cancel.cancelled() => return Ok(()),
+        result = Cdp::connect_page(context.browser.lifecycle().endpoint(),
+            &context.page_id, FRAME_DEADLINE) => result?,
+    };
+    let result = tokio::select! {
+        _ = context.cancel.cancelled() => Ok(()),
+        result = drive_stream(&client, context) => result,
+    };
+    let _ = tokio::time::timeout(
+        Duration::from_millis(500),
+        client.call("Page.stopScreencast", json!({}), FRAME_DEADLINE),
+    )
+    .await;
+    client.close().await;
+    result
+}
+
+async fn screencast(context: ScreencastContext) {
+    let result = run_screencast(&context).await;
     if let Err(error) = result
-        && !cancel.is_cancelled()
-        && !browser.tabs().is_closing_or_missing(&page_id)
+        && !context.cancel.is_cancelled()
+        && !context
+            .browser
+            .tabs()
+            .is_closing_or_missing(&context.page_id)
     {
         eprintln!("selected tab screencast interrupted: {error}");
         let _ = send(
-            &controls,
-            json!({"type":"stream_unavailable","page_id":page_id,"stream_id":stream_id}),
+            &context.controls,
+            json!({"type":"stream_unavailable",
+            "page_id":context.page_id,"stream_id":context.stream_id}),
         )
         .await;
     }
 }
-async fn update_state(
-    controls: &Outbox,
-    owner: &Owner,
-    stream: &mut Option<Stream>,
-    frames: &watch::Sender<Option<Value>>,
-    connection_cancel: &CancellationToken,
-    request_id: &str,
-) -> std::result::Result<bool, BrowserError> {
-    let mut state = match owner.browser.operator_state(&owner.token).await {
-        Ok(state) => state,
-        Err(error) => {
-            eprintln!("operator inventory temporarily unavailable: {error}");
-            if !send(
-                controls,
-                json!({"type":"state_unavailable","request_id":request_id}),
-            )
-            .await
-            {
-                return Ok(false);
-            }
-            if let Some(old) = stream.take() {
-                old.stop().await;
-            }
-            frames.send_replace(None);
-            // Retain the authenticated operator socket. A later read-only
-            // refresh can recover without replaying the previous command.
-            return Ok(true);
+struct StreamSelection {
+    page: String,
+    revision: u64,
+    id: String,
+}
+
+impl OperatorSession {
+    async fn inventory_unavailable(
+        &mut self,
+        error: BrowserError,
+        request_id: &str,
+    ) -> std::result::Result<bool, BrowserError> {
+        eprintln!("operator inventory temporarily unavailable: {error}");
+        if !send(
+            &self.controls,
+            json!({"type":"state_unavailable",
+            "request_id":request_id}),
+        )
+        .await
+        {
+            return Ok(false);
         }
-    };
-    let selected = state["selected_page_id"]
-        .as_str()
-        .ok_or(BrowserError::Protocol)?
-        .to_owned();
-    let viewport_revision = state["viewport_revision"]
-        .as_u64()
-        .ok_or(BrowserError::Protocol)?;
-    if stream.as_ref().is_some_and(|s| {
-        s.page != selected || s.viewport_revision != viewport_revision || s.task.is_finished()
-    }) {
-        if let Some(old) = stream.take() {
-            old.stop().await;
+        self.stop_stream().await;
+        // A later read-only refresh may recover without replaying the command.
+        Ok(true)
+    }
+
+    fn stream_changed(&self, page: &str, revision: u64) -> bool {
+        self.stream.as_ref().is_some_and(|stream| {
+            stream.page != page || stream.viewport_revision != revision || stream.task.is_finished()
+        })
+    }
+
+    fn screencast_context(
+        &self,
+        selection: &StreamSelection,
+        cancel: CancellationToken,
+    ) -> ScreencastContext {
+        ScreencastContext {
+            browser: self.owner.browser.clone(),
+            page_id: selection.page.clone(),
+            revision: selection.revision,
+            stream_id: selection.id.clone(),
+            cancel,
+            frames: self.frames.clone(),
+            controls: self.controls.clone(),
         }
-        frames.send_replace(None);
     }
-    let next_stream = if selected.is_empty() {
-        String::new()
-    } else if let Some(current) = stream.as_ref() {
-        current.id.clone()
-    } else {
-        uuid::Uuid::new_v4().simple().to_string()
-    };
-    state["stream_id"] = json!(next_stream);
-    state["type"] = json!("state");
-    if !request_id.is_empty() {
-        state["request_id"] = json!(request_id);
+
+    fn next_stream_id(&self, selected: &str) -> String {
+        if selected.is_empty() {
+            return String::new();
+        }
+        self.stream.as_ref().map_or_else(
+            || uuid::Uuid::new_v4().simple().to_string(),
+            |current| current.id.clone(),
+        )
     }
-    if !send(controls, state).await {
-        return Ok(false);
+
+    async fn prepare_state(
+        &mut self,
+        state: &mut Value,
+        request_id: &str,
+    ) -> std::result::Result<StreamSelection, BrowserError> {
+        let page = state["selected_page_id"]
+            .as_str()
+            .ok_or(BrowserError::Protocol)?
+            .to_owned();
+        let revision = state["viewport_revision"]
+            .as_u64()
+            .ok_or(BrowserError::Protocol)?;
+        if self.stream_changed(&page, revision) {
+            self.stop_stream().await;
+        }
+        let id = self.next_stream_id(&page);
+        state["stream_id"] = json!(id);
+        state["type"] = json!("state");
+        if !request_id.is_empty() {
+            state["request_id"] = json!(request_id);
+        }
+        Ok(StreamSelection { page, revision, id })
     }
-    // The writer processes the state before any new selected-target frame.
-    if stream.is_none() && !selected.is_empty() {
-        let stop = connection_cancel.child_token();
-        let task = tokio::spawn(screencast(
-            owner.browser.clone(),
-            selected.clone(),
-            viewport_revision,
-            next_stream.clone(),
-            stop.clone(),
-            frames.clone(),
-            controls.clone(),
-        ));
-        *stream = Some(Stream {
-            id: next_stream,
-            page: selected,
-            viewport_revision,
+
+    fn start_stream(&mut self, selection: StreamSelection) {
+        if self.stream.is_some() || selection.page.is_empty() {
+            return;
+        }
+        let stop = self.cancel.child_token();
+        let context = self.screencast_context(&selection, stop.clone());
+        let task = tokio::spawn(screencast(context));
+        self.stream = Some(Stream {
+            id: selection.id,
+            page: selection.page,
+            viewport_revision: selection.revision,
             stop,
             task,
         });
     }
-    Ok(true)
+
+    async fn refresh_state(&mut self, request_id: &str) -> std::result::Result<bool, BrowserError> {
+        let mut state = match self.owner.browser.operator_state(&self.owner.token).await {
+            Ok(state) => state,
+            Err(error) => return self.inventory_unavailable(error, request_id).await,
+        };
+        let selection = self.prepare_state(&mut state, request_id).await?;
+        if !send(&self.controls, state).await {
+            return Ok(false);
+        }
+        // State is queued before the first frame from this selected target.
+        self.start_stream(selection);
+        Ok(true)
+    }
 }
+
 fn input_target(owner: &Owner, requested: &str) -> std::result::Result<String, BrowserError> {
     let id = owner.browser.tabs().selected(&owner.token)?;
     if id.is_empty() || (!requested.is_empty() && requested != id) {
@@ -588,346 +759,596 @@ fn input_target(owner: &Owner, requested: &str) -> std::result::Result<String, B
     }
     Ok(id)
 }
-async fn command(
+#[derive(Debug, Deserialize)]
+struct MouseInput {
+    #[serde(default)]
+    page_id: String,
+    #[serde(default)]
+    event: String,
+    #[serde(default)]
+    x: f64,
+    #[serde(default)]
+    y: f64,
+    #[serde(default = "none")]
+    button: String,
+    #[serde(default)]
+    click_count: i32,
+    #[serde(default)]
+    buttons: u32,
+    #[serde(default)]
+    delta_x: f64,
+    #[serde(default)]
+    delta_y: f64,
+}
+
+impl MouseInput {
+    fn validate(&self) -> std::result::Result<(), BrowserError> {
+        if !matches!(
+            self.event.as_str(),
+            "mouseMoved" | "mouseWheel" | "mousePressed" | "mouseReleased"
+        ) || self.buttons > 31
+            || ![self.x, self.y, self.delta_x, self.delta_y]
+                .iter()
+                .all(|n| n.is_finite())
+        {
+            return Err(PageError::Input.into());
+        }
+        Ok(())
+    }
+
+    fn selected_button(&self) -> &str {
+        if !matches!(self.event.as_str(), "mousePressed" | "mouseReleased") {
+            return "none";
+        }
+        match self.button.as_str() {
+            "left" | "right" | "middle" => self.button.as_str(),
+            _ => "left",
+        }
+    }
+
+    fn button_mask(&self) -> u32 {
+        if self.event != "mousePressed" || self.buttons != 0 {
+            return self.buttons;
+        }
+        match self.selected_button() {
+            "right" => 2,
+            "middle" => 4,
+            _ => 1,
+        }
+    }
+
+    fn payload(&self) -> std::result::Result<Value, BrowserError> {
+        self.validate()?;
+        let pressed = matches!(self.event.as_str(), "mousePressed" | "mouseReleased");
+        let mut payload = json!({"type":self.event,"x":self.x,"y":self.y,
+            "button":self.selected_button(),"buttons":self.button_mask(),
+            "clickCount":if pressed {self.click_count.max(1)} else {0}});
+        if self.event == "mouseWheel" {
+            payload["deltaX"] = json!(self.delta_x);
+            payload["deltaY"] = json!(self.delta_y);
+        }
+        Ok(payload)
+    }
+}
+
+async fn mouse_command(
     owner: &Owner,
-    command: Command,
-    controls: &Outbox,
-) -> std::result::Result<(bool, String), BrowserError> {
-    let browser = &owner.browser;
-    let token = &owner.token;
-    let request_id = command.request_id().to_owned();
-    if request_id.len() > 128 {
+    page_id: &str,
+    event: &MouseInput,
+) -> std::result::Result<(), BrowserError> {
+    let id = input_target(owner, page_id)?;
+    let payload = event.payload()?;
+    let (_activity, page) = owner.browser.operator_input_session(&id).await?;
+    page.call("Input.dispatchMouseEvent", payload).await?;
+    Ok(())
+}
+
+async fn key_input(
+    owner: &Owner,
+    page_id: &str,
+    key: &str,
+) -> std::result::Result<(), BrowserError> {
+    let id = input_target(owner, page_id)?;
+    let (_activity, page) = owner.browser.operator_input_session(&id).await?;
+    page.key(key).await?;
+    Ok(())
+}
+
+async fn text_input(
+    owner: &Owner,
+    page_id: &str,
+    text: &str,
+) -> std::result::Result<(), BrowserError> {
+    if text.chars().count() > 100_000 {
         return Err(PageError::Input.into());
     }
+    let id = input_target(owner, page_id)?;
+    let (_activity, page) = owner.browser.operator_input_session(&id).await?;
+    page.call("Input.insertText", json!({"text":text})).await?;
+    Ok(())
+}
+
+async fn input_command(owner: &Owner, command: &Command) -> std::result::Result<(), BrowserError> {
     match command {
-        Command::RefreshState { .. } => {}
-        Command::SelectPage { page_id, .. } => browser.operator_select(token, &page_id).await?,
+        Command::Mouse(input) => {
+            mouse_command(owner, &input.page_id, input).await?;
+        }
+        Command::Key { page_id, key } => key_input(owner, page_id, key).await?,
+        Command::Text { page_id, text } => text_input(owner, page_id, text).await?,
+        _ => unreachable!("input command selected by dispatcher"),
+    }
+    Ok(())
+}
+
+async fn navigate_selected(
+    owner: &Owner,
+    controls: &Outbox,
+    page_id: &str,
+    url: &str,
+    request_id: &str,
+) -> std::result::Result<(), BrowserError> {
+    let id = input_target(owner, page_id)?;
+    let result = owner
+        .browser
+        .operator_open(&owner.token, url, Some(&id))
+        .await?;
+    if !request_id.is_empty() {
+        let _ = send(
+            controls,
+            json!({"type":"navigation_complete",
+            "request_id":request_id,"page_id":id,"url":result["url"]}),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+async fn close_operator_page(
+    owner: &Owner,
+    page_id: &str,
+) -> std::result::Result<(), BrowserError> {
+    let id = if page_id.is_empty() {
+        input_target(owner, "")?
+    } else {
+        page_id.to_owned()
+    };
+    owner.browser.operator_close(&owner.token, &id).await?;
+    Ok(())
+}
+
+async fn operator_navigation(
+    owner: &Owner,
+    command: &Command,
+    controls: &Outbox,
+) -> std::result::Result<(), BrowserError> {
+    match command {
+        Command::SelectPage { page_id, .. } => {
+            owner.browser.operator_select(&owner.token, page_id).await?
+        }
         Command::NewPage { url } => {
-            browser.operator_open(token, &url, None).await?;
+            owner.browser.operator_open(&owner.token, url, None).await?;
         }
         Command::Navigate {
             page_id,
             url,
             request_id,
-        } => {
-            let id = input_target(owner, &page_id)?;
-            let result = browser.operator_open(token, &url, Some(&id)).await?;
-            if !request_id.is_empty() {
-                send(controls,json!({"type":"navigation_complete","request_id":request_id,"page_id":id,"url":result["url"]})).await;
-            }
-        }
-        Command::ClosePage { page_id } => {
-            let id = if page_id.is_empty() {
-                input_target(owner, "")?
-            } else {
-                page_id
-            };
-            browser.operator_close(token, &id).await?;
-        }
-        Command::SetLabel { page_id, label } => {
-            browser.set_label(&page_id, &label, true).await?;
-        }
-        Command::SetPageAgentAccess { page_id, allowed } => {
-            browser
-                .operator_access(token, Some(&page_id), allowed)
-                .await?
-        }
-        Command::SetAgentAccess { allowed } => {
-            browser.operator_access(token, None, allowed).await?
-        }
-        Command::SetDeveloperAccess { allowed } => {
-            browser.operator_developer(token, allowed).await?
-        }
-        Command::Back | Command::Reload => {
-            let id = input_target(owner, "")?;
-            let (_activity, mut page) = browser.operator_input_session(&id).await?;
-            if matches!(command, Command::Back) {
-                page.back().await?;
-            } else {
-                page.reload().await?;
-            }
-        }
+        } => navigate_selected(owner, controls, page_id, url, request_id).await?,
+        Command::ClosePage { page_id } => close_operator_page(owner, page_id).await?,
+        _ => unreachable!("navigation command selected by dispatcher"),
+    }
+    Ok(())
+}
+
+async fn browser_history(
+    owner: &Owner,
+    command: &Command,
+) -> std::result::Result<(), BrowserError> {
+    let id = input_target(owner, "")?;
+    let (_activity, mut page) = owner.browser.operator_input_session(&id).await?;
+    if matches!(command, Command::Back) {
+        page.back().await?;
+    } else {
+        page.reload().await?;
+    }
+    Ok(())
+}
+
+async fn page_management(
+    owner: &Owner,
+    command: &Command,
+) -> std::result::Result<(), BrowserError> {
+    match command {
+        Command::Back | Command::Reload => browser_history(owner, command).await?,
         Command::CleanApp => {
-            browser
-                .operator_clean_app(token, &input_target(owner, "")?)
+            owner
+                .browser
+                .operator_clean_app(&owner.token, &input_target(owner, "")?)
                 .await?
         }
-        Command::CleanBrowser => browser.operator_clean_browser(token).await?,
         Command::CloseAllPages => {
-            browser.close_all(true).await?;
+            owner.browser.close_all(true).await?;
         }
         Command::ReopenClosedPage { .. } => {
-            browser.operator_reopen(token).await?;
+            owner.browser.operator_reopen(&owner.token).await?;
         }
-        Command::Mouse {
-            page_id,
-            event,
-            x,
-            y,
-            button,
-            click_count,
-            buttons,
-            delta_x,
-            delta_y,
-        } => {
-            let id = input_target(owner, &page_id)?;
-            if !matches!(
-                event.as_str(),
-                "mouseMoved" | "mouseWheel" | "mousePressed" | "mouseReleased"
-            ) || buttons > 31
-                || ![x, y, delta_x, delta_y].iter().all(|v| v.is_finite())
-            {
-                return Err(PageError::Input.into());
-            }
-            let (_activity, page) = browser.operator_input_session(&id).await?;
-            let button_event = matches!(event.as_str(), "mousePressed" | "mouseReleased");
-            let button = if button_event {
-                if matches!(button.as_str(), "left" | "right" | "middle") {
-                    button.as_str()
-                } else {
-                    "left"
-                }
-            } else {
-                "none"
-            };
-            let buttons = if event == "mousePressed" && buttons == 0 {
-                match button {
-                    "right" => 2,
-                    "middle" => 4,
-                    _ => 1,
-                }
-            } else {
-                buttons
-            };
-            let mut params = json!({"type":event,"x":x,"y":y,"button":button,"buttons":buttons,"clickCount":if button_event{click_count.max(1)}else{0}});
-            if event == "mouseWheel" {
-                params["deltaX"] = json!(delta_x);
-                params["deltaY"] = json!(delta_y);
-            }
-            page.call("Input.dispatchMouseEvent", params).await?;
-            return Ok((false, String::new()));
+        _ => unreachable!("page management command selected by dispatcher"),
+    }
+    Ok(())
+}
+
+async fn change_agent_access(
+    owner: &Owner,
+    page_id: Option<&str>,
+    allowed: bool,
+) -> std::result::Result<(), BrowserError> {
+    owner
+        .browser
+        .operator_access(&owner.token, page_id, allowed)
+        .await
+}
+
+async fn access_settings(
+    owner: &Owner,
+    command: &Command,
+) -> std::result::Result<(), BrowserError> {
+    match command {
+        Command::SetPageAgentAccess { page_id, allowed } => {
+            change_agent_access(owner, Some(page_id), *allowed).await?
         }
-        Command::Key { page_id, key } => {
-            let (_activity, page) = browser
-                .operator_input_session(&input_target(owner, &page_id)?)
-                .await?;
-            page.key(&key).await?;
-            return Ok((false, String::new()));
+        Command::SetAgentAccess { allowed } => change_agent_access(owner, None, *allowed).await?,
+        Command::SetDeveloperAccess { allowed } => {
+            owner
+                .browser
+                .operator_developer(&owner.token, *allowed)
+                .await?
         }
-        Command::Text { page_id, text } => {
-            if text.chars().count() > 100_000 {
-                return Err(PageError::Input.into());
-            }
-            let (_activity, page) = browser
-                .operator_input_session(&input_target(owner, &page_id)?)
-                .await?;
-            page.call("Input.insertText", json!({"text":text})).await?;
-            return Ok((false, String::new()));
+        _ => unreachable!("access settings selected by dispatcher"),
+    }
+    Ok(())
+}
+
+async fn operator_settings(
+    owner: &Owner,
+    command: &Command,
+) -> std::result::Result<(), BrowserError> {
+    match command {
+        Command::RefreshState { .. } => {}
+        Command::SetLabel { page_id, label } => {
+            owner.browser.set_label(page_id, label, true).await?;
         }
+        Command::CleanBrowser => owner.browser.operator_clean_browser(&owner.token).await?,
+        _ => access_settings(owner, command).await?,
+    }
+    Ok(())
+}
+
+async fn operator_read(
+    owner: &Owner,
+    command: &Command,
+    controls: &Outbox,
+) -> std::result::Result<(), BrowserError> {
+    match command {
         Command::ConnectionInfo {
             page_id,
             request_id,
             url,
-        } => {
-            if page_id.is_empty() || request_id.is_empty() || url.len() > 8192 {
-                return Err(PageError::Input.into());
-            }
-            let id = input_target(owner, &page_id)?;
-            let _activity = browser.tabs().acquire(&id)?;
-            let info = crate::security::inspect(browser.lifecycle().endpoint(), &id, &url).await;
-            send(
-                controls,
-                json!({"type":"connection_info","request_id":request_id,"page_id":id,"info":info}),
-            )
-            .await;
-            return Ok((false, String::new()));
-        }
+        } => connection_info(owner, controls, page_id, request_id, url).await?,
         Command::ClipboardRead {
             page_id,
             request_id,
-        } => {
-            if request_id.is_empty() {
-                return Err(PageError::Input.into());
-            }
-            let id = input_target(owner, &page_id)?;
-            let (_activity, page) = browser.operator_input_session(&id).await?;
-            let text = page.selection().await?;
-            send(
-                controls,
-                json!({"type":"clipboard","request_id":request_id,"page_id":id,"text":text}),
-            )
-            .await;
-            return Ok((false, String::new()));
-        }
-        Command::Unknown => return Ok((false, String::new())),
-        Command::Release => return Ok((false, String::new())),
+        } => clipboard_read(owner, controls, page_id, request_id).await?,
+        _ => unreachable!("read command selected by dispatcher"),
     }
-    Ok((true, request_id))
+    Ok(())
 }
 
-async fn operator_session(mut socket: WebSocket, browser: Browser) {
-    let owner = match browser.operator_acquire().await {
-        Ok(token) => Owner { browser, token },
-        Err(e) => {
-            eprintln!("operator acquisition temporarily unavailable: {e}");
+async fn connection_info(
+    owner: &Owner,
+    controls: &Outbox,
+    page_id: &str,
+    request_id: &str,
+    url: &str,
+) -> std::result::Result<(), BrowserError> {
+    if page_id.is_empty() || request_id.is_empty() || url.len() > 8192 {
+        return Err(PageError::Input.into());
+    }
+    let id = input_target(owner, page_id)?;
+    let _activity = owner.browser.tabs().acquire(&id)?;
+    let info = crate::security::inspect(owner.browser.lifecycle().endpoint(), &id, url).await;
+    let _ = send(
+        controls,
+        json!({"type":"connection_info",
+        "request_id":request_id,"page_id":id,"info":info}),
+    )
+    .await;
+    Ok(())
+}
+
+async fn clipboard_read(
+    owner: &Owner,
+    controls: &Outbox,
+    page_id: &str,
+    request_id: &str,
+) -> std::result::Result<(), BrowserError> {
+    if request_id.is_empty() {
+        return Err(PageError::Input.into());
+    }
+    let id = input_target(owner, page_id)?;
+    let (_activity, page) = owner.browser.operator_input_session(&id).await?;
+    let text = page.selection().await?;
+    let _ = send(
+        controls,
+        json!({"type":"clipboard",
+        "request_id":request_id,"page_id":id,"text":text}),
+    )
+    .await;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum OperatorAction {
+    Input,
+    Read,
+    Navigation,
+    Page,
+    Settings,
+    Ignore,
+}
+
+impl Command {
+    fn action(&self) -> OperatorAction {
+        match self {
+            Self::Mouse(_) | Self::Key { .. } | Self::Text { .. } => OperatorAction::Input,
+            Self::ConnectionInfo { .. } | Self::ClipboardRead { .. } => OperatorAction::Read,
+            Self::SelectPage { .. }
+            | Self::NewPage { .. }
+            | Self::Navigate { .. }
+            | Self::ClosePage { .. } => OperatorAction::Navigation,
+            Self::Back
+            | Self::Reload
+            | Self::CleanApp
+            | Self::CloseAllPages
+            | Self::ReopenClosedPage { .. } => OperatorAction::Page,
+            Self::Unknown | Self::Release => OperatorAction::Ignore,
+            _ => OperatorAction::Settings,
+        }
+    }
+}
+
+async fn dispatch_operator_action(
+    owner: &Owner,
+    command: &Command,
+    controls: &Outbox,
+) -> std::result::Result<bool, BrowserError> {
+    match command.action() {
+        OperatorAction::Input => input_command(owner, command).await?,
+        OperatorAction::Read => operator_read(owner, command, controls).await?,
+        OperatorAction::Navigation => {
+            operator_navigation(owner, command, controls).await?;
+            return Ok(true);
+        }
+        OperatorAction::Page => {
+            page_management(owner, command).await?;
+            return Ok(true);
+        }
+        OperatorAction::Settings => {
+            operator_settings(owner, command).await?;
+            return Ok(true);
+        }
+        OperatorAction::Ignore => {}
+    }
+    Ok(false)
+}
+
+async fn command(
+    owner: &Owner,
+    command: Command,
+    controls: &Outbox,
+) -> std::result::Result<(bool, String), BrowserError> {
+    let request_id = command.request_id().to_owned();
+    if request_id.len() > 128 {
+        return Err(PageError::Input.into());
+    }
+    let changed = dispatch_operator_action(owner, &command, controls).await?;
+    Ok((changed, request_id))
+}
+
+#[derive(Clone)]
+struct CommandMeta {
+    request_id: String,
+    input: bool,
+    selecting: bool,
+    stops_stream: bool,
+}
+
+impl CommandMeta {
+    fn new(command: &Command, stream: Option<&Stream>) -> Self {
+        let stops_selected = matches!(command, Command::ClosePage { page_id }
+            if stream.is_some_and(|active| page_id.is_empty() || page_id == &active.page));
+        Self {
+            request_id: command.request_id().to_owned(),
+            input: matches!(
+                command,
+                Command::Mouse(_) | Command::Key { .. } | Command::Text { .. }
+            ),
+            selecting: matches!(command, Command::SelectPage { .. }),
+            stops_stream: stops_selected
+                || matches!(command, Command::CleanBrowser | Command::CloseAllPages),
+        }
+    }
+
+    fn recoverable_selection(&self, error: &BrowserError) -> bool {
+        self.selecting
+            && matches!(
+                error,
+                BrowserError::Lifecycle(_) | BrowserError::Cdp(_) | BrowserError::Control(_)
+            )
+    }
+}
+
+fn command_error(meta: &CommandMeta, error: &BrowserError) -> Value {
+    let mut reply = json!({"type":"error","message":error.to_string()});
+    if !meta.request_id.is_empty() && meta.request_id.len() <= 128 {
+        reply["request_id"] = json!(meta.request_id);
+    }
+    if meta.input && matches!(error, BrowserError::Page(PageError::Input)) {
+        reply["code"] = json!("browser_input_rejected");
+    }
+    if let BrowserError::Tab(TabError::Limit(limit)) = error {
+        reply["code"] = json!("browser_tab_limit");
+        reply["max_tabs"] = json!(limit);
+    }
+    reply
+}
+
+struct OperatorSession {
+    owner: Owner,
+    controls: Outbox,
+    frames: watch::Sender<Option<Value>>,
+    cancel: CancellationToken,
+    stream: Option<Stream>,
+}
+
+impl OperatorSession {
+    fn new(
+        owner: Owner,
+        controls: Outbox,
+        frames: watch::Sender<Option<Value>>,
+        cancel: CancellationToken,
+    ) -> Self {
+        Self {
+            owner,
+            controls,
+            frames,
+            cancel,
+            stream: None,
+        }
+    }
+
+    async fn refresh(&mut self, request_id: &str) -> bool {
+        self.refresh_state(request_id).await.unwrap_or(false)
+    }
+
+    async fn stop_stream(&mut self) {
+        if let Some(old) = self.stream.take() {
+            old.stop().await;
+        }
+        self.frames.send_replace(None);
+    }
+
+    async fn command_error(&mut self, meta: CommandMeta, error: BrowserError) -> bool {
+        if meta.recoverable_selection(&error) {
+            eprintln!("tab selection awaiting browser recovery: {error}");
+            if !send(
+                &self.controls,
+                json!({"type":"state_unavailable",
+                "request_id":meta.request_id}),
+            )
+            .await
+            {
+                return false;
+            }
+            self.stop_stream().await;
+            return true;
+        }
+        if !send(&self.controls, command_error(&meta, &error)).await {
+            return false;
+        }
+        !meta.stops_stream || self.refresh("").await
+    }
+
+    async fn execute(&mut self, command_value: Command) -> bool {
+        if matches!(command_value, Command::Release) {
+            return false;
+        }
+        let meta = CommandMeta::new(&command_value, self.stream.as_ref());
+        if meta.stops_stream {
+            self.stop_stream().await;
+        }
+        // Keep mutations serialized; frame delivery uses its own writer.
+        match command(&self.owner, command_value, &self.controls).await {
+            Ok((true, request_id)) => self.refresh(&request_id).await,
+            Ok((false, _)) => true,
+            Err(error) => self.command_error(meta, error).await,
+        }
+    }
+
+    async fn receive(&mut self, message: Message) -> bool {
+        let Message::Text(text) = message else {
+            return !matches!(message, Message::Close(_));
+        };
+        match serde_json::from_str::<Command>(&text) {
+            Ok(command) => self.execute(command).await,
+            Err(_) => {
+                send(
+                    &self.controls,
+                    json!({"type":"error",
+                "message":"invalid browser operator command"}),
+                )
+                .await
+            }
+        }
+    }
+
+    async fn run(&mut self, mut reader: futures_util::stream::SplitStream<WebSocket>) {
+        if !self.refresh("").await {
+            return;
+        }
+        loop {
+            let incoming = tokio::select! {
+                _ = self.cancel.cancelled() => break,
+                result = reader.next() => result,
+            };
+            let Some(Ok(message)) = incoming else {
+                break;
+            };
+            if !self.receive(message).await {
+                break;
+            }
+        }
+    }
+
+    async fn shutdown(mut self) {
+        self.cancel.cancel();
+        if let Some(stream) = self.stream.take() {
+            stream.stop().await;
+        }
+        drop(self.controls);
+    }
+}
+
+async fn acquire_operator(
+    mut socket: WebSocket,
+    browser: Browser,
+) -> Result<(WebSocket, Owner), ()> {
+    match browser.operator_acquire().await {
+        Ok(token) => Ok((socket, Owner { browser, token })),
+        Err(error) => {
+            eprintln!("operator acquisition temporarily unavailable: {error}");
             let _ = socket
                 .send(Message::Text(
                     json!({"type":"state_unavailable"}).to_string().into(),
                 ))
                 .await;
             close_with(socket, 4409).await;
-            return;
+            Err(())
         }
+    }
+}
+
+async fn operator_session(socket: WebSocket, browser: Browser) {
+    let Ok((socket, owner)) = acquire_operator(socket, browser).await else {
+        return;
     };
-    let connection_cancel = CancellationToken::new();
-    let _cancel_on_drop = connection_cancel.clone().drop_guard();
-    let (writer, mut reader) = socket.split();
+    let cancel = CancellationToken::new();
+    let _cancel_on_drop = cancel.clone().drop_guard();
+    let (writer, reader) = socket.split();
     let (controls, control_rx) = mpsc::channel(32);
     let (frames, received) = watch::channel(None);
-    let writer_task = tokio::spawn(write_socket(
-        writer,
-        control_rx,
-        received,
-        connection_cancel.clone(),
-    ));
-    let mut stream = None;
-    if update_state(
-        &controls,
-        &owner,
-        &mut stream,
-        &frames,
-        &connection_cancel,
-        "",
-    )
-    .await
-    .unwrap_or(false)
-    {
-        loop {
-            let incoming = tokio::select! {
-                _=connection_cancel.cancelled()=>break,
-                result=reader.next()=>result,
-            };
-            let Some(Ok(message)) = incoming else {
-                break;
-            };
-            let Message::Text(text) = message else {
-                if matches!(message, Message::Close(_)) {
-                    break;
-                }
-                continue;
-            };
-            let cmd = match serde_json::from_str::<Command>(&text) {
-                Ok(cmd) => cmd,
-                Err(_) => {
-                    if !send(
-                        &controls,
-                        json!({"type":"error","message":"invalid browser operator command"}),
-                    )
-                    .await
-                    {
-                        break;
-                    }
-                    continue;
-                }
-            };
-            if matches!(cmd, Command::Release) {
-                break;
-            }
-            let request_id = cmd.request_id().to_owned();
-            let input = matches!(
-                &cmd,
-                Command::Mouse { .. } | Command::Key { .. } | Command::Text { .. }
-            );
-            let selecting = matches!(&cmd, Command::SelectPage { .. });
-            let stop_selected = matches!(&cmd,Command::ClosePage{page_id} if stream.as_ref().is_some_and(|s|page_id.is_empty()||page_id==&s.page));
-            let stopped_stream =
-                stop_selected || matches!(cmd, Command::CleanBrowser | Command::CloseAllPages);
-            if stopped_stream {
-                if let Some(old) = stream.take() {
-                    old.stop().await;
-                }
-                frames.send_replace(None);
-            }
-            // Keep command execution serialized (no replay, reordered clicks,
-            // or concurrent mutations), but never block frame delivery.
-            match command(&owner, cmd, &controls).await {
-                Ok((true, id)) => {
-                    if !update_state(
-                        &controls,
-                        &owner,
-                        &mut stream,
-                        &frames,
-                        &connection_cancel,
-                        &id,
-                    )
-                    .await
-                    .unwrap_or(false)
-                    {
-                        break;
-                    }
-                }
-                Ok((false, _)) => {}
-                Err(error) => {
-                    if selecting
-                        && matches!(
-                            &error,
-                            BrowserError::Lifecycle(_)
-                                | BrowserError::Cdp(_)
-                                | BrowserError::Control(_)
-                        )
-                    {
-                        eprintln!("tab selection awaiting browser recovery: {error}");
-                        if !send(
-                            &controls,
-                            json!({"type":"state_unavailable","request_id":request_id}),
-                        )
-                        .await
-                        {
-                            break;
-                        }
-                        if let Some(old) = stream.take() {
-                            old.stop().await;
-                        }
-                        frames.send_replace(None);
-                        continue;
-                    }
-                    let mut reply = json!({"type":"error","message":error.to_string()});
-                    if request_id.len() <= 128 && !request_id.is_empty() {
-                        reply["request_id"] = json!(request_id);
-                    }
-                    if input && matches!(&error, BrowserError::Page(PageError::Input)) {
-                        reply["code"] = json!("browser_input_rejected");
-                    }
-                    if let BrowserError::Tab(TabError::Limit(limit)) = error {
-                        reply["code"] = json!("browser_tab_limit");
-                        reply["max_tabs"] = json!(limit);
-                    }
-                    if !send(&controls, reply).await {
-                        break;
-                    }
-                    if stopped_stream
-                        && !update_state(
-                            &controls,
-                            &owner,
-                            &mut stream,
-                            &frames,
-                            &connection_cancel,
-                            "",
-                        )
-                        .await
-                        .unwrap_or(false)
-                    {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    connection_cancel.cancel();
-    if let Some(stream) = stream {
-        stream.stop().await;
-    }
-    drop(controls);
+    let writer_task = tokio::spawn(write_socket(writer, control_rx, received, cancel.clone()));
+    let mut session = OperatorSession::new(owner, controls, frames, cancel);
+    session.run(reader).await;
+    session.shutdown().await;
     let _ = writer_task.await;
 }
 #[cfg(test)]
@@ -948,5 +1369,100 @@ mod tests {
             serde_json::from_value::<Command>(json!({"type":"future_command"})).unwrap(),
             Command::Unknown
         ));
+    }
+
+    #[test]
+    fn mouse_command_preserves_flat_wire_fields_and_chromium_payload() {
+        let wire = json!({
+            "type": "mouse", "page_id": "tab-7", "event": "mousePressed",
+            "x": 17.5, "y": 42.0, "button": "right", "click_count": 2
+        });
+        let Command::Mouse(input) = serde_json::from_value::<Command>(wire).unwrap() else {
+            panic!("mouse wire command changed");
+        };
+        assert_eq!(input.page_id, "tab-7");
+        let payload = input.payload().unwrap();
+        assert_eq!(payload["type"], "mousePressed");
+        assert_eq!(payload["button"], "right");
+        assert_eq!(payload["buttons"], 2);
+        assert_eq!(payload["clickCount"], 2);
+    }
+
+    #[test]
+    fn mouse_defaults_and_invalid_pointer_input_remain_rejected() {
+        let Command::Mouse(defaults) =
+            serde_json::from_value::<Command>(json!({"type":"mouse"})).unwrap()
+        else {
+            panic!("mouse command rejected defaults");
+        };
+        assert!(defaults.payload().is_err());
+        let Command::Mouse(mut input) = serde_json::from_value::<Command>(
+            json!({"type":"mouse", "event":"mouseMoved", "buttons":32}),
+        )
+        .unwrap() else {
+            panic!("mouse command rejected input");
+        };
+        assert!(input.payload().is_err());
+        input.buttons = 0;
+        assert!(input.payload().is_ok());
+    }
+
+    async fn assert_frame_waits_for_state(
+        writer: &mut WriterSelection,
+        controls: &mut mpsc::Receiver<Value>,
+        frames: &mut watch::Receiver<Option<Value>>,
+        cancel: &CancellationToken,
+    ) {
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(20),
+                writer.next(controls, frames, cancel)
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    async fn assert_state_then_frame(
+        writer: &mut WriterSelection,
+        controls: &mut mpsc::Receiver<Value>,
+        frames: &mut watch::Receiver<Option<Value>>,
+        cancel: &CancellationToken,
+        frame: &Value,
+    ) {
+        let state = tokio::time::timeout(
+            Duration::from_secs(1),
+            writer.next(controls, frames, cancel),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(state["type"], "state");
+        let received = tokio::time::timeout(
+            Duration::from_secs(1),
+            writer.next(controls, frames, cancel),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(&received, frame);
+    }
+
+    #[tokio::test]
+    async fn early_live_frame_is_not_consumed_before_selected_state() {
+        let (sender, mut frames) = watch::channel(None);
+        let (controls_tx, mut controls) = mpsc::channel(2);
+        let cancel = CancellationToken::new();
+        let mut writer = WriterSelection::default();
+        let frame = json!({"type":"frame","page_id":"p","stream_id":"generation",
+            "viewport_revision":0,"data":"fixture-jpeg"});
+        sender.send_replace(Some(frame.clone()));
+        assert_frame_waits_for_state(&mut writer, &mut controls, &mut frames, &cancel).await;
+        controls_tx
+            .send(json!({"type":"state","selected_page_id":"p",
+            "viewport_revision":0,"stream_id":"generation"}))
+            .await
+            .unwrap();
+        assert_state_then_frame(&mut writer, &mut controls, &mut frames, &cancel, &frame).await;
     }
 }

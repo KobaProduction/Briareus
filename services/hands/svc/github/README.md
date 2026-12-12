@@ -1,6 +1,6 @@
 # Briareus V1 Github
 
-Independent GitHub MCP Hand. Feature-branch production mode resolves accounts
+Independent GitHub MCP Hand. Its production runtime resolves accounts
 and mutable Git policy from the `github_hand` PostgreSQL schema. It does not
 contact Control Panel API or access legacy Panel tables to authorize a call.
 

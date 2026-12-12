@@ -1,7 +1,7 @@
 //! One stable browser catalog. Routing is explicit and stateless; no global selected backend.
 pub(crate) mod adapter;
 use crate::{
-    browser::{Browser, BrowserError, Interaction},
+    browser::{Browser, BrowserError, Interaction, ScreenshotOptions},
     external::ExternalError,
     files::FileError,
     page::PageError,
@@ -36,6 +36,72 @@ enum Mode {
     #[default]
     Internal,
     External,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InternalOperation {
+    Lifecycle,
+    Configuration,
+    Navigation,
+    Interaction,
+    Files,
+}
+
+const INTERNAL_GROUPS: &[(InternalOperation, &[&str])] = &[
+    (
+        InternalOperation::Lifecycle,
+        &[
+            "browser_diagnostics",
+            "browser_status",
+            "browser_restart",
+            "browser_hard_stop",
+            "browser_pages",
+            "browser_close_all",
+        ],
+    ),
+    (
+        InternalOperation::Configuration,
+        &[
+            "browser_set_tab_policy",
+            "browser_set_theme",
+            "browser_set_viewport",
+            "browser_set_page_label",
+        ],
+    ),
+    (
+        InternalOperation::Navigation,
+        &[
+            "browser_open",
+            "browser_debug_target",
+            "browser_snapshot",
+            "browser_back",
+            "browser_reload",
+            "browser_close_page",
+        ],
+    ),
+    (
+        InternalOperation::Interaction,
+        &[
+            "browser_click",
+            "browser_fill",
+            "browser_press",
+            "browser_select_option",
+            "browser_wait",
+        ],
+    ),
+    (
+        InternalOperation::Files,
+        &["browser_upload", "browser_download", "browser_screenshot"],
+    ),
+];
+
+impl InternalOperation {
+    fn classify(name: &str) -> Result<Self> {
+        INTERNAL_GROUPS
+            .iter()
+            .find_map(|(group, names)| names.contains(&name).then_some(*group))
+            .ok_or(Failure::Unknown)
+    }
 }
 
 // The shared private MCP transport is stateless. A caller selects a backend
@@ -93,6 +159,108 @@ enum Failure {
     #[error(transparent)]
     Session(#[from] SessionError),
 }
+fn external_failure_detail(error: &ExternalError) -> &'static str {
+    match error {
+        ExternalError::ManualRecoveryRequired => "prior_group_exists",
+        ExternalError::ManagedSessionRequired => "use_named_session",
+        ExternalError::StateUnavailable => "valkey_unavailable",
+        _ => "upstream",
+    }
+}
+
+fn session_failure_detail(error: &SessionError) -> (&'static str, &'static str) {
+    match error {
+        SessionError::Policy(StoreError::Unavailable) => ("session_policy", "database_unavailable"),
+        SessionError::Policy(StoreError::StoredPayloadInvalid) => {
+            ("session_policy", "stored_payload_invalid")
+        }
+        SessionError::Policy(StoreError::StoredPolicyInvalid) => {
+            ("session_policy", "stored_policy_invalid")
+        }
+        SessionError::Policy(StoreError::StoredRevisionMismatch) => {
+            ("session_policy", "stored_revision_mismatch")
+        }
+        SessionError::State(_) => ("managed", "valkey_unavailable"),
+        SessionError::Policy(StoreError::ConnectionNotArmed) => ("managed", "approval_not_armed"),
+        _ => ("session", "policy"),
+    }
+}
+
+fn expected_external(error: &ExternalError) -> bool {
+    matches!(
+        error,
+        ExternalError::ManualRecoveryRequired
+            | ExternalError::ManagedSessionRequired
+            | ExternalError::Configuration
+            | ExternalError::Disconnected
+            | ExternalError::Unknown
+            | ExternalError::Invalid
+            | ExternalError::NewTabConfirmationRequired
+            | ExternalError::Unsupported
+            | ExternalError::StaleTarget
+            | ExternalError::RemoteScreenshot
+    )
+}
+
+fn expected_session(error: &SessionError) -> bool {
+    matches!(
+        error,
+        SessionError::Denied
+            | SessionError::TabIdentityChanged
+            | SessionError::Policy(
+                StoreError::ConnectionNotArmed | StoreError::NotFound | StoreError::Invalid
+            )
+    )
+}
+
+fn expected_tab(error: &TabError) -> bool {
+    matches!(
+        error,
+        TabError::Missing
+            | TabError::Closing
+            | TabError::Limit(_)
+            | TabError::Label
+            | TabError::Operator
+    )
+}
+
+fn expected_policy(error: &PolicyError) -> bool {
+    matches!(
+        error,
+        PolicyError::AgentDisabled
+            | PolicyError::DeveloperDisabled
+            | PolicyError::PageLocked
+            | PolicyError::Invalid
+    )
+}
+
+fn expected_file(error: &FileError) -> bool {
+    matches!(
+        error,
+        FileError::Path
+            | FileError::Missing
+            | FileError::Exists
+            | FileError::NotFile
+            | FileError::Limit
+    )
+}
+
+fn expected_browser(error: &BrowserError) -> bool {
+    match error {
+        BrowserError::Url => true,
+        BrowserError::Page(error) => {
+            matches!(
+                error,
+                PageError::Input | PageError::StaleRef | PageError::Overlay
+            )
+        }
+        BrowserError::Tab(error) => expected_tab(error),
+        BrowserError::Policy(error) => expected_policy(error),
+        BrowserError::File(error) => expected_file(error),
+        _ => false,
+    }
+}
+
 impl Failure {
     fn safe_diagnostics(&self) -> (&'static str, &'static str) {
         match self {
@@ -100,33 +268,8 @@ impl Failure {
                 (stage, source.failure_category())
             }
             Self::Browser(error) => ("operation", error.failure_category()),
-            Self::External(crate::external::ExternalError::ManualRecoveryRequired) => {
-                ("external", "prior_group_exists")
-            }
-            Self::External(crate::external::ExternalError::ManagedSessionRequired) => {
-                ("external", "use_named_session")
-            }
-            Self::External(crate::external::ExternalError::StateUnavailable) => {
-                ("external", "valkey_unavailable")
-            }
-            Self::External(_) => ("external", "upstream"),
-            Self::Session(SessionError::Policy(StoreError::Unavailable)) => {
-                ("session_policy", "database_unavailable")
-            }
-            Self::Session(SessionError::Policy(StoreError::StoredPayloadInvalid)) => {
-                ("session_policy", "stored_payload_invalid")
-            }
-            Self::Session(SessionError::Policy(StoreError::StoredPolicyInvalid)) => {
-                ("session_policy", "stored_policy_invalid")
-            }
-            Self::Session(SessionError::Policy(StoreError::StoredRevisionMismatch)) => {
-                ("session_policy", "stored_revision_mismatch")
-            }
-            Self::Session(SessionError::State(_)) => ("managed", "valkey_unavailable"),
-            Self::Session(SessionError::Policy(StoreError::ConnectionNotArmed)) => {
-                ("managed", "approval_not_armed")
-            }
-            Self::Session(_) => ("session", "policy"),
+            Self::External(error) => ("external", external_failure_detail(error)),
+            Self::Session(error) => session_failure_detail(error),
             Self::SessionRequired => ("managed", "session_id_required"),
             Self::Invalid => ("arguments", "invalid"),
             Self::Unknown => ("dispatch", "unknown"),
@@ -134,62 +277,42 @@ impl Failure {
     }
 
     fn expected(&self) -> bool {
-        matches!(
-            self,
-            Self::Invalid
-                | Self::SessionRequired
-                | Self::Unknown
-                | Self::Session(
-                    SessionError::Denied
-                        | SessionError::TabIdentityChanged
-                        | SessionError::Policy(
-                            crate::session_policy::StoreError::ConnectionNotArmed
-                                | crate::session_policy::StoreError::NotFound
-                                | crate::session_policy::StoreError::Invalid
-                        )
-                )
-                | Self::External(
-                    ExternalError::ManualRecoveryRequired
-                        | ExternalError::ManagedSessionRequired
-                        | ExternalError::Configuration
-                        | ExternalError::Disconnected
-                        | ExternalError::Unknown
-                        | ExternalError::Invalid
-                        | ExternalError::NewTabConfirmationRequired
-                        | ExternalError::Unsupported
-                        | ExternalError::StaleTarget
-                        | ExternalError::RemoteScreenshot
-                )
-                | Self::Browser(
-                    BrowserError::Url
-                        | BrowserError::Page(
-                            PageError::Input | PageError::StaleRef | PageError::Overlay
-                        )
-                        | BrowserError::Tab(
-                            TabError::Missing
-                                | TabError::Closing
-                                | TabError::Limit(_)
-                                | TabError::Label
-                                | TabError::Operator
-                        )
-                        | BrowserError::Policy(
-                            PolicyError::AgentDisabled
-                                | PolicyError::DeveloperDisabled
-                                | PolicyError::PageLocked
-                                | PolicyError::Invalid
-                        )
-                        | BrowserError::File(
-                            FileError::Path
-                                | FileError::Missing
-                                | FileError::Exists
-                                | FileError::NotFile
-                                | FileError::Limit
-                        )
-                )
-        )
+        match self {
+            Self::Invalid | Self::SessionRequired | Self::Unknown => true,
+            Self::Session(error) => expected_session(error),
+            Self::External(error) => expected_external(error),
+            Self::Browser(error) => expected_browser(error),
+        }
     }
 }
 type Result<T> = std::result::Result<T, Failure>;
+
+fn tool_result_kind(result: &Result<CallToolResult>) -> (&'static str, &'static str) {
+    match result {
+        Ok(reply) if reply.is_error == Some(true) => ("upstream_error", "provider_reply"),
+        Ok(_) => ("success", "tool_completed"),
+        Err(Failure::External(_)) => ("error", "external_backend"),
+        Err(Failure::Session(_)) => ("error", "managed_policy_or_transport"),
+        Err(Failure::Browser(_)) => ("error", "internal_browser"),
+        Err(_) => ("rejected", "invalid_or_unknown"),
+    }
+}
+
+fn tool_outcome(result: &Result<CallToolResult>) -> std::result::Result<(), HandError> {
+    match result {
+        Ok(reply) if reply.is_error == Some(true) => Err(HandError::Transport),
+        Ok(_) => Ok(()),
+        Err(error) if error.expected() => Err(HandError::Invalid("browser caller rejected".into())),
+        Err(_) => Err(HandError::Transport),
+    }
+}
+
+fn complete_tool_result(result: Result<CallToolResult>) -> CallToolResponse {
+    let mut reply = result
+        .unwrap_or_else(|error| CallToolResult::error(vec![ContentBlock::text(error.to_string())]));
+    reply.result_type = Some(ResultType::COMPLETE);
+    CallToolResponse::Complete(reply)
+}
 
 fn arguments<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value).map_err(|_| Failure::Invalid)
@@ -326,6 +449,133 @@ struct Policy {
     idle_timeout_seconds: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreationArgs {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    rights: Option<crate::session_policy::Rights>,
+}
+
+enum ConsentProtocol {
+    InputRequired,
+    Elicitation,
+}
+
+trait IntoInteraction {
+    fn into_action(self) -> (String, Interaction);
+}
+
+impl IntoInteraction for Ref {
+    fn into_action(self) -> (String, Interaction) {
+        (
+            self.page_id,
+            Interaction::Click {
+                reference: self.reference,
+            },
+        )
+    }
+}
+
+impl IntoInteraction for Fill {
+    fn into_action(self) -> (String, Interaction) {
+        (
+            self.page_id,
+            Interaction::Fill {
+                reference: self.reference,
+                value: self.value,
+                press_enter: self.press_enter,
+            },
+        )
+    }
+}
+
+impl IntoInteraction for Press {
+    fn into_action(self) -> (String, Interaction) {
+        (
+            self.page_id,
+            Interaction::Press {
+                reference: self.reference,
+                key: self.key,
+            },
+        )
+    }
+}
+
+impl IntoInteraction for Select {
+    fn into_action(self) -> (String, Interaction) {
+        (
+            self.page_id,
+            Interaction::Select {
+                reference: self.reference,
+                value: self.value,
+            },
+        )
+    }
+}
+
+impl IntoInteraction for Wait {
+    fn into_action(self) -> (String, Interaction) {
+        (
+            self.page_id,
+            Interaction::Wait {
+                state: self.state,
+                timeout_seconds: self.timeout_seconds,
+            },
+        )
+    }
+}
+
+impl IntoInteraction for Upload {
+    fn into_action(self) -> (String, Interaction) {
+        (
+            self.page_id,
+            Interaction::Upload {
+                reference: self.reference,
+                workspace_path: self.workspace_path,
+            },
+        )
+    }
+}
+
+impl IntoInteraction for Viewport {
+    fn into_action(self) -> (String, Interaction) {
+        (
+            self.page_id,
+            Interaction::Viewport {
+                width: self.width,
+                height: self.height,
+            },
+        )
+    }
+}
+
+impl From<Policy> for TabPolicy {
+    fn from(value: Policy) -> Self {
+        Self {
+            max_tabs: value.max_tabs,
+            idle_close_enabled: value.idle_close_enabled,
+            idle_timeout_seconds: value.idle_timeout_seconds,
+        }
+    }
+}
+
+fn theme_scheme(value: Value) -> Result<ColorScheme> {
+    let args: Theme = arguments(value)?;
+    match args.color_scheme.trim().to_ascii_lowercase().as_str() {
+        "system" => Ok(ColorScheme::System),
+        "light" => Ok(ColorScheme::Light),
+        "dark" => Ok(ColorScheme::Dark),
+        _ => Err(Failure::Invalid),
+    }
+}
+
+fn require_empty(value: Value) -> Result<()> {
+    let _: Empty = arguments(value)?;
+    Ok(())
+}
+
 impl Hand {
     async fn guidance(&self) -> String {
         // Browser discovery and Internal Chromium must remain available when
@@ -341,171 +591,134 @@ impl Hand {
             None => GUIDANCE.to_owned(),
         }
     }
-    async fn dispatch(&self, name: &str, value: Value) -> Result<Value> {
-        let b = &self.browser;
+    async fn perform_action<T>(&self, value: Value) -> Result<Value>
+    where
+        T: serde::de::DeserializeOwned + IntoInteraction,
+    {
+        let (page_id, action) = arguments::<T>(value)?.into_action();
+        Ok(self.browser.interact(page_id, action).await?)
+    }
+
+    async fn page_action(&self, value: Value, action: Interaction) -> Result<Value> {
+        let args: Page = arguments(value)?;
+        Ok(self.browser.interact(args.page_id, action).await?)
+    }
+
+    async fn download_file(&self, value: Value) -> Result<Value> {
+        let args: Download = arguments(value)?;
+        Ok(self
+            .browser
+            .download(
+                args.page_id,
+                args.reference,
+                args.workspace_path,
+                args.overwrite,
+            )
+            .await?)
+    }
+
+    async fn capture_screenshot(&self, value: Value) -> Result<Value> {
+        let args: Screenshot = arguments(value)?;
+        let options = ScreenshotOptions {
+            full_page: args.full_page,
+            overwrite: args.overwrite,
+        };
+        Ok(self
+            .browser
+            .screenshot(args.page_id, args.workspace_path, options)
+            .await?)
+    }
+
+    async fn dispatch_lifecycle(&self, name: &str, value: Value) -> Result<Value> {
+        require_empty(value)?;
         Ok(match name {
-            "browser_diagnostics" => {
-                let _: Empty = arguments(value)?;
-                b.diagnostics().await?
-            }
-            "browser_status" => {
-                let _: Empty = arguments(value)?;
-                b.status().await?
-            }
-            "browser_restart" => {
-                let _: Empty = arguments(value)?;
-                b.restart().await?
-            }
-            "browser_hard_stop" => {
-                let _: Empty = arguments(value)?;
-                b.hard_stop().await?
-            }
-            "browser_pages" => {
-                let _: Empty = arguments(value)?;
-                b.pages().await?
-            }
-            "browser_open" => {
-                let a: Open = arguments(value)?;
-                b.open(a.url, a.page_id).await?
-            }
+            "browser_diagnostics" => self.browser.diagnostics().await?,
+            "browser_status" => self.browser.status().await?,
+            "browser_restart" => self.browser.restart().await?,
+            "browser_hard_stop" => self.browser.hard_stop().await?,
+            "browser_pages" => self.browser.pages().await?,
+            "browser_close_all" => self.browser.close_all(false).await?,
+            _ => return Err(Failure::Unknown),
+        })
+    }
+
+    async fn dispatch_configuration(&self, name: &str, value: Value) -> Result<Value> {
+        Ok(match name {
             "browser_set_tab_policy" => {
-                let a: Policy = arguments(value)?;
-                b.set_tab_policy(TabPolicy {
-                    max_tabs: a.max_tabs,
-                    idle_close_enabled: a.idle_close_enabled,
-                    idle_timeout_seconds: a.idle_timeout_seconds,
-                })
-                .await?
+                let args: Policy = arguments(value)?;
+                self.browser.set_tab_policy(args.into()).await?
             }
-            "browser_close_all" => {
-                let _: Empty = arguments(value)?;
-                b.close_all(false).await?
-            }
-            "browser_set_theme" => {
-                let a: Theme = arguments(value)?;
-                let scheme = match a.color_scheme.trim().to_ascii_lowercase().as_str() {
-                    "system" => ColorScheme::System,
-                    "light" => ColorScheme::Light,
-                    "dark" => ColorScheme::Dark,
-                    _ => return Err(Failure::Invalid),
-                };
-                b.set_theme(scheme).await?
-            }
-            "browser_debug_target" => {
-                let a: Page = arguments(value)?;
-                b.debug_target(&a.page_id).await?
-            }
-            "browser_set_viewport" => {
-                let a: Viewport = arguments(value)?;
-                b.interact(
-                    a.page_id,
-                    Interaction::Viewport {
-                        width: a.width,
-                        height: a.height,
-                    },
-                )
-                .await?
-            }
+            "browser_set_theme" => self.browser.set_theme(theme_scheme(value)?).await?,
+            "browser_set_viewport" => return self.perform_action::<Viewport>(value).await,
             "browser_set_page_label" => {
-                let a: Label = arguments(value)?;
-                b.set_label(&a.page_id, &a.label, false).await?
-            }
-            "browser_snapshot" => {
-                let a: Snapshot = arguments(value)?;
-                b.snapshot(a.page_id, a.max_text_chars, a.max_elements)
+                let args: Label = arguments(value)?;
+                self.browser
+                    .set_label(&args.page_id, &args.label, false)
                     .await?
-            }
-            "browser_click" => {
-                let a: Ref = arguments(value)?;
-                b.interact(
-                    a.page_id,
-                    Interaction::Click {
-                        reference: a.reference,
-                    },
-                )
-                .await?
-            }
-            "browser_fill" => {
-                let a: Fill = arguments(value)?;
-                b.interact(
-                    a.page_id,
-                    Interaction::Fill {
-                        reference: a.reference,
-                        value: a.value,
-                        press_enter: a.press_enter,
-                    },
-                )
-                .await?
-            }
-            "browser_press" => {
-                let a: Press = arguments(value)?;
-                b.interact(
-                    a.page_id,
-                    Interaction::Press {
-                        reference: a.reference,
-                        key: a.key,
-                    },
-                )
-                .await?
-            }
-            "browser_select_option" => {
-                let a: Select = arguments(value)?;
-                b.interact(
-                    a.page_id,
-                    Interaction::Select {
-                        reference: a.reference,
-                        value: a.value,
-                    },
-                )
-                .await?
-            }
-            "browser_upload" => {
-                let a: Upload = arguments(value)?;
-                b.interact(
-                    a.page_id,
-                    Interaction::Upload {
-                        reference: a.reference,
-                        workspace_path: a.workspace_path,
-                    },
-                )
-                .await?
-            }
-            "browser_download" => {
-                let a: Download = arguments(value)?;
-                b.download(a.page_id, a.reference, a.workspace_path, a.overwrite)
-                    .await?
-            }
-            "browser_screenshot" => {
-                let a: Screenshot = arguments(value)?;
-                b.screenshot(a.page_id, a.workspace_path, a.full_page, a.overwrite)
-                    .await?
-            }
-            "browser_wait" => {
-                let a: Wait = arguments(value)?;
-                b.interact(
-                    a.page_id,
-                    Interaction::Wait {
-                        state: a.state,
-                        timeout_seconds: a.timeout_seconds,
-                    },
-                )
-                .await?
-            }
-            "browser_back" => {
-                let a: Page = arguments(value)?;
-                b.interact(a.page_id, Interaction::Back).await?
-            }
-            "browser_reload" => {
-                let a: Page = arguments(value)?;
-                b.interact(a.page_id, Interaction::Reload).await?
-            }
-            "browser_close_page" => {
-                let a: Page = arguments(value)?;
-                b.close_page(a.page_id, false).await?
             }
             _ => return Err(Failure::Unknown),
         })
     }
+
+    async fn snapshot_page(&self, value: Value) -> Result<Value> {
+        let args: Snapshot = arguments(value)?;
+        Ok(self
+            .browser
+            .snapshot(args.page_id, args.max_text_chars, args.max_elements)
+            .await?)
+    }
+
+    async fn dispatch_navigation(&self, name: &str, value: Value) -> Result<Value> {
+        Ok(match name {
+            "browser_open" => {
+                let args: Open = arguments(value)?;
+                self.browser.open(args.url, args.page_id).await?
+            }
+            "browser_debug_target" => {
+                let args: Page = arguments(value)?;
+                self.browser.debug_target(&args.page_id).await?
+            }
+            "browser_snapshot" => return self.snapshot_page(value).await,
+            "browser_back" => return self.page_action(value, Interaction::Back).await,
+            "browser_reload" => return self.page_action(value, Interaction::Reload).await,
+            "browser_close_page" => {
+                let args: Page = arguments(value)?;
+                self.browser.close_page(args.page_id, false).await?
+            }
+            _ => return Err(Failure::Unknown),
+        })
+    }
+
+    async fn dispatch_interaction(&self, name: &str, value: Value) -> Result<Value> {
+        match name {
+            "browser_click" => self.perform_action::<Ref>(value).await,
+            "browser_fill" => self.perform_action::<Fill>(value).await,
+            "browser_press" => self.perform_action::<Press>(value).await,
+            "browser_select_option" => self.perform_action::<Select>(value).await,
+            "browser_wait" => self.perform_action::<Wait>(value).await,
+            _ => Err(Failure::Unknown),
+        }
+    }
+
+    async fn dispatch_files(&self, name: &str, value: Value) -> Result<Value> {
+        match name {
+            "browser_upload" => self.perform_action::<Upload>(value).await,
+            "browser_download" => self.download_file(value).await,
+            "browser_screenshot" => self.capture_screenshot(value).await,
+            _ => Err(Failure::Unknown),
+        }
+    }
+
+    async fn dispatch(&self, name: &str, value: Value) -> Result<Value> {
+        match InternalOperation::classify(name)? {
+            InternalOperation::Lifecycle => self.dispatch_lifecycle(name, value).await,
+            InternalOperation::Configuration => self.dispatch_configuration(name, value).await,
+            InternalOperation::Navigation => self.dispatch_navigation(name, value).await,
+            InternalOperation::Interaction => self.dispatch_interaction(name, value).await,
+            InternalOperation::Files => self.dispatch_files(name, value).await,
+        }
+    }
+
     async fn selected_status(&self, mode: Mode) -> Result<Value> {
         if mode == Mode::External {
             return Err(Failure::SessionRequired);
@@ -520,139 +733,190 @@ impl Hand {
         Ok(status)
     }
 
-    /// Consent is bound to the exact agent-supplied creation arguments and used once.
-    /// A client without a supported MCP confirmation protocol cannot create when
-    /// global admission is disabled; it must use the operator's five-minute window.
+    async fn route_creation(
+        sessions: &Sessions,
+        request: &CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+        incoming: &Value,
+        args: CreationArgs,
+    ) -> CallToolResponse {
+        let configuration = match sessions.configuration().await {
+            Ok(value) => value,
+            Err(error) => return Self::creation_error(error.to_string()),
+        };
+        let roundtrip = request.request_state.is_some() || request.input_responses.is_some();
+        if roundtrip {
+            return Self::complete_creation(sessions, request, incoming, args).await;
+        }
+        if configuration.can_create_session(chrono::Utc::now().timestamp()) {
+            return Self::create_session(sessions, args).await;
+        }
+        Self::request_creation(sessions, context, incoming, args).await
+    }
+
+    /// Consent is bound to the exact arguments and used once.
     async fn create_via_mcp(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> CallToolResponse {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Create {
-            #[serde(default)]
-            label: String,
-            #[serde(default)]
-            rights: Option<crate::session_policy::Rights>,
-        }
-        let incoming = Value::Object(request.arguments.unwrap_or_default());
-        let args: Create = match arguments(incoming.clone()) {
-            Ok(v) => v,
-            Err(e) => return Self::creation_error(e.to_string()),
+        let incoming = Value::Object(request.arguments.clone().unwrap_or_default());
+        let Ok(args) = arguments::<CreationArgs>(incoming.clone()) else {
+            return Self::creation_error(Failure::Invalid.to_string());
         };
         let Some(sessions) = &self.sessions else {
             return Self::creation_error("Playwright session storage is unavailable".into());
         };
-        let configuration = match sessions.configuration().await {
-            Ok(c) => c,
-            Err(e) => return Self::creation_error(e.to_string()),
-        };
-        let has_roundtrip = request.request_state.is_some() || request.input_responses.is_some();
-        if configuration.can_create_session(chrono::Utc::now().timestamp()) && !has_roundtrip {
-            return match sessions.create(args.label, args.rights).await {
-                Ok(created) => Self::creation_success(created),
-                Err(e) => Self::creation_error(e.to_string()),
-            };
+        Self::route_creation(sessions, &request, context, &incoming, args).await
+    }
+
+    async fn create_session(sessions: &Sessions, args: CreationArgs) -> CallToolResponse {
+        match sessions.create(args.label, args.rights).await {
+            Ok(created) => Self::creation_success(created),
+            Err(error) => Self::creation_error(error.to_string()),
         }
-        if has_roundtrip {
-            let (Some(nonce), Some(responses), Some(runtime)) = (
-                request.request_state.as_deref(),
-                request.input_responses.as_ref(),
-                sessions.runtime(),
-            ) else {
-                return Self::creation_error("MCP creation approval state is incomplete".into());
-            };
-            let verified = runtime.consume_creation_challenge(nonce, &incoming).await;
-            if !matches!(verified, Ok(true)) {
-                return Self::creation_error("MCP session creation approval expired, was already used, or did not match the request".into());
-            }
-            let approved = responses.len() == 1
+    }
+
+    fn creation_confirmed(result: &ElicitResult) -> bool {
+        result.action == ElicitationAction::Accept
+            && result
+                .content
+                .as_ref()
+                .and_then(|v| v.get("approved"))
+                .and_then(Value::as_bool)
+                == Some(true)
+    }
+
+    fn approval_answer(request: &CallToolRequestParams) -> bool {
+        request.input_responses.as_ref().is_some_and(|responses| {
+            responses.len() == 1
                 && responses
                     .get("approval")
-                    .and_then(|v| serde_json::from_value::<ElicitResult>(v.clone()).ok())
-                    .is_some_and(|result| {
-                        result.action == ElicitationAction::Accept
-                            && result
-                                .content
-                                .as_ref()
-                                .and_then(|c| c.get("approved"))
-                                .and_then(Value::as_bool)
-                                == Some(true)
-                    });
-            if !approved {
-                return Self::creation_error(
-                    "The user did not approve creation of this browser session".into(),
-                );
-            }
-            return match sessions
-                .create_approved(args.label, args.rights, true)
-                .await
-            {
-                Ok(created) => Self::creation_success(created),
-                Err(e) => Self::creation_error(e.to_string()),
-            };
+                    .and_then(|value| serde_json::from_value::<ElicitResult>(value.clone()).ok())
+                    .as_ref()
+                    .is_some_and(Self::creation_confirmed)
+        })
+    }
+
+    async fn consume_creation_proof(
+        sessions: &Sessions,
+        request: &CallToolRequestParams,
+        incoming: &Value,
+    ) -> std::result::Result<(), &'static str> {
+        let (Some(nonce), Some(_), Some(runtime)) = (
+            request.request_state.as_deref(),
+            request.input_responses.as_ref(),
+            sessions.runtime(),
+        ) else {
+            return Err("MCP creation approval state is incomplete");
+        };
+        if !runtime
+            .consume_creation_challenge(nonce, incoming)
+            .await
+            .is_ok_and(|approved| approved)
+        {
+            return Err(
+                "MCP session creation approval expired, was already used, or did not match the request",
+            );
         }
-        let consent_message = "Allow this agent to create a named External Playwright browser session with the requested rights? This does not grant access to any unrelated Chrome tabs.";
-        // New MCP protocol uses a round-trip InputRequired result; the nonce is
-        // stored on the server and consumed at most once on an exact retry.
+        Ok(())
+    }
+
+    async fn complete_creation(
+        sessions: &Sessions,
+        request: &CallToolRequestParams,
+        incoming: &Value,
+        args: CreationArgs,
+    ) -> CallToolResponse {
+        if let Err(message) = Self::consume_creation_proof(sessions, request, incoming).await {
+            return Self::creation_error(message.into());
+        }
+        if !Self::approval_answer(request) {
+            return Self::creation_error(
+                "The user did not approve creation of this browser session".into(),
+            );
+        }
+        Self::create_approved_session(sessions, args).await
+    }
+
+    async fn create_approved_session(sessions: &Sessions, args: CreationArgs) -> CallToolResponse {
+        match sessions
+            .create_approved(args.label, args.rights, true)
+            .await
+        {
+            Ok(created) => Self::creation_success(created),
+            Err(error) => Self::creation_error(error.to_string()),
+        }
+    }
+
+    fn creation_consent_form(protocol: ConsentProtocol) -> ElicitRequestParams {
+        let message = "Allow this agent to create a named External Playwright browser session with the requested rights? This does not grant access to any unrelated Chrome tabs.";
+        let title = match protocol {
+            ConsentProtocol::InputRequired => {
+                serde_json::json!({"type":"boolean","title":"Approve browser session creation"})
+            }
+            ConsentProtocol::Elicitation => serde_json::json!({"type":"boolean"}),
+        };
+        serde_json::from_value(serde_json::json!({
+            "mode":"form", "message":message,
+            "requestedSchema":{"type":"object","properties":{"approved":title},"required":["approved"]}
+        })).expect("fixed elicitation schema")
+    }
+
+    async fn request_creation(
+        sessions: &Sessions,
+        context: RequestContext<RoleServer>,
+        incoming: &Value,
+        args: CreationArgs,
+    ) -> CallToolResponse {
         if context
             .protocol_version()
             .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28)
         {
-            let Some(runtime) = sessions.runtime() else {
-                return Self::creation_error("Temporary MCP creation approval is unavailable. Use the five-minute operator window.".into());
-            };
-            let nonce = match runtime.issue_creation_challenge(&incoming).await {
-                Ok(nonce) => nonce,
-                Err(_) => return Self::creation_error("Temporary MCP creation approval is unavailable. Use the five-minute operator window.".into()),
-            };
-            let form: ElicitRequestParams = serde_json::from_value(serde_json::json!({
-                "mode":"form", "message":consent_message,
-                "requestedSchema":{"type":"object","properties":{"approved":{"type":"boolean","title":"Approve browser session creation"}},"required":["approved"]}
-            })).expect("fixed elicitation schema");
-            let elicitation = ElicitRequest::new(form);
-            let mut requests = InputRequests::new();
-            requests.insert("approval".into(), InputRequest::Elicitation(elicitation));
-            return CallToolResponse::InputRequired(InputRequiredResult::new(
-                Some(requests),
-                Some(nonce),
-            ));
+            return Self::request_modern_creation(sessions, incoming).await;
         }
-        // Older client versions can ask directly, but only when capability
-        // was advertised; unsupported/failed consent never implies approval.
         if context
             .client_capabilities()
             .is_some_and(|c| c.elicitation.is_some())
         {
-            let form = serde_json::from_value(serde_json::json!({
-                "mode":"form", "message":consent_message,
-                "requestedSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]}
-            })).expect("fixed form schema");
-            let result = context
-                .peer
-                .create_elicitation_with_timeout(form, Some(Duration::from_secs(90)))
-                .await;
-            let approved = result.ok().is_some_and(|r| {
-                r.action == ElicitationAction::Accept
-                    && r.content
-                        .as_ref()
-                        .and_then(|c| c.get("approved"))
-                        .and_then(Value::as_bool)
-                        == Some(true)
-            });
-            if approved {
-                return match sessions
-                    .create_approved(args.label, args.rights, true)
-                    .await
-                {
-                    Ok(created) => Self::creation_success(created),
-                    Err(e) => Self::creation_error(e.to_string()),
-                };
-            }
-            return Self::creation_error("MCP client did not approve session creation".into());
+            return Self::request_legacy_creation(sessions, context, args).await;
         }
         Self::creation_error("Agent session creation is disabled and this MCP client cannot request user approval. Enable the five-minute creation window in Control Panel.".into())
+    }
+
+    async fn request_modern_creation(sessions: &Sessions, incoming: &Value) -> CallToolResponse {
+        let Some(runtime) = sessions.runtime() else {
+            return Self::creation_error("Temporary MCP creation approval is unavailable. Use the five-minute operator window.".into());
+        };
+        let nonce = match runtime.issue_creation_challenge(incoming).await {
+            Ok(value) => value,
+            Err(_) => return Self::creation_error("Temporary MCP creation approval is unavailable. Use the five-minute operator window.".into()),
+        };
+        let elicitation =
+            ElicitRequest::new(Self::creation_consent_form(ConsentProtocol::InputRequired));
+        let mut requests = InputRequests::new();
+        requests.insert("approval".into(), InputRequest::Elicitation(elicitation));
+        CallToolResponse::InputRequired(InputRequiredResult::new(Some(requests), Some(nonce)))
+    }
+
+    async fn request_legacy_creation(
+        sessions: &Sessions,
+        context: RequestContext<RoleServer>,
+        args: CreationArgs,
+    ) -> CallToolResponse {
+        let approved = context
+            .peer
+            .create_elicitation_with_timeout(
+                Self::creation_consent_form(ConsentProtocol::Elicitation),
+                Some(Duration::from_secs(90)),
+            )
+            .await
+            .ok()
+            .is_some_and(|result| Self::creation_confirmed(&result));
+        if approved {
+            return Self::create_approved_session(sessions, args).await;
+        }
+        Self::creation_error("MCP client did not approve session creation".into())
     }
 
     fn creation_success(session: crate::session_policy::Session) -> CallToolResponse {
@@ -664,94 +928,160 @@ impl Hand {
         CallToolResponse::Complete(CallToolResult::error(vec![ContentBlock::text(message)]))
     }
 
-    async fn route(&self, name: &str, mut value: Value) -> Result<CallToolResult> {
-        if name == "browser_sessions" {
-            let _: Empty = arguments(value)?;
-            let sessions = self.sessions.as_ref().ok_or(Failure::Invalid)?;
-            return Ok(structured(sessions.list().await?));
-        }
-        // A named session selects its own upstream connection and target inventory.
-        // Unlike a global mode switch, selection is explicit on each call.
-        if let Some(session_id) = value
-            .as_object_mut()
-            .ok_or(Failure::Invalid)?
-            .remove("session_id")
+    fn take_session_id(value: &mut Value) -> Result<Option<String>> {
+        let options = value.as_object_mut().ok_or(Failure::Invalid)?;
+        let Some(raw) = options.remove("session_id") else {
+            return Ok(None);
+        };
+        let id = raw
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or(Failure::Invalid)?;
+        if options
+            .remove("mode")
+            .is_some_and(|mode| mode != "external")
         {
-            let id = session_id
-                .as_str()
-                .filter(|v| !v.is_empty())
-                .ok_or(Failure::Invalid)?;
-            if value
-                .as_object_mut()
-                .and_then(|v| v.remove("mode"))
-                .is_some_and(|v| v != "external")
-            {
-                return Err(Failure::Invalid);
+            return Err(Failure::Invalid);
+        }
+        Ok(Some(id.to_owned()))
+    }
+
+    async fn route_named(&self, id: &str, name: &str, value: Value) -> Result<CallToolResult> {
+        let sessions = self.sessions.as_ref().ok_or(Failure::Invalid)?;
+        match name {
+            "browser_status" | "browser_diagnostics" => {
+                let _: Empty = arguments(value)?;
+                Ok(structured(sessions.status(id).await?))
             }
-            let sessions = self.sessions.as_ref().ok_or(Failure::Invalid)?;
-            let result = if name == "browser_status" || name == "browser_diagnostics" {
+            "browser_connect" => {
                 let _: Empty = arguments(value)?;
-                return Ok(structured(sessions.status(id).await?));
-            } else if name == "browser_connect" {
-                let _: Empty = arguments(value)?;
-                return Ok(structured(sessions.connect(id).await?));
-            } else if name == "browser_disconnect" {
-                let _: Empty = arguments(value)?;
-                return Ok(structured(sessions.disconnect(id).await?));
-            } else {
-                sessions
-                    .call(id, name, value, self.browser.settings())
-                    .await?
-            };
-            return Ok(result);
-        }
-        if name == "browser_connect" {
-            let a: Connect = arguments(value)?;
-            if a.mode == Mode::External {
-                return Err(Failure::SessionRequired);
+                Ok(structured(sessions.connect(id).await?))
             }
-            let mut status = self.selected_status(Mode::Internal).await?;
-            status["ok"] = serde_json::json!(true);
-            status["routing"] = serde_json::json!({"mode":"internal","scope":"per_call"});
-            return Ok(structured(status));
+            "browser_disconnect" => {
+                let _: Empty = arguments(value)?;
+                Ok(structured(sessions.disconnect(id).await?))
+            }
+            _ => Ok(sessions
+                .call(id, name, value, self.browser.settings())
+                .await?),
         }
-        if name == "browser_disconnect" {
-            let a: Disconnect = arguments(value)?;
-            return Err(if a.mode == Mode::External {
-                Failure::SessionRequired
-            } else {
-                Failure::External(ExternalError::Unsupported)
-            });
+    }
+
+    async fn connect_internal(&self, value: Value) -> Result<CallToolResult> {
+        let args: Connect = arguments(value)?;
+        if args.mode == Mode::External {
+            return Err(Failure::SessionRequired);
         }
+        let mut status = self.selected_status(Mode::Internal).await?;
+        status["ok"] = serde_json::json!(true);
+        status["routing"] = serde_json::json!({"mode":"internal","scope":"per_call"});
+        Ok(structured(status))
+    }
+
+    fn disconnect_internal(value: Value) -> Result<CallToolResult> {
+        let args: Disconnect = arguments(value)?;
+        Err(if args.mode == Mode::External {
+            Failure::SessionRequired
+        } else {
+            Failure::External(ExternalError::Unsupported)
+        })
+    }
+
+    async fn status_internal(
+        &self,
+        value: Value,
+        explicit: Option<Mode>,
+    ) -> Result<CallToolResult> {
+        let _: Empty = arguments(value)?;
+        if explicit.is_none() {
+            return Ok(structured(
+                self.dispatch("browser_status", serde_json::json!({}))
+                    .await?,
+            ));
+        }
+        Ok(structured(self.selected_status(Mode::Internal).await?))
+    }
+
+    async fn route_internal(&self, name: &str, mut value: Value) -> Result<CallToolResult> {
         let explicit = value
             .as_object_mut()
             .ok_or(Failure::Invalid)?
             .remove("mode")
             .map(arguments::<Mode>)
             .transpose()?;
-        let mode = mode_for(explicit, &value)?;
-        if mode == Mode::External {
+        if mode_for(explicit, &value)? == Mode::External {
             return Err(Failure::SessionRequired);
         }
-        if name == "browser_status" {
+        match name {
+            "browser_status" => self.status_internal(value, explicit).await,
+            "browser_capability" => Err(Failure::External(ExternalError::Unsupported)),
+            _ => Ok(structured(self.dispatch(name, value).await?)),
+        }
+    }
+
+    async fn route(&self, name: &str, mut value: Value) -> Result<CallToolResult> {
+        if name == "browser_sessions" {
             let _: Empty = arguments(value)?;
-            if explicit.is_none() {
-                return Ok(structured(
-                    self.dispatch(name, serde_json::json!({})).await?,
-                ));
-            }
-            return Ok(structured(self.selected_status(Mode::Internal).await?));
+            let sessions = self.sessions.as_ref().ok_or(Failure::Invalid)?;
+            return Ok(structured(sessions.list().await?));
         }
-        if name == "browser_capability" {
-            return Err(Failure::External(ExternalError::Unsupported));
+        if let Some(id) = Self::take_session_id(&mut value)? {
+            return self.route_named(&id, name, value).await;
         }
-        Ok(structured(self.dispatch(name, value).await?))
+        match name {
+            "browser_connect" => self.connect_internal(value).await,
+            "browser_disconnect" => Self::disconnect_internal(value),
+            _ => self.route_internal(name, value).await,
+        }
+    }
+
+    async fn run_tool(
+        &self,
+        name: &str,
+        admitted: bool,
+        request: CallToolRequestParams,
+    ) -> Result<CallToolResult> {
+        if request.input_responses.is_some() || request.request_state.is_some() {
+            return Err(Failure::Invalid);
+        }
+        if !admitted {
+            return Err(Failure::Unknown);
+        }
+        self.route(name, Value::Object(request.arguments.unwrap_or_default()))
+            .await
+    }
+
+    fn observe_tool_result(&self, name: &str, started: Instant, result: &Result<CallToolResult>) {
+        let (stage, detail) = tool_result_kind(result);
+        crate::flow::step("request.completed", stage, detail);
+        let outcome = tool_outcome(result);
+        self.telemetry.record_outcome_with_safe_details(
+            "playwright",
+            name,
+            started,
+            outcome.as_ref().map(|_| ()),
+            result.as_ref().err().map(Failure::safe_diagnostics),
+        );
+    }
+
+    fn record_catalog_discovery(&self) {
+        self.telemetry.record_playwright_flow(PlaywrightFlowRecord {
+            call_id: &uuid::Uuid::new_v4().simple().to_string(),
+            route: "catalog",
+            session_id: "",
+            page_target: "omitted",
+            new_tab: "unspecified",
+            tool: "tools/list",
+            stage: "catalog.discover",
+            outcome: "success",
+            detail: "catalog_published",
+        });
     }
 
     async fn execute(&self, request: CallToolRequestParams) -> CallToolResponse {
         let started = Instant::now();
         let name = request.name.to_string();
-        let admitted = catalog().iter().any(|t| t.name.as_ref() == name);
+        let admitted = catalog().iter().any(|tool| tool.name.as_ref() == name);
         // Unknown or untrusted names never become an OTLP dimension.
         let safe = if admitted {
             name.as_str()
@@ -761,46 +1091,23 @@ impl Hand {
         let context = crate::flow::Flow::from_request(self.telemetry.clone(), &request, safe);
         crate::flow::scope(context, async {
             crate::flow::step("request.received", "start", "mcp_tool_call");
-            let result = if request.input_responses.is_some() || request.request_state.is_some() {
-                Err(Failure::Invalid)
-            } else if admitted {
-                self.route(&name, Value::Object(request.arguments.unwrap_or_default()))
-                    .await
-            } else {
-                Err(Failure::Unknown)
-            };
-            let (outcome_stage, outcome_detail) = match &result {
-                Ok(reply) if reply.is_error == Some(true) => ("upstream_error", "provider_reply"),
-                Ok(_) => ("success", "tool_completed"),
-                Err(Failure::External(_)) => ("error", "external_backend"),
-                Err(Failure::Session(_)) => ("error", "managed_policy_or_transport"),
-                Err(Failure::Browser(_)) => ("error", "internal_browser"),
-                Err(_) => ("rejected", "invalid_or_unknown"),
-            };
-            crate::flow::step("request.completed", outcome_stage, outcome_detail);
-            let outcome = match &result {
-                Ok(reply) if reply.is_error == Some(true) => Err(HandError::Transport),
-                Ok(_) => Ok(()),
-                Err(error) if error.expected() => {
-                    Err(HandError::Invalid("browser caller rejected".into()))
-                }
-                Err(_) => Err(HandError::Transport),
-            };
-            // Preserve Gateway-owned audit and the existing classified error.
-            let detail = result.as_ref().err().map(Failure::safe_diagnostics);
-            self.telemetry.record_outcome_with_safe_details(
-                "playwright",
-                safe,
-                started,
-                outcome.as_ref().map(|_| ()),
-                detail,
-            );
-            let mut reply = result
-                .unwrap_or_else(|e| CallToolResult::error(vec![ContentBlock::text(e.to_string())]));
-            reply.result_type = Some(ResultType::COMPLETE);
-            CallToolResponse::Complete(reply)
+            let result = self.run_tool(&name, admitted, request).await;
+            self.observe_tool_result(safe, started, &result);
+            complete_tool_result(result)
         })
         .await
+    }
+}
+
+fn apply_catalog_guidance(tools: &mut [Tool], guidance: &str) {
+    for tool in tools {
+        if matches!(
+            tool.name.as_ref(),
+            "browser_pages" | "browser_open" | "browser_sessions"
+        ) {
+            let base = tool.description.as_deref().unwrap_or("");
+            tool.description = Some(format!("{base} Agent guidance (English): {guidance}").into());
+        }
     }
 }
 
@@ -822,27 +1129,8 @@ impl ServerHandler for Hand {
     ) -> std::result::Result<ListToolsResult, ErrorData> {
         let mut tools = catalog();
         let guidance = self.guidance().await;
-        for tool in &mut tools {
-            if matches!(
-                tool.name.as_ref(),
-                "browser_pages" | "browser_open" | "browser_sessions"
-            ) {
-                let base = tool.description.as_deref().unwrap_or("");
-                tool.description =
-                    Some(format!("{base} Agent guidance (English): {guidance}").into());
-            }
-        }
-        self.telemetry.record_playwright_flow(PlaywrightFlowRecord {
-            call_id: &uuid::Uuid::new_v4().simple().to_string(),
-            route: "catalog",
-            session_id: "",
-            page_target: "omitted",
-            new_tab: "unspecified",
-            tool: "tools/list",
-            stage: "catalog.discover",
-            outcome: "success",
-            detail: "catalog_published",
-        });
+        apply_catalog_guidance(&mut tools, &guidance);
+        self.record_catalog_discovery();
         Ok(ListToolsResult::with_all_items(tools))
     }
     async fn list_resources(
@@ -934,11 +1222,6 @@ mod tests {
             evaluation.safe_diagnostics(),
             ("evaluate", "javascript_exception")
         );
-        let private = Failure::Browser(BrowserError::Page(PageError::Navigation(
-            "private destination and customer data".into(),
-        )));
-        assert_eq!(private.safe_diagnostics().1, "navigation");
-        assert!(!format!("{:?}", private.safe_diagnostics()).contains("customer"));
         let open_transport =
             Failure::Browser(BrowserError::Cdp(crate::cdp::CdpError::Disconnected));
         assert_eq!(
@@ -946,6 +1229,15 @@ mod tests {
             ("operation", "cdp_disconnected")
         );
         assert!(!open_transport.expected());
+    }
+
+    #[test]
+    fn safe_diagnostics_redact_private_browser_errors_and_classify_caller_denials() {
+        let private = Failure::Browser(BrowserError::Page(PageError::Navigation(
+            "private destination and customer data".into(),
+        )));
+        assert_eq!(private.safe_diagnostics().1, "navigation");
+        assert!(!format!("{:?}", private.safe_diagnostics()).contains("customer"));
         let caller = Failure::Browser(BrowserError::Tab(TabError::Missing));
         assert!(caller.expected());
         assert_eq!(caller.safe_diagnostics().1, "target_state");
@@ -973,6 +1265,89 @@ mod tests {
     }
 
     #[test]
+    fn tool_outcome_distinguishes_success_from_provider_error() {
+        let success = Ok(CallToolResult::success(vec![]));
+        let provider = Ok(CallToolResult::error(vec![]));
+        assert_eq!(tool_result_kind(&success), ("success", "tool_completed"));
+        assert!(tool_outcome(&success).is_ok());
+        assert_eq!(
+            tool_result_kind(&provider),
+            ("upstream_error", "provider_reply")
+        );
+        assert!(matches!(tool_outcome(&provider), Err(HandError::Transport)));
+    }
+
+    #[test]
+    fn tool_outcome_distinguishes_caller_from_browser_transport() {
+        let caller: Result<CallToolResult> = Err(Failure::Invalid);
+        let runtime: Result<CallToolResult> = Err(Failure::Browser(BrowserError::Cdp(
+            crate::cdp::CdpError::Disconnected,
+        )));
+        assert_eq!(
+            tool_result_kind(&caller),
+            ("rejected", "invalid_or_unknown")
+        );
+        assert!(matches!(tool_outcome(&caller), Err(HandError::Invalid(_))));
+        assert_eq!(tool_result_kind(&runtime), ("error", "internal_browser"));
+        assert!(matches!(tool_outcome(&runtime), Err(HandError::Transport)));
+    }
+
+    #[test]
+    fn internal_operation_routes_cover_all_non_session_tools() {
+        let special = [
+            "browser_sessions",
+            "browser_session_create",
+            "browser_connect",
+            "browser_disconnect",
+            "browser_capability",
+        ];
+        let tools = catalog();
+        assert_eq!(tools.len() - special.len(), 24);
+        for tool in &tools {
+            let name = tool.name.as_ref();
+            assert_eq!(
+                InternalOperation::classify(name).is_ok(),
+                !special.contains(&name),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn typed_interaction_input_preserves_fill_arguments() {
+        let args: Fill = arguments(json!({
+            "page_id": "tab-1", "ref": "field", "value": "payload", "press_enter": true
+        }))
+        .unwrap();
+        let (page, operation) = args.into_action();
+        assert_eq!(page, "tab-1");
+        assert!(
+            matches!(operation, Interaction::Fill { reference, value, press_enter: true }
+            if reference == "field" && value == "payload")
+        );
+    }
+
+    #[test]
+    fn typed_interaction_input_preserves_wait_defaults_and_viewport() {
+        let args: Wait = arguments(json!({"page_id": "tab-2"})).unwrap();
+        let (page, operation) = args.into_action();
+        assert_eq!(page, "tab-2");
+        assert!(
+            matches!(operation, Interaction::Wait { state, timeout_seconds }
+            if state == "networkidle" && timeout_seconds == 30.0)
+        );
+        let viewport: Viewport =
+            arguments(json!({"page_id":"tab-3","width":900,"height":600})).unwrap();
+        assert!(matches!(
+            viewport.into_action().1,
+            Interaction::Viewport {
+                width: 900,
+                height: 600
+            }
+        ));
+    }
+
+    #[test]
     fn captured_catalog_is_exact_and_unique() {
         let tools = catalog();
         assert_eq!(tools.len(), 29);
@@ -992,6 +1367,10 @@ mod tests {
         assert!(!names.iter().any(|n| n.starts_with("devtools_")
             || n.starts_with("external_")
             || n.starts_with("browser_external_")));
+    }
+
+    #[test]
+    fn browser_open_arguments_reject_unknown_fields() {
         let _: Open = arguments(json!({"url":"https://example.test"})).unwrap();
         assert!(arguments::<Open>(json!({"url":"https://example.test","extra":true})).is_err());
     }

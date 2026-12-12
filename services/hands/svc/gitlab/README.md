@@ -1,6 +1,6 @@
 # Briareus V1 Gitlab
 
-Independent GitLab MCP Hand. Feature-branch production mode resolves accounts
+Independent GitLab MCP Hand. Its production runtime resolves accounts
 and mutable Git policy from the `gitlab_hand` PostgreSQL schema. It does not
 contact Control Panel API or access legacy Panel tables to authorize a call.
 
@@ -115,6 +115,31 @@ identity resolved from that account. Authorize before creating commits, and reau
 after a policy change; credentials and provider permissions remain independent. See the
 [common Git authorization contract](../../../../shared/git/README.md#local-git-transport)
 for linked-worktree conflict checks and credential scope.
+
+## Rust module boundaries
+
+`src/provider.rs` owns GitLab transport credentials and the explicit provider
+contract; it does not depend on Control Panel runtime availability. The
+`accounts` owner keeps public/PAT/job-token capability evidence separate from
+project membership permissions. `read` handles project-scoped reads, project
+listing and exact binary file retrieval, pinning raw bytes to the confirmed
+commit and preserving the explicit, bounded public-read fallback. `ci` and
+`collaboration` own pipeline/job and issue/note lifecycle respectively; their
+operation-specific modules reuse the selected-account transport rather than
+introducing another HTTP client or MCP surface. `review` owns merge requests,
+thread checks, approvals and reviewer operations. `mutation` owns branch, tag,
+file, commit-action and MR-rebase writes with explicit branch/SHA guards.
+`local_git` owns checkout, selected identity authorization and bounded push
+refresh; `provision` owns namespace selection and create-project receipts.
+
+Test fixtures in `src/provider/tests.rs` and `src/provider/read/tests.rs`
+exercise encoded project/namespace routes, Panel account-resolution
+wire contracts, selected credentials, job-token isolation, HTTP rejections,
+public fallback and immutable results. Operation-local tests cover strict
+input/path validation. Provider-independent DTOs, Git publishing, local Git
+safety and transport policy remain in `shared/git` and `shared/hand-core`.
+Every source refactor must retain upstream request/response semantics and
+never retry an ambiguous GitLab mutation automatically.
 
 ## Native runtime and tests
 

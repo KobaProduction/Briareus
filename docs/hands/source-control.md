@@ -1,14 +1,14 @@
 # GitHub and GitLab Hands
 
-> **Pending coordinated #594 release:** Tambov's GitHub/GitLab accounts and
-> policy records have been migrated to owner-local PostgreSQL tables, and the
-> feature branch resolves both directly. This source is not yet merged into
-> shared `v1` (which auto-deploys both Tambov and Morshansk). Keep legacy rows
-> until the owner Hands and admin clients are accepted on both nodes.
+The GitHub and GitLab Hands resolve accounts and policies from their own
+PostgreSQL owner schemas. Control Panel UI/API are optional administration
+clients, not MCP authorization services. The #594 owner cutover is part of
+shared `v1`; the remaining cold-start acceptance caveat is documented by
+[core runtime](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07).
 
 **Catalog:** `github`, `gitlab`. **Sources:** [GitHub](../../services/hands/svc/github/README.md), [GitLab](../../services/hands/svc/gitlab/README.md).
 
-The source-control providers expose independent MCP surfaces at `/svc/github/mcp` and `/svc/gitlab/mcp`. In the feature branch, named accounts, credentials and durable Git operation
+The source-control providers expose independent MCP surfaces at `/svc/github/mcp` and `/svc/gitlab/mcp`. Named accounts, credentials and durable Git operation
 policy are owned by each Hand's PostgreSQL schema. Control Panel API is an
 optional authenticated administrative client; Hands enforce provider
 permissions at invocation time without querying the Panel. A tool's presence or an account's declared capabilities does not grant permission.

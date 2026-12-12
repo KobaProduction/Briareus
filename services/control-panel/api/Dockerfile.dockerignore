@@ -36,10 +36,10 @@
 !shared/hand-core/Cargo.toml
 !shared/hand-core/src/
 !shared/hand-core/src/**
-!shared/owner-accounts/
-!shared/owner-accounts/Cargo.toml
-!shared/owner-accounts/src/
-!shared/owner-accounts/src/**
+!shared/provider-accounts/
+!shared/provider-accounts/Cargo.toml
+!shared/provider-accounts/src/
+!shared/provider-accounts/src/**
 !services/
 !services/control-panel/
 !services/control-panel/api/

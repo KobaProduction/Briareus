@@ -12,7 +12,7 @@ use briareus_hand_core::{
     DiscoveryConfig, DiscoveryRegistry, HandError, ServiceIdentity, Telemetry, TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
-use briareus_owner_accounts::{Owner, OwnerStore, owner_accounts_router};
+use briareus_provider_accounts::{ProviderAccountStore, ProviderHand, provider_accounts_router};
 use rmcp::{
     Json, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -88,7 +88,7 @@ fn output(result: Result<Value, HandError>) -> Result<Json<OutputEnvelope>, Stri
 
 #[derive(Clone)]
 pub struct GrafanaHand {
-    api: Arc<GrafanaApi<OwnerStore>>,
+    api: Arc<GrafanaApi<ProviderAccountStore>>,
     telemetry: Telemetry,
     tool_router: ToolRouter<Self>,
     policy: crate::policy_store::PolicyStore,
@@ -98,7 +98,7 @@ pub struct GrafanaHand {
 #[tool_router(router = tool_router)]
 impl GrafanaHand {
     fn new(
-        api: GrafanaApi<OwnerStore>,
+        api: GrafanaApi<ProviderAccountStore>,
         telemetry: Telemetry,
         policy: crate::policy_store::PolicyStore,
     ) -> Result<Self, HandError> {
@@ -3921,8 +3921,8 @@ fn router(server: GrafanaHand, settings: PrivateMcpSettings, environment: String
 pub async fn run() -> anyhow::Result<()> {
     // Intentionally no fallback to guest privileges or a baked-in service token.
     let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
-    let directory = OwnerStore::from_env(Owner::Grafana).await?;
-    let owner_management = owner_accounts_router(directory.clone(), &token)?;
+    let directory = ProviderAccountStore::from_env(ProviderHand::Grafana).await?;
+    let owner_management = provider_accounts_router(directory.clone(), &token)?;
     // Reuse provider HTTP connection pools only after every account lookup;
     // zero disables pooling. Bounded to avoid uncontrolled per-account memory.
     let configured_capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();

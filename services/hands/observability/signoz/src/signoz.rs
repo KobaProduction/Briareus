@@ -1,7 +1,7 @@
 //! Native SigNoz query implementation, deliberately independent of the MCP transport.
 //! Request shapes implement the SigNoz provider contract.
 use briareus_hand_core::{AccountDirectory, HandError, ProviderHttpCache};
-use briareus_owner_accounts::OwnerStore;
+use briareus_provider_accounts::ProviderAccountStore;
 use chrono::DateTime;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -71,7 +71,7 @@ type DeliveryAttemptRegistry =
 pub struct SigNozApi<D> {
     directory: D,
     http_clients: ProviderHttpCache,
-    owner_policy: Option<OwnerStore>,
+    owner_policy: Option<ProviderAccountStore>,
     test_attempts: DeliveryAttemptRegistry,
 }
 
@@ -87,7 +87,7 @@ impl<D: AccountDirectory> SigNozApi<D> {
 
     /// The deployed SigNoz Hand evaluates alerts against durable owner policy.
     /// A stopped Control Panel cannot disable or implicitly authorize writes.
-    pub fn with_owner_policy(mut self, store: OwnerStore) -> Self {
+    pub fn with_owner_policy(mut self, store: ProviderAccountStore) -> Self {
         self.owner_policy = Some(store);
         self
     }
