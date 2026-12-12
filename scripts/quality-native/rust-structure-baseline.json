@@ -403,18 +403,6 @@
       "max_nesting": 1,
       "args": 4
     },
-    "shared/hand-core/src/download.rs::public_ip#0": {
-      "lines": 28,
-      "branch_score": 24,
-      "max_nesting": 1,
-      "args": 1
-    },
-    "shared/hand-core/src/http.rs::JsonHttp::post_sse#0": {
-      "lines": 68,
-      "branch_score": 29,
-      "max_nesting": 5,
-      "args": 5
-    },
     "shared/hand-core/src/telemetry.rs::Telemetry::record_outcome_core#0": {
       "lines": 205,
       "branch_score": 23,

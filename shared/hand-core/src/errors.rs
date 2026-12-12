@@ -124,6 +124,24 @@ impl HandError {
 mod tests {
     use super::*;
     #[test]
+    fn unknown_provider_failures_are_not_caller_rejections() {
+        for error in [
+            HandError::UpstreamStatus(400),
+            HandError::UpstreamStatus(301),
+            HandError::UpstreamStatus(429),
+            HandError::UpstreamStatus(503),
+            HandError::Transport,
+            HandError::InvalidResponse,
+            HandError::Configuration,
+            HandError::MissingToken,
+            HandError::Runtime("local failure"),
+        ] {
+            assert!(!error.provider_rejection().is_caller_rejection());
+        }
+        assert!(HandError::Invalid("bad request".into()).is_caller_rejection());
+    }
+
+    #[test]
     fn only_explicit_provider_rejections_are_expected() {
         for original in [
             HandError::Unauthorized,
@@ -142,19 +160,5 @@ mod tests {
                     .is_caller_rejection()
             );
         }
-        for error in [
-            HandError::UpstreamStatus(400),
-            HandError::UpstreamStatus(301),
-            HandError::UpstreamStatus(429),
-            HandError::UpstreamStatus(503),
-            HandError::Transport,
-            HandError::InvalidResponse,
-            HandError::Configuration,
-            HandError::MissingToken,
-            HandError::Runtime("local failure"),
-        ] {
-            assert!(!error.provider_rejection().is_caller_rejection());
-        }
-        assert!(HandError::Invalid("bad request".into()).is_caller_rejection());
     }
 }
