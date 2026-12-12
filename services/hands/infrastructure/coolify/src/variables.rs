@@ -47,12 +47,15 @@ fn mask(s: &str) -> String {
     format!("{first}{}{last}", "*".repeat((count - 4).min(32)))
 }
 
-pub fn summary(row: &Value, masked: bool, is_shared: bool) -> Value {
-    let mut result = crate::api::project(row, METADATA);
-    let value = available(row);
-    result["configured"] = json!(value.map(|s| !s.is_empty()));
-    result["value_length"] = json!(value.map(|s| s.chars().count()));
-    result["value_status"] = json!(if locked(row) {
+#[derive(Clone, Copy)]
+pub enum SummaryView {
+    Application,
+    SharedStatus,
+    SharedMasked,
+}
+
+fn value_status(row: &Value, value: Option<&str>) -> &'static str {
+    if locked(row) {
         "locked"
     } else {
         match value {
@@ -60,11 +63,19 @@ pub fn summary(row: &Value, masked: bool, is_shared: bool) -> Value {
             Some("") => "empty",
             Some(_) => "configured",
         }
-    });
-    if masked {
+    }
+}
+
+pub fn summary(row: &Value, view: SummaryView) -> Value {
+    let mut result = crate::api::project(row, METADATA);
+    let value = available(row);
+    result["configured"] = json!(value.map(|value| !value.is_empty()));
+    result["value_length"] = json!(value.map(|value| value.chars().count()));
+    result["value_status"] = json!(value_status(row, value));
+    if matches!(view, SummaryView::SharedMasked) {
         result["masked_value"] = json!(value.map(mask));
     }
-    if is_shared {
+    if !matches!(view, SummaryView::Application) {
         result["is_shared"] = json!(true);
     }
     result
@@ -120,6 +131,27 @@ pub struct Confirmations {
     capacity: usize,
 }
 
+pub struct ReadConfirmation<'a> {
+    pub account: &'a ResolvedAccount,
+    pub application: &'a str,
+    pub key: &'a str,
+    pub token: &'a str,
+    pub confirmed: bool,
+    pub purpose: &'a str,
+}
+
+fn validate_read_confirmation(request: &ReadConfirmation<'_>) -> Result<(), HandError> {
+    if !request.confirmed {
+        return Err(invalid("Explicit permission confirmation is required"));
+    }
+    if !(12..=500).contains(&request.purpose.trim().chars().count()) {
+        return Err(invalid(
+            "Provide a specific 12-500 character purpose before reading",
+        ));
+    }
+    Ok(())
+}
+
 impl Confirmations {
     pub fn new(ttl: u64, capacity: usize) -> anyhow::Result<Self> {
         anyhow::ensure!(
@@ -153,31 +185,16 @@ impl Confirmations {
         );
         Ok(challenge)
     }
-    pub fn consume(
-        &self,
-        a: &ResolvedAccount,
-        app: &str,
-        key: &str,
-        token: &str,
-        confirmed: bool,
-        purpose: &str,
-    ) -> Result<(), HandError> {
-        if !confirmed {
-            return Err(invalid("Explicit permission confirmation is required"));
-        }
-        if !(12..=500).contains(&purpose.trim().chars().count()) {
-            return Err(invalid(
-                "Provide a specific 12-500 character purpose before reading",
-            ));
-        }
+    pub fn consume(&self, request: &ReadConfirmation<'_>) -> Result<(), HandError> {
+        validate_read_confirmation(request)?;
         let grant = self
             .pending
             .lock()
             .map_err(|_| HandError::Configuration)?
-            .remove(token)
-            .filter(|p| p.expires > Instant::now())
+            .remove(request.token)
+            .filter(|pending| pending.expires > Instant::now())
             .ok_or_else(|| invalid("Read confirmation is invalid, expired or already used"))?;
-        if grant.scope != Scope::new(a, app, key) {
+        if grant.scope != Scope::new(request.account, request.application, request.key) {
             return Err(invalid(
                 "Read confirmation is not valid for this account, application and key",
             ));
@@ -199,7 +216,11 @@ mod tests {
             json!({"value":"******"}),
         ] {
             assert!(local_value(&row).is_err());
-            assert!(summary(&row, false, false).get("value").is_none());
+            assert!(
+                summary(&row, SummaryView::Application)
+                    .get("value")
+                    .is_none()
+            );
         }
         assert_eq!(mask("short"), "*****");
         assert_eq!(mask("ab1234cd"), "ab****cd");

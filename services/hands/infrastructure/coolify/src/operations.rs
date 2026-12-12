@@ -1,5 +1,10 @@
 //! Explicit, strictly typed MCP operation boundary.
-use crate::api::{CoolifyApi, LogWindow, ResourceKind, RuntimeResource};
+use crate::api::{
+    CoolifyApi, DeployRequest, LogWindow, ResourceKind, RestartRequest, RuntimeResource,
+    SharedVariableQuery,
+};
+use crate::variables::ReadConfirmation;
+use briareus_hand_core::ResolvedAccount;
 use briareus_hand_core::{AccountDirectory, HandError};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -212,39 +217,155 @@ pub enum Operation {
     #[serde(rename = "coolify_get_deployment_logs")]
     GetDeploymentLogs(GetDeploymentLogsArgs),
 }
+fn log_window(lines: i64, show_timestamps: bool, offset: Option<i64>, max_chars: i64) -> LogWindow {
+    LogWindow {
+        lines,
+        show_timestamps,
+        offset,
+        max_chars,
+    }
+}
+
+impl SharedVariablesArgs {
+    fn selection(&self) -> SharedVariableQuery<'_> {
+        SharedVariableQuery {
+            scope: &self.scope,
+            project_id: &self.project_uuid,
+            environment_id: &self.environment_uuid,
+            server_id: &self.server_uuid,
+            mode: &self.mode,
+        }
+    }
+}
+
+impl ConfirmApplicationVariableReadArgs {
+    fn confirmation<'a>(&'a self, account: &'a ResolvedAccount) -> ReadConfirmation<'a> {
+        ReadConfirmation {
+            account,
+            application: &self.application_uuid,
+            key: &self.key,
+            token: &self.confirmation_token,
+            confirmed: self.permission_confirmed,
+            purpose: &self.purpose,
+        }
+    }
+}
+
+impl GetApplicationLogsArgs {
+    fn resource(&self) -> RuntimeResource<'_> {
+        RuntimeResource::Application(&self.application_uuid, &self.service_name)
+    }
+    fn window(&self) -> LogWindow {
+        log_window(
+            self.lines,
+            self.show_timestamps,
+            self.offset,
+            self.max_chars,
+        )
+    }
+}
+
+impl GetServiceLogsArgs {
+    fn resource(&self) -> RuntimeResource<'_> {
+        RuntimeResource::Service(&self.service_uuid, &self.sub_service_name)
+    }
+    fn window(&self) -> LogWindow {
+        log_window(
+            self.lines,
+            self.show_timestamps,
+            self.offset,
+            self.max_chars,
+        )
+    }
+}
+
+impl RestartApplicationArgs {
+    fn request(&self) -> RestartRequest<'_> {
+        RestartRequest {
+            resource: ResourceKind::Application,
+            uuid: &self.application_uuid,
+            confirmed: self.confirm,
+            pull_latest: false,
+        }
+    }
+}
+
+impl RestartServiceArgs {
+    fn request(&self) -> RestartRequest<'_> {
+        RestartRequest {
+            resource: ResourceKind::Service,
+            uuid: &self.service_uuid,
+            confirmed: self.confirm,
+            pull_latest: self.pull_latest,
+        }
+    }
+}
+
+impl DeployApplicationArgs {
+    fn request(&self) -> DeployRequest<'_> {
+        DeployRequest {
+            resource: ResourceKind::Application,
+            uuid: &self.application_uuid,
+            confirmed: self.confirm,
+            force_rebuild: self.force_rebuild,
+        }
+    }
+}
+
+impl DeployServiceArgs {
+    fn request(&self) -> DeployRequest<'_> {
+        DeployRequest {
+            resource: ResourceKind::Service,
+            uuid: &self.service_uuid,
+            confirmed: self.confirm,
+            force_rebuild: self.force_rebuild,
+        }
+    }
+}
+
 impl Operation {
     pub fn parse(name: &str, arguments: Value) -> Result<Self, HandError> {
         serde_json::from_value(json!({"tool":name,"arguments":arguments}))
             .map_err(|_| HandError::Invalid("invalid tool name or arguments".into()))
     }
-    pub fn account_id(&self) -> &str {
+    fn read_account_id(&self) -> Option<&str> {
         match self {
-            Self::ReadProjectWorkflow(_) => "",
-            Self::Sources(_) => "",
-            Self::Connection(p) => &p.account_id,
-            Self::CurrentTeam(p) => &p.account_id,
-            Self::ListServers(p) => &p.account_id,
-            Self::ServerResources(p) => &p.account_id,
-            Self::ListApplications(p) => &p.account_id,
-            Self::ListServices(p) => &p.account_id,
-            Self::GetService(p) => &p.account_id,
-            Self::GetApplication(p) => &p.account_id,
-            Self::ApplicationStorages(p) => &p.account_id,
-            Self::ApplicationVariables(p) => &p.account_id,
-            Self::SharedVariables(p) => &p.account_id,
-            Self::PrepareApplicationVariableRead(p) => &p.account_id,
-            Self::ConfirmApplicationVariableRead(p) => &p.account_id,
-            Self::GetApplicationLogs(p) => &p.account_id,
-            Self::GetServiceLogs(p) => &p.account_id,
-            Self::RestartApplication(p) => &p.account_id,
-            Self::RestartService(p) => &p.account_id,
-            Self::DeployApplication(p) => &p.account_id,
-            Self::DeployService(p) => &p.account_id,
-            Self::ListDeployments(p) => &p.account_id,
-            Self::ListApplicationDeployments(p) => &p.account_id,
-            Self::GetDeployment(p) => &p.account_id,
-            Self::GetDeploymentLogs(p) => &p.account_id,
+            Self::Connection(p)
+            | Self::CurrentTeam(p)
+            | Self::ListServers(p)
+            | Self::ListApplications(p)
+            | Self::ListServices(p)
+            | Self::ListDeployments(p) => Some(&p.account_id),
+            Self::GetApplication(p) | Self::GetDeployment(p) => Some(&p.account_id),
+            Self::ApplicationStorages(p)
+            | Self::ApplicationVariables(p)
+            | Self::ListApplicationDeployments(p) => Some(&p.account_id),
+            Self::ServerResources(p) => Some(&p.account_id),
+            Self::GetService(p) => Some(&p.account_id),
+            _ => None,
         }
+    }
+
+    fn privileged_account_id(&self) -> Option<&str> {
+        match self {
+            Self::SharedVariables(p) => Some(&p.account_id),
+            Self::PrepareApplicationVariableRead(p) => Some(&p.account_id),
+            Self::ConfirmApplicationVariableRead(p) => Some(&p.account_id),
+            Self::GetApplicationLogs(p) => Some(&p.account_id),
+            Self::GetServiceLogs(p) => Some(&p.account_id),
+            Self::RestartApplication(p) => Some(&p.account_id),
+            Self::RestartService(p) => Some(&p.account_id),
+            Self::DeployApplication(p) => Some(&p.account_id),
+            Self::DeployService(p) => Some(&p.account_id),
+            Self::GetDeploymentLogs(p) => Some(&p.account_id),
+            _ => None,
+        }
+    }
+
+    fn account_id(&self) -> Result<&str, HandError> {
+        self.read_account_id()
+            .or_else(|| self.privileged_account_id())
+            .ok_or_else(|| HandError::Invalid("invalid tool name or arguments".into()))
     }
     pub fn wrapped(&self) -> bool {
         matches!(
@@ -273,6 +394,115 @@ impl Operation {
             _ => "read",
         }
     }
+    async fn inventory<D: AccountDirectory>(
+        &self,
+        api: &CoolifyApi<D>,
+        account: &ResolvedAccount,
+    ) -> Option<Result<Value, HandError>> {
+        match self {
+            Self::Connection(_) => Some(Ok(api.connection(account))),
+            Self::CurrentTeam(_) => Some(api.current_team(account).await),
+            Self::ListServers(_) => Some(api.servers(account).await),
+            Self::ServerResources(p) => Some(api.server_resources(account, &p.server_uuid).await),
+            Self::ListApplications(_) => Some(api.applications(account).await),
+            Self::ListServices(_) => Some(api.services(account).await),
+            Self::GetService(p) => Some(api.service(account, &p.service_uuid).await),
+            Self::GetApplication(p) => Some(api.application(account, &p.uuid).await),
+            Self::ApplicationStorages(p) => {
+                Some(api.application_storages(account, &p.application_uuid).await)
+            }
+            _ => None,
+        }
+    }
+
+    async fn variable_operations<D: AccountDirectory>(
+        &self,
+        api: &CoolifyApi<D>,
+        account: &ResolvedAccount,
+    ) -> Option<Result<Value, HandError>> {
+        match self {
+            Self::ApplicationVariables(p) => Some(
+                api.application_variables(account, &p.application_uuid)
+                    .await,
+            ),
+            Self::SharedVariables(p) => Some(api.shared_variables(account, p.selection()).await),
+            Self::PrepareApplicationVariableRead(p) => {
+                Some(api.prepare_read(account, &p.application_uuid, &p.key).await)
+            }
+            Self::ConfirmApplicationVariableRead(p) => {
+                Some(api.confirm_read(&p.confirmation(account)).await)
+            }
+            _ => None,
+        }
+    }
+
+    async fn log_operations<D: AccountDirectory>(
+        &self,
+        api: &CoolifyApi<D>,
+        account: &ResolvedAccount,
+    ) -> Option<Result<Value, HandError>> {
+        match self {
+            Self::GetApplicationLogs(p) => {
+                Some(api.runtime_logs(account, p.resource(), p.window()).await)
+            }
+            Self::GetServiceLogs(p) => {
+                Some(api.runtime_logs(account, p.resource(), p.window()).await)
+            }
+            _ => None,
+        }
+    }
+
+    async fn mutation_operations<D: AccountDirectory>(
+        &self,
+        api: &CoolifyApi<D>,
+        account: &ResolvedAccount,
+    ) -> Option<Result<Value, HandError>> {
+        match self {
+            Self::RestartApplication(p) => Some(api.restart(account, p.request()).await),
+            Self::RestartService(p) => Some(api.restart(account, p.request()).await),
+            Self::DeployApplication(p) => Some(api.deploy(account, p.request()).await),
+            Self::DeployService(p) => Some(api.deploy(account, p.request()).await),
+            _ => None,
+        }
+    }
+
+    async fn deployment_operations<D: AccountDirectory>(
+        &self,
+        api: &CoolifyApi<D>,
+        account: &ResolvedAccount,
+    ) -> Option<Result<Value, HandError>> {
+        match self {
+            Self::ListDeployments(_) => Some(api.deployments(account).await),
+            Self::ListApplicationDeployments(p) => Some(
+                api.application_deployments(account, &p.application_uuid)
+                    .await,
+            ),
+            Self::GetDeployment(p) => Some(api.deployment(account, &p.uuid).await),
+            Self::GetDeploymentLogs(p) => Some(
+                api.deployment_logs(account, &p.uuid, p.offset, p.max_chars)
+                    .await,
+            ),
+            _ => None,
+        }
+    }
+
+    async fn read_operations<D: AccountDirectory>(
+        &self,
+        api: &CoolifyApi<D>,
+        account: &ResolvedAccount,
+    ) -> Option<Result<Value, HandError>> {
+        if let Some(result) = self.inventory(api, account).await {
+            return Some(result);
+        }
+        if let Some(result) = self.variable_operations(api, account).await {
+            return Some(result);
+        }
+        if let Some(result) = self.log_operations(api, account).await {
+            return Some(result);
+        }
+        self.deployment_operations(api, account).await
+    }
+
     pub async fn execute<D: AccountDirectory>(
         &self,
         api: &CoolifyApi<D>,
@@ -282,128 +512,13 @@ impl Operation {
             Self::Sources(_) => return api.sources().await,
             _ => {}
         }
-        let account = api.resolve(self.account_id()).await?;
-        match self {
-            Self::ReadProjectWorkflow(_) => Ok(json!(crate::mcp::SKILL)),
-            Self::Sources(_) => api.sources().await,
-            Self::Connection(_) => Ok(api.connection(&account)),
-            Self::CurrentTeam(_) => api.current_team(&account).await,
-            Self::ListServers(_) => api.servers(&account).await,
-            Self::ServerResources(p) => api.server_resources(&account, &p.server_uuid).await,
-            Self::ListApplications(_) => api.applications(&account).await,
-            Self::ListServices(_) => api.services(&account).await,
-            Self::GetService(p) => api.service(&account, &p.service_uuid).await,
-            Self::GetApplication(p) => api.application(&account, &p.uuid).await,
-            Self::ApplicationStorages(p) => {
-                api.application_storages(&account, &p.application_uuid)
-                    .await
-            }
-            Self::ApplicationVariables(p) => {
-                api.application_variables(&account, &p.application_uuid)
-                    .await
-            }
-            Self::SharedVariables(p) => {
-                api.shared_variables(
-                    &account,
-                    &p.scope,
-                    &p.project_uuid,
-                    &p.environment_uuid,
-                    &p.server_uuid,
-                    &p.mode,
-                )
-                .await
-            }
-            Self::PrepareApplicationVariableRead(p) => {
-                api.prepare_read(&account, &p.application_uuid, &p.key)
-                    .await
-            }
-            Self::ConfirmApplicationVariableRead(p) => {
-                api.confirm_read(
-                    &account,
-                    &p.application_uuid,
-                    &p.key,
-                    &p.confirmation_token,
-                    p.permission_confirmed,
-                    &p.purpose,
-                )
-                .await
-            }
-            Self::GetApplicationLogs(p) => {
-                api.runtime_logs(
-                    &account,
-                    RuntimeResource::Application(&p.application_uuid, &p.service_name),
-                    LogWindow {
-                        lines: p.lines,
-                        show_timestamps: p.show_timestamps,
-                        offset: p.offset,
-                        max_chars: p.max_chars,
-                    },
-                )
-                .await
-            }
-            Self::GetServiceLogs(p) => {
-                api.runtime_logs(
-                    &account,
-                    RuntimeResource::Service(&p.service_uuid, &p.sub_service_name),
-                    LogWindow {
-                        lines: p.lines,
-                        show_timestamps: p.show_timestamps,
-                        offset: p.offset,
-                        max_chars: p.max_chars,
-                    },
-                )
-                .await
-            }
-            Self::RestartApplication(p) => {
-                api.restart(
-                    &account,
-                    ResourceKind::Application,
-                    &p.application_uuid,
-                    p.confirm,
-                    false,
-                )
-                .await
-            }
-            Self::RestartService(p) => {
-                api.restart(
-                    &account,
-                    ResourceKind::Service,
-                    &p.service_uuid,
-                    p.confirm,
-                    p.pull_latest,
-                )
-                .await
-            }
-            Self::DeployApplication(p) => {
-                api.deploy(
-                    &account,
-                    ResourceKind::Application,
-                    &p.application_uuid,
-                    p.confirm,
-                    p.force_rebuild,
-                )
-                .await
-            }
-            Self::DeployService(p) => {
-                api.deploy(
-                    &account,
-                    ResourceKind::Service,
-                    &p.service_uuid,
-                    p.confirm,
-                    p.force_rebuild,
-                )
-                .await
-            }
-            Self::ListDeployments(_) => api.deployments(&account).await,
-            Self::ListApplicationDeployments(p) => {
-                api.application_deployments(&account, &p.application_uuid)
-                    .await
-            }
-            Self::GetDeployment(p) => api.deployment(&account, &p.uuid).await,
-            Self::GetDeploymentLogs(p) => {
-                api.deployment_logs(&account, &p.uuid, p.offset, p.max_chars)
-                    .await
-            }
+        let account = api.resolve(self.account_id()?).await?;
+        if let Some(result) = self.read_operations(api, &account).await {
+            return result;
         }
+        if let Some(result) = self.mutation_operations(api, &account).await {
+            return result;
+        }
+        Err(HandError::Invalid("invalid tool name or arguments".into()))
     }
 }

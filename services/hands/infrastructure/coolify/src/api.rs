@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::{
     logs,
-    variables::{self, Confirmations},
+    variables::{self, Confirmations, ReadConfirmation},
 };
 
 const APPLICATION: &str = "uuid name description status container_present server_status git_repository git_branch git_commit_sha build_pack dockerfile_location docker_compose_location base_directory environment_id destination_id source_id compose_parsing_version is_raw_compose_deployment_enabled include_source_commit_in_build inject_build_args_to_dockerfile disable_build_cache is_git_shallow_clone_enabled is_git_submodules_enabled is_git_lfs_enabled watch_paths ports_exposes fqdn restart_count restart_limit_reached last_online_at last_restart_at last_restart_type created_at updated_at";
@@ -118,6 +118,180 @@ pub struct CoolifyApi<D> {
     clients: ProviderHttpCache,
     confirmations: Confirmations,
 }
+pub struct SharedVariableQuery<'a> {
+    pub scope: &'a str,
+    pub project_id: &'a str,
+    pub environment_id: &'a str,
+    pub server_id: &'a str,
+    pub mode: &'a str,
+}
+
+pub struct RestartRequest<'a> {
+    pub resource: ResourceKind,
+    pub uuid: &'a str,
+    pub confirmed: bool,
+    pub pull_latest: bool,
+}
+
+pub struct DeployRequest<'a> {
+    pub resource: ResourceKind,
+    pub uuid: &'a str,
+    pub confirmed: bool,
+    pub force_rebuild: bool,
+}
+
+fn coolify_http(account: &ResolvedAccount) -> Result<JsonHttp, HandError> {
+    let mut headers = HeaderMap::new();
+    headers.insert(USER_AGENT, HeaderValue::from_static("briareus-coolify"));
+    JsonHttp::with_headers(
+        &account.base_url,
+        "Authorization",
+        &format!("Bearer {}", account.credential),
+        account.verify_tls,
+        account.ca_cert_pem.as_deref(),
+        headers,
+    )
+    .map(|client| client.with_provider_scope("coolify"))
+}
+
+fn projected_storage_rows(raw: &Value, key: &str, kind: &str) -> Result<Value, HandError> {
+    Ok(Value::Array(
+        rows(&raw[key])?
+            .iter()
+            .map(|row| merge(project(row, STORAGE), json!({"type":kind})))
+            .collect(),
+    ))
+}
+
+fn storage_inventory(raw: &Value, application: &str) -> Result<Value, HandError> {
+    object(raw)?;
+    let persistent = projected_storage_rows(raw, "persistent_storages", "persistent")?;
+    let files = projected_storage_rows(raw, "file_storages", "file")?;
+    let count = rows(&persistent)?.len() + rows(&files)?.len();
+    Ok(json!({
+        "application_uuid":application, "count":count, "contents_exposed":false,
+        "host_paths_exposed":false, "persistent_storages":persistent, "file_storages":files,
+    }))
+}
+
+fn shared_variable_items(raw: &Value) -> Result<&[Value], HandError> {
+    let entries = if raw.is_object() {
+        raw.get("data")
+            .or_else(|| raw.get("variables"))
+            .ok_or(HandError::InvalidResponse)?
+    } else {
+        raw
+    };
+    rows(entries)
+}
+
+fn shared_variable_view(mode: &str) -> Result<variables::SummaryView, HandError> {
+    match mode {
+        "status" => Ok(variables::SummaryView::SharedStatus),
+        "masked" => Ok(variables::SummaryView::SharedMasked),
+        _ => Err(invalid("mode must be status or masked")),
+    }
+}
+
+fn application_log_route<'a>(
+    id: &'a str,
+    service: &'a str,
+    lines: i64,
+    query: &mut Vec<(&'static str, &'a str)>,
+) -> Result<(&'static str, &'a str, Value), HandError> {
+    let id = identifier(id, "application_uuid")?;
+    if !service.is_empty() {
+        query.push(("service_name", identifier(service, "service_name")?));
+    }
+    Ok((
+        "applications",
+        id,
+        json!({"application_uuid":id,"service_name":if service.is_empty(){None}else{Some(service)},"lines_requested":lines}),
+    ))
+}
+
+fn service_log_route<'a>(
+    id: &'a str,
+    component: &'a str,
+    lines: i64,
+    query: &mut Vec<(&'static str, &'a str)>,
+) -> Result<(&'static str, &'a str, Value), HandError> {
+    let id = identifier(id, "service_uuid")?;
+    query.insert(
+        0,
+        (
+            "sub_service_name",
+            identifier(component, "sub_service_name")?,
+        ),
+    );
+    Ok((
+        "services",
+        id,
+        json!({"service_uuid":id,"sub_service_name":component,"lines_requested":lines}),
+    ))
+}
+
+fn log_route<'a>(
+    resource: RuntimeResource<'a>,
+    lines: i64,
+    query: &mut Vec<(&'static str, &'a str)>,
+) -> Result<(&'static str, &'a str, Value), HandError> {
+    match resource {
+        RuntimeResource::Application(id, service) => {
+            application_log_route(id, service, lines, query)
+        }
+        RuntimeResource::Service(id, component) => service_log_route(id, component, lines, query),
+    }
+}
+
+fn restart_query(resource: ResourceKind, pull_latest: bool) -> Vec<(&'static str, &'static str)> {
+    if resource == ResourceKind::Service {
+        vec![("latest", bool_str(pull_latest))]
+    } else {
+        vec![]
+    }
+}
+
+fn deploy_projection(
+    raw: &Value,
+    request: &DeployRequest<'_>,
+    id: &str,
+) -> Result<Value, HandError> {
+    let deployments = projected_rows(&raw["deployments"], "resource_uuid deployment_uuid message")?;
+    let operation = if request.resource == ResourceKind::Service {
+        "deploy_service"
+    } else {
+        "deploy"
+    };
+    let mut result = json!({"deployments":deployments,
+        "operation":operation,"state":"submitted","force_rebuild":request.force_rebuild});
+    result[request.resource.field()] = json!(id);
+    Ok(result)
+}
+
+fn restart_projection(raw: &Value, resource: ResourceKind, id: &str, pull_latest: bool) -> Value {
+    let is_service = resource == ResourceKind::Service;
+    let mut projected = project(
+        raw,
+        if is_service {
+            "message"
+        } else {
+            "message deployment_uuid"
+        },
+    );
+    projected[resource.field()] = json!(id);
+    projected["operation"] = json!(if is_service {
+        "restart_service"
+    } else {
+        "restart"
+    });
+    projected["state"] = json!("submitted");
+    if is_service {
+        projected["pull_latest"] = json!(pull_latest);
+    }
+    projected
+}
+
 impl<D: AccountDirectory> CoolifyApi<D> {
     pub fn new(directory: D, capacity: usize, confirmations: Confirmations) -> Self {
         Self {
@@ -161,21 +335,11 @@ impl<D: AccountDirectory> CoolifyApi<D> {
         path: &[&str],
         query: &[(&str, &str)],
     ) -> Result<Value, HandError> {
-        let client = self.clients.get_or_create_with(a, "coolify-rest", || {
-            let mut headers = HeaderMap::new();
-            headers.insert(USER_AGENT, HeaderValue::from_static("briareus-coolify"));
-            JsonHttp::with_headers(
-                &a.base_url,
-                "Authorization",
-                &format!("Bearer {}", a.credential),
-                a.verify_tls,
-                a.ca_cert_pem.as_deref(),
-                headers,
-            )
-            .map(|c| c.with_provider_scope("coolify"))
-        })?;
+        let client = self
+            .clients
+            .get_or_create_with(a, "coolify-rest", || coolify_http(a))?;
         let mut segments = vec![ApiSegment::Literal("api"), ApiSegment::Literal("v1")];
-        segments.extend(path.iter().map(|p| ApiSegment::Opaque(p)));
+        segments.extend(path.iter().map(|part| ApiSegment::Opaque(part)));
         Ok(client
             .json_response(method, &segments, query, None)
             .await?
@@ -249,24 +413,7 @@ impl<D: AccountDirectory> CoolifyApi<D> {
         id: &str,
     ) -> Result<Value, HandError> {
         let raw = self.get(a, &["applications", id, "storages"], &[]).await?;
-        object(&raw)?;
-        let mut result = json!({"application_uuid":id,"count":0,"contents_exposed":false,"host_paths_exposed":false});
-        let mut count = 0;
-        for (key, kind) in [
-            ("persistent_storages", "persistent"),
-            ("file_storages", "file"),
-        ] {
-            let entries = rows(&raw[key])?;
-            count += entries.len();
-            result[key] = Value::Array(
-                entries
-                    .iter()
-                    .map(|row| merge(project(row, STORAGE), json!({"type":kind})))
-                    .collect(),
-            );
-        }
-        result["count"] = json!(count);
-        Ok(result)
+        storage_inventory(&raw, id)
     }
     async fn env_rows(&self, a: &ResolvedAccount, id: &str) -> Result<Value, HandError> {
         let id = identifier(id, "application_uuid")?;
@@ -282,7 +429,7 @@ impl<D: AccountDirectory> CoolifyApi<D> {
         let raw = self.env_rows(a, id).await?;
         let mut list = rows(&raw)?
             .iter()
-            .map(|v| variables::summary(v, false, false))
+            .map(|row| variables::summary(row, variables::SummaryView::Application))
             .collect::<Vec<_>>();
         sort_variables(&mut list);
         Ok(
@@ -292,33 +439,24 @@ impl<D: AccountDirectory> CoolifyApi<D> {
     pub async fn shared_variables(
         &self,
         a: &ResolvedAccount,
-        scope: &str,
-        project_id: &str,
-        environment_id: &str,
-        server_id: &str,
-        mode: &str,
+        selection: SharedVariableQuery<'_>,
     ) -> Result<Value, HandError> {
-        let masked = match mode {
-            "status" => false,
-            "masked" => true,
-            _ => return Err(invalid("mode must be status or masked")),
-        };
-        let path = shared_path(scope, project_id, environment_id, server_id)?;
+        let view = shared_variable_view(selection.mode)?;
+        let path = shared_path(
+            selection.scope,
+            selection.project_id,
+            selection.environment_id,
+            selection.server_id,
+        )?;
         let raw = self.get(a, &path, &[]).await?;
-        let items = if raw.is_object() {
-            raw.get("data")
-                .or_else(|| raw.get("variables"))
-                .ok_or(HandError::InvalidResponse)?
-        } else {
-            &raw
-        };
-        let mut list = rows(items)?
+        let mut list = shared_variable_items(&raw)?
             .iter()
-            .map(|v| variables::summary(v, masked, true))
+            .map(|row| variables::summary(row, view))
             .collect::<Vec<_>>();
         sort_variables(&mut list);
         Ok(
-            json!({"scope":scope,"count":list.len(),"variables":list,"raw_values_exposed":false,"mode":mode}),
+            json!({"scope":selection.scope,"count":list.len(),"variables":list,
+            "raw_values_exposed":false,"mode":selection.mode}),
         )
     }
     async fn application_variable(
@@ -355,21 +493,16 @@ impl<D: AccountDirectory> CoolifyApi<D> {
             json!({"application_uuid":id,"key":key,"confirmation_token":token,"expires_in_seconds":self.confirmations.ttl,"status":"separate_confirmation_required","permission_required":"Coolify read:sensitive and independent operator authority","value_exposed":false}),
         )
     }
-    pub async fn confirm_read(
-        &self,
-        a: &ResolvedAccount,
-        id: &str,
-        key: &str,
-        token: &str,
-        confirmed: bool,
-        purpose: &str,
-    ) -> Result<Value, HandError> {
-        self.confirmations
-            .consume(a, id, key, token, confirmed, purpose)?;
-        let row = self.application_variable(a, id, key).await?;
+    pub async fn confirm_read(&self, request: &ReadConfirmation<'_>) -> Result<Value, HandError> {
+        self.confirmations.consume(request)?;
+        let row = self
+            .application_variable(request.account, request.application, request.key)
+            .await?;
         let value = variables::local_value(&row)?;
         Ok(
-            json!({"application_uuid":id,"key":key,"value":value,"value_length":value.chars().count(),"read_confirmed":true,"shared_value_exposed":false}),
+            json!({"application_uuid":request.application,"key":request.key,
+            "value":value,"value_length":value.chars().count(),
+            "read_confirmed":true,"shared_value_exposed":false}),
         )
     }
     pub async fn runtime_logs(
@@ -385,34 +518,7 @@ impl<D: AccountDirectory> CoolifyApi<D> {
         let lines = window.lines.to_string();
         let stamps = bool_str(window.show_timestamps);
         let mut query = vec![("lines", lines.as_str()), ("show_timestamps", stamps)];
-        let (kind, id, base) = match resource {
-            RuntimeResource::Application(id, service) => {
-                let id = identifier(id, "application_uuid")?;
-                if !service.is_empty() {
-                    query.push(("service_name", identifier(service, "service_name")?));
-                }
-                (
-                    "applications",
-                    id,
-                    json!({"application_uuid":id,"service_name":if service.is_empty(){None}else{Some(service)},"lines_requested":window.lines}),
-                )
-            }
-            RuntimeResource::Service(id, component) => {
-                let id = identifier(id, "service_uuid")?;
-                query.insert(
-                    0,
-                    (
-                        "sub_service_name",
-                        identifier(component, "sub_service_name")?,
-                    ),
-                );
-                (
-                    "services",
-                    id,
-                    json!({"service_uuid":id,"sub_service_name":component,"lines_requested":window.lines}),
-                )
-            }
-        };
+        let (kind, id, base) = log_route(resource, window.lines, &mut query)?;
         let raw = self
             .get(a, &[kind, id, "logs"], &query)
             .await
@@ -458,66 +564,43 @@ impl<D: AccountDirectory> CoolifyApi<D> {
     }
     pub async fn restart(
         &self,
-        a: &ResolvedAccount,
-        kind: ResourceKind,
-        id: &str,
-        confirm: bool,
-        pull_latest: bool,
+        account: &ResolvedAccount,
+        request: RestartRequest<'_>,
     ) -> Result<Value, HandError> {
-        confirmation(confirm)?;
-        let id = identifier(id, kind.field())?;
-        let query = if kind == ResourceKind::Service {
-            vec![("latest", bool_str(pull_latest))]
-        } else {
-            vec![]
-        };
+        confirmation(request.confirmed)?;
+        let id = identifier(request.uuid, request.resource.field())?;
         let raw = self
-            .request(a, Method::POST, &[kind.path(), id, "restart"], &query)
+            .request(
+                account,
+                Method::POST,
+                &[request.resource.path(), id, "restart"],
+                &restart_query(request.resource, request.pull_latest),
+            )
             .await?;
         object(&raw)?;
-        let mut result = project(
+        Ok(restart_projection(
             &raw,
-            if kind == ResourceKind::Service {
-                "message"
-            } else {
-                "message deployment_uuid"
-            },
-        );
-        result[kind.field()] = json!(id);
-        result["operation"] = json!(if kind == ResourceKind::Service {
-            "restart_service"
-        } else {
-            "restart"
-        });
-        result["state"] = json!("submitted");
-        if kind == ResourceKind::Service {
-            result["pull_latest"] = json!(pull_latest);
-        }
-        Ok(result)
+            request.resource,
+            id,
+            request.pull_latest,
+        ))
     }
     pub async fn deploy(
         &self,
-        a: &ResolvedAccount,
-        kind: ResourceKind,
-        id: &str,
-        confirm: bool,
-        force: bool,
+        account: &ResolvedAccount,
+        request: DeployRequest<'_>,
     ) -> Result<Value, HandError> {
-        confirmation(confirm)?;
-        let id = identifier(id, kind.field())?;
+        confirmation(request.confirmed)?;
+        let id = identifier(request.uuid, request.resource.field())?;
         let raw = self
             .request(
-                a,
+                account,
                 Method::POST,
                 &["deploy"],
-                &[("uuid", id), ("force", bool_str(force))],
+                &[("uuid", id), ("force", bool_str(request.force_rebuild))],
             )
             .await?;
-        let deployments =
-            projected_rows(&raw["deployments"], "resource_uuid deployment_uuid message")?;
-        let mut result = json!({"deployments":deployments,"operation":if kind==ResourceKind::Service{"deploy_service"}else{"deploy"},"state":"submitted","force_rebuild":force});
-        result[kind.field()] = json!(id);
-        Ok(result)
+        deploy_projection(&raw, &request, id)
     }
 }
 
@@ -527,6 +610,27 @@ fn bool_str(value: bool) -> &'static str {
 fn sort_variables(list: &mut [Value]) {
     list.sort_by_key(|v| v["key"].as_str().unwrap_or_default().to_lowercase());
 }
+fn project_scope_path(project: &str) -> Result<Vec<&str>, HandError> {
+    Ok(vec![
+        "projects",
+        identifier(project, "project_uuid")?,
+        "envs",
+    ])
+}
+
+fn environment_scope_path<'a>(
+    project: &'a str,
+    environment: &'a str,
+) -> Result<Vec<&'a str>, HandError> {
+    Ok(vec![
+        "projects",
+        identifier(project, "project_uuid")?,
+        "environments",
+        identifier(environment, "environment_uuid")?,
+        "envs",
+    ])
+}
+
 fn shared_path<'a>(
     scope: &str,
     p: &'a str,
@@ -535,16 +639,8 @@ fn shared_path<'a>(
 ) -> Result<Vec<&'a str>, HandError> {
     match scope {
         "team" if p.is_empty() && e.is_empty() && s.is_empty() => Ok(vec!["team", "envs"]),
-        "project" if e.is_empty() && s.is_empty() => {
-            Ok(vec!["projects", identifier(p, "project_uuid")?, "envs"])
-        }
-        "environment" if s.is_empty() => Ok(vec![
-            "projects",
-            identifier(p, "project_uuid")?,
-            "environments",
-            identifier(e, "environment_uuid")?,
-            "envs",
-        ]),
+        "project" if e.is_empty() && s.is_empty() => project_scope_path(p),
+        "environment" if s.is_empty() => environment_scope_path(p, e),
         "server" if p.is_empty() && e.is_empty() => {
             Ok(vec!["servers", identifier(s, "server_uuid")?, "envs"])
         }

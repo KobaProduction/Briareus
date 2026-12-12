@@ -97,61 +97,107 @@ fn panel_response(
         _ => json_response(404, json!({})),
     }
 }
-fn provider_payload(state: &FixtureState, method: &Method, uri: &Uri) -> Option<Value> {
-    let path = uri.path();
-    if path == "/api/v1/deploy" && *method == Method::POST {
-        let url = reqwest::Url::parse(&format!("http://localhost{uri}")).unwrap();
-        let uuid = url.query_pairs().find(|(k, _)| k == "uuid")?.1;
-        return Some(
-            json!({"deployments":[{"resource_uuid":uuid,"deployment_uuid":"d","secret":"omit-me"}]}),
-        );
-    }
-    if path.ends_with("/restart") && *method == Method::POST {
-        return Some(json!({"message":"queued","deployment_uuid":"d","secret":"omit-me"}));
-    }
-    if *method != Method::GET {
-        return None;
-    }
-    if path == "/api/v1/deployments"
-        && let Some(value) = &state.deployment_list_override
-    {
-        return Some(value.clone());
-    }
-    if path.starts_with("/api/v1/deployments/applications/")
-        && let Some(value) = &state.application_deployments_override
-    {
-        return Some(value.clone());
-    }
-    Some(match path {
-        p if p.ends_with("/envs") => state.env_rows.clone(),
-        p if p.ends_with("/storages") => {
-            json!({"persistent_storages":[{"name":"data","mount_path":"/data","host_path":"omit-me"}],"file_storages":[{"name":"cfg","content":"omit-me"}]})
-        }
-        p if p.ends_with("/logs")
-            || (p.starts_with("/api/v1/deployments/")
-                && !p.starts_with("/api/v1/deployments/applications/")) =>
-        {
-            json!({"status":"finished","deployment_uuid":"d","logs":[{"timestamp":"now","type":"stdout","output":format!("API_TOKEN=\"secret with spaces\"\nAuthorization: Bearer synthetic-log-key\n{PROVIDER_TOKEN}\nошибка 🚀"),"command":"omit-me"}]})
-        }
-        p if p.starts_with("/api/v1/deployments/applications/") => {
-            json!({"deployments":[{"status":"finished","secret":"omit-me"}]})
-        }
-        "/api/v1/services/svc" => {
-            json!({"name":"service","docker_compose":"omit-me","applications":[{"name":"web","secret":"omit-me"}],"databases":[{"name":"db","password":"omit-me"}]})
-        }
+fn simulated_deployment_logs() -> Value {
+    json!({"status":"finished","deployment_uuid":"d","logs":[{
+        "timestamp":"now","type":"stdout",
+        "output":format!("API_TOKEN=\"secret with spaces\"\nAuthorization: Bearer synthetic-log-key\n{PROVIDER_TOKEN}\nошибка 🚀"),
+        "command":"omit-me"
+    }]})
+}
+
+fn metadata_payload(path: &str) -> Option<Value> {
+    match path {
+        "/api/v1/services/svc" => Some(json!({"name":"service","docker_compose":"omit-me",
+                "applications":[{"name":"web","secret":"omit-me"}],
+                "databases":[{"name":"db","password":"omit-me"}]})),
         "/api/v1/servers"
         | "/api/v1/servers/s/resources"
         | "/api/v1/applications"
         | "/api/v1/services"
         | "/api/v1/deployments" => {
-            json!([{"uuid":"id","name":"fixture","status":"healthy","secret":"omit-me"}])
+            Some(json!([{"uuid":"id","name":"fixture","status":"healthy","secret":"omit-me"}]))
         }
         "/api/v1/teams/current" | "/api/v1/applications/app" => {
-            json!({"uuid":"app","name":"fixture","secret":"omit-me"})
+            Some(json!({"uuid":"app","name":"fixture","secret":"omit-me"}))
         }
-        _ => return None,
-    })
+        _ => None,
+    }
 }
+
+fn read_payload(state: &FixtureState, path: &str) -> Option<Value> {
+    if path.ends_with("/envs") {
+        return Some(state.env_rows.clone());
+    }
+    if path.ends_with("/storages") {
+        return Some(json!({"persistent_storages":[{
+            "name":"data","mount_path":"/data","host_path":"omit-me"}],
+            "file_storages":[{"name":"cfg","content":"omit-me"}]}));
+    }
+    if path.ends_with("/logs")
+        || (path.starts_with("/api/v1/deployments/")
+            && !path.starts_with("/api/v1/deployments/applications/"))
+    {
+        return Some(simulated_deployment_logs());
+    }
+    if path.starts_with("/api/v1/deployments/applications/") {
+        return Some(json!({"deployments":[{"status":"finished","secret":"omit-me"}]}));
+    }
+    metadata_payload(path)
+}
+
+fn simulated_mutation(uri: &Uri) -> Option<Value> {
+    let path = uri.path();
+    if path == "/api/v1/deploy" {
+        let url = reqwest::Url::parse(&format!("http://localhost{uri}")).unwrap();
+        let uuid = url.query_pairs().find(|(key, _)| key == "uuid")?.1;
+        return Some(json!({"deployments":[{
+            "resource_uuid":uuid,"deployment_uuid":"d","secret":"omit-me"}]}));
+    }
+    if path.ends_with("/restart") {
+        return Some(json!({"message":"queued","deployment_uuid":"d","secret":"omit-me"}));
+    }
+    None
+}
+
+fn read_override(state: &FixtureState, path: &str) -> Option<Value> {
+    if path == "/api/v1/deployments" {
+        return state.deployment_list_override.clone();
+    }
+    if path.starts_with("/api/v1/deployments/applications/") {
+        return state.application_deployments_override.clone();
+    }
+    None
+}
+
+fn provider_payload(state: &FixtureState, method: &Method, uri: &Uri) -> Option<Value> {
+    match *method {
+        Method::POST => simulated_mutation(uri),
+        Method::GET => read_override(state, uri.path()).or_else(|| read_payload(state, uri.path())),
+        _ => None,
+    }
+}
+fn authorized_fixture_request(provider: &Provider, headers: &HeaderMap) -> bool {
+    let token = if provider.panel {
+        PANEL_TOKEN
+    } else {
+        PROVIDER_TOKEN
+    };
+    headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        == Some(&format!("Bearer {token}"))
+}
+
+fn provider_reply(state: &FixtureState, method: &Method, uri: &Uri) -> Response {
+    if state.status != 200 {
+        return json_response(state.status, json!({"secret":"synthetic-error-body"}));
+    }
+    match provider_payload(state, method, uri) {
+        Some(body) => json_response(200, body),
+        None => json_response(404, json!({})),
+    }
+}
+
 async fn route(
     State(p): State<Provider>,
     method: Method,
@@ -159,10 +205,7 @@ async fn route(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let token = if p.panel { PANEL_TOKEN } else { PROVIDER_TOKEN };
-    if headers.get("authorization").and_then(|v| v.to_str().ok())
-        != Some(&format!("Bearer {token}"))
-    {
+    if !authorized_fixture_request(&p, &headers) {
         return json_response(401, json!({}));
     }
     let mut state = p.shared.lock().unwrap();
@@ -172,13 +215,7 @@ async fn route(
     if p.panel {
         return panel_response(&p, &mut state, &method, uri.path(), body);
     }
-    if state.status != 200 {
-        return json_response(state.status, json!({"secret":"synthetic-error-body"}));
-    }
-    match provider_payload(&state, &method, &uri) {
-        Some(body) => json_response(200, body),
-        None => json_response(404, json!({})),
-    }
+    provider_reply(&state, &method, &uri)
 }
 
 async fn serve(p: Provider) -> (String, JoinHandle<()>) {
@@ -201,6 +238,138 @@ pub struct Fixture {
     _postgres: FixturePostgres,
     servers: [JoinHandle<()>; 2],
 }
+async fn fixture_providers(shared: &Arc<Mutex<FixtureState>>) -> (String, [JoinHandle<()>; 2]) {
+    let (url, provider) = serve(Provider {
+        shared: Arc::clone(shared),
+        panel: false,
+        provider_url: String::new(),
+    })
+    .await;
+    let (_panel_url, panel) = serve(Provider {
+        shared: Arc::clone(shared),
+        panel: true,
+        provider_url: url.clone(),
+    })
+    .await;
+    (url, [panel, provider])
+}
+
+fn fixture_account(provider_url: &str) -> AccountPublic {
+    AccountPublic {
+        id: ACCOUNT_ID.into(),
+        alias: "fixture".into(),
+        provider: "coolify".into(),
+        auth_type: "coolify_api_token".into(),
+        base_url: provider_url.to_owned(),
+        external_id: None,
+        verify_tls: true,
+        ca_cert_pem: None,
+        enabled: true,
+        created_at: "2026-12-07T01:00:00Z".into(),
+        updated_at: "2026-12-07T01:00:00Z".into(),
+        commit_identity: None,
+        revision: 1,
+    }
+}
+
+async fn fixture_owner(
+    database: &sqlx::PgPool,
+    provider_url: &str,
+    key: &str,
+) -> ProviderAccountStore {
+    ProviderAccountStore::prepare_empty(database, ProviderHand::Coolify)
+        .await
+        .unwrap();
+    let owner = ProviderAccountStore::new(database.clone(), ProviderHand::Coolify, key)
+        .await
+        .unwrap();
+    owner
+        .stage(ImportAccount {
+            public: fixture_account(provider_url),
+            credential: Zeroizing::new(PROVIDER_TOKEN.into()),
+        })
+        .await
+        .unwrap();
+    let (count, digest) = owner.manifest().await.unwrap();
+    owner.activate(count, &digest).await.unwrap();
+    owner
+}
+
+fn fixture_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn fixture_binary() -> std::path::PathBuf {
+    option_env!("CARGO_BIN_EXE_briareus-coolify")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(format!("briareus-coolify{}", std::env::consts::EXE_SUFFIX))
+        })
+}
+
+fn fixture_environment(
+    postgres: &FixturePostgres,
+    key: &str,
+    port: u16,
+    otel_endpoint: &str,
+) -> Vec<(&'static str, String)> {
+    vec![
+        ("BRIAREUS_ENCRYPTION_KEY", key.into()),
+        ("POSTGRES_HOST", "127.0.0.1".into()),
+        ("POSTGRES_PORT", postgres.port.to_string()),
+        ("POSTGRES_DATABASE", "postgres".into()),
+        ("POSTGRES_USERNAME", "postgres".into()),
+        ("POSTGRES_PASSWORD", "synthetic-unused-no-live-token".into()),
+        ("BRIAREUS_SERVICE_TOKEN", PANEL_TOKEN.into()),
+        ("PORT", port.to_string()),
+        ("BIND_HOST", "127.0.0.1".into()),
+        ("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*".into()),
+        ("RUST_MCP_DISCOVERY_ENABLED", "false".into()),
+        ("OTEL_ENDPOINT", otel_endpoint.into()),
+        ("DEPLOYMENT_ENVIRONMENT", "test".into()),
+        ("SOURCE_COMMIT", "abcdef1234567890".into()),
+    ]
+}
+
+fn fixture_process(postgres: &FixturePostgres, key: &str, port: u16, otel_endpoint: &str) -> Child {
+    // All inherited configuration is discarded, including live provider credentials.
+    Command::new(fixture_binary())
+        .env_clear()
+        .envs(fixture_environment(postgres, key, port, otel_endpoint))
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap()
+}
+
+async fn await_fixture_health(mut fixture: Fixture) -> Fixture {
+    let client = http();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        assert!(
+            fixture.child.try_wait().unwrap().is_none(),
+            "native binary exited"
+        );
+        if client
+            .get(format!("{}/health", fixture.url))
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success())
+        {
+            return fixture;
+        }
+        assert!(Instant::now() < deadline, "native Coolify failed to start");
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
 impl Fixture {
     pub async fn start() -> Self {
         Self::start_with_otel("").await
@@ -208,116 +377,23 @@ impl Fixture {
 
     pub async fn start_with_otel(otel_endpoint: &str) -> Self {
         let state = Arc::new(Mutex::new(FixtureState::default()));
-        let (provider_url, provider) = serve(Provider {
-            shared: state.clone(),
-            panel: false,
-            provider_url: String::new(),
-        })
-        .await;
-        let (_panel_url, panel) = serve(Provider {
-            shared: state.clone(),
-            panel: true,
-            provider_url: provider_url.clone(),
-        })
-        .await;
+        let (provider_url, servers) = fixture_providers(&state).await;
         let postgres = FixturePostgres::start();
         let database = postgres.pool().await;
-        ProviderAccountStore::prepare_empty(&database, ProviderHand::Coolify)
-            .await
-            .unwrap();
         let owner_key = fernet::Fernet::generate_key();
-        let owner = ProviderAccountStore::new(database.clone(), ProviderHand::Coolify, &owner_key)
-            .await
-            .unwrap();
-        owner
-            .stage(ImportAccount {
-                public: AccountPublic {
-                    id: ACCOUNT_ID.into(),
-                    alias: "fixture".into(),
-                    provider: "coolify".into(),
-                    auth_type: "coolify_api_token".into(),
-                    base_url: provider_url.clone(),
-                    external_id: None,
-                    verify_tls: true,
-                    ca_cert_pem: None,
-                    enabled: true,
-                    created_at: "2026-12-07T01:00:00Z".into(),
-                    updated_at: "2026-12-07T01:00:00Z".into(),
-                    commit_identity: None,
-                    revision: 1,
-                },
-                credential: Zeroizing::new(PROVIDER_TOKEN.into()),
-            })
-            .await
-            .unwrap();
-        let (count, digest) = owner.manifest().await.unwrap();
-        owner.activate(count, &digest).await.unwrap();
-        let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = reservation.local_addr().unwrap().port();
-        drop(reservation);
-        // Clear inherited configuration: tests may run on a workstation with live credentials.
-        let binary = option_env!("CARGO_BIN_EXE_briareus-coolify")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::current_exe()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .join(format!("briareus-coolify{}", std::env::consts::EXE_SUFFIX))
-            });
-        let child = Command::new(binary)
-            .env_clear()
-            .envs([
-                // No Control Panel origin is supplied: owner metadata and
-                // credentials come only from the disposable PostgreSQL state.
-                ("BRIAREUS_ENCRYPTION_KEY", owner_key.as_str()),
-                ("POSTGRES_HOST", "127.0.0.1"),
-                ("POSTGRES_PORT", &postgres.port.to_string()),
-                ("POSTGRES_DATABASE", "postgres"),
-                ("POSTGRES_USERNAME", "postgres"),
-                ("POSTGRES_PASSWORD", "synthetic-unused-no-live-token"),
-                ("BRIAREUS_SERVICE_TOKEN", PANEL_TOKEN),
-                ("PORT", &port.to_string()),
-                ("BIND_HOST", "127.0.0.1"),
-                ("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*"),
-                ("RUST_MCP_DISCOVERY_ENABLED", "false"),
-                ("OTEL_ENDPOINT", otel_endpoint),
-                ("DEPLOYMENT_ENVIRONMENT", "test"),
-                ("SOURCE_COMMIT", "abcdef1234567890"),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap();
-        let mut fixture = Self {
+        let owner = fixture_owner(&database, &provider_url, &owner_key).await;
+        let port = fixture_port();
+        let child = fixture_process(&postgres, &owner_key, port, otel_endpoint);
+        await_fixture_health(Self {
             state,
             url: format!("http://127.0.0.1:{port}"),
             child,
             owner,
             _database: database,
             _postgres: postgres,
-            servers: [panel, provider],
-        };
-        let client = http();
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            assert!(
-                fixture.child.try_wait().unwrap().is_none(),
-                "native binary exited"
-            );
-            if client
-                .get(format!("{}/health", fixture.url))
-                .send()
-                .await
-                .is_ok_and(|r| r.status().is_success())
-            {
-                return fixture;
-            }
-            assert!(Instant::now() < deadline, "native Coolify failed to start");
-            sleep(Duration::from_millis(50)).await;
-        }
+            servers,
+        })
+        .await
     }
     pub fn provider_count(&self) -> usize {
         self.state
@@ -328,21 +404,8 @@ impl Fixture {
             .filter(|(panel, _, _)| !*panel)
             .count()
     }
-    pub async fn update(&self, f: impl FnOnce(&mut FixtureState)) {
-        let (was_enabled, enabled, previous_revision, next_revision) = {
-            let mut state = self.state.lock().unwrap();
-            let was_enabled = state.enabled;
-            let previous_revision = state.revision;
-            f(&mut state);
-            (
-                was_enabled,
-                state.enabled,
-                previous_revision,
-                state.revision,
-            )
-        };
-        // Test a durable owner-side revision change, not fake Panel state.
-        if previous_revision != next_revision && next_revision == "r2" {
+    async fn persist_revision_change(&self, previous: &str, next: &str) {
+        if previous != next && next == "r2" {
             let original = self.owner.resolve(ACCOUNT_ID).await.unwrap().public;
             let mut updated = original.clone();
             updated.revision += 1;
@@ -355,13 +418,35 @@ impl Fixture {
                 .await
                 .unwrap();
         }
-        if was_enabled && !enabled {
+    }
+
+    async fn persist_revocation(&self, should_revoke: bool) {
+        if should_revoke {
             let original = self.owner.resolve(ACCOUNT_ID).await.unwrap().public;
             self.owner
                 .revoke(ACCOUNT_ID, original.revision)
                 .await
                 .unwrap();
         }
+    }
+
+    pub async fn update(&self, change: impl FnOnce(&mut FixtureState)) {
+        let (was_enabled, enabled, previous_revision, next_revision) = {
+            let mut state = self.state.lock().unwrap();
+            let was_enabled = state.enabled;
+            let previous_revision = state.revision;
+            change(&mut state);
+            (
+                was_enabled,
+                state.enabled,
+                previous_revision,
+                state.revision,
+            )
+        };
+        // Exercise durable owner state, not synthetic Panel authorization.
+        self.persist_revision_change(previous_revision, next_revision)
+            .await;
+        self.persist_revocation(was_enabled && !enabled).await;
     }
     pub fn panel_count(&self) -> usize {
         self.state
@@ -372,17 +457,20 @@ impl Fixture {
             .filter(|(panel, _, _)| *panel)
             .count()
     }
+    fn audit_event_count(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap()
+            .audit
+            .iter()
+            .map(|batch| batch["events"].as_array().map_or(0, Vec::len))
+            .sum()
+    }
+
     pub async fn audit(&self, minimum: usize) -> String {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let count = self
-                .state
-                .lock()
-                .unwrap()
-                .audit
-                .iter()
-                .map(|batch| batch["events"].as_array().map_or(0, Vec::len))
-                .sum::<usize>();
+            let count = self.audit_event_count();
             if count >= minimum {
                 return serde_json::to_string(&self.state.lock().unwrap().audit).unwrap();
             }
@@ -448,9 +536,17 @@ impl Mcp {
         }
         request
     }
-    pub async fn rpc(&mut self, method: &str, params: Value) -> Value {
-        let id = self.next_id;
-        self.next_id += 1;
+    fn response_message(body: &str, id: u64) -> Value {
+        serde_json::from_str(body).unwrap_or_else(|_| {
+            body.lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+                .find(|response| response["id"] == id)
+                .expect("MCP response")
+        })
+    }
+
+    async fn send_rpc(&self, method: &str, params: Value, id: u64) -> reqwest::Response {
         let response = self
             .request(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
             .send()
@@ -461,17 +557,17 @@ impl Mcp {
             "{method}: {}",
             response.status()
         );
+        response
+    }
+
+    pub async fn rpc(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        let response = self.send_rpc(method, params, id).await;
         if let Some(session) = response.headers().get("Mcp-Session-Id") {
             self.session = Some(session.to_str().unwrap().into());
         }
-        let body = response.text().await.unwrap();
-        let message: Value = serde_json::from_str(&body).unwrap_or_else(|_| {
-            body.lines()
-                .filter_map(|line| line.strip_prefix("data: "))
-                .filter_map(|s| serde_json::from_str::<Value>(s).ok())
-                .find(|v| v["id"] == id)
-                .expect("MCP response")
-        });
+        let message = Self::response_message(&response.text().await.unwrap(), id);
         assert_eq!(message["id"], id);
         assert!(message.get("error").is_none(), "{method}: RPC error");
         message["result"].clone()

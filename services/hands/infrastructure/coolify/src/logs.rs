@@ -29,6 +29,77 @@ pub fn validate(offset: Option<i64>, max: i64) -> Result<(), HandError> {
     Ok(())
 }
 
+fn absent_logs(raw: &Value) -> Value {
+    let reason = if raw.get("logs").is_none() {
+        "not_returned"
+    } else {
+        "null"
+    };
+    json!({"logs_available":false,"logs":null,"reason":reason,
+        "hint":"Coolify may omit logs without read:sensitive or root; this does not prove the journal is absent on the server."})
+}
+
+fn log_entry(row: &Value) -> Result<String, HandError> {
+    let output = row["output"].as_str().ok_or_else(|| {
+        HandError::Invalid("Coolify deployment log entry.output must be a string".into())
+    })?;
+    let prefix = ["timestamp", "type"]
+        .iter()
+        .filter_map(|key| row[*key].as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(format!("{prefix} {output}").trim().to_owned())
+}
+
+fn log_text(value: &Value) -> Result<String, HandError> {
+    if let Some(text) = value.as_str() {
+        if text.trim_start().starts_with('[')
+            && let Ok(decoded) = serde_json::from_str::<Value>(text)
+        {
+            return log_text(&decoded);
+        }
+        return Ok(text.to_owned());
+    }
+    value
+        .as_array()
+        .ok_or(HandError::InvalidResponse)?
+        .iter()
+        .map(log_entry)
+        .collect::<Result<Vec<_>, _>>()
+        .map(|lines| lines.join("\n"))
+}
+
+fn redact(text: &str, credential: &str) -> String {
+    let mut redacted = if credential.is_empty() {
+        text.to_owned()
+    } else {
+        text.replace(credential, REDACTED)
+    };
+    for (index, pattern) in PATTERNS.iter().enumerate() {
+        redacted = pattern
+            .replace_all(&redacted, |captures: &Captures| {
+                let prefix = captures.get(1).map_or("", |capture| capture.as_str());
+                let suffix = if index == PATTERNS.len() - 1 { "@" } else { "" };
+                format!("{prefix}{REDACTED}{suffix}")
+            })
+            .into_owned();
+    }
+    redacted
+}
+
+fn page_redacted(text: &str, offset: Option<i64>, max: i64) -> Value {
+    let chars: Vec<char> = text.chars().collect();
+    let count = chars.len();
+    let start = offset.map_or(count.saturating_sub(max as usize), |o| {
+        (o as usize).min(count)
+    });
+    let end = (start + max as usize).min(count);
+    let output: String = chars[start..end].iter().collect();
+    json!({"logs_available":true,"logs":output,"offset":start,
+        "next_offset":if end<count {Some(end)} else {None},
+        "total_chars":count,"truncated":start>0||end<count,"redaction":"best_effort"})
+}
+
 pub fn page(
     raw: &Value,
     credential: &str,
@@ -36,61 +107,11 @@ pub fn page(
     max: i64,
 ) -> Result<Value, HandError> {
     validate(offset, max)?;
-    let Some(value) = raw.get("logs").filter(|v| !v.is_null()) else {
-        return Ok(
-            json!({"logs_available":false,"logs":null,"reason":if raw.get("logs").is_none() {"not_returned"} else {"null"},"hint":"Coolify may omit logs without read:sensitive or root; this does not prove the journal is absent on the server."}),
-        );
+    let Some(value) = raw.get("logs").filter(|value| !value.is_null()) else {
+        return Ok(absent_logs(raw));
     };
-    let decoded;
-    let value = if let Some(s) = value.as_str().filter(|s| s.trim_start().starts_with('[')) {
-        decoded = serde_json::from_str::<Value>(s).ok();
-        decoded.as_ref().unwrap_or(value)
-    } else {
-        value
-    };
-    let mut text = if let Some(s) = value.as_str() {
-        s.to_owned()
-    } else {
-        let rows = value.as_array().ok_or(HandError::InvalidResponse)?;
-        rows.iter()
-            .map(|r| {
-                let output = r["output"].as_str().ok_or_else(|| {
-                    HandError::Invalid(
-                        "Coolify deployment log entry.output must be a string".into(),
-                    )
-                })?;
-                let prefix = ["timestamp", "type"]
-                    .iter()
-                    .filter_map(|k| r[k].as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                Ok(format!("{prefix} {output}").trim().to_owned())
-            })
-            .collect::<Result<Vec<_>, HandError>>()?
-            .join("\n")
-    };
-    if !credential.is_empty() {
-        text = text.replace(credential, REDACTED);
-    }
-    for (i, p) in PATTERNS.iter().enumerate() {
-        text = p
-            .replace_all(&text, |c: &Captures| {
-                format!(
-                    "{}{REDACTED}{}",
-                    c.get(1).map_or("", |m| m.as_str()),
-                    if i == PATTERNS.len() - 1 { "@" } else { "" }
-                )
-            })
-            .into_owned();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let n = chars.len();
-    let start = offset.map_or(n.saturating_sub(max as usize), |o| (o as usize).min(n));
-    let end = (start + max as usize).min(n);
-    let output: String = chars[start..end].iter().collect();
-    Ok(
-        json!({"logs_available":true,"logs":output,"offset":start,"next_offset":if end<n {Some(end)} else {None},"total_chars":n,"truncated":start>0||end<n,"redaction":"best_effort"}),
-    )
+    let text = log_text(value)?;
+    Ok(page_redacted(&redact(&text, credential), offset, max))
 }
 
 #[cfg(test)]

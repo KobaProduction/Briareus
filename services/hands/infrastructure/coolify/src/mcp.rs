@@ -47,6 +47,28 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+fn source_fingerprint() -> String {
+    let mut hasher = Sha256::new();
+    for bytes in [
+        include_bytes!("tools.json").as_slice(),
+        include_bytes!("api.rs").as_slice(),
+        include_bytes!("logs.rs").as_slice(),
+        include_bytes!("variables.rs").as_slice(),
+        include_bytes!("operations.rs").as_slice(),
+        include_bytes!("mcp.rs").as_slice(),
+        include_bytes!("../Cargo.lock").as_slice(),
+        SKILL.as_bytes(),
+    ] {
+        hasher.update(bytes);
+    }
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("src-{}", &digest[..12])
+}
+
 fn version() -> String {
     let revision = env::var("SOURCE_COMMIT").unwrap_or_default();
     let revision = revision.trim();
@@ -56,25 +78,7 @@ fn version() -> String {
             revision[..revision.len().min(12)].to_ascii_lowercase()
         )
     } else {
-        let mut hasher = Sha256::new();
-        for bytes in [
-            include_bytes!("tools.json").as_slice(),
-            include_bytes!("api.rs").as_slice(),
-            include_bytes!("logs.rs").as_slice(),
-            include_bytes!("variables.rs").as_slice(),
-            include_bytes!("operations.rs").as_slice(),
-            include_bytes!("mcp.rs").as_slice(),
-            include_bytes!("../Cargo.lock").as_slice(),
-            SKILL.as_bytes(),
-        ] {
-            hasher.update(bytes);
-        }
-        let digest: String = hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        format!("src-{}", &digest[..12])
+        source_fingerprint()
     }
 }
 fn error_text(error: &HandError, permission: &str) -> String {
@@ -100,6 +104,50 @@ impl CoolifyHand {
         }
     }
 }
+fn rejected_tool_call(
+    telemetry: &Telemetry,
+    name: &str,
+    error: HandError,
+    started: Instant,
+) -> CallToolResponse {
+    let safe_name = if catalog().iter().any(|tool| tool.name == name) {
+        name
+    } else {
+        "unknown_tool"
+    };
+    let failed: Result<Value, HandError> = Err(error);
+    telemetry.record_outcome("coolify", safe_name, started, failed.as_ref().map(|_| ()));
+    CallToolResponse::Complete(CallToolResult::error(vec![ContentBlock::text(
+        "invalid tool name or arguments",
+    )]))
+}
+
+fn successful_tool_reply(op: &Operation, name: &str, value: Value) -> CallToolResult {
+    let text = if name == "read_project_workflow" {
+        SKILL.to_owned()
+    } else {
+        value.to_string()
+    };
+    let mut reply = CallToolResult::success(vec![ContentBlock::text(text)]);
+    reply.structured_content = Some(if op.wrapped() {
+        json!({"result":value})
+    } else {
+        value
+    });
+    reply
+}
+
+fn tool_reply(op: &Operation, name: &str, result: Result<Value, HandError>) -> CallToolResponse {
+    let reply = match result {
+        Ok(value) => successful_tool_reply(op, name, value),
+        Err(error) => CallToolResult::error(vec![ContentBlock::text(error_text(
+            &error,
+            op.permission(),
+        ))]),
+    };
+    CallToolResponse::Complete(reply)
+}
+
 impl ServerHandler for CoolifyHand {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -209,49 +257,13 @@ impl ServerHandler for CoolifyHand {
         let args = Value::Object(request.arguments.unwrap_or_default());
         let op = match Operation::parse(name, args) {
             Ok(op) => op,
-            Err(error) => {
-                let safe = if catalog().iter().any(|t| t.name == name) {
-                    name
-                } else {
-                    "unknown_tool"
-                };
-                let result: Result<Value, HandError> = Err(error);
-                self.telemetry.record_outcome(
-                    "coolify",
-                    safe,
-                    started,
-                    result.as_ref().map(|_| ()),
-                );
-                return Ok(CallToolResponse::Complete(CallToolResult::error(vec![
-                    ContentBlock::text("invalid tool name or arguments"),
-                ])));
-            }
+            Err(error) => return Ok(rejected_tool_call(&self.telemetry, name, error, started)),
         };
         let result = self
             .telemetry
             .instrument_tool("coolify", name, started, op.execute(&self.api))
             .await;
-        let reply = match result {
-            Ok(value) => {
-                let text = if name == "read_project_workflow" {
-                    SKILL.to_owned()
-                } else {
-                    value.to_string()
-                };
-                let mut reply = CallToolResult::success(vec![ContentBlock::text(text)]);
-                reply.structured_content = Some(if op.wrapped() {
-                    json!({"result":value})
-                } else {
-                    value
-                });
-                reply
-            }
-            Err(error) => CallToolResult::error(vec![ContentBlock::text(error_text(
-                &error,
-                op.permission(),
-            ))]),
-        };
-        Ok(CallToolResponse::Complete(reply))
+        Ok(tool_reply(&op, name, result))
     }
 }
 const DEFAULT_PORT: u16 = 8000;
@@ -289,96 +301,90 @@ fn router(server: CoolifyHand, settings: PrivateMcpSettings, environment: String
     )
 }
 
-pub async fn run() -> anyhow::Result<()> {
-    // Intentionally no fallback to guest privileges or a baked-in service token.
-    let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
-    let directory = ProviderAccountStore::from_env(ProviderHand::Coolify).await?;
-    let owner_management = provider_accounts_router(directory.clone(), &token)?;
-    // Reuse provider HTTP connection pools only after every account lookup;
-    // zero disables pooling. Bounded to avoid uncontrolled per-account memory.
-    let configured_capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
-    let cache_entries = configured_http_cache_capacity(configured_capacity.as_deref())?;
-    let api = CoolifyApi::new(
-        directory,
-        cache_entries,
-        Confirmations::new(
-            env::var("COOLIFY_READ_CONFIRM_TTL_SECONDS")
-                .ok()
-                .map(|v| v.parse())
-                .transpose()?
-                .unwrap_or(120),
-            env::var("COOLIFY_READ_CONFIRM_MAX_PENDING")
-                .ok()
-                .map(|v| v.parse())
-                .transpose()?
-                .unwrap_or(256),
-        )?,
-    );
-    let telemetry_config = TelemetryConfig {
+fn configured_confirmations() -> anyhow::Result<Confirmations> {
+    let ttl = env::var("COOLIFY_READ_CONFIRM_TTL_SECONDS")
+        .ok()
+        .map(|value| value.parse::<u64>())
+        .transpose()?
+        .unwrap_or(120);
+    let capacity = env::var("COOLIFY_READ_CONFIRM_MAX_PENDING")
+        .ok()
+        .map(|value| value.parse::<usize>())
+        .transpose()?
+        .unwrap_or(256);
+    Confirmations::new(ttl, capacity)
+}
+
+fn telemetry_settings() -> anyhow::Result<TelemetryConfig> {
+    let interval = env::var("OTEL_METRIC_EXPORT_INTERVAL_MS")
+        .ok()
+        .map(|value| value.parse::<u64>())
+        .transpose()?
+        .unwrap_or(30_000);
+    Ok(TelemetryConfig {
         endpoint: env::var("OTEL_ENDPOINT").unwrap_or_default(),
         bearer_token: env::var("OTEL_BEARER_TOKEN").unwrap_or_default(),
         environment: env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
         service_name: env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "briareus-coolify".into()),
         scope: "coolify".into(),
         namespace: env::var("OTEL_NAMESPACE").unwrap_or_else(|_| "briareus".into()),
-        metric_interval: std::time::Duration::from_millis(
-            env::var("OTEL_METRIC_EXPORT_INTERVAL_MS")
-                .ok()
-                .map(|v| v.parse())
-                .transpose()?
-                .unwrap_or(30_000),
-        ),
-    };
-    // The official OTLP blocking HTTP exporter owns a nested runtime.
-    // Initialize it off Tokio worker threads to avoid a blocking-runtime drop panic.
-    let telemetry =
-        tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??;
-    let server = CoolifyHand::new(api, telemetry.clone());
+        metric_interval: std::time::Duration::from_millis(interval),
+    })
+}
 
+fn private_settings() -> PrivateMcpSettings {
+    PrivateMcpSettings::from_csv(
+        env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
+        env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
+    )
+}
+
+fn listen_address() -> anyhow::Result<SocketAddr> {
     let port = env::var("PORT")
         .ok()
         .map(|value| value.parse::<u16>())
         .transpose()?
         .unwrap_or(DEFAULT_PORT);
-    // A private loopback listener is the safe local default. An isolated
-    // container may opt into its private network interface explicitly.
-    let bind_host = env::var("BIND_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-    let listen = SocketAddr::new(bind_host.parse::<IpAddr>()?, port);
-    let settings = PrivateMcpSettings::from_csv(
-        env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
-        env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
-    );
-    let app = router(
-        server,
-        settings,
-        env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
-    )
-    .merge(owner_management);
-    let discovery_enabled = matches!(
-        env::var("RUST_MCP_DISCOVERY_ENABLED").as_deref(),
-        Ok("true")
-    );
+    // Private loopback by default; isolated containers may explicitly bind an interface.
+    let host = env::var("BIND_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    Ok(SocketAddr::new(host.parse::<IpAddr>()?, port))
+}
+
+fn discovery_settings() -> DiscoveryConfig {
+    DiscoveryConfig {
+        enabled: matches!(
+            env::var("RUST_MCP_DISCOVERY_ENABLED").as_deref(),
+            Ok("true")
+        ),
+        valkey_url: env::var("VALKEY_URL").unwrap_or_else(|_| "redis://valkey:6379/0".into()),
+        username: env::var("VALKEY_USERNAME").unwrap_or_else(|_| "default".into()),
+        password: env::var("VALKEY_PASSWORD").unwrap_or_default(),
+        namespace: env::var("VALKEY_NAMESPACE").unwrap_or_else(|_| "briareus:v1".into()),
+        environment: env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
+    }
+}
+
+async fn start_discovery()
+-> anyhow::Result<(watch::Sender<bool>, Option<tokio::task::JoinHandle<()>>)> {
     let discovery = DiscoveryRegistry::new(
-        DiscoveryConfig {
-            enabled: discovery_enabled,
-            valkey_url: env::var("VALKEY_URL").unwrap_or_else(|_| "redis://valkey:6379/0".into()),
-            username: env::var("VALKEY_USERNAME").unwrap_or_else(|_| "default".into()),
-            password: env::var("VALKEY_PASSWORD").unwrap_or_default(),
-            namespace: env::var("VALKEY_NAMESPACE").unwrap_or_else(|_| "briareus:v1".into()),
-            environment: env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
-        },
+        discovery_settings(),
         &ServiceIdentity::new("coolify", "Coolify", "infrastructure")?,
         &Uuid::new_v4().simple().to_string(),
     )?;
-    let (discovery_stop, receiver) = watch::channel(false);
+    let (stop, receiver) = watch::channel(false);
     let registration = if let Some(discovery) = discovery {
-        // Fail closed: never claim Gateway readiness before this actual lease exists.
+        // Fail closed: the lease must exist before the private listener starts.
         discovery.announce().await?;
         Some(Arc::new(discovery).launch(receiver))
     } else {
         None
     };
-    let listener = tokio::net::TcpListener::bind(listen).await?;
+    Ok((stop, registration))
+}
+
+async fn serve_registered(app: Router) -> anyhow::Result<()> {
+    let (discovery_stop, registration) = start_discovery().await?;
+    let listener = tokio::net::TcpListener::bind(listen_address()?).await?;
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
@@ -386,7 +392,27 @@ pub async fn run() -> anyhow::Result<()> {
     if let Some(registration) = registration {
         let _ = registration.await;
     }
-    // SDK shutdown contains blocking exporter waits. Do not block Tokio threads.
+    Ok(())
+}
+
+pub async fn run() -> anyhow::Result<()> {
+    // All credentials and owner accounts must come from the configured authority.
+    let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
+    let directory = ProviderAccountStore::from_env(ProviderHand::Coolify).await?;
+    let owner_management = provider_accounts_router(directory.clone(), &token)?;
+    let capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
+    let cache_entries = configured_http_cache_capacity(capacity.as_deref())?;
+    let api = CoolifyApi::new(directory, cache_entries, configured_confirmations()?);
+    // Official OTLP exporter owns a nested blocking runtime.
+    let config = telemetry_settings()?;
+    let telemetry = tokio::task::spawn_blocking(move || Telemetry::start(config)).await??;
+    let app = router(
+        CoolifyHand::new(api, telemetry.clone()),
+        private_settings(),
+        env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
+    )
+    .merge(owner_management);
+    serve_registered(app).await?;
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
     Ok(())
 }
