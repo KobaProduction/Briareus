@@ -4,14 +4,14 @@ on:
   pull_request:
     branches: [v1]
     paths:
-      - 'shared/owner-accounts/**'
+      - 'shared/provider-accounts/**'
       - 'shared/hand-core/**'
       - 'scripts/quality-native/**'
       - '.github/workflows/owner-accounts.yaml'
   push:
     branches: [v1]
     paths:
-      - 'shared/owner-accounts/**'
+      - 'shared/provider-accounts/**'
       - 'shared/hand-core/**'
       - 'scripts/quality-native/**'
       - '.github/workflows/owner-accounts.yaml'
@@ -35,12 +35,12 @@ jobs:
           rustup default 1.95.0
       - name: Check owner Rust formatting and contracts
         run: |
-          cargo fmt --check --manifest-path shared/owner-accounts/Cargo.toml
-          cargo test --locked --manifest-path shared/owner-accounts/Cargo.toml
-          cargo clippy --locked --all-targets --manifest-path shared/owner-accounts/Cargo.toml -- -D warnings
+          cargo fmt --check --manifest-path shared/provider-accounts/Cargo.toml
+          cargo test --locked --manifest-path shared/provider-accounts/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path shared/provider-accounts/Cargo.toml -- -D warnings
       - name: Accept owner migration on disposable socket-only PostgreSQL
         run: |
           sudo apt-get update
           sudo apt-get install -y postgresql
           export BRIAREUS_TEST_PG_BIN_DIR="$(pg_config --bindir)"
-          cargo test --locked --manifest-path shared/owner-accounts/Cargo.toml --test postgres -- --ignored
+          cargo test --locked --manifest-path shared/provider-accounts/Cargo.toml --test postgres -- --ignored
