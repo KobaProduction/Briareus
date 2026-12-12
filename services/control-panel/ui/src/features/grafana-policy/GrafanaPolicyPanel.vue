@@ -7,17 +7,16 @@ import Button from "@/shared/ui/Button.vue"
 import Switch from "@/shared/ui/Switch.vue"
 import { publishedGrafanaTools } from "./catalog"
 
-type WriteMode = "disabled" | "ask" | "automatic"
 type ModuleSection = "dashboards" | "queries" | "alerts" | "integrations"
 type ModuleRow = { category: string; tools: GrafanaToolRule[] }
 type ModuleGroup = { id: ModuleSection; modules: ModuleRow[] }
 
-const { t, locale } = useI18n()
+const { t, te, locale } = useI18n()
 const snapshot = ref<GrafanaPolicySnapshot | null>(null)
 const categories = ref<string[]>([])
 const disabledTools = ref<string[]>([])
 const writePermissions = ref<Record<string, GrafanaWritePermission>>({})
-const writeMode = ref<WriteMode>("disabled")
+const writeMode = ref<GrafanaWritePermission>("deny")
 const inlineEnabled = ref(false)
 const inlineMinutes = ref(60)
 const loading = ref(false)
@@ -31,27 +30,22 @@ const showAvailable = ref(false)
 const search = ref("")
 const showRefreshHint = ref(false)
 const locked = computed(() => loading.value || Boolean(error.value))
-const writesEnabled = computed(() => writeMode.value === "automatic")
+const writesEnabled = computed(() => writeMode.value === "allow")
 const askWrites = computed(() => writeMode.value === "ask")
-const anyAskTools = computed(() => (snapshot.value?.available_tools ?? [])
-  .some(tool => !tool.read_only
-    && categories.value.includes(tool.category)
-    && !disabledTools.value.includes(tool.name)
-    && (writePermissions.value[tool.name]
-      ?? (writeMode.value === "ask" ? "ask" : "inherit")) === "ask"))
 const availableTools = computed(() => snapshot.value?.available_tools ?? [])
 const enabledSet = computed(() => new Set(categories.value))
+const hasAskWrites = computed(() => availableTools.value.some(tool => !tool.read_only
+  && enabledSet.value.has(tool.category)
+  && !disabledTools.value.includes(tool.name)
+  && (writePermissions.value[tool.name] ?? writeMode.value) === "ask"))
 const published = computed(() => publishedGrafanaTools(availableTools.value, {
   enabled_categories: categories.value,
-  writes_enabled: writesEnabled.value,
-  revision: snapshot.value?.revision ?? 0,
 }))
 const dirty = computed(() => editGeneration.value !== savedGeneration.value)
 const dashboardCategories = new Set(["Connection", "Dashboard", "Search", "Navigation", "RunPanelQuery", "Snapshot", "Annotations", "Rendering"])
 const queryCategories = new Set(["Datasources", "Prometheus", "Loki", "Tempo", "Graphite", "Pyroscope", "SQL", "InfluxDB", "Elasticsearch/OpenSearch", "Quickwit", "Database Observability", "CloudWatch", "Cloud Logging", "Azure Monitor", "X-Ray", "Agent Observability"])
 const alertCategories = new Set(["Alerting", "OnCall", "Incident", "Notebook"])
 const sectionOrder: ModuleSection[] = ["dashboards", "queries", "alerts", "integrations"]
-const translatedCategories = new Set(["Connection", "Dashboard", "Search", "Navigation", "RunPanelQuery", "Datasources", "Alerting", "Snapshot", "Annotations", "Rendering", "Incident", "Notebook", "Plugins", "Assistant"])
 
 function sectionFor(category: string): ModuleSection {
   if (dashboardCategories.has(category)) return "dashboards"
@@ -60,7 +54,8 @@ function sectionFor(category: string): ModuleSection {
   return "integrations"
 }
 function categoryLabel(category: string): string {
-  return translatedCategories.has(category) ? t(`grafanaPolicy.moduleLabels.${category}`) : category
+  const key = `grafanaPolicy.moduleLabels.${category}`
+  return te(key) ? t(key) : category
 }
 function countLabel(count: number, ru: [string, string, string], en: string): string {
   if (locale.value !== "ru") return `${count} ${en}${count === 1 ? "" : "s"}`
@@ -83,8 +78,10 @@ function moduleGroups(active: boolean, filter = ""): ModuleGroup[] {
       category,
       tools: availableTools.value.filter(tool => tool.category === category),
     }))
-    .filter(row => !filter || categoryLabel(row.category).toLowerCase().includes(filter)
-      || row.tools.some(tool => tool.name.toLowerCase().includes(filter)))
+    .filter(row => !filter || [categoryLabel(row.category), row.category]
+      .some(label => label.toLocaleLowerCase(locale.value).includes(filter))
+      || row.tools.some(tool => [tool.name, tool.name.replaceAll("_", " ")]
+        .some(label => label.toLocaleLowerCase(locale.value).includes(filter))))
   return sectionOrder.map(id => ({
     id, modules: modules.filter(row => sectionFor(row.category) === id),
   })).filter(group => group.modules.length > 0)
@@ -100,7 +97,7 @@ function applySnapshot(value: GrafanaPolicySnapshot): void {
   writePermissions.value = { ...(value.write_permissions ?? {}) }
   inlineEnabled.value = value.inline_approval_enabled ?? false
   inlineMinutes.value = value.inline_approval_minutes ?? 60
-  writeMode.value = value.writes_enabled ? "automatic" : value.ask_for_write_permission ? "ask" : "disabled"
+  writeMode.value = value.writes_enabled ? "allow" : value.ask_for_write_permission ? "ask" : "deny"
 }
 function policyPayload(): GrafanaPolicy {
   const current = snapshot.value!
@@ -185,7 +182,7 @@ function toggleTool(name: string, enabled: boolean): void {
 function setWriteMode(event: Event): void {
   if (locked.value) return
   const value = (event.target as HTMLSelectElement).value
-  if (value !== "disabled" && value !== "ask" && value !== "automatic") return
+  if (value !== "deny" && value !== "ask" && value !== "allow") return
   if (value === writeMode.value) return
   writeMode.value = value
   changed()
@@ -237,7 +234,7 @@ onMounted(() => { void reload() })
     <p v-if="!snapshot && loading" role="status" class="text-sm text-muted-foreground">{{ t("grafanaPolicy.loading") }}</p>
     <div v-if="error" role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 px-3 py-2 text-sm text-destructive">
       <span class="min-w-0 flex-1">{{ error }}</span>
-      <Button size="sm" variant="outline" :disabled="loading || saving" @click="reload">{{ t("grafanaPolicy.reload") }}</Button>
+      <Button size="sm" variant="outline" :disabled="loading || saving" @click="reload">{{ t(dirty ? "grafanaPolicy.discardAndReload" : "grafanaPolicy.reload") }}</Button>
     </div>
 
     <template v-if="snapshot">
@@ -248,13 +245,13 @@ onMounted(() => { void reload() })
         </div>
         <select id="grafana-write-mode" class="field w-full max-w-full sm:w-56" :value="writeMode"
           :disabled="locked" @change="setWriteMode">
-          <option value="disabled">{{ t("grafanaPolicy.writeDisabled") }}</option>
+          <option value="deny">{{ t("grafanaPolicy.writeDeny") }}</option>
           <option value="ask">{{ t("grafanaPolicy.writeAsk") }}</option>
-          <option value="automatic">{{ t("grafanaPolicy.writeAutomatic") }}</option>
+          <option value="allow">{{ t("grafanaPolicy.writeAllow") }}</option>
         </select>
       </div>
 
-      <div v-if="anyAskTools" class="space-y-2 border-b border-border/70 pb-3">
+      <div v-if="hasAskWrites" class="space-y-2 border-b border-border/70 pb-3">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="min-w-0 flex-1">
             <label class="text-sm font-medium">{{ t("grafanaPolicy.inlineTitle") }}</label>
@@ -273,10 +270,13 @@ onMounted(() => { void reload() })
             <option :value="30">{{ t("grafanaPolicy.inline30") }}</option>
             <option :value="60">{{ t("grafanaPolicy.inline60") }}</option>
           </select>
-          <Button size="sm" variant="outline" :disabled="locked || saving || dirty"
-            @click="resetPendingApprovals">{{ t("grafanaPolicy.resetRequests") }}</Button>
         </div>
         <p v-if="inlineEnabled" class="text-xs text-muted-foreground">{{ t("grafanaPolicy.inlineSecurity") }}</p>
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
+          <p id="grafana-mcp-reset-hint" class="min-w-0 flex-1 text-xs text-muted-foreground">{{ t("grafanaPolicy.resetMcpHint") }}</p>
+          <Button size="sm" variant="outline" :disabled="locked || saving || dirty"
+            aria-describedby="grafana-mcp-reset-hint" @click="resetPendingApprovals">{{ t("grafanaPolicy.resetMcpApprovals") }}</Button>
+        </div>
       </div>
 
       <div class="min-h-4 text-xs text-muted-foreground" role="status" aria-live="polite">

@@ -114,9 +114,10 @@ After an actual approving user turn, the agent:
 Before using a previous inline decision, the agent must validate its
 scope and current owner authorization. If a policy revision is available
 through an authorized read, compare it; otherwise let the Hand reject stale
-claims and never guess the revision. An administrator's **Reset requests** control increments that revision and
-invalidates pending MCP one-use challenges. The agent checks that current
-revision and its chat deadline before proceeding with further work.
+claims and never guess the revision. The administrator's **Reset MCP approvals** control increments that revision
+and invalidates pending **one-operation MCP challenges**, regardless of the
+Inline toggle. It does not erase the agent's chat-level decision. The agent
+checks the current revision and its chat deadline before proceeding.
 
 There is **no recurring timer, background agent or scheduled automation**
 behind this flow. The configured write window is checked on demand as the agent

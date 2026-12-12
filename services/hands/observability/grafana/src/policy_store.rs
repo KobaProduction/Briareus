@@ -391,7 +391,7 @@ mod tests {
         assert_eq!(enabled.inline_approval_minutes, 30);
         assert!(enabled.can_request_approval("grafana_create_folder"));
         assert!(!enabled.allows_name("grafana_create_folder"));
-        // Reset requests is a revision-only change; it revokes outstanding
+        // Reset pending MCP approvals is a revision-only change; it revokes outstanding
         // per-call consent tokens without broadening write permissions.
         let reset = store.update(change(&enabled, None)).await.unwrap();
         assert_eq!(reset.revision, enabled.revision + 1);

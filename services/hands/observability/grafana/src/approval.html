@@ -33,7 +33,7 @@ const account=document.getElementById("account");
 const details=document.getElementById("details");
 const allow=document.getElementById("allow");
 const deny=document.getElementById("deny");
-let nonce="",finished=false,initialized=false,requestId=40,waiting=false,activeDecision="";
+let nonce="",finished=false,requestId=40,waiting=false,activeDecision="",pendingCallId=null;
 const send=msg=>parentHost.postMessage({jsonrpc:"2.0",...msg},"*");
 function approvalMetadata(result){
   const candidates=[
@@ -88,7 +88,7 @@ function disable(){
   waiting=true; allow.disabled=true;deny.disabled=true;
 }
 function finish(result,approved){
-  finished=true;waiting=false;nonce="";
+  finished=true;waiting=false;nonce="";pendingCallId=null;
   const resultIsError=result?.isError===true||result?.result?.isError===true
     ||result?.mcp_tool_result?.isError===true||result?.call_tool_result?.isError===true;
   if(resultIsError){
@@ -116,7 +116,8 @@ async function act(decision){
     catch(_){status.textContent="Не удалось передать решение. Операция не подтверждена.";finished=true;}
     return;
   }
-  send({id:requestId++,method:"tools/call",params:{name:"grafana_finish_approval",arguments:args}});
+  pendingCallId=requestId++;
+  send({id:pendingCallId,method:"tools/call",params:{name:"grafana_finish_approval",arguments:args}});
 }
 allow.addEventListener("click",()=>act("approve"));
 deny.addEventListener("click",()=>act("decline"));
@@ -124,11 +125,11 @@ window.addEventListener("message",event=>{
   if(event.source!==parentHost||event.data?.jsonrpc!=="2.0"||finished)return;
   const msg=event.data;
   if(msg.id===1&&msg.result?.protocolVersion){
-    initialized=true;send({method:"ui/notifications/initialized"});feedHost();return;
+    send({method:"ui/notifications/initialized"});feedHost();return;
   }
   if(msg.method==="ui/notifications/tool-result")render(msg.params);
   if(msg.method==="ui/resource-teardown"){finished=true;send({id:msg.id,result:{}});return}
-  if(msg.id>=40&&waiting){
+  if(waiting&&msg.id===pendingCallId){
     if(msg.error){status.textContent="Клиент отклонил запрос. Операция не подтверждена.";finished=true;}
     else finish(msg.result,activeDecision==="approve");
   }

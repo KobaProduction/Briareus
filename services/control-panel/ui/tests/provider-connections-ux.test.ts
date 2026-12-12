@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath, URL } from "node:url"
 import { parse } from "@vue/compiler-sfc"
 import { providerSection, providerSectionPath } from "../src/shared/navigation/routes"
-import { effectiveGrafanaTools } from "../src/features/grafana-policy/catalog"
+import { publishedGrafanaTools } from "../src/features/grafana-policy/catalog"
 
 function sfc(path: string) {
   const file = fileURLToPath(new URL("../src/" + path, import.meta.url))
@@ -50,18 +50,15 @@ describe("Provider Connections editor and policy scope", () => {
     expect(template).toContain('v-if="form.provider !== \'github\' && form.verify_tls"')
   })
 
-  test("all supported Grafana tools remain in inventory while writes and excluded calls are denied", () => {
+  test("Grafana write denials remain discoverable and their editor explains MCP resets", () => {
     const tools = [
       { name: "grafana_find", category: "Dashboard", read_only: true },
       { name: "grafana_write", category: "Dashboard", read_only: false },
       { name: "grafana_hidden", category: "Dashboard", read_only: true },
     ]
-    const admitted = effectiveGrafanaTools(tools, {
-      enabled_categories: ["Dashboard"], writes_enabled: false,
-      disabled_tools: ["grafana_hidden"], revision: 1,
-    })
+    const published = publishedGrafanaTools(tools, { enabled_categories: ["Dashboard"] })
     expect(tools).toHaveLength(3)
-    expect(admitted).toEqual(["grafana_find"])
+    expect(published).toEqual(["grafana_find", "grafana_write", "grafana_hidden"])
     const panel = sfc("features/grafana-policy/GrafanaPolicyPanel.vue")
     expect(panel.template).toContain('v-if="expandedModule === module.category"')
     expect(panel.template).toContain('v-if="showAvailable"')
@@ -71,9 +68,11 @@ describe("Provider Connections editor and policy scope", () => {
     expect(panel.script).toContain('inline_approval_enabled: inlineEnabled.value')
     expect(panel.script).toContain('inline_approval_minutes: inlineMinutes.value')
     expect(panel.script).toContain('writeMode.value === "ask"')
-    expect(panel.template).toContain('v-if="anyAskTools"')
+    expect(panel.template).toContain('v-if="hasAskWrites"')
     expect(panel.template).toContain('v-if="inlineEnabled"')
-    expect(panel.template).toContain('grafanaPolicy.resetRequests')
+    expect(panel.template).toContain('grafanaPolicy.resetMcpApprovals')
+    expect(panel.template).toContain('grafanaPolicy.resetMcpHint')
+    expect(panel.template).toContain('aria-describedby="grafana-mcp-reset-hint"')
     expect(panel.template).not.toContain('v-if="tool.read_only"')
   })
 })
