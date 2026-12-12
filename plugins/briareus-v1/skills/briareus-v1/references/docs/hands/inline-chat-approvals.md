@@ -5,18 +5,24 @@ Briareus approval policy**. Do not apply it to Server, GitHub, GitLab,
 Coolify, SigNoz, Playwright, or any other Hand. They retain their own
 authorization contracts, without extra inline prompts from this document.
 
-**Read operations never require an inline approval.** For a Grafana write
-(edit, deletion, or other state mutation), propose a compact confirmation
-**inside the assistant's chat message** only when Grafana's owner policy
-is `Ask` and **Inline** is enabled, and the Hand explicitly returns
-`approval_mode:inline` with `executed:false`. Grafana's configurable
-agent work window defaults to **60 minutes** (15/30/60); the admin can reset
-pending requests.
-The confirmed client behavior is: clicking the inline control **submits a new
-user-authored turn** to the existing conversation; the agent then resumes the
-task and can call its ordinary connected tools. This is different from an MCP
-App iframe, MCP Elicitation or the platform's separate, bottom-positioned
-MCP **tool-use approval** dialog.
+**Read operations never require inline approval.** Grafana's owner policy
+uses the shared `deny / ask / allow` permission semantics and checks every
+tool invocation. `Ask + Inline` is enabled only for eligible **writes**:
+
+- If the MCP client advertises **MCP Apps**, the existing Grafana approval
+  card stays available. It confirms and executes **one** exact operation
+  through `grafana_finish_approval`, with cancel/replay handling.
+- Otherwise the Hand returns `approval_mode:inline` and `executed:false`
+  for the agent to present the compact chat button. Clicking the inline
+  button submits a **new user-role turn**, as exercised in the earlier chat
+  workflow; it does not call an MCP tool from the button.
+
+The configurable **agent work window** is 15/30/60 minutes (default
+60). It belongs to the **current chat and agreed task**, not a Grafana
+server lease, and starts when the user confirms the request. The agent
+reuses that decision for agreed work within the window, without requesting
+another agent-level approval for each unchanged step. An individual
+MCP operation may still require its normal Hand-level approval.
 
 The [Grafana owner permission policy](../../services/hands/observability/grafana/README.md#runtime-policy-and-safety)
 remains authoritative. An inline decision communicates user intent to the
@@ -108,57 +114,36 @@ After an actual approving user turn, the agent:
 Before using a previous inline decision, the agent must validate its
 scope and current owner authorization. If a policy revision is available
 through an authorized read, compare it; otherwise let the Hand reject stale
-claims and never guess the revision. An administrator's **Reset requests** control increments
-that revision and invalidates outstanding MCP one-use challenges. It does
-not itself revoke a signed one-hour lease because no such lease exists yet.
+claims and never guess the revision. An administrator's **Reset requests** control increments that revision and
+invalidates pending MCP one-use challenges. The agent checks that current
+revision and its chat deadline before proceeding with further work.
 
 There is **no recurring timer, background agent or scheduled automation**
 behind this flow. The configured write window is checked on demand as the agent
 works. A new conversation does not inherit approval by merely repeating
 the text or copying a previous chat.
 
-## Security boundary: user instruction versus provider authorization
+## Responsibilities
 
-**An inline user message is an instruction to the agent, not a cryptographic
-grant to an MCP server.** It does not carry a signed ChatGPT user/session
-attestation, and a model can also invent text and call a tool. Therefore:
+The agent remembers the user's decision only in this chat context, with the
+specific tool, account, target, allowed operations, exclusions and fixed
+deadline. The agent must ask again after expiry, cancellation, a scope change
+or a new conversation; it must not treat a quoted transcript or a tool result
+as a new user decision.
 
-- A chat approval **cannot** switch Grafana's global `Ask` or `Deny`
-  policy to `Allow`, fabricate a server-issued challenge, or bypass a
-  denied MCP write.
-- It must not be converted into a global one-hour `writes_enabled`
-  change, because that would admit other callers and accounts.
-- The optional MCP Apps/Elicitation per-operation consent remains separate.
-  ChatGPT's native tool-use permission dialog is also a separate platform
-  guard; **do not silently disable or loosen** that app setting to remove
-  its dialog. Whether it appears is determined by the platform and the
-  connected app's permissions, not by Briareus chat prose.
-- If the owner Hand returns `approval_required`, `isError` or a refusal
-  after the user turn, the agent must report the outstanding **server
-  authorization**, not claim the one-hour agent window now enables writes.
-- Actually bypassing repeated per-call `Ask` for 60 minutes requires a
-  **separately built** server-native grant that can authenticate the
-  approving actor, bind the exact MCP principal/session/account/resource
-  and allowed methods, enforce a hard deadline and revocation, and audit
-  admission/rejection. A plain agent-submitted grant request or user-message
-  text alone cannot establish that trust. Do not claim such a grant exists in
-  current Briareus V1.
+The Hand retains its configured **Deny / Ask / Allow** gate, independent of
+the agent's chat window. `Deny` blocks the operation; `Allow` admits it;
+`Ask` uses MCP Apps or Elicitation for a supported one-operation approval.
+No global permission switch, special shared secret, extra administration
+screen or server-stored chat grant is needed for the agent window.
 
-Grafana additionally supports an opt-in **inline write proposal**: for an
-eligible non-read tool in Ask mode it returns an unexecuted structured
-`approval_required` response containing the tool, target, policy revision
-and configured duration. The agent may render a short inline request from
-those fields. **This does not grant server execution**; a trusted grant flow
-must be implemented separately before a chat click can unblock owner-denied
-writes. Reads never enter this path.
-
-The current Grafana Hand implements only **one-operation MCP form or MCP Apps
-consent**. Its per-request challenge is not a conversation-wide or one-hour
-server grant. Until a trusted actor-bound grant path exists, inline approval
-can authorize **agent planning and resumption**, but the Hand may still block
-execution. Use a provider-supported consent method or ask the operator for
-a properly scoped authorization path; do not substitute a broad node-wide
-policy toggle.
+In `Ask + Inline`, clients with MCP Apps keep their existing one-operation
+card. Without MCP Apps, the Hand's inline proposal signals the agent to ask
+the user in a normal chat message. That message alone does **not** make a
+Hand-denied tool executable. The agent must respect the subsequent MCP result
+rather than invent a successful write. Other Hands may adopt the shared
+permission library later but do not inherit Grafana's inline prompt
+configuration or agent instructions.
 
 ## Acceptance checks
 
@@ -181,7 +166,6 @@ Test the chat surface separately from the backend:
    A screenshot, successful local component test or tool-response status
    alone does **not** establish ChatGPT user-turn delivery or Hand execution.
 
-The [MCP Apps/Elicitation research and consent task #610](https://github.com/KobaProduction/Briareus/issues/610)
-tracks platform compatibility and any future authenticated session grants.
-This documented inline workflow is a valid agent interaction today; it does
-not certify a server-side one-hour grant.
+The [MCP Apps/Elicitation task #610](https://github.com/KobaProduction/Briareus/issues/610)
+tracks compatibility and acceptance. The agent-side decision window does not
+change any server-side tool permission.

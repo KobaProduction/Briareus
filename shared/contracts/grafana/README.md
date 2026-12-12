@@ -10,4 +10,4 @@ module appears in the MCP catalog, while every method in a disabled module
 disappears. Per-tool execution exclusions and write permissions do **not**
 control discovery. Invocation authority is checked separately using the
 current owner policy, including per-tool `deny` / `ask` / `allow` overrides.
-The UI preview is advisory; the Hand enforces current authority. Existing account resolution and audit ownership transfer remains tracked in #594.
+The UI preview is advisory; the Hand enforces current authority. The generic `deny / ask / allow` decision and separation of module visibility from invocation are provided by [`shared/tool-permissions`](../../tool-permissions/README.md); Grafana supplies its own catalog, per-tool overrides, owner policy, dependencies and consent. The 15/30/60-minute inline option is a chat-agent work window, not a server permission. Existing account resolution and audit ownership transfer remains tracked in #594.

@@ -6,8 +6,16 @@ version = 4
 name = "briareus-grafana-policy"
 version = "0.1.0"
 dependencies = [
+ "briareus-tool-permissions",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "briareus-tool-permissions"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

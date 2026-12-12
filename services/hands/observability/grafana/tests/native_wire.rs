@@ -1307,8 +1307,8 @@ async fn inline_write_only_requests_never_mutate_and_reads_need_no_approval() {
         .execute(&pool)
         .await
         .unwrap();
+    // Without MCP Apps, Ask + Inline proposes an agent-level user turn.
     let mut mcp = McpClient::connect_protocol(fixture.mcp(), false, "2026-07-28").await;
-    mcp.capabilities["extensions"] = json!({"io.modelcontextprotocol/ui":{}});
     let catalog = mcp.request("tools/list", json!({})).await;
     let tools = catalog["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 31);
@@ -1387,6 +1387,99 @@ async fn inline_write_only_requests_never_mutate_and_reads_need_no_approval() {
         3
     );
     assert_eq!(non_get_count(&fixture), 0);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn ask_inline_keeps_mcp_apps_one_operation_consent() {
+    use briareus_grafana_policy::Policy;
+    let fixture = TestRuntime::start(false, false, false, false).await;
+    let database = fixture._dir.path().join("grafana-policy.sqlite");
+    let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(database))
+        .await
+        .unwrap();
+    let mut policy = Policy::core_read_only();
+    policy.ask_for_write_permission = true;
+    policy.inline_approval_enabled = true;
+    policy.inline_approval_minutes = 60;
+    policy.revision = 2;
+    sqlx::query("UPDATE tool_policy SET policy_json=?1, revision=?2 WHERE id=1")
+        .bind(serde_json::to_string(&policy).unwrap())
+        .bind(policy.revision)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut mcp = McpClient::connect_protocol(fixture.mcp(), false, "2026-07-28").await;
+    mcp.capabilities["extensions"] = json!({"io.modelcontextprotocol/ui":{}});
+    let catalog = mcp.request("tools/list", json!({})).await;
+    let tools = catalog["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 32, "{catalog}");
+    let target = tools
+        .iter()
+        .find(|t| t["name"] == "grafana_create_folder")
+        .unwrap();
+    assert_eq!(
+        target["_meta"]["ui"]["resourceUri"],
+        "ui://grafana/approval.html"
+    );
+    let helper = tools
+        .iter()
+        .find(|t| t["name"] == "grafana_finish_approval")
+        .unwrap();
+    assert_eq!(helper["_meta"]["ui"]["visibility"], json!(["app"]));
+    let resources = mcp.request("resources/list", json!({})).await;
+    assert!(
+        resources["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["uri"] == "ui://grafana/approval.html")
+    );
+
+    let pending = mcp
+        .request(
+            "tools/call",
+            json!({
+                "name":"grafana_create_folder",
+                "arguments":account(json!({"title":"inline-app-approved","confirm":true}))
+            }),
+        )
+        .await;
+    assert_eq!(
+        pending["result"]["structuredContent"]["result"]["status"],
+        "approval_required"
+    );
+    assert_eq!(
+        pending["result"]["structuredContent"]["result"]["executed"],
+        false
+    );
+    assert_eq!(non_get_count(&fixture), 0);
+    let nonce = pending["result"]["_meta"]["grafanaApproval"]["nonce"]
+        .as_str()
+        .unwrap();
+    let approved = mcp
+        .request(
+            "tools/call",
+            json!({
+                "name":"grafana_finish_approval",
+                "arguments":{"nonce":nonce,"decision":"approve"}
+            }),
+        )
+        .await;
+    assert_ne!(approved["result"]["isError"], true, "{approved}");
+    assert_eq!(non_get_count(&fixture), 1);
+    let replay = mcp
+        .request(
+            "tools/call",
+            json!({
+                "name":"grafana_finish_approval",
+                "arguments":{"nonce":nonce,"decision":"approve"}
+            }),
+        )
+        .await;
+    assert_eq!(replay["result"]["isError"], true);
+    assert_eq!(non_get_count(&fixture), 1);
     pool.close().await;
 }
 

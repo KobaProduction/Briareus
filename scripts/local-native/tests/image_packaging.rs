@@ -69,6 +69,38 @@ fn native_panel_api_docker_context_keeps_nested_rust_modules_and_excludes_secret
 }
 
 #[test]
+fn shared_tool_permissions_are_packaged_in_both_consumer_images() {
+    for owner in [
+        "services/control-panel/api",
+        "services/hands/observability/grafana",
+    ] {
+        let dockerfile = fs::read_to_string(root().join(owner).join("Dockerfile")).unwrap();
+        let ignores =
+            fs::read_to_string(root().join(owner).join("Dockerfile.dockerignore")).unwrap();
+        for entry in [
+            "COPY shared/tool-permissions/Cargo.toml shared/tool-permissions/Cargo.toml",
+            "COPY shared/tool-permissions/src/ shared/tool-permissions/src/",
+        ] {
+            assert!(
+                dockerfile.lines().any(|line| line == entry),
+                "{owner}: {entry}"
+            );
+        }
+        for entry in [
+            "!shared/tool-permissions/",
+            "!shared/tool-permissions/Cargo.toml",
+            "!shared/tool-permissions/src/",
+            "!shared/tool-permissions/src/**",
+        ] {
+            assert!(
+                ignores.lines().any(|line| line == entry),
+                "{owner}: {entry}"
+            );
+        }
+    }
+}
+
+#[test]
 fn radare2_hand_packages_a_private_engine_client_without_engine_lifecycle() {
     let owner = root().join("services/hands/radare2");
     let recipe = fs::read_to_string(owner.join("Dockerfile")).unwrap();

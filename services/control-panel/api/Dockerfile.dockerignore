@@ -5,6 +5,10 @@
 !shared/contracts/grafana/Cargo.toml
 !shared/contracts/grafana/src/
 !shared/contracts/grafana/src/**
+!shared/tool-permissions/
+!shared/tool-permissions/Cargo.toml
+!shared/tool-permissions/src/
+!shared/tool-permissions/src/**
 !shared/telemetry/
 !shared/telemetry/Cargo.toml
 !shared/telemetry/src/

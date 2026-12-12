@@ -62,6 +62,10 @@ unless notification-driven rediscovery has been proven for that client.
 The [Grafana owner contract](../../services/hands/observability/grafana/README.md#runtime-policy-and-safety)
 defines the first managed exposure implementation.
 
+## Reusable tool-level permissions
+
+The optional Rust kernel in [`shared/tool-permissions`](https://github.com/KobaProduction/Briareus/blob/v1/shared/tool-permissions/README.md) defines `deny / ask / allow` at the individual MCP-tool invocation boundary. It separates a module's *catalog visibility* from current *tool execution admission*, preserving disabled tools and owner dependency decisions. Grafana is the first consumer; other Hands may use it when they implement their own owner policy and consent. A common library does **not** make Grafana-style inline prompts mandatory on any other Hand. A 15/30/60-minute decision in an agent's chat belongs to the chat workflow, not an automatically granted Hand permission. Grafana MCP Apps remains a valid one-operation Ask path when Inline is enabled.
+
 ## Mandatory MCP tool result contract
 
 All Briareus-owned Hands must use the **standard MCP JSON-RPC `tools/call`

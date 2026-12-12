@@ -113,28 +113,29 @@ hide tools in enabled modules. Changes to tool visibility require the MCP
 client's catalog refresh; changes to invocation permission are effective
 immediately. A policy edit never restarts the provider or mutates Grafana data.
 
-**Grafana-only, opt-in agent-level ChatGPT inline approvals:** the
-[Grafana inline write decision workflow](../../../../docs/hands/inline-chat-approvals.md)
-lets the agent describe a scoped **write** action, present a short inline
-confirmation and resume after a new user message. When explicitly enabled
-in the administrator, eligible Ask-mode writes return a structured
-`approval_required` proposal with a bounded 15/30/60-minute work window
-(default one hour), selected account/tool and current policy revision.
-Reads never require this approval. Admin **Reset requests** increments the
-revision, invalidating outstanding one-use MCP challenges. A chat message
-alone does not issue a trusted server grant. This is not the MCP Apps card described
-below and does not create an owner-authorized session. The Hand still denies
-writes until its own policy and provider checks admit them; never turn global
-writes on for all callers as a workaround.
+**Grafana-only, opt-in agent-level inline approvals:** the
+[agent chat workflow](../../../../docs/hands/inline-chat-approvals.md)
+uses a 15/30/60-minute **agent work window** (default one hour) scoped to the
+current chat, account, operation and resource. It is not a Grafana Hand
+permission or server-side lease. Reads never prompt. For Ask-mode writes:
 
-The in-chat consent card is a client-mediated user interaction, not a
-cryptographically authenticated human-gesture attestation or reusable grant.
-Its unguessable nonce is intentionally delivered in tool-result `_meta` only,
-hidden from the model under the MCP Apps contract. The Hand accepts no caller
-arguments to override the stored operation. This flow remains scoped to one
-action with expiry/replay safeguards and does **not** authorize writes across
-the conversation. Actual ChatGPT widget rendering and action delivery must
-be accepted separately from native synthetic MCP tests.
+- **MCP Apps clients** keep the existing one-operation approval card
+  (`grafana_finish_approval`), even when Inline is enabled.
+- **Other clients in Inline mode** receive a structured unexecuted
+  `approval_mode:inline` proposal for an agent-side chat button and new
+  user-role turn. This does not bypass the Hand's current Deny/Ask/Allow gate.
+- **Without Inline**, MCP form Elicitation or the MCP Apps card applies
+  according to advertised client capabilities.
+
+The reusable permission decision kernel now lives in
+[`shared/tool-permissions`](../../../../shared/tool-permissions/README.md).
+Grafana retains its own catalog, persistence and consent; other Hands may
+adopt the shared kernel without inheriting Grafana prompts.
+
+The MCP Apps card keeps the original operation and its one-use confirmation
+separate from the agent's chat window. Cancellation, expiry and replay do not
+execute a provider write; only the original approved operation is executed.
+Real ChatGPT host behavior and native MCP wire tests remain distinct checks.
 
 ### Existing policy cutover
 

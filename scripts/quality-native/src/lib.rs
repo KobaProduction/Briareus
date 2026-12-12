@@ -481,6 +481,8 @@ pub fn full_tests(root: &Path, backend: Backend) -> Result<()> {
     native_validation::validate_locks(root)?;
     cargo(root, "run", compose, &["--", "--validate"])?;
     native_runtime_contracts(root)?;
+    // Shared Deny/Ask/Allow admission applies independently of provider rules.
+    native_checks(root, "shared/tool-permissions/Cargo.toml")?;
     api_database_checks(root, backend)?;
     // Provider-owned encrypted accounts are part of the production authorization boundary.
     native_checks(root, "shared/provider-accounts/Cargo.toml")?;

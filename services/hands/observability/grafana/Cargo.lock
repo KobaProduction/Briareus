@@ -223,6 +223,7 @@ dependencies = [
 name = "briareus-grafana-policy"
 version = "0.1.0"
 dependencies = [
+ "briareus-tool-permissions",
  "serde",
  "serde_json",
 ]
@@ -297,6 +298,13 @@ dependencies = [
  "reqwest 0.13.5",
  "thiserror",
  "url",
+]
+
+[[package]]
+name = "briareus-tool-permissions"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

@@ -333,7 +333,17 @@ impl ConsentChallenges {
         request: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,
         revision: i32,
+        prefer_app: bool,
     ) -> Decision {
+        // Ask + Inline keeps the native MCP Apps card when supported. Do not
+        // replace it with an agent-message proposal or a form-only fallback.
+        if prefer_app
+            && Self::supports_apps(context)
+            && request.request_state.is_none()
+            && request.input_responses.is_none()
+        {
+            return self.request_app(request, revision).await;
+        }
         let version = context.protocol_version();
         let capabilities = context.client_capabilities();
         // An in-band input_required response is not a request for ChatGPT's

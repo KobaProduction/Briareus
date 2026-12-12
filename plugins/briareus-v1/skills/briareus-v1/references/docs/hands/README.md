@@ -28,7 +28,10 @@ category is a navigation and routing family, not a shared privileged engine.
 
 ## Public tool contracts
 
-Tool authorization and prompts are **Hand-specific**. In particular,
+Tool authorization and prompts remain **Hand-specific**. A reusable
+[`Deny / Ask / Allow` tool policy kernel](https://github.com/KobaProduction/Briareus/blob/v1/shared/tool-permissions/README.md)
+is available in `shared` for owners to adopt; it does not switch on prompts
+for other Hands. In particular,
 Grafana's opt-in inline write proposal is documented under the
 [Grafana owner](../../services/hands/observability/grafana/README.md);
 it does not enable or require inline approvals for any other Hand.

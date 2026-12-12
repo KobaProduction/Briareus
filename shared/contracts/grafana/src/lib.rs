@@ -2,6 +2,8 @@
 //! current policy owner; neither client preferences nor provider selection
 //! are authorization. The native Hand validates this projection against
 //! its actual registered tool metadata and upstream inventory.
+pub use briareus_tool_permissions::Permission as WritePermission;
+use briareus_tool_permissions::{ToolAccess, effective_permission};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -51,14 +53,6 @@ pub fn categories() -> Vec<&'static str> {
     result.dedup();
     result
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum WritePermission {
-    Deny,
-    Ask,
-    Allow,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -124,26 +118,32 @@ impl Policy {
     /// Visibility is a MODULE decision, independent of write authorization.
     /// Per-tool write rules never suppress discoverability.
     pub fn publishes_name(&self, name: &str) -> bool {
-        rule(name).is_some_and(|r| self.enabled(&r.category))
+        rule(name).is_some_and(|r| self.access(r, true).discoverable())
     }
     pub fn write_permission(&self, name: &str) -> WritePermission {
-        self.write_permissions
-            .get(name)
-            .copied()
-            .unwrap_or_else(|| {
-                if self.writes_enabled {
-                    WritePermission::Allow
-                } else if self.ask_for_write_permission {
-                    WritePermission::Ask
-                } else {
-                    WritePermission::Deny
-                }
-            })
+        let fallback = if self.writes_enabled {
+            WritePermission::Allow
+        } else if self.ask_for_write_permission {
+            WritePermission::Ask
+        } else {
+            WritePermission::Deny
+        };
+        effective_permission(name, fallback, &self.write_permissions)
+    }
+    fn access(&self, r: &ToolRule, dependencies_satisfied: bool) -> ToolAccess {
+        ToolAccess {
+            module_enabled: self.enabled(&r.category),
+            tool_enabled: !self.disabled_tools.contains(&r.name),
+            dependencies_satisfied,
+            permission: if r.read_only {
+                WritePermission::Allow
+            } else {
+                self.write_permission(&r.name)
+            },
+        }
     }
     fn direct_permission(&self, r: &ToolRule) -> bool {
-        self.publishes_name(&r.name)
-            && !self.disabled_tools.contains(&r.name)
-            && (r.read_only || self.write_permission(&r.name) == WritePermission::Allow)
+        self.access(r, true).executes_directly()
     }
     fn dependencies_allow(&self, r: &ToolRule) -> bool {
         r.requires_categories.iter().all(|c| self.enabled(c))
@@ -153,15 +153,15 @@ impl Policy {
                     .any(|name| rule(name).is_some_and(|dep| self.direct_permission(dep))))
     }
     pub fn allows_name(&self, name: &str) -> bool {
-        rule(name).is_some_and(|r| self.direct_permission(r) && self.dependencies_allow(r))
+        rule(name).is_some_and(|r| {
+            self.access(r, self.dependencies_allow(r))
+                .executes_directly()
+        })
     }
     pub fn can_request_approval(&self, name: &str) -> bool {
         rule(name).is_some_and(|r| {
-            self.publishes_name(name)
-                && !self.disabled_tools.contains(&r.name)
-                && !r.read_only
-                && self.write_permission(name) == WritePermission::Ask
-                && self.dependencies_allow(r)
+            self.access(r, self.dependencies_allow(r))
+                .requires_approval()
         })
     }
     pub fn published_tools(&self) -> Vec<&'static str> {
