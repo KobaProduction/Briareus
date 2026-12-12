@@ -8,7 +8,7 @@ async fn main() -> anyhow::Result<()> {
     let listen = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
     let runtime = Runtime::from_env().await?;
     let app = runtime.router();
-    let workers = runtime.workers();
+    let workers = runtime.spawn_background_tasks();
     eprintln!("Control Panel API ready");
     let mut server = tokio::spawn(async move { axum::serve(listen, app).await });
     tokio::select! {

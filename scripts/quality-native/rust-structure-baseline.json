@@ -103,12 +103,6 @@
       "max_nesting": 3,
       "args": 1
     },
-    "services/control-panel/api/src/runtime.rs::Runtime::workers#0": {
-      "lines": 141,
-      "branch_score": 42,
-      "max_nesting": 4,
-      "args": 1
-    },
     "services/control-panel/api/src/skills/mod.rs::SkillsClient::forward#0": {
       "lines": 129,
       "branch_score": 27,

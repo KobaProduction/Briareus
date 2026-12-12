@@ -1,7 +1,6 @@
 use crate::{
     accounts::Accounts,
     admin::{self, AdminState, ProviderAccountAdminClients},
-    admin_hands,
     crypto::CredentialCipher,
     database::{Database, DatabaseSettings},
     dependencies::{Directory, Hands},
@@ -12,7 +11,10 @@ use crate::{
     internal::{self, InternalState},
     policies::Policies,
     realtime,
-    snapshots::{self, OVERVIEW, Snapshots, WORKSPACE},
+    runtime_reconciliation::{
+        GHIDRA_OVERVIEW_FRESHNESS_SECONDS, WORKSPACE_STATISTICS_FRESHNESS_SECONDS,
+    },
+    snapshots::{OVERVIEW, Snapshots, WORKSPACE},
 };
 use axum::{
     Json, Router,
@@ -35,10 +37,6 @@ use std::{
 };
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
-
-// Refresh before the existing freshness deadline to allow for provider latency.
-const OVERVIEW_FRESH_SECONDS: i32 = 30;
-const WORKSPACE_FRESH_SECONDS: i32 = 300;
 
 fn env(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.into())
@@ -141,7 +139,7 @@ async fn initialize_dashboard_snapshots(snapshots: &Snapshots) -> anyhow::Result
             WORKSPACE,
             "workspace_stats",
             json!({}),
-            WORKSPACE_FRESH_SECONDS,
+            WORKSPACE_STATISTICS_FRESHNESS_SECONDS,
         )
         .await?;
     snapshots
@@ -149,7 +147,7 @@ async fn initialize_dashboard_snapshots(snapshots: &Snapshots) -> anyhow::Result
             OVERVIEW,
             "reverse_overview",
             json!({}),
-            OVERVIEW_FRESH_SECONDS,
+            GHIDRA_OVERVIEW_FRESHNESS_SECONDS,
         )
         .await?;
     Ok(())
@@ -282,146 +280,8 @@ impl Runtime {
         }
         router
     }
-    pub fn workers(&self) -> Vec<JoinHandle<()>> {
-        let s = &self.admin;
-        let mut tasks = vec![
-            tokio::spawn(s.core.events.clone().listen()),
-            tokio::spawn(s.core.events.clone().listen_playwright()),
-            tokio::spawn(s.telemetry.clone().run()),
-            tokio::spawn(crate::appium_admin::run_health_projection(s.clone())),
-        ];
-        let state = s.clone();
-        tasks.push(tokio::spawn(async move {
-            loop {
-                if let Ok((workspace, workspace_meta)) = state.snapshots.view(WORKSPACE).await {
-                    state
-                        .publish(
-                            "system.metrics",
-                            "snapshot",
-                            json!({
-                                "workspace": workspace,
-                                "workspace_meta": workspace_meta,
-                            }),
-                        )
-                        .await;
-                }
-                let v = admin_hands::browser_value(&state)
-                    .await
-                    .unwrap_or_else(|_| json!({"available":false,"reason":"service_unavailable"}));
-                state.publish("browser.runtime", "state", v).await;
-                tokio::time::sleep(Duration::from_secs(10)).await;
-            }
-        }));
-        let state = s.clone();
-        tasks.push(tokio::spawn(async move {
-            // Gateway audit is read once per API node, not per connected tab.
-            let mut cadence = tokio::time::interval(Duration::from_secs(5));
-            cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut previous: Option<serde_json::Value> = None;
-            let mut unavailable = false;
-            loop {
-                cadence.tick().await;
-                match state.identity.audit_recent(None, 100).await {
-                    Ok(snapshot) => {
-                        if previous.as_ref() != Some(&snapshot) || unavailable {
-                            state
-                                .publish("gateway.calls", "snapshot", snapshot.clone())
-                                .await;
-                        }
-                        previous = Some(snapshot);
-                        unavailable = false;
-                    }
-                    Err(_) => {
-                        if !unavailable {
-                            state
-                                .publish(
-                                    "gateway.calls",
-                                    "unavailable",
-                                    json!({"code":"gateway_audit_unavailable"}),
-                                )
-                                .await;
-                        }
-                        unavailable = true;
-                    }
-                }
-            }
-        }));
-        let state = s.clone();
-        tasks.push(tokio::spawn(async move {
-            loop {
-                if state.hands.connected("ghidra").await
-                    && state
-                        .snapshots
-                        .claim(OVERVIEW, i64::from(OVERVIEW_FRESH_SECONDS) - 10)
-                        .await
-                        .is_ok_and(|v| v)
-                {
-                    match snapshots::overview(&state.hands).await {
-                        Ok(v) => {
-                            let _ = state.snapshots.success(OVERVIEW, v).await;
-                        }
-                        Err(_) => {
-                            let _ = state.snapshots.error(OVERVIEW).await;
-                        }
-                    }
-                }
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-        }));
-        let state = s.clone();
-        tasks.push(tokio::spawn(async move {
-            loop {
-                if state.hands.connected("server").await
-                    && state
-                        .snapshots
-                        .claim(WORKSPACE, i64::from(WORKSPACE_FRESH_SECONDS) - 30)
-                        .await
-                        .is_ok_and(|v| v)
-                {
-                    let f = state.files.clone();
-                    match tokio::task::spawn_blocking(move || f.stats()).await {
-                        Ok(Ok(v)) => {
-                            let _ = state.snapshots.success(WORKSPACE, v).await;
-                        }
-                        _ => {
-                            let _ = state.snapshots.error(WORKSPACE).await;
-                        }
-                    }
-                }
-                tokio::time::sleep(Duration::from_secs(15)).await;
-            }
-        }));
-        let state = s.clone();
-        tasks.push(tokio::spawn(async move {
-            loop {
-                if state.hands.connected("ghidra").await
-                    && let Ok(rows) = state.snapshots.coverage_due().await
-                {
-                    for (key, p, seconds) in rows {
-                        if !state
-                            .snapshots
-                            .claim(&key, i64::from(seconds))
-                            .await
-                            .is_ok_and(|v| v)
-                        {
-                            continue;
-                        }
-                        match snapshots::coverage(&state.hands, &p).await {
-                            Ok(v) => {
-                                let _ = state.snapshots.success(&key, v).await;
-                            }
-                            Err(_) => {
-                                let _ = state.snapshots.error(&key).await;
-                            }
-                        }
-                    }
-                }
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(60), state.coverage_wake.notified())
-                        .await;
-            }
-        }));
-        tasks
+    pub fn spawn_background_tasks(&self) -> Vec<JoinHandle<()>> {
+        crate::runtime_reconciliation::spawn(&self.admin)
     }
     pub async fn shutdown(self) {
         self.db.close().await;
