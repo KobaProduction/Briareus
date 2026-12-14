@@ -4,7 +4,7 @@ use crate::{backend::Backend, config::Config, mcp::Analyzer};
 use axum::{Router, routing::get};
 use briareus_hand_core::{DiscoveryRegistry, ServiceIdentity, Telemetry, TelemetryConfig};
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 use uuid::Uuid;
 
@@ -35,6 +35,27 @@ fn private_router(options: RouterOptions, backend: Backend, telemetry: Telemetry
     )
 }
 
+const CATALOG_READY_GRACE: Duration = Duration::from_secs(90);
+const CATALOG_RETRY_DELAY: Duration = Duration::from_secs(2);
+
+/// During a coordinated rollout, Ghidra may be unavailable briefly.
+/// Retry only transport unavailability, never a rejected/ambiguous catalog.
+pub(super) async fn await_catalog(backend: &Backend, max_wait: Duration) -> anyhow::Result<()> {
+    let deadline = tokio::time::Instant::now() + max_wait;
+    loop {
+        match backend.catalog().await {
+            Ok(_) => return Ok(()),
+            Err(error) if error.message.as_ref() == "Ghidra MCP unavailable" => {}
+            Err(_) => anyhow::bail!("Ghidra MCP catalog rejected"),
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            anyhow::bail!("Ghidra MCP catalog unavailable after startup grace");
+        }
+        tokio::time::sleep(remaining.min(CATALOG_RETRY_DELAY)).await;
+    }
+}
+
 /// Runtime-owned native backend and its independent OTLP exporters.
 struct RuntimeResources {
     backend: Backend,
@@ -44,10 +65,7 @@ struct RuntimeResources {
 impl RuntimeResources {
     async fn initialize(url: String, telemetry_config: TelemetryConfig) -> anyhow::Result<Self> {
         let backend = Backend::new(url)?;
-        backend
-            .catalog()
-            .await
-            .map_err(|_| anyhow::anyhow!("Ghidra MCP catalog unavailable"))?;
+        await_catalog(&backend, CATALOG_READY_GRACE).await?;
         let telemetry =
             tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??;
         Ok(Self { backend, telemetry })

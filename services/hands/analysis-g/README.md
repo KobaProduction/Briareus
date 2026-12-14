@@ -30,7 +30,11 @@ may execute scripts, subject to their native authorization. MCP `tools/list`
 and explicit catalog discovery (`search_tools`, `check_tools`, `list_tool_groups`,
 `load_tool_group`) refresh it from the current Ghidra Hand. A rolling
 deployment may update Analyzer-G before its upstream; discovery must not
-retain an earlier schema or replay native operations.
+retain an earlier schema or replay native operations. During startup only,
+transient Ghidra MCP transport unavailability gets a bounded 90-second
+readiness grace with two-second retries before the listener/discovery starts.
+Invalid or ambiguous catalogs fail immediately; no native tool invocation is
+retried.
 
 Build and test each owner independently with frozen Cargo locks and Rust 1.95.0:
 

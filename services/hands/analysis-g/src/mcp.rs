@@ -453,6 +453,34 @@ mod tests {
         ().serve(transport).await.unwrap()
     }
 
+    async fn start_delayed_native(address: std::net::SocketAddr) -> JoinHandle<()> {
+        let router = private_mcp_router(
+            Native::new(),
+            service_identity("ghidra"),
+            "test".into(),
+            PrivateMcpSettings::from_csv(None, None),
+        );
+        let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() })
+    }
+
+    #[tokio::test]
+    async fn startup_retries_unavailable_catalog_until_upstream_ready() {
+        let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = reservation.local_addr().unwrap();
+        drop(reservation);
+        let backend = Backend::new(format!("http://{address}/mcp")).unwrap();
+        let probe = tokio::spawn({
+            let backend = backend.clone();
+            async move { crate::runtime::await_catalog(&backend, Duration::from_secs(8)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let native = start_delayed_native(address).await;
+        assert!(probe.await.unwrap().is_ok());
+        backend.close().await;
+        native.abort();
+    }
+
     async fn start_upstream(native: Native) -> (Backend, JoinHandle<()>) {
         let router = private_mcp_router(
             native,
