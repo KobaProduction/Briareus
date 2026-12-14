@@ -962,6 +962,17 @@ async fn native_browser_inventory_navigation_and_session_reuse() {
     assert_no_browser_close(&fixture);
 }
 
+#[tokio::test]
+async fn idle_cleanup_does_not_attach_or_probe_a_disconnected_browser() {
+    let fixture = Fixture::new().await;
+    let (_root, browser) = browser_fixture(&fixture);
+
+    assert_eq!(browser.cleanup_idle().await.unwrap(), 0);
+    assert_eq!(fixture.state.sockets.load(Ordering::Relaxed), 0);
+    assert!(fixture.state.rpc.lock().unwrap().is_empty());
+    assert!(fixture.state.requests.lock().unwrap().is_empty());
+}
+
 fn fixture_browser_deadlines() -> Deadlines {
     Deadlines {
         connect: WAIT,

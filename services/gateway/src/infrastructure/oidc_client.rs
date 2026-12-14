@@ -560,7 +560,11 @@ impl SessionTokenProvider for GatewayOidcClient {
 impl From<briareus_oidc_verifier_rs::TokenError> for VerificationFailure {
     fn from(error: briareus_oidc_verifier_rs::TokenError) -> Self {
         match error.reason {
-            "provider_unavailable" | "introspection_failed" => Self::Unavailable,
+            "provider_unavailable"
+            | "discovery_failed"
+            | "introspection_failed"
+            | "invalid_issuer"
+            | "invalid_machine_credential" => Self::Unavailable,
             "expired" => Self::Expired,
             "missing_grant" => Self::MissingGrant,
             "invalid_claims" => Self::InvalidClaims,

@@ -87,6 +87,26 @@ pub(crate) struct McpPhases {
     pub(crate) relay: Option<Duration>,
 }
 
+fn oidc_failure_severity(code: &str) -> DiagnosticSeverity {
+    if matches!(code, "providerUnavailable" | "verificationFailed") {
+        DiagnosticSeverity::Error
+    } else {
+        DiagnosticSeverity::Warning
+    }
+}
+
+fn token_failure_severity(reason: &str) -> Option<DiagnosticSeverity> {
+    matches!(
+        reason,
+        "provider_unavailable"
+            | "discovery_failed"
+            | "introspection_failed"
+            | "invalid_issuer"
+            | "invalid_machine_credential"
+    )
+    .then_some(DiagnosticSeverity::Error)
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct GatewayTelemetry(Option<Arc<Inner>>);
 
@@ -226,6 +246,59 @@ impl GatewayTelemetry {
         }
     }
 
+    pub(crate) fn record_startup_failure(&self, component: &'static str, failure: &'static str) {
+        let Some(inner) = &self.0 else { return };
+        emit_diagnostic(
+            &inner.logger,
+            DiagnosticSeverity::Error,
+            "Gateway startup failed",
+            [
+                ("gateway.component", component),
+                ("gateway.failure", failure),
+                ("gateway.outcome", "error"),
+            ],
+        );
+    }
+
+    pub(crate) fn record_oidc_failure(&self, code: &'static str, reason: &'static str) {
+        let Some(inner) = &self.0 else { return };
+        let severity = oidc_failure_severity(code);
+        let outcome = if matches!(severity, DiagnosticSeverity::Error) {
+            "error"
+        } else {
+            "rejected"
+        };
+        emit_diagnostic(
+            &inner.logger,
+            severity,
+            "Gateway OIDC flow failed",
+            [
+                ("gateway.component", "oidc_client"),
+                ("gateway.failure", "callback"),
+                ("gateway.outcome", outcome),
+                ("gateway.identity.code", code),
+                ("gateway.reason", reason),
+            ],
+        );
+    }
+
+    pub(crate) fn record_token_verification_failure(&self, reason: &'static str) {
+        let Some(severity) = token_failure_severity(reason) else {
+            return;
+        };
+        let Some(inner) = &self.0 else { return };
+        emit_diagnostic(
+            &inner.logger,
+            severity,
+            "Gateway OIDC token verification failed",
+            [
+                ("gateway.component", "oidc_verifier"),
+                ("gateway.failure", reason),
+                ("gateway.outcome", "error"),
+            ],
+        );
+    }
+
     // Passive semantic completion observation; this is not yet a durable audit record.
     pub(crate) fn record_mcp_tool_result(
         &self,
@@ -264,6 +337,53 @@ impl GatewayTelemetry {
     pub(crate) fn shutdown(&self) {
         if let Some(inner) = &self.0 {
             inner.providers.shutdown();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oidc_caller_rejections_are_warnings_and_provider_failures_are_errors() {
+        for code in [
+            "accessDenied",
+            "loginRequired",
+            "interactionRequired",
+            "callback",
+        ] {
+            assert!(matches!(
+                oidc_failure_severity(code),
+                DiagnosticSeverity::Warning
+            ));
+        }
+        for code in ["providerUnavailable", "verificationFailed"] {
+            assert!(matches!(
+                oidc_failure_severity(code),
+                DiagnosticSeverity::Error
+            ));
+        }
+
+        for reason in [
+            "provider_unavailable",
+            "discovery_failed",
+            "introspection_failed",
+            "invalid_issuer",
+            "invalid_machine_credential",
+        ] {
+            assert!(matches!(
+                token_failure_severity(reason),
+                Some(DiagnosticSeverity::Error)
+            ));
+        }
+        for reason in [
+            "invalid_token",
+            "invalid_claims",
+            "invalid_signature",
+            "expired",
+        ] {
+            assert!(token_failure_severity(reason).is_none());
         }
     }
 }

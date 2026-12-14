@@ -251,7 +251,11 @@ fn expected_browser(error: &BrowserError) -> bool {
         BrowserError::Page(error) => {
             matches!(
                 error,
-                PageError::Input | PageError::StaleRef | PageError::Overlay
+                PageError::Input
+                    | PageError::StaleRef
+                    | PageError::Overlay
+                    | PageError::Navigation(_)
+                    | PageError::LoadTimeout
             )
         }
         BrowserError::Tab(error) => expected_tab(error),
@@ -1234,7 +1238,14 @@ mod tests {
             "private destination and customer data".into(),
         )));
         assert_eq!(private.safe_diagnostics().1, "navigation");
+        assert!(private.expected());
         assert!(!format!("{:?}", private.safe_diagnostics()).contains("customer"));
+        let load_deadline = Failure::Browser(BrowserError::Page(PageError::LoadTimeout));
+        assert_eq!(load_deadline.safe_diagnostics().1, "load_deadline");
+        assert!(load_deadline.expected());
+        let cdp_deadline = Failure::Browser(BrowserError::Cdp(crate::cdp::CdpError::Deadline));
+        assert_eq!(cdp_deadline.safe_diagnostics().1, "cdp_deadline");
+        assert!(!cdp_deadline.expected());
         let caller = Failure::Browser(BrowserError::Tab(TabError::Missing));
         assert!(caller.expected());
         assert_eq!(caller.safe_diagnostics().1, "target_state");

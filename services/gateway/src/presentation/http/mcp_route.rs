@@ -52,13 +52,16 @@ fn challenge_unauthorized(
 async fn verified_principal(
     state: &AppState,
     headers: &axum::http::HeaderMap,
-) -> Option<briareus_oidc_verifier_rs::VerifiedPrincipal> {
-    let verifier = state.auth.verifier.as_ref()?;
-    let token = auth::bearer_token(headers)?;
+) -> Result<briareus_oidc_verifier_rs::VerifiedPrincipal, StatusCode> {
+    let token = auth::bearer_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
     if token.starts_with(TICKET_PREFIX) {
-        return None;
+        return Err(StatusCode::UNAUTHORIZED);
     }
-    verifier.verify(token).await.ok()
+    state
+        .auth
+        .verify_token(token)
+        .await
+        .map_err(|error| state.auth.token_failure_status(&error))
 }
 
 async fn forward(
@@ -70,8 +73,9 @@ async fn forward(
     let started = Instant::now();
     let principal = verified_principal(state, request.headers()).await;
     phases.authorization = Some(started.elapsed());
-    let Some(principal) = principal else {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let principal = match principal {
+        Ok(principal) => principal,
+        Err(status) => return status.into_response(),
     };
     let started = Instant::now();
     let url = state.directory.backend_mcp_url(&service.identity);

@@ -117,6 +117,15 @@ or the public error response. No request paths, credentials, raw provider
 errors or session IDs are logged. Health probes are excluded as standalone
 requests. Exporters are disabled when no endpoint is configured.
 
+OIDC startup diagnostics begin before verifier/client discovery and node-role
+provisioning. Runtime token verification records ERROR only for provider,
+discovery, introspection and server-credential failures; malformed, expired or
+unauthorized bearer tokens remain ordinary rejections and do not generate
+infrastructure errors. Browser callback and session refresh/ticket failures
+use bounded reason codes, with caller denials at WARNING and provider or
+verification failures at ERROR. No raw tokens, claims, provider responses,
+credentials, user identifiers or request URLs are exported.
+
 ## Deployment acceptance
 
 Deploy only the catalog-owned Gateway. Confirm the saved Coolify source,
@@ -312,3 +321,7 @@ request body, tool arguments or response content is ever returned. The fixed
 not a claim of infinite physical retention or an excuse to delete history.
 The original raw byte-cursor reader remains for authenticated export and
 external archiving. Control Panel never mutates Gateway's journal.
+
+## OIDC diagnostics
+
+Gateway telemetry starts before OIDC verifier/client discovery and role provisioning. Startup failures are emitted with fixed component/failure categories. Browser login callback failures are recorded as warnings for caller rejections or errors for provider/verification failures. Diagnostics never include credentials, tokens, claims or raw provider responses.

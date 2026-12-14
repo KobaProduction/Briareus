@@ -9,7 +9,7 @@
 !shared/telemetry/
 !shared/telemetry/Cargo.toml
 !shared/telemetry/src/
-!shared/telemetry/src/lib.rs
+!shared/telemetry/src/**
 !shared/oidc-verifier/
 !shared/oidc-verifier/Cargo.toml
 !shared/oidc-verifier/src/

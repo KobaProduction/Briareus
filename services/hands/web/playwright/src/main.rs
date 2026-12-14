@@ -7,7 +7,12 @@ use briareus_playwright::{
     administration, browser::Browser, mcp::Hand, operator, session_policy::Store,
     sessions::Sessions, settings::Settings, valkey_state::ValkeyState,
 };
-use std::{env, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    env,
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -145,7 +150,7 @@ impl OwnerRuntime {
         let listener = tokio::net::TcpListener::bind(listen_address()?).await?;
         let (stop, receiver) = watch::channel(false);
         let registration = start_registration(self.discovery, receiver).await?;
-        let (reaper, lease_reaper) = spawn_reapers(&self.browser, &self.sessions);
+        let (reaper, lease_reaper) = spawn_reapers(&self.browser, &self.sessions, &self.telemetry);
         let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
         let result = server.await;
         reaper.abort();
@@ -183,22 +188,62 @@ fn telemetry_config(environment: &str) -> Result<TelemetryConfig> {
     })
 }
 
-async fn reap_internal_tabs(browser: Browser) {
+const REAPER_FAILURE_INTERVAL: Duration = Duration::from_secs(300);
+
+fn due_reaper_failure(
+    previous: &mut Option<(&'static str, Instant)>,
+    category: &'static str,
+    now: Instant,
+) -> bool {
+    if previous.is_some_and(|(last, when)| {
+        last == category && now.duration_since(when) < REAPER_FAILURE_INTERVAL
+    }) {
+        return false;
+    }
+    *previous = Some((category, now));
+    true
+}
+
+fn reaper_failure(
+    telemetry: &Telemetry,
+    component: &'static str,
+    category: &'static str,
+    previous: &mut Option<(&'static str, Instant)>,
+) {
+    if due_reaper_failure(previous, category, Instant::now()) {
+        telemetry.record_background_failure(component, category);
+        eprintln!("Playwright background failure component={component} category={category}");
+    }
+}
+
+async fn reap_internal_tabs(browser: Browser, telemetry: Telemetry) {
+    let mut previous = None;
     loop {
         tokio::time::sleep(browser.settings().idle_cleanup_interval).await;
-        // Never start/restart the browser from the idle owner.
-        if browser.cleanup_idle().await.is_err() {
-            eprintln!("Playwright idle cleanup failed");
+        match browser.cleanup_idle().await {
+            Ok(_) => previous = None,
+            Err(error) => reaper_failure(
+                &telemetry,
+                "playwright.internal_idle_cleanup",
+                error.failure_category(),
+                &mut previous,
+            ),
         }
     }
 }
 
-async fn reap_external_sessions(sessions: Sessions, interval: Duration) {
+async fn reap_external_sessions(sessions: Sessions, interval: Duration, telemetry: Telemetry) {
+    let mut previous = None;
     loop {
         tokio::time::sleep(interval).await;
-        // Lease authority stays in Hand-owned PostgreSQL.
-        if sessions.reap_idle().await.is_err() {
-            eprintln!("Playwright managed-session idle check failed");
+        match sessions.reap_idle().await {
+            Ok(_) => previous = None,
+            Err(_) => reaper_failure(
+                &telemetry,
+                "playwright.managed_session_reap",
+                "owner_store",
+                &mut previous,
+            ),
         }
     }
 }
@@ -207,14 +252,17 @@ async fn reap_external_sessions(sessions: Sessions, interval: Duration) {
 fn spawn_reapers(
     browser: &Browser,
     sessions: &Sessions,
+    telemetry: &Telemetry,
 ) -> (tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>) {
-    let internal = tokio::spawn(reap_internal_tabs(browser.clone()));
+    let internal = tokio::spawn(reap_internal_tabs(browser.clone(), telemetry.clone()));
     let external = tokio::spawn(reap_external_sessions(
         sessions.clone(),
         browser.settings().idle_cleanup_interval,
+        telemetry.clone(),
     ));
     (internal, external)
 }
+
 async fn shutdown_signal() {
     #[cfg(unix)]
     if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -223,4 +271,36 @@ async fn shutdown_signal() {
         return;
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reaper_failure_reports_first_incident_category_transition_and_recurrence() {
+        let now = Instant::now();
+        let mut previous = None;
+        assert!(due_reaper_failure(&mut previous, "cdp_deadline", now));
+        assert!(!due_reaper_failure(
+            &mut previous,
+            "cdp_deadline",
+            now + Duration::from_secs(10)
+        ));
+        assert!(due_reaper_failure(
+            &mut previous,
+            "owner_store",
+            now + Duration::from_secs(15)
+        ));
+        assert!(!due_reaper_failure(
+            &mut previous,
+            "owner_store",
+            now + Duration::from_secs(30)
+        ));
+        assert!(due_reaper_failure(
+            &mut previous,
+            "owner_store",
+            now + REAPER_FAILURE_INTERVAL + Duration::from_secs(15)
+        ));
+    }
 }

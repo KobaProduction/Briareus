@@ -1657,12 +1657,17 @@ impl Browser {
 
     pub async fn cleanup_idle(&self) -> Result<usize> {
         let policy = self.0.policy.snapshot()?;
-        if !policy.tab_policy.idle_close_enabled
-            || self.0.lifecycle.process_state().await?.manually_stopped
-        {
+        if !policy.tab_policy.idle_close_enabled {
             return Ok(0);
         }
-        let client = self.ensure().await?;
+        // The background reaper only cleans an existing connection. Foreground
+        // browser operations own CDP attachment and transport recovery.
+        let Some(client) = self.0.lifecycle.attached() else {
+            return Ok(0);
+        };
+        if self.0.lifecycle.process_state().await?.manually_stopped {
+            return Ok(0);
+        }
         self.observe_idle_targets(&client, &policy).await?;
         let _lock = self.0.tab_changes.lock().await;
         // A lifecycle restart may replace the observed transport.

@@ -117,10 +117,10 @@ impl IdentityRoutes {
             };
             sessions.verify_ticket(&input.token).await
         } else {
-            let Some(verifier) = auth.verifier.as_ref() else {
+            if auth.verifier.is_none() {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            };
-            verifier.verify(&input.token).await.map_err(|error| {
+            }
+            auth.verify_token(&input.token).await.map_err(|error| {
                 match VerificationFailure::from(error) {
                     VerificationFailure::MissingGrant => StatusCode::FORBIDDEN,
                     VerificationFailure::Unavailable => StatusCode::SERVICE_UNAVAILABLE,

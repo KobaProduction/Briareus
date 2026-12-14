@@ -3,7 +3,7 @@
 FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src
 COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml
-COPY shared/telemetry/src/lib.rs shared/telemetry/src/lib.rs
+COPY shared/telemetry/src/ shared/telemetry/src/
 COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml
 COPY shared/hand-core/src/ shared/hand-core/src/
 COPY shared/provider-accounts/Cargo.toml shared/provider-accounts/Cargo.toml

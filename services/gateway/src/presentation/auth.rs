@@ -1,9 +1,10 @@
 //! Gateway-owned external OIDC verification and protected-resource metadata.
 use crate::config::{IdentityConfig, VerificationStrategy};
-use crate::domain::PublicOrigin;
+use crate::{domain::PublicOrigin, infrastructure::telemetry::GatewayTelemetry};
 use axum::http::{HeaderMap, StatusCode, header};
 use briareus_oidc_verifier_rs::{
-    ExternalTokenVerifier, IntrospectionVerifier, JwtTokenVerifier, RolesFormat,
+    ExternalTokenVerifier, IntrospectionVerifier, JwtTokenVerifier, RolesFormat, TokenError,
+    VerifiedPrincipal,
 };
 use serde::Serialize;
 
@@ -15,6 +16,7 @@ pub struct GatewayAuth {
     audience: Option<String>,
     project_audiences: bool,
     scopes: Vec<String>,
+    telemetry: GatewayTelemetry,
 }
 
 #[derive(Serialize)]
@@ -36,6 +38,7 @@ impl GatewayAuth {
                 audience: None,
                 project_audiences: false,
                 scopes: Vec::new(),
+                telemetry: GatewayTelemetry::default(),
             }); // Only the isolated test mode may omit OIDC.
         };
         let settings = config.settings;
@@ -67,7 +70,37 @@ impl GatewayAuth {
             audience: Some(audience),
             project_audiences,
             scopes,
+            telemetry: GatewayTelemetry::default(),
         })
+    }
+
+    pub(crate) fn with_telemetry(mut self, telemetry: GatewayTelemetry) -> Self {
+        self.telemetry = telemetry;
+        self
+    }
+
+    pub(crate) async fn verify_token(&self, token: &str) -> Result<VerifiedPrincipal, TokenError> {
+        let Some(verifier) = self.verifier.as_ref() else {
+            return Err(TokenError {
+                reason: "invalid_token",
+            });
+        };
+        verifier.verify(token).await.inspect_err(|error| {
+            self.telemetry
+                .record_token_verification_failure(error.reason);
+        })
+    }
+
+    pub(crate) fn token_failure_status(&self, error: &TokenError) -> StatusCode {
+        match error.reason {
+            "provider_unavailable"
+            | "discovery_failed"
+            | "introspection_failed"
+            | "invalid_issuer"
+            | "invalid_machine_credential" => StatusCode::SERVICE_UNAVAILABLE,
+            "missing_grant" => StatusCode::FORBIDDEN,
+            _ => StatusCode::UNAUTHORIZED,
+        }
     }
 }
 
@@ -171,5 +204,41 @@ impl GatewayAuth {
             bearer_methods_supported: ["header"],
             resource_name: format!("Briareus {}", service.name),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_outage_is_distinct_from_rejected_bearer() {
+        let auth = GatewayAuth::new(None).unwrap();
+        for reason in [
+            "provider_unavailable",
+            "discovery_failed",
+            "introspection_failed",
+            "invalid_issuer",
+            "invalid_machine_credential",
+        ] {
+            assert_eq!(
+                auth.token_failure_status(&TokenError { reason }),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{reason}"
+            );
+        }
+        assert_eq!(
+            auth.token_failure_status(&TokenError {
+                reason: "missing_grant",
+            }),
+            StatusCode::FORBIDDEN
+        );
+        for reason in ["invalid_token", "expired", "invalid_signature"] {
+            assert_eq!(
+                auth.token_failure_status(&TokenError { reason }),
+                StatusCode::UNAUTHORIZED,
+                "{reason}"
+            );
+        }
     }
 }

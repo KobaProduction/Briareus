@@ -1,12 +1,12 @@
 //! MCP transport adapter; the upstream tool catalog and payload remain opaque.
 use crate::{
     config::{self, Project, Rejected, Settings},
-    projects::Manager,
+    projects::{INTERNAL_CATEGORY_KEY, INTERNAL_OUTCOME_KEY, INTERNAL_STAGE_KEY, Manager},
 };
 use anyhow::{Context, Result, ensure};
 use briareus_hand_core::{
-    DiagnosticPolicy, DiscoveryConfig, DiscoveryRegistry, HandError, ServiceIdentity, Telemetry,
-    TelemetryConfig, ToolOutcome,
+    DiscoveryConfig, DiscoveryRegistry, HandError, ServiceIdentity, Telemetry, TelemetryConfig,
+    ToolOutcome,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use rmcp::{
@@ -162,14 +162,167 @@ fn expected_edit_rejection(name: &str, reply: &CallToolResult) -> bool {
     })
 }
 
+fn upstream_error_text(reply: &CallToolResult) -> Option<&str> {
+    reply
+        .content
+        .iter()
+        .find_map(|block| block.as_text().map(|text| text.text.as_str()))
+}
+
+fn upstream_error_body<'a>(name: &str, text: &'a str) -> Option<&'a str> {
+    let prefix = format!("Error executing tool {name}: ");
+    text.strip_prefix(&prefix)
+}
+
+fn expected_symbol_rejection(name: &str, text: &str) -> bool {
+    if !matches!(
+        name,
+        "insert_before_symbol"
+            | "insert_after_symbol"
+            | "replace_symbol_body"
+            | "delete_symbol"
+            | "rename_symbol"
+    ) {
+        return false;
+    }
+    let Some(body) = upstream_error_body(name, text) else {
+        return false;
+    };
+    let Some(reason) = body.strip_prefix("ValueError: ") else {
+        return false;
+    };
+    reason.starts_with("No symbol with name ")
+        || reason.starts_with("Found multiple symbols with name ")
+        || reason.starts_with("Cannot edit external file:")
+        || (name == "rename_symbol"
+            && (reason.contains("does not have a valid position in file for renaming")
+                || reason.starts_with("Language server returned no rename edits for symbol ")
+                || reason.starts_with("Renaming resulted in no changes being applied")))
+}
+
+fn expected_memory_rejection(name: &str, text: &str) -> bool {
+    let Some(body) = upstream_error_body(name, text) else {
+        return false;
+    };
+    match name {
+        "read_file" => body.starts_with("FileNotFoundError:"),
+        "read_memory" => {
+            body.starts_with("FileNotFoundError: Memory named ")
+                || body
+                    .starts_with("ValueError: Memory name resolves outside the memories directory")
+                || body.starts_with("ValueError: Memory name cannot contain")
+                || body.starts_with("ValueError: Memory name cannot be absolute")
+                || body.starts_with("ValueError: Memory name matches an ignored memory pattern")
+        }
+        "write_memory" => {
+            (body.starts_with("ValueError: Content for ")
+                && body.contains("is too long. Max length is "))
+                || body.starts_with("PermissionError: Attempted to write to read_only memory:")
+                || body
+                    .starts_with("ValueError: Memory name resolves outside the memories directory")
+                || body.starts_with("ValueError: Memory name cannot contain")
+                || body.starts_with("ValueError: Memory name cannot be absolute")
+                || body.starts_with("ValueError: Memory name matches an ignored memory pattern")
+        }
+        _ => false,
+    }
+}
+
+fn expected_upstream_rejection(name: &str, reply: &CallToolResult) -> bool {
+    reply.is_error == Some(true)
+        && upstream_error_text(reply).is_some_and(|text| {
+            expected_symbol_rejection(name, text) || expected_memory_rejection(name, text)
+        })
+}
+
+fn private_meta_value<'a>(reply: &'a CallToolResult, key: &str) -> Option<&'a str> {
+    reply.meta.as_ref()?.0.get(key)?.as_str()
+}
+
+fn strip_private_metadata(reply: &mut CallToolResult) {
+    let empty = if let Some(meta) = reply.meta.as_mut() {
+        meta.0.remove(INTERNAL_OUTCOME_KEY);
+        meta.0.remove(INTERNAL_STAGE_KEY);
+        meta.0.remove(INTERNAL_CATEGORY_KEY);
+        meta.0.is_empty()
+    } else {
+        false
+    };
+    if empty {
+        reply.meta = None;
+    }
+}
+
 fn tool_outcome(name: &str, result: &Result<CallToolResult, HandError>) -> Result<(), HandError> {
     match result {
         Ok(reply) if expected_edit_rejection(name, reply) => {
             Err(HandError::Invalid("replacement precondition failed".into()))
         }
-        Ok(reply) if reply.is_error == Some(true) => Err(HandError::Transport),
+        Ok(reply) if reply.is_error == Some(true) => {
+            match private_meta_value(reply, INTERNAL_OUTCOME_KEY) {
+                Some("caller_rejected") => Err(HandError::Invalid(
+                    "Serena upstream request rejected".into(),
+                )),
+                Some("transport_error") => Err(HandError::Transport),
+                Some("runtime_error") => Err(HandError::Runtime("Serena upstream protocol failed")),
+                _ if expected_upstream_rejection(name, reply) => Err(HandError::Invalid(
+                    "Serena operation precondition failed".into(),
+                )),
+                _ => Err(HandError::Runtime("Serena upstream tool failed")),
+            }
+        }
         Ok(_) => Ok(()),
         Err(error) => Err(error.clone()),
+    }
+}
+
+fn upstream_tool_category(name: &str) -> &'static str {
+    match name {
+        "find_symbol"
+        | "get_symbols_overview"
+        | "find_referencing_symbols"
+        | "search_for_pattern"
+        | "get_diagnostics_for_file" => "language_server_tool_error",
+        "read_file" | "list_dir" | "create_text_file" => "workspace_file_tool_error",
+        "read_memory" | "write_memory" => "memory_tool_error",
+        _ => "upstream_tool_error",
+    }
+}
+
+fn failure_detail(
+    safe_tool: &str,
+    name: &str,
+    result: &Result<CallToolResult, HandError>,
+) -> Option<(&'static str, &'static str)> {
+    match result {
+        Ok(reply) if reply.is_error == Some(true) => {
+            if private_meta_value(reply, INTERNAL_OUTCOME_KEY).is_some() {
+                let stage = match private_meta_value(reply, INTERNAL_STAGE_KEY) {
+                    Some("protocol") => "protocol",
+                    Some("operation") => "operation",
+                    _ => "upstream",
+                };
+                let category = match private_meta_value(reply, INTERNAL_CATEGORY_KEY) {
+                    Some("caller_rejected") => "caller_rejected",
+                    Some("protocol_error") => "protocol_error",
+                    Some("operation_interrupted") => "operation_interrupted",
+                    Some("child_cleanup_failed") => "child_cleanup_failed",
+                    _ => "upstream_tool_error",
+                };
+                return Some((stage, category));
+            }
+            if expected_edit_rejection(name, reply) || expected_upstream_rejection(name, reply) {
+                Some(("request", "caller_precondition"))
+            } else {
+                Some(("upstream", upstream_tool_category(name)))
+            }
+        }
+        Err(HandError::Transport) if safe_tool == "catalog" => Some(("catalog", "discovery")),
+        Err(HandError::Transport) => Some(("operation", "transport")),
+        Err(HandError::Runtime(_)) => Some(("operation", "runtime")),
+        Err(HandError::Invalid(_)) => Some(("request", "caller_rejected")),
+        Err(HandError::Forbidden) => Some(("request", "access_denied")),
+        _ => None,
     }
 }
 
@@ -256,10 +409,10 @@ impl Hand {
                 .and_then(scoped_catalog)
                 .map(|tools| tools.iter().any(|tool| tool.name == name))
         };
-        let safe = if matches!(admitted, Ok(true)) {
-            name
-        } else {
-            "unknown_tool"
+        let safe = match &admitted {
+            Ok(true) => name,
+            Ok(false) => "unknown_tool",
+            Err(_) => "catalog",
         };
         let result = match admitted {
             Ok(true) if request.input_responses.is_none() && request.request_state.is_none() => {
@@ -272,13 +425,15 @@ impl Hand {
             Err(_) => Err(HandError::Transport),
         };
         let outcome = tool_outcome(name, &result);
-        // Expected caller rejections remain MCP errors and increment the
-        // rejection counter, without emitting an infrastructure-error span.
-        self.telemetry.record_outcome_with_policy(
+        let failure = failure_detail(safe, name, &result);
+        // Preserve the upstream MCP error for the caller while separating
+        // protocol rejection, tool execution, and transport failures in telemetry.
+        self.telemetry.record_outcome_with_safe_details_typed(
             ToolOutcome::new("serena", safe, started, outcome.as_ref().map(|_| ())),
-            DiagnosticPolicy::FailuresOnly,
+            failure,
         );
         let mut reply = result.unwrap_or_else(|error| tool_error(error.to_string()));
+        strip_private_metadata(&mut reply);
         // Upstream may negotiate a pre-SEP-2322 protocol. The shared server
         // strips this discriminator for older HTTP peers as needed.
         reply.result_type = Some(ResultType::COMPLETE);
@@ -450,7 +605,7 @@ mod tests {
         ] {
             let reply = tool_error(message.clone());
             assert!(matches!(tool_outcome(name, &Ok(reply.clone())), Err(HandError::Invalid(_))), "{message}");
-            assert!(matches!(tool_outcome("other", &Ok(reply)), Err(HandError::Transport)));
+            assert!(matches!(tool_outcome("other", &Ok(reply)), Err(HandError::Runtime(_))));
             let success = CallToolResult::success(vec![ContentBlock::text(message)]);
             assert!(tool_outcome(name, &Ok(success)).is_ok());
         }
@@ -458,17 +613,23 @@ mod tests {
 
     #[test]
     fn unexpected_failures_are_not_hidden_as_edit_rejections() {
-        for name in ["replace_content", "replace_in_files", "find_symbol"] {
+        for name in [
+            "replace_content",
+            "replace_in_files",
+            "find_symbol",
+            "get_diagnostics_for_file",
+        ] {
             for message in [
                 "backend process crashed",
                 "Error executing tool replace_content: ValueError: I/O failed",
                 "Error executing tool replace_in_files: ValueError: expected_count=3, but writing failed",
                 "Error executing tool replace_content: ValueError: Error: No matches of search expression found. Backend disconnected.",
+                "Error executing tool get_diagnostics_for_file: TimeoutError: language server request timed out",
             ] {
                 assert!(
                     matches!(
                         tool_outcome(name, &Ok(tool_error(message))),
-                        Err(HandError::Transport)
+                        Err(HandError::Runtime(_))
                     ),
                     "{name}: {message}"
                 );
@@ -482,5 +643,101 @@ mod tests {
                 Err(HandError::Invalid(_))
             ));
         }
+
+        let lsp = Ok(tool_error(
+            "Error executing tool get_diagnostics_for_file: TimeoutError: language server request timed out",
+        ));
+        assert_eq!(
+            failure_detail("get_diagnostics_for_file", "get_diagnostics_for_file", &lsp),
+            Some(("upstream", "language_server_tool_error"))
+        );
+    }
+
+    #[test]
+    fn known_upstream_preconditions_are_caller_rejections() {
+        for (name, message) in [
+            (
+                "read_file",
+                "Error executing tool read_file: FileNotFoundError: [Errno 2] No such file or directory: 'missing.rs'",
+            ),
+            (
+                "read_memory",
+                "Error executing tool read_memory: FileNotFoundError: Memory named missing was not found",
+            ),
+            (
+                "write_memory",
+                "Error executing tool write_memory: ValueError: Content for notes is too long. Max length is 100000 characters. Please make the content shorter.",
+            ),
+            (
+                "insert_before_symbol",
+                "Error executing tool insert_before_symbol: ValueError: No symbol with name missing was found in file src/lib.rs",
+            ),
+        ] {
+            let reply = tool_error(message);
+            assert!(
+                expected_upstream_rejection(name, &reply),
+                "{name}: {message}"
+            );
+            assert!(matches!(
+                tool_outcome(name, &Ok(reply)),
+                Err(HandError::Invalid(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn internal_protocol_outcomes_are_classified_and_removed_from_replies() {
+        let mut reply = tool_error("upstream request rejected");
+        let mut meta = MetaObject::new();
+        meta.0
+            .insert(INTERNAL_OUTCOME_KEY.into(), json!("caller_rejected"));
+        meta.0.insert(INTERNAL_STAGE_KEY.into(), json!("protocol"));
+        meta.0
+            .insert(INTERNAL_CATEGORY_KEY.into(), json!("caller_rejected"));
+        reply.meta = Some(meta);
+
+        assert!(matches!(
+            tool_outcome("find_symbol", &Ok(reply.clone())),
+            Err(HandError::Invalid(_))
+        ));
+        assert_eq!(
+            failure_detail("find_symbol", "find_symbol", &Ok(reply.clone())),
+            Some(("protocol", "caller_rejected"))
+        );
+        strip_private_metadata(&mut reply);
+        assert!(reply.meta.is_none());
+
+        let mut runtime = tool_error("upstream runtime failure");
+        let mut meta = MetaObject::new();
+        meta.0
+            .insert(INTERNAL_OUTCOME_KEY.into(), json!("runtime_error"));
+        meta.0.insert(INTERNAL_STAGE_KEY.into(), json!("protocol"));
+        meta.0
+            .insert(INTERNAL_CATEGORY_KEY.into(), json!("protocol_error"));
+        meta.0.insert("provider.key".into(), json!("preserved"));
+        runtime.meta = Some(meta);
+        assert!(matches!(
+            tool_outcome("find_symbol", &Ok(runtime.clone())),
+            Err(HandError::Runtime(_))
+        ));
+        assert_eq!(
+            failure_detail("find_symbol", "find_symbol", &Ok(runtime.clone())),
+            Some(("protocol", "protocol_error"))
+        );
+        strip_private_metadata(&mut runtime);
+        assert_eq!(
+            runtime
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.0.get("provider.key"))
+                .and_then(Value::as_str),
+            Some("preserved")
+        );
+        assert!(
+            !runtime
+                .meta
+                .as_ref()
+                .is_some_and(|meta| meta.0.contains_key(INTERNAL_OUTCOME_KEY))
+        );
     }
 }

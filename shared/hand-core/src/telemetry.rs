@@ -255,6 +255,22 @@ impl Telemetry {
         self.inner.is_some()
     }
 
+    /// A bounded internal failure, independent of user-requested MCP outcomes.
+    /// Callers choose only fixed component and failure codes, never error text.
+    pub fn record_background_failure(&self, component: &'static str, reason: &'static str) {
+        if let Some(inner) = &self.inner {
+            emit_diagnostic(
+                &inner.logger,
+                DiagnosticSeverity::Error,
+                "Hand background operation failed",
+                [
+                    ("service.component", component),
+                    ("service.failure", reason),
+                ],
+            );
+        }
+    }
+
     /// Owner-specific instruments share the same bounded OTLP providers and
     /// shutdown lifecycle as MCP tool telemetry. No second exporter is created.
     pub fn owner_instruments(

@@ -20,6 +20,14 @@ it does not copy secret token material into the owner policy. Missing or invalid
 owner policy causes a conservative error rather than a permissive Panel fallback.
 The Panel remains an administrative client of the Hand's revisioned private API.
 
+The internal idle reaper never initiates a CDP connection or recovery. Real
+background failures use the Hand's shared OTLP logger, with fixed component
+and failure-category labels; recurring identical failures are reported at
+most once per five minutes until the cleanup succeeds. Caller-selected page
+navigation and load deadlines remain visible rejections, while CDP transport
+failures retain infrastructure-error severity. Managed-session lease cleanup
+uses a distinct owner-store category without logging credentials or sessions.
+
 When the independent Chromium process exceeds its container memory cgroup limit,
 Linux may terminate Chromium renderers while Supervisor and the overall container
 remain running. This can surface as a CDP handshake timeout, an HTTP 502 from
@@ -464,3 +472,7 @@ requires an isolated browser/profile/workspace/transfer directory; see
 Replace only the existing Playwright resource. Keep Chromium and the existing
 workspace, browser-profile and browser-transfers mounts unchanged. Confirm
 `browser_pages` after rollout and check the private operator/CDP routes.
+
+## Background cleanup and failure classification
+
+The periodic idle reaper only cleans an already attached CDP transport; it never attaches or reconnects the browser. Foreground browser operations own CDP attachment and recovery. Page navigation failures and page-load deadlines remain visible to callers but are classified as operation rejections. CDP deadlines, disconnects, event loss and worker failures remain infrastructure errors.

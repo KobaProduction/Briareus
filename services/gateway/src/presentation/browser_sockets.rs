@@ -267,24 +267,29 @@ fn panel_ws_url(state: &AppState, path: &str) -> Option<url::Url> {
     state.api.as_ref()?.internal_ws_url(path).ok()
 }
 
+fn validated_websocket_origin(state: &AppState, headers: &HeaderMap) -> Result<String, StatusCode> {
+    let public_origin = state.auth.public_origin().ok_or(StatusCode::UNAUTHORIZED)?;
+    let origins: Vec<_> = headers.get_all(header::ORIGIN).iter().collect();
+    if origins.len() != 1 || origins[0].to_str().ok() != Some(public_origin) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let hosts: Vec<_> = headers.get_all(header::HOST).iter().collect();
+    if hosts.len() != 1 || hosts[0].to_str().ok() != state.auth.public_host() {
+        return Err(StatusCode::MISDIRECTED_REQUEST);
+    }
+    Ok(public_origin.to_owned())
+}
+
 async fn route(
     state: Arc<AppState>,
     upgrade: WebSocketUpgrade,
     headers: HeaderMap,
     target: &str,
 ) -> Response {
-    let Some(public_origin) = state.auth.public_origin() else {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let origin = match validated_websocket_origin(&state, &headers) {
+        Ok(origin) => origin,
+        Err(status) => return status.into_response(),
     };
-    let origins: Vec<_> = headers.get_all(header::ORIGIN).iter().collect();
-    if origins.len() != 1 || origins[0].to_str().ok() != Some(public_origin) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let hosts: Vec<_> = headers.get_all(header::HOST).iter().collect();
-    if hosts.len() != 1 || hosts[0].to_str().ok() != state.auth.public_host() {
-        return StatusCode::MISDIRECTED_REQUEST.into_response();
-    }
-    let origin = public_origin.to_owned();
     let session = if let Some(sessions) = state.sessions.as_ref() {
         match sessions.authorize(&headers, false).await {
             Ok(session) => session,
@@ -318,11 +323,9 @@ async fn route(
         if token.starts_with(TICKET_PREFIX) {
             return StatusCode::UNAUTHORIZED.into_response();
         }
-        let Some(verifier) = state.auth.verifier.as_ref() else {
-            return StatusCode::UNAUTHORIZED.into_response();
-        };
-        let Ok(principal) = verifier.verify(&token).await else {
-            return StatusCode::UNAUTHORIZED.into_response();
+        let principal = match state.auth.verify_token(&token).await {
+            Ok(principal) => principal,
+            Err(error) => return state.auth.token_failure_status(&error).into_response(),
         };
         (token, principal, None)
     };

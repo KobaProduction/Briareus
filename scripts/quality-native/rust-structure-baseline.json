@@ -103,12 +103,6 @@
       "max_nesting": 1,
       "args": 1
     },
-    "services/gateway/src/bootstrap.rs::run#0": {
-      "lines": 135,
-      "branch_score": 5,
-      "max_nesting": 1,
-      "args": 0
-    },
     "services/gateway/src/infrastructure/oidc_client.rs::GatewayOidcClient::complete#0": {
       "lines": 103,
       "branch_score": 15,
@@ -120,12 +114,6 @@
       "branch_score": 7,
       "max_nesting": 2,
       "args": 2
-    },
-    "services/gateway/src/presentation/browser_sockets.rs::route#0": {
-      "lines": 88,
-      "branch_score": 15,
-      "max_nesting": 2,
-      "args": 4
     },
     "services/gateway/src/presentation/mcp/mod.rs::McpGateway::handle#0": {
       "lines": 195,

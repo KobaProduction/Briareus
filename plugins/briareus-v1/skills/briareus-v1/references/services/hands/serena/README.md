@@ -181,3 +181,7 @@ verify the previously configured languages still work. A transient LSP
 query; repeat it after the workspace has loaded. New tool
 requests go to the operator. Do not work around the protected directory by
 changing its permissions or installing a second runtime in a project folder.
+
+## Upstream outcome classification
+
+Upstream MCP protocol rejections and deterministic tool preconditions (missing workspace files, unresolved or ambiguous edit targets, and memory policy/size violations) are recorded as caller rejections. Other upstream tool errors remain runtime failures; transport loss, interrupted operations and unconfirmed child cleanup remain infrastructure errors. Internal outcome metadata is removed before the result is returned to the caller.

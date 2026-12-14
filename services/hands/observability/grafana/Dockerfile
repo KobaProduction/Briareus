@@ -8,7 +8,7 @@ COPY shared/contracts/grafana/src/ shared/contracts/grafana/src/
 COPY shared/tool-permissions/Cargo.toml shared/tool-permissions/Cargo.toml
 COPY shared/tool-permissions/src/ shared/tool-permissions/src/
 COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml
-COPY shared/telemetry/src/lib.rs shared/telemetry/src/lib.rs
+COPY shared/telemetry/src/ shared/telemetry/src/
 COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml
 COPY shared/hand-core/src/ shared/hand-core/src/
 COPY shared/provider-accounts/Cargo.toml shared/provider-accounts/Cargo.toml

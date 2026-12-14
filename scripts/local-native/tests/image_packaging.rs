@@ -68,6 +68,63 @@ fn native_panel_api_docker_context_keeps_nested_rust_modules_and_excludes_secret
     }
 }
 
+fn service_dockerfiles(root: &Path) -> Vec<PathBuf> {
+    let mut pending = vec![root.join("services")];
+    let mut files = Vec::new();
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            let file_type = entry.file_type().unwrap();
+            let path = entry.path();
+            if file_type.is_dir() {
+                pending.push(path);
+            } else if file_type.is_file() && entry.file_name().to_str() == Some("Dockerfile") {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn shared_telemetry_docker_images_include_every_source_module() {
+    let root = root();
+    let mut consumers = 0;
+    for dockerfile in service_dockerfiles(&root) {
+        let recipe = fs::read_to_string(&dockerfile).unwrap();
+        if !recipe
+            .lines()
+            .any(|line| line == "COPY shared/telemetry/src/ shared/telemetry/src/")
+        {
+            assert!(
+                !recipe.contains("COPY shared/telemetry/src/lib.rs"),
+                "{} copies only the telemetry crate root",
+                dockerfile.display()
+            );
+            continue;
+        }
+        let ignores = fs::read_to_string(dockerfile.with_file_name("Dockerfile.dockerignore"))
+            .unwrap_or_default();
+        let owner = dockerfile.strip_prefix(&root).unwrap();
+        assert!(
+            ignores
+                .lines()
+                .any(|line| line == "!shared/telemetry/src/**"),
+            "{} does not allow every shared telemetry source module",
+            owner.display()
+        );
+        assert!(
+            !ignores
+                .lines()
+                .any(|line| line == "!shared/telemetry/src/lib.rs"),
+            "{} still has a single-file telemetry allowlist",
+            owner.display()
+        );
+        consumers += 1;
+    }
+    assert!(consumers > 0, "no Docker images consume shared telemetry");
+}
+
 #[test]
 fn shared_tool_permissions_are_packaged_in_both_consumer_images() {
     for owner in [

@@ -13,7 +13,7 @@ use crate::application::{
         TICKET_PREFIX, TRANSACTION_TTL, valid_id,
     },
 };
-use crate::infrastructure::oidc_client::GatewayOidcClient;
+use crate::infrastructure::{oidc_client::GatewayOidcClient, telemetry::GatewayTelemetry};
 use axum::{
     Json,
     body::Body,
@@ -34,6 +34,7 @@ pub struct BrowserSessions {
     origin: String,
     host: String,
     secure: bool,
+    telemetry: GatewayTelemetry,
 }
 
 pub fn is_gateway_cookie(name: &str) -> bool {
@@ -209,12 +210,14 @@ impl BrowserSessions {
         sessions: BrowserSessionService<GatewayOidcClient>,
         origin: String,
         host: String,
+        telemetry: GatewayTelemetry,
     ) -> Self {
         Self {
             sessions,
             secure: origin.starts_with("https://"),
             origin,
             host,
+            telemetry,
         }
     }
 
@@ -315,12 +318,18 @@ impl BrowserSessions {
 
     fn callback_error(&self, error: CallbackFailure) -> Response {
         let (code, reason) = login_failure_response(error);
-        // Only fixed categories: never log a query, cookie, code, claim,
-        // credential, subject or raw provider response.
-        eprintln!("browser_login_rejected reason={reason}");
+        self.telemetry.record_oidc_failure(code, reason);
         let mut response = redirect(&format!("/admin/?identity_error={code}"));
         self.set_cookie(&mut response, self.pending_cookie(), "", 0);
         response
+    }
+
+    fn session_failure(&self, error: SessionError, reason: &'static str) -> StatusCode {
+        if matches!(&error, SessionError::Unavailable) {
+            self.telemetry
+                .record_oidc_failure("providerUnavailable", reason);
+        }
+        session_status(error)
     }
 
     async fn callback(&self, headers: &HeaderMap, query: Option<&str>) -> Response {
@@ -387,14 +396,14 @@ impl BrowserSessions {
             .authorize(&id)
             .await
             .map(Some)
-            .map_err(session_status)
+            .map_err(|error| self.session_failure(error, "session_authorization"))
     }
 
     pub async fn verify_ticket(&self, ticket: &str) -> Result<VerifiedPrincipal, StatusCode> {
         self.sessions
             .verify_ticket(ticket)
             .await
-            .map_err(session_status)
+            .map_err(|error| self.session_failure(error, "ticket_verification"))
     }
 
     pub async fn prepare_api(&self, request: &mut Request<Body>) -> Result<(), StatusCode> {

@@ -4,7 +4,7 @@ use crate::{
     engine::{Engine, health, resolve_folder},
 };
 use anyhow::{Context, Result, ensure};
-use rmcp::model::{CallToolRequestParams, CallToolResult, Tool};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, MetaObject, Tool};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -17,6 +17,28 @@ use std::{
 };
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+
+pub(crate) const INTERNAL_OUTCOME_KEY: &str = "briareus.serena.outcome";
+pub(crate) const INTERNAL_STAGE_KEY: &str = "briareus.serena.stage";
+pub(crate) const INTERNAL_CATEGORY_KEY: &str = "briareus.serena.category";
+
+fn internal_error_result(
+    message: impl Into<String>,
+    outcome: &'static str,
+    stage: &'static str,
+    category: &'static str,
+) -> CallToolResult {
+    let mut reply = CallToolResult::error(vec![ContentBlock::text(message)]);
+    let mut meta = MetaObject::new();
+    meta.0
+        .insert(INTERNAL_OUTCOME_KEY.into(), serde_json::json!(outcome));
+    meta.0
+        .insert(INTERNAL_STAGE_KEY.into(), serde_json::json!(stage));
+    meta.0
+        .insert(INTERNAL_CATEGORY_KEY.into(), serde_json::json!(category));
+    reply.meta = Some(meta);
+    reply
+}
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -345,18 +367,40 @@ impl Manager {
                 Some(Ok(Ok(rmcp::model::CallToolResponse::Complete(result)))) => Ok(result),
                 // A protocol error is a definite upstream rejection, not a lost transport.
                 Some(Ok(Err(rmcp::service::ServiceError::McpError(error)))) => {
-                    Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(error.message.into_owned())]))
+                    let caller_rejected = matches!(error.code.0, -32600 | -32602);
+                    let (outcome, category) = if caller_rejected {
+                        ("caller_rejected", "caller_rejected")
+                    } else {
+                        ("runtime_error", "protocol_error")
+                    };
+                    Ok(internal_error_result(
+                        error.message.into_owned(),
+                        outcome,
+                        "protocol",
+                        category,
+                    ))
                 }
                 _ => {
                     lease.0.running.store(false, Ordering::Release);
                     let cleanup = engine.stop().await;
-                    let message = if cleanup.is_ok() {
+                    let (message, category) = if cleanup.is_ok() {
                         *slot = None;
-                        "Serena operation interrupted; outcome may be unknown; no retry was attempted"
+                        (
+                            "Serena operation interrupted; outcome may be unknown; no retry was attempted",
+                            "operation_interrupted",
+                        )
                     } else {
-                        "Serena operation interrupted and child cleanup failed; outcome may be unknown; no retry was attempted"
+                        (
+                            "Serena operation interrupted and child cleanup failed; outcome may be unknown; no retry was attempted",
+                            "child_cleanup_failed",
+                        )
                     };
-                    Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(message)]))
+                    Ok(internal_error_result(
+                        message,
+                        "transport_error",
+                        "operation",
+                        category,
+                    ))
                 }
             }
         }).await?
